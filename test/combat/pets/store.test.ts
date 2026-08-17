@@ -141,8 +141,9 @@ describe('usePetStore 宠物召唤 Store', () => {
       store.reset();
 
       expect(store.currentLevel).toBe(1);
-      // reset 基于 currentOwner 恢复对应默认解锁列表
-      expect(store.state.unlockedPets).toEqual(['wolf', 'bear']);
+      // reset 重置 currentOwner 为默认 warlock，防止角色切换后残留旧数据
+      expect(store.currentOwner).toBe('warlock');
+      expect(store.state.unlockedPets).toEqual(['imp', 'voidwalker']);
       expect(store.activePet).toBeNull();
     });
 

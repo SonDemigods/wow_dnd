@@ -460,6 +460,10 @@ export const useCombatStore = defineStore('combat', () => {
       }
     } catch (e) {
       console.error('[CombatStore] 玩家行动异常:', e);
+      // 异常时也结束玩家回合，防止卡死
+      if (state.state.value === 'fighting' && state.turn.value === 'player') {
+        initiative.endPlayerTurn();
+      }
       return { success: false, type: action.type, message: '行动执行失败' };
     }
   }
@@ -497,6 +501,8 @@ export const useCombatStore = defineStore('combat', () => {
     if (result.success) {
       // 召唤成功后重建先攻顺序，让宠物加入回合调度
       initiative.buildInitiativeOrder();
+      // 召唤消耗回合（与 hunter_summon_pet 技能行为一致）
+      initiative.endPlayerTurn();
     }
     return result;
   }
@@ -508,12 +514,14 @@ export const useCombatStore = defineStore('combat', () => {
    * @returns 解散结果
    */
   function dismissPet(): PetSummonResult {
-    if (state.state.value !== 'fighting') {
-      return { success: false, message: '未在战斗中' };
+    if (state.state.value !== 'fighting' || state.turn.value !== 'player') {
+      return { success: false, message: '不是你的回合，无法解散' };
     }
     const result = pet.dismiss();
     if (result.success) {
       initiative.buildInitiativeOrder();
+      // 解散消耗回合（与 hunter_dismiss_pet 技能行为一致）
+      initiative.endPlayerTurn();
     }
     return result;
   }

@@ -133,9 +133,14 @@ export const usePetStore = defineStore('warlock-pets', () => {
 
   /**
    * 重置宠物系统（战斗结束时调用）
+   *
+   * 同时重置 currentOwner 为默认值 'warlock'，防止角色切换后
+   * 上一职业的宠物数据残留（如从术士切到猎人时仍显示术士宠物）。
+   * startCombat 中的 initialize 会根据当前职业重新设置正确的 owner。
    */
   function reset(): void {
-    state.value = createInitialPetState(currentOwner.value);
+    currentOwner.value = 'warlock';
+    state.value = createInitialPetState('warlock');
     currentLevel.value = 1;
     logCallback.value = null;
   }
