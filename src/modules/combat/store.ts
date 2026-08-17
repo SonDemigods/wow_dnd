@@ -30,6 +30,7 @@ import { useBossMechanics, type IBossContext } from './composables/useBossMechan
 import { useEnemyAction } from './composables/useEnemyAction';
 import { BOSS_INTRO_DELAY } from '@/config/combat';
 import type { Rng } from '@/utils/rng';
+import type { AreaLootPool } from '@/modules/exploration/types';
 import { useInitiative } from './composables/useInitiative';
 import { usePlayerAction } from './composables/usePlayerAction';
 import { usePassiveSkills } from './composables/usePassiveSkills';
@@ -88,7 +89,7 @@ export const useCombatStore = defineStore('combat', () => {
   // 结构性循环依赖：endCombat 调用 player.handleLoot，而 player 又依赖 endCombat（用于 playerFlee 等）。
   // 使用 holder 对象避免 TDZ 风险（player 是 const，定义在 endCombat 之后），
   // 同时显式表达"延迟绑定"意图，避免阅读 endCombat 时困惑 player 的来源。
-  const playerHolder: { current: { handleLoot: (e: EnemyInstance, rng?: Rng) => void } | null } = { current: null };
+  const playerHolder: { current: { handleLoot: (e: EnemyInstance, lootPool?: AreaLootPool | null, rng?: Rng) => void } | null } = { current: null };
 
   // ==================== endCombat ====================
 
@@ -167,7 +168,7 @@ export const useCombatStore = defineStore('combat', () => {
         // 处理掉落（所有敌人均可配置 drops，普通怪物与 Boss 统一处理）
         // P2-36 修复：通过 playerHolder 延迟引用 player，避免 TDZ 风险
         for (const e of state.enemies.value) {
-          playerHolder.current?.handleLoot(e);
+          playerHolder.current?.handleLoot(e, state.lootPool.value);
         }
 
         // 更新击杀进度
@@ -270,7 +271,7 @@ export const useCombatStore = defineStore('combat', () => {
 
   // ==================== Action：开始战斗 ====================
 
-  async function startCombat(enemiesData: EnemyInstance[]): Promise<void> {
+  async function startCombat(enemiesData: EnemyInstance[], options?: { lootPool?: AreaLootPool | null }): Promise<void> {
     // P3-1：防御性重置，防止上一场战斗未正常 endCombat（组件异常卸载等）时
     // 旧的 turnTimerId/bossIntroTimerId 残留并向新战斗 UI 推送过期数据
     state.reset();
@@ -288,6 +289,7 @@ export const useCombatStore = defineStore('combat', () => {
     state.goldGained.value = 0;
     state.playerEffects.value = createEmptyContainer();
     state.enemyEffects.value = {};
+    state.lootPool.value = options?.lootPool ?? null;
 
     // P2-3：重置技能冷却，防止跨战斗冷却残留
     ctx.skill.resetCooldowns();

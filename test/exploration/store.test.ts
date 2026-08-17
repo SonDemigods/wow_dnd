@@ -90,6 +90,7 @@ vi.mock('@/modules/exploration/service', () => ({
   updateAccessibleCells: vi.fn((grid: ExplorationCell[][]) => grid.map(row => row.map(c => ({ ...c })))),
   computeEventProbability: vi.fn(() => ({ monster: 25, item: 20, trap: 15, event: 15, empty: 25 })),
   buildItemPool: vi.fn(() => ['small_health_potion']),
+  buildLootPool: vi.fn(() => ({ areaLevel: 1, consumables: [], materials: [], equipmentByRarity: {} })),
   // 阶段二：isPassable 默认返回 true（可通行），测试中按需 mockReturnValue(false) 模拟穿墙/对角
   isPassable: vi.fn(() => true),
   // 阶段三：computeVision 默认仅返回玩家所在格（最小可见范围），
@@ -323,7 +324,7 @@ describe('useExplorationStore - 探索 Store', () => {
       expect(result).toBe(true);
       expect(battleSpy).toHaveBeenCalledWith({
         characterId: null,
-        eventData: { monsterId: 'goblin', areaLevel: expect.any(Number) },
+        eventData: expect.objectContaining({ monsterId: 'goblin', areaLevel: expect.any(Number) }),
       });
     });
 
@@ -492,10 +493,10 @@ describe('useExplorationStore - 探索 Store', () => {
 
       expect(battleSpy).toHaveBeenCalledWith({
         characterId: null,
-        eventData: { monsterId: 'goblin', areaLevel: expect.any(Number) },
+        eventData: expect.objectContaining({ monsterId: 'goblin', areaLevel: expect.any(Number) }),
       });
       expect(onBattleTriggered).toHaveBeenCalledWith(
-        expect.objectContaining({ eventData: { monsterId: 'goblin', areaLevel: expect.any(Number) } })
+        expect.objectContaining({ eventData: expect.objectContaining({ monsterId: 'goblin', areaLevel: expect.any(Number) }) })
       );
     });
   });

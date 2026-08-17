@@ -198,6 +198,7 @@ function createCombatStateMock() {
   const enemyPositions = ref<Record<string, { row: 'front' | 'back'; col: number }>>({});
   const bossIntros = ref<Record<string, any>>({});
   const resourceSystems = shallowRef<ResourceSystem[]>([]);
+  const lootPool = shallowRef<any>(null);
   const turnTimerId = ref<number | null>(null);
   const bossIntroTimerId = ref<number | null>(null);
   const bossPhaseManagers = new Map();
@@ -232,6 +233,7 @@ function createCombatStateMock() {
     enemyPositions.value = {};
     bossIntros.value = {};
     resourceSystems.value = [];
+    lootPool.value = null;
     turnTimerId.value = null;
     bossIntroTimerId.value = null;
   }
@@ -248,7 +250,7 @@ function createCombatStateMock() {
     combatLogs, combatResult, expGained, goldGained,
     initiativeOrder, currentInitiativeIndex, combatSpeed,
     playerEffects, enemyEffects, enemyPositions, bossIntros,
-    resourceSystems, turnTimerId, bossIntroTimerId, bossPhaseManagers, bossInstances, effectRegistry,
+    resourceSystems, lootPool, turnTimerId, bossIntroTimerId, bossPhaseManagers, bossInstances, effectRegistry,
     enemies, isInCombat, aliveEnemies, hasBossEnemy, currentTarget,
     cleanup, reset, addEffectToPlayer,
   };
@@ -742,8 +744,8 @@ describe('useCombatStore - 战斗 Store', () => {
 
       // P13-001 修复：所有敌人均触发 handleLoot（普通怪物与 Boss 统一处理）
       expect(mocks.player!.handleLoot).toHaveBeenCalledTimes(2);
-      expect(mocks.player!.handleLoot).toHaveBeenCalledWith(bossEnemy);
-      expect(mocks.player!.handleLoot).toHaveBeenCalledWith(normalEnemy);
+      expect(mocks.player!.handleLoot).toHaveBeenCalledWith(bossEnemy, null);
+      expect(mocks.player!.handleLoot).toHaveBeenCalledWith(normalEnemy, null);
     });
 
     it('victory 时调用 ctx.quest.onEnemyKilled 更新击杀进度（每个有 dataId 的敌人）', async () => {

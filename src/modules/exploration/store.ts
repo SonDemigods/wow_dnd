@@ -25,6 +25,7 @@ import {
   updateAccessibleCells,
   computeEventProbability,
   buildItemPool,
+  buildLootPool,
   isPassable,
   computeVision,
   applyVision,
@@ -209,6 +210,7 @@ export const useExplorationStore = defineStore('exploration', () => {
     // 物品池：委托给 service 纯函数筛选
     const allItems = await crossModuleQuery.getAllItemTemplates();
     const itemPool = buildItemPool(allItems, minLevel, maxLevel);
+    const lootPool = buildLootPool(allItems, minLevel, maxLevel);
 
     return {
       // P6-105 修复：areaId 存储 location.id 而非 location.name，保持语义一致
@@ -219,6 +221,7 @@ export const useExplorationStore = defineStore('exploration', () => {
       monsterPool,
       bossPool,
       itemPool,
+      lootPool,
       // 阶段四：区域专属事件池，按 location.id 查找；未命中时为空（走通用事件）
       areaEvents: getAreaEventTemplates(location.id)
     };
@@ -241,7 +244,8 @@ export const useExplorationStore = defineStore('exploration', () => {
         eventProbability: { monster: 25, item: 20, trap: 15, event: 15, empty: 25 },
         monsterPool: [],
         bossPool: [],
-        itemPool: ['small_health_potion']
+        itemPool: ['small_health_potion'],
+        lootPool: { areaLevel: 1, consumables: [], materials: [], equipmentByRarity: {} }
       };
     }
   }
@@ -255,7 +259,8 @@ export const useExplorationStore = defineStore('exploration', () => {
       eventProbability: { monster: 25, item: 20, trap: 15, event: 15, empty: 25 },
       monsterPool: [],
       bossPool: [],
-      itemPool: ['small_health_potion']
+      itemPool: ['small_health_potion'],
+      lootPool: { areaLevel: 1, consumables: [], materials: [], equipmentByRarity: {} }
     };
   }
 
@@ -704,14 +709,15 @@ export const useExplorationStore = defineStore('exploration', () => {
   function triggerBattle(monsterId: string): void {
     const areaConfig = getAreaConfig();
     const areaLevel = areaConfig.level;
+    const lootPool = areaConfig.lootPool ?? null;
 
     eventBus.emit(GameEvents.EXPLORATION_BATTLE_TRIGGERED, {
       characterId: currentCharacterId.value,
-      eventData: { monsterId, areaLevel }
+      eventData: { monsterId, areaLevel, lootPool }
     });
 
     // 同步通知已注册的 UI 回调（替代 EventBus 跨模块监听）
-    uiCallbacks.value?.onBattleTriggered?.({ eventData: { monsterId, areaLevel } });
+    uiCallbacks.value?.onBattleTriggered?.({ eventData: { monsterId, areaLevel, lootPool } });
   }
 
   // ==================== Action：结束探索 ====================

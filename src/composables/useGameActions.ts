@@ -9,7 +9,7 @@ import { useTalentStore } from '@/modules/character/talents';
 import { useMapStore } from '@/modules/map';
 import { useShopStore } from '@/modules/shop';
 import { useSkillStore } from '@/modules/skill';
-import { useExplorationStore, type MultiOptionEventResult, type EventChoice } from '@/modules/exploration';
+import { useExplorationStore, type MultiOptionEventResult, type EventChoice, type AreaLootPool } from '@/modules/exploration';
 import { gameBootstrap } from '@/services/GameBootstrap';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { useEnemyStore } from '@/modules/enemy';
@@ -152,13 +152,13 @@ export function useGameActions(onExit: () => void) {
     }
   }
 
-  async function handleBattleTriggered(data: { eventData: { monsterId: string; areaLevel: number } }) {
-    const { monsterId, areaLevel } = data.eventData;
+  async function handleBattleTriggered(data: { eventData: { monsterId: string; areaLevel: number; lootPool?: AreaLootPool | null } }) {
+    const { monsterId, areaLevel, lootPool } = data.eventData;
     // P7-033 修复：try/catch 防止创建/启动战斗失败时静默无反馈
     try {
       const enemy = await useEnemyStore().createEnemy(monsterId, areaLevel);
       if (enemy) {
-        await useCombatStore().startCombat([enemy]);
+        await useCombatStore().startCombat([enemy], { lootPool: lootPool ?? null });
         showCombat.value = true;
       }
     } catch (err) {

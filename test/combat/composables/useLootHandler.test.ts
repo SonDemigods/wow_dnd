@@ -17,6 +17,8 @@ import { useLootHandler } from '@/modules/combat/composables/useLootHandler';
 import type { ICombatContext } from '@/modules/combat/combatContext';
 import type { EnemyInstance } from '@/modules/enemy/types';
 import type { Rng } from '@/utils/rng';
+import type { AreaLootPool } from '@/modules/exploration/types';
+import { MONSTER_DROP_CHANCE } from '@/config/loot';
 
 // ==================== Mock 模块 ====================
 
@@ -178,6 +180,7 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
 
     it('drops 成功掉落时调用 addItem 并记录冒险日志', () => {
       const enemy = makeEnemy({
+        isBoss: true,
         drops: [{ itemId: 'item1', dropRate: 1, minAmount: 2, maxAmount: 2 }],
       } as Partial<EnemyInstance>);
       inventoryStoreMock.getItemInfo.mockReturnValue({ name: '药水' });
@@ -194,28 +197,31 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
 
     it('dropRate=0 时不触发掉落', () => {
       const enemy = makeEnemy({
+        isBoss: true,
         drops: [{ itemId: 'item1', dropRate: 0, minAmount: 2, maxAmount: 2 }],
       } as Partial<EnemyInstance>);
       const rng = makeRngMock({ boolResult: false });
 
-      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, rng);
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, null, rng);
 
       expect(inventoryStoreMock.addItem).not.toHaveBeenCalled();
     });
 
     it('amount<=0 时跳过不掉落', () => {
       const enemy = makeEnemy({
+        isBoss: true,
         drops: [{ itemId: 'item1', dropRate: 1, minAmount: 0, maxAmount: 0 }],
       } as Partial<EnemyInstance>);
       const rng = makeRngMock({ boolResult: true, intResult: 0 });
 
-      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, rng);
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, null, rng);
 
       expect(inventoryStoreMock.addItem).not.toHaveBeenCalled();
     });
 
     it('getItemInfo 返回 null 时不调用 addItem', () => {
       const enemy = makeEnemy({
+        isBoss: true,
         drops: [{ itemId: 'item1', dropRate: 1, minAmount: 2, maxAmount: 2 }],
       } as Partial<EnemyInstance>);
       inventoryStoreMock.getItemInfo.mockReturnValue(null);
@@ -229,6 +235,7 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
   describe('背包满与多掉落', () => {
     it('addItem 返回值小于 amount 时发射 INVENTORY_FULL 事件', () => {
       const enemy = makeEnemy({
+        isBoss: true,
         drops: [{ itemId: 'item1', dropRate: 1, minAmount: 5, maxAmount: 5 }],
       } as Partial<EnemyInstance>);
       inventoryStoreMock.getItemInfo.mockReturnValue({ name: '材料' });
@@ -248,6 +255,7 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
 
     it('多个 drops 逐个处理', () => {
       const enemy = makeEnemy({
+        isBoss: true,
         drops: [
           { itemId: 'item1', dropRate: 1, minAmount: 1, maxAmount: 1 },
           { itemId: 'item2', dropRate: 1, minAmount: 2, maxAmount: 2 },
@@ -266,6 +274,7 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
   describe('名称回退', () => {
     it('itemInfo.name 为空时冒险日志回退到 itemId', () => {
       const enemy = makeEnemy({
+        isBoss: true,
         drops: [{ itemId: 'mat1', dropRate: 1, minAmount: 1, maxAmount: 1 }],
       } as Partial<EnemyInstance>);
       // itemInfo 存在但 name 为空字符串（falsy）
@@ -284,6 +293,7 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
   describe('DB-4：RNG 注入', () => {
     it('未注入 RNG 时使用 defaultRng（不抛错）', () => {
       const enemy = makeEnemy({
+        isBoss: true,
         drops: [{ itemId: 'item1', dropRate: 1, minAmount: 1, maxAmount: 1 }],
       } as Partial<EnemyInstance>);
       inventoryStoreMock.getItemInfo.mockReturnValue({ name: '物品' });
@@ -295,6 +305,7 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
 
     it('注入确定性 RNG 可控制掉落判定结果', () => {
       const enemy = makeEnemy({
+        isBoss: true,
         drops: [{ itemId: 'item1', dropRate: 0.5, minAmount: 2, maxAmount: 5 }],
       } as Partial<EnemyInstance>);
       inventoryStoreMock.getItemInfo.mockReturnValue({ name: '物品' });
@@ -303,7 +314,7 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
       // RNG 返回 true（掉落）+ 固定 int=3（minAmount=2, span=3, int(2,5) 返回 3）
       const rng = makeRngMock({ boolResult: true, intResult: 3 });
 
-      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, rng);
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, null, rng);
 
       // rng.bool 被调用，入参为 dropRate=0.5
       expect(rng.bool).toHaveBeenCalledWith(0.5);
@@ -315,11 +326,12 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
 
     it('注入 RNG 返回 false 时不掉落', () => {
       const enemy = makeEnemy({
+        isBoss: true,
         drops: [{ itemId: 'item1', dropRate: 0.5, minAmount: 1, maxAmount: 1 }],
       } as Partial<EnemyInstance>);
       const rng = makeRngMock({ boolResult: false });
 
-      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, rng);
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, null, rng);
 
       expect(inventoryStoreMock.addItem).not.toHaveBeenCalled();
       expect(rng.int).not.toHaveBeenCalled();
@@ -327,16 +339,153 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
 
     it('maxAmount < minAmount 时 span 归零防止负数掉落（P2-4）', () => {
       const enemy = makeEnemy({
+        isBoss: true,
         drops: [{ itemId: 'item1', dropRate: 1, minAmount: 5, maxAmount: 3 }],
       } as Partial<EnemyInstance>);
       inventoryStoreMock.getItemInfo.mockReturnValue({ name: '物品' });
       inventoryStoreMock.addItem.mockReturnValue(99);
       const rng = makeRngMock({ boolResult: true, intResult: 5 });
 
-      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, rng);
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, null, rng);
 
       // span = max(0, 3-5) = 0，int 入参为 (5, 5+0) = (5, 5)
       expect(rng.int).toHaveBeenCalledWith(5, 5);
+    });
+  });
+
+  // ==================== 普通怪物掉落（区域掉落池） ====================
+
+  describe('普通怪物掉落（AreaLootPool）', () => {
+    /** 构建测试用区域掉落池 */
+    function makeLootPool(overrides: Partial<AreaLootPool> = {}): AreaLootPool {
+      return {
+        areaLevel: 3,
+        consumables: ['small_health_potion', 'small_mana_potion'],
+        materials: ['magic_dust', 'iron_ore'],
+        equipmentByRarity: {
+          common: ['iron_sword'],
+          uncommon: ['steel_sword'],
+        },
+        ...overrides,
+      };
+    }
+
+    it('非 Boss 无 lootPool 时不掉落', () => {
+      const enemy = makeEnemy(); // 非 Boss，无 drops
+
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, null);
+
+      expect(inventoryStoreMock.addItem).not.toHaveBeenCalled();
+    });
+
+    it('dropChance 未命中时无掉落', () => {
+      const enemy = makeEnemy();
+      const pool = makeLootPool();
+      const rng = makeRngMock({ boolResult: false });
+
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, pool, rng);
+
+      expect(rng.bool).toHaveBeenCalledWith(MONSTER_DROP_CHANCE);
+      expect(inventoryStoreMock.addItem).not.toHaveBeenCalled();
+    });
+
+    it('掉落消耗品时从 consumables 池中选取', () => {
+      const enemy = makeEnemy();
+      const pool = makeLootPool();
+      inventoryStoreMock.getItemInfo.mockReturnValue({ name: '小治疗药水' });
+      inventoryStoreMock.addItem.mockReturnValue(1);
+      // bool(MONSTER_DROP_CHANCE) → true, next() → 0 (consumable weight=60), pick → first, int(1,2) → 1
+      const rng: Rng = {
+        next: vi.fn(() => 0),
+        bool: vi.fn(() => true),
+        int: vi.fn(() => 1),
+        float: vi.fn(() => 0),
+        pick: vi.fn(<T>(arr: readonly T[]): T => arr[0]),
+        shuffle: vi.fn(<T>(arr: readonly T[]): T[] => [...arr]),
+      } as unknown as Rng;
+
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, pool, rng);
+
+      expect(inventoryStoreMock.addItem).toHaveBeenCalledWith('small_health_potion', 1);
+    });
+
+    it('掉落材料时从 materials 池中选取', () => {
+      const enemy = makeEnemy();
+      const pool = makeLootPool();
+      inventoryStoreMock.getItemInfo.mockReturnValue({ name: '魔法粉尘' });
+      inventoryStoreMock.addItem.mockReturnValue(2);
+      // bool → true, next() → 0.7 (material weight=25, total=100, 0.7*100=70 → past consumable(60), into material)
+      const rng: Rng = {
+        next: vi.fn(() => 0.7),
+        bool: vi.fn(() => true),
+        int: vi.fn(() => 2),
+        float: vi.fn(() => 0),
+        pick: vi.fn(<T>(arr: readonly T[]): T => arr[0]),
+        shuffle: vi.fn(<T>(arr: readonly T[]): T[] => [...arr]),
+      } as unknown as Rng;
+
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, pool, rng);
+
+      expect(inventoryStoreMock.addItem).toHaveBeenCalledWith('magic_dust', 2);
+    });
+
+    it('低等级区域不掉史诗和传说装备', () => {
+      const enemy = makeEnemy();
+      const pool = makeLootPool({
+        areaLevel: 3, // low bracket: epic=0, legendary=0
+        equipmentByRarity: {
+          common: ['iron_sword'],
+          epic: ['epic_sword'],
+          legendary: ['legendary_sword'],
+        },
+      });
+      inventoryStoreMock.getItemInfo.mockReturnValue({ name: '铁剑' });
+      inventoryStoreMock.addItem.mockReturnValue(1);
+      // bool → true, next() → 0.95 (equipment weight=15, total=100, 0.95*100=95 → equipment)
+      // Then rarity pick: low bracket weights: common=100, uncommon=30, rare=5, epic=0, legendary=0
+      // Only common is available with weight > 0 → common
+      const rng: Rng = {
+        next: vi.fn(() => 0.95),
+        bool: vi.fn(() => true),
+        int: vi.fn(() => 1),
+        float: vi.fn(() => 0),
+        pick: vi.fn(<T>(arr: readonly T[]): T => arr[0]),
+        shuffle: vi.fn(<T>(arr: readonly T[]): T[] => [...arr]),
+      } as unknown as Rng;
+
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, pool, rng);
+
+      expect(inventoryStoreMock.addItem).toHaveBeenCalledWith('iron_sword', 1);
+    });
+
+    it('空掉落池时不掉落', () => {
+      const enemy = makeEnemy();
+      const pool = makeLootPool({
+        consumables: [],
+        materials: [],
+        equipmentByRarity: {},
+      });
+      const rng = makeRngMock({ boolResult: true });
+
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, pool, rng);
+
+      expect(inventoryStoreMock.addItem).not.toHaveBeenCalled();
+    });
+
+    it('Boss 敌人忽略 lootPool 使用自身 drops', () => {
+      const enemy = makeEnemy({
+        isBoss: true,
+        drops: [{ itemId: 'boss_drop', dropRate: 1, minAmount: 1, maxAmount: 1 }],
+      } as Partial<EnemyInstance>);
+      const pool = makeLootPool({ consumables: ['should_not_be_used'] });
+      inventoryStoreMock.getItemInfo.mockReturnValue({ name: 'Boss掉落' });
+      inventoryStoreMock.addItem.mockReturnValue(1);
+
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, pool);
+
+      // 应该掉落 Boss 的 drops，而不是 lootPool 中的物品
+      expect(inventoryStoreMock.addItem).toHaveBeenCalledWith('boss_drop', 1);
+      expect(inventoryStoreMock.addItem).not.toHaveBeenCalledWith('should_not_be_used', 1);
     });
   });
 });

@@ -234,6 +234,26 @@ export interface AreaConfig {
   itemPool: string[]
   /** 区域专属事件模板列表（阶段四）：事件格触发时按 AREA_EVENT_MIX_PROBABILITY 从中选取，为空时走通用事件 */
   areaEvents?: AreaEventTemplate[]
+  /** 区域掉落池（普通怪物掉落用，Boss 使用自身 drops） */
+  lootPool?: AreaLootPool
+}
+
+/**
+ * 区域掉落池
+ *
+ * 由 `buildLootPool` 从全部物品模板中按区域等级筛选并分类构建。
+ * 普通怪物击杀后从此池中按稀有度权重随机掉落。
+ *
+ * @property {number} areaLevel - 区域等级（用于稀有度分段）
+ * @property {string[]} consumables - 消耗品物品 ID 列表
+ * @property {string[]} materials - 材料物品 ID 列表
+ * @property {Partial<Record<string, string[]>>} equipmentByRarity - 按稀有度分组的装备 ID 列表
+ */
+export interface AreaLootPool {
+  areaLevel: number
+  consumables: string[]
+  materials: string[]
+  equipmentByRarity: Partial<Record<string, string[]>>
 }
 
 /**
@@ -347,7 +367,7 @@ export interface GridGenerationConfig {
  */
 export interface ExplorationUICallbacks {
   onCellExplored?: (data: { cellType?: string; interactionId?: string }) => void;
-  onBattleTriggered?: (data: { eventData: { monsterId: string; areaLevel: number } }) => void;
+  onBattleTriggered?: (data: { eventData: { monsterId: string; areaLevel: number; lootPool?: AreaLootPool | null } }) => void;
   onItemFound?: (data: { itemId: string; count: number; itemName: string }) => void;
   onTrapTriggered?: (data: { damage: number; trapType: string }) => void;
   onRandomEvent?: (data: { message: string; icon: string }) => void;

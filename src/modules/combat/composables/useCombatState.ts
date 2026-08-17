@@ -11,6 +11,7 @@ import type { BossIntro, BossInstance } from '@/modules/boss';
 import type { Effect, EffectContainer } from '../effects';
 import type { ResourceSystem } from '../resources';
 import type { ICombatContext } from '../combatContext';
+import type { AreaLootPool } from '@/modules/exploration/types';
 import { isBossCombat } from '../service';
 import {
   createEmptyContainer,
@@ -106,6 +107,12 @@ export function useCombatState(ctx: ICombatContext) {
    */
   const resourceSystems = shallowRef<ResourceSystem[]>([]);
 
+  /**
+   * 当前战斗的区域掉落池（普通怪物掉落用）
+   * 由 startCombat 从探索模块传入，Boss 不使用此池
+   */
+  const lootPool = shallowRef<AreaLootPool | null>(null);
+
   // ==================== 计算属性 ====================
 
   /** 是否正在战斗中 */
@@ -164,6 +171,7 @@ export function useCombatState(ctx: ICombatContext) {
     enemyPositions.value = {};
     // 清理资源系统（释放引用，便于 GC）
     resourceSystems.value = [];
+    lootPool.value = null;
     // P2 BIZ-1 修复：重置战斗速度，避免上一场 2x 速度残留到新战斗
     combatSpeed.value = 1;
   }
@@ -226,6 +234,7 @@ export function useCombatState(ctx: ICombatContext) {
     playerEffects,
     enemyEffects,
     resourceSystems,
+    lootPool,
 
     // 普通变量
     bossPhaseManagers,

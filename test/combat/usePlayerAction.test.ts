@@ -1416,6 +1416,7 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
     it('drops 成功掉落时调用 addItem 并记录日志', () => {
       const enemy = makeEnemy({
         id: 'e1', name: '史莱姆',
+        isBoss: true,
         drops: [{ itemId: 'item1', dropRate: 1, minAmount: 2, maxAmount: 2 }],
       } as Partial<EnemyInstance>);
       inventoryStoreMock.getItemInfo.mockReturnValue({ name: '药水' });
@@ -1435,6 +1436,7 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
     it('amount<=0 时跳过不掉落', () => {
       const enemy = makeEnemy({
         id: 'e1', name: '史莱姆',
+        isBoss: true,
         drops: [{ itemId: 'item1', dropRate: 1, minAmount: 0, maxAmount: 0 }],
       } as Partial<EnemyInstance>);
 
@@ -1449,6 +1451,7 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
     it('addItem 返回值小于 amount 时提示背包满', () => {
       const enemy = makeEnemy({
         id: 'e1', name: '史莱姆',
+        isBoss: true,
         drops: [{ itemId: 'item1', dropRate: 1, minAmount: 5, maxAmount: 5 }],
       } as Partial<EnemyInstance>);
       inventoryStoreMock.getItemInfo.mockReturnValue({ name: '材料' });
@@ -1472,6 +1475,7 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
     it('getItemInfo 返回 null 时不调用 addItem', () => {
       const enemy = makeEnemy({
         id: 'e1', name: '史莱姆',
+        isBoss: true,
         drops: [{ itemId: 'item1', dropRate: 1, minAmount: 2, maxAmount: 2 }],
       } as Partial<EnemyInstance>);
       inventoryStoreMock.getItemInfo.mockReturnValue(null);
@@ -1486,6 +1490,7 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
     it('dropRate=0 时不触发掉落', () => {
       const enemy = makeEnemy({
         id: 'e1', name: '史莱姆',
+        isBoss: true,
         drops: [{ itemId: 'item1', dropRate: 0, minAmount: 2, maxAmount: 2 }],
       } as Partial<EnemyInstance>);
 
@@ -1499,6 +1504,7 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
     it('多个 drops 逐个处理', () => {
       const enemy = makeEnemy({
         id: 'e1', name: '史莱姆',
+        isBoss: true,
         drops: [
           { itemId: 'item1', dropRate: 1, minAmount: 1, maxAmount: 1 },
           { itemId: 'item2', dropRate: 1, minAmount: 2, maxAmount: 2 },
@@ -1576,6 +1582,7 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       // 覆盖 usePlayerAction.ts 第 973 行：itemInfo?.name || drop.itemId 的 falsy 路径
       const enemy = makeEnemy({
         id: 'e1', name: '史莱姆',
+        isBoss: true,
         drops: [{ itemId: 'mat1', dropRate: 1, minAmount: 1, maxAmount: 1 }],
       } as Partial<EnemyInstance>);
       // itemInfo 存在但 name 为空字符串（falsy）

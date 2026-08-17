@@ -3,7 +3,8 @@
  * @description 提供探索相关的纯计算函数，不持有状态、不调用 DB、不 emit 事件
  * @module exploration
  */
-import type { GridEventType, GridEventProbability, ExplorationCell, RandomEventResult, MultiOptionEventResult, GridGenerationConfig, CellType, WallSet, AreaEventTemplate } from './types';
+import type { GridEventType, GridEventProbability, ExplorationCell, RandomEventResult, MultiOptionEventResult, GridGenerationConfig, CellType, WallSet, AreaEventTemplate, AreaLootPool } from './types';
+import type { Item } from '@/modules/item/types';
 import { defaultRng, type Rng } from '@/utils/rng';
 import {
   GRID_SIZE,
@@ -152,6 +153,49 @@ export function buildItemPool(
     pool.push(ITEM_POOL_FALLBACK_ID);
   }
   return pool;
+}
+
+/**
+ * 根据地点等级构建区域掉落池
+ *
+ * 按等级筛选物品并分类（消耗品 / 材料 / 装备按稀有度分组），
+ * 供普通怪物击杀后按稀有度权重随机掉落。
+ *
+ * 装备物品优先使用 `levelRequirement` 筛选（比 `RARITY_LEVEL_MAP` 更精确），
+ * 解决低等级区域掉落高等级装备的问题。
+ *
+ * @param allItems - 所有物品模板
+ * @param minLevel - 区域最低等级
+ * @param maxLevel - 区域最高等级
+ * @returns 分类后的区域掉落池
+ */
+export function buildLootPool(
+  allItems: Item[],
+  minLevel: number,
+  maxLevel: number,
+): AreaLootPool {
+  const consumables: string[] = [];
+  const materials: string[] = [];
+  const equipmentByRarity: Record<string, string[]> = {};
+
+  for (const item of allItems) {
+    // 装备优先使用 levelRequirement 筛选（比 RARITY_LEVEL_MAP 更精确）
+    const itemLevel = item.level ?? item.levelRequirement ?? RARITY_LEVEL_MAP[item.rarity] ?? 0;
+    if (itemLevel < minLevel - 1 || itemLevel > maxLevel + 2) continue;
+
+    if (item.kind === 'consumable') {
+      consumables.push(item.id);
+    } else if (item.kind === 'material') {
+      materials.push(item.id);
+    } else if (item.kind === 'equipment') {
+      if (!equipmentByRarity[item.rarity]) {
+        equipmentByRarity[item.rarity] = [];
+      }
+      equipmentByRarity[item.rarity].push(item.id);
+    }
+  }
+
+  return { areaLevel: minLevel, consumables, materials, equipmentByRarity };
 }
 
 // ============================================================

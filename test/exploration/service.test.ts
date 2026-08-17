@@ -22,6 +22,7 @@ import {
   pickRandomFromArray,
   computeEventProbability,
   buildItemPool,
+  buildLootPool,
   determineCellEvent,
   generateTrapDamage,
   generateCampHeal,
@@ -251,6 +252,56 @@ describe('buildItemPool 物品池构建', () => {
     }));
     const pool = buildItemPool(items, 1, 5);
     expect(pool.length).toBeLessThanOrEqual(5);
+  });
+});
+
+describe('buildLootPool 区域掉落池构建', () => {
+  it('按等级筛选物品并分类', () => {
+    const items = [
+      { id: 'potion1', kind: 'consumable', rarity: 'common', level: 1 },
+      { id: 'mat1', kind: 'material', rarity: 'common', level: 1 },
+      { id: 'sword1', kind: 'equipment', rarity: 'common', level: 1 },
+      { id: 'high_item', kind: 'consumable', rarity: 'common', level: 20 },
+    ];
+    const pool = buildLootPool(items as never[], 1, 5);
+    expect(pool.consumables).toContain('potion1');
+    expect(pool.materials).toContain('mat1');
+    expect(pool.equipmentByRarity.common).toContain('sword1');
+    expect(pool.consumables).not.toContain('high_item');
+  });
+
+  it('装备按稀有度分组', () => {
+    const items = [
+      { id: 'common_sword', kind: 'equipment', rarity: 'common', level: 1 },
+      { id: 'rare_sword', kind: 'equipment', rarity: 'rare', level: 3 },
+      { id: 'epic_sword', kind: 'equipment', rarity: 'epic', level: 5 },
+    ];
+    const pool = buildLootPool(items as never[], 1, 5);
+    expect(pool.equipmentByRarity.common).toContain('common_sword');
+    expect(pool.equipmentByRarity.rare).toContain('rare_sword');
+    expect(pool.equipmentByRarity.epic).toContain('epic_sword');
+  });
+
+  it('装备无 level 时使用 levelRequirement 筛选', () => {
+    const items = [
+      { id: 'equip_low', kind: 'equipment', rarity: 'common', levelRequirement: 1 },
+      { id: 'equip_high', kind: 'equipment', rarity: 'common', levelRequirement: 18 },
+    ];
+    const pool = buildLootPool(items as never[], 1, 5);
+    expect(pool.equipmentByRarity.common).toContain('equip_low');
+    expect(pool.equipmentByRarity.common).not.toContain('equip_high');
+  });
+
+  it('areaLevel 设置为 minLevel', () => {
+    const pool = buildLootPool([], 6, 10);
+    expect(pool.areaLevel).toBe(6);
+  });
+
+  it('空物品列表返回空池', () => {
+    const pool = buildLootPool([], 1, 5);
+    expect(pool.consumables).toEqual([]);
+    expect(pool.materials).toEqual([]);
+    expect(pool.equipmentByRarity).toEqual({});
   });
 });
 
