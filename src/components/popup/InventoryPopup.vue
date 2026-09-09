@@ -412,6 +412,10 @@ async function useItem(itemId: string) {
   // P3.3：consumable 下沉为判别字面量，用 kind 收窄替代旧 info.consumable 布尔
   if (!info || info.kind !== 'consumable') return;
 
+  // P14-908 修复：await 前捕获被使用堆叠的稳定标识（槽位索引 + 使用前数量），
+  // 重载数组对象全部重建后据此重新定位，避免多组同 ID 堆叠时与点击项错位
+  const usedCount = inventoryItems.value[index].count;
+
   // 使用物品（内部处理HP/MP恢复和堆叠数量递减）
   const success = await inventoryStore.useItemByIndex(index);
   if (!success) return;
@@ -431,9 +435,16 @@ async function useItem(itemId: string) {
 
   await loadInventory();
   // P10-028 修复：基于使用后的新数量判断是否清除选中，而非使用前旧的 invItem.count
-  const updatedItem = inventoryItems.value.find(i => i.itemId === itemId);
-  if (!updatedItem || updatedItem.count <= 0) {
+  // P14-908 修复：按 await 前捕获的 index 重新定位被使用的堆叠（原 find 返回第一个同 ID 堆叠，
+  // 多组堆叠时错位：被清空的堆叠移除后选中态不会清除，或误保留其他堆叠的选中详情）
+  const updatedItem = inventoryItems.value[index];
+  const stackConsumed =
+    usedCount <= 1 || !updatedItem || updatedItem.itemId !== itemId || updatedItem.count <= 0;
+  if (stackConsumed) {
     selectedEntry.value = null;
+  } else if (selectedEntry.value && selectedEntry.value.item !== updatedItem) {
+    // 重新定位成功后同步选中项引用，保持详情数量与高亮和实际操作堆叠一致
+    selectedEntry.value = { item: updatedItem, info: selectedEntry.value.info };
   }
 }
 

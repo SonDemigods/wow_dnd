@@ -15,6 +15,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import AboutPopup from '@/components/popup/AboutPopup.vue';
+import { DATA_VERSION, DB_SCHEMA_VERSION } from '@/config/version';
 
 // mock CREDITS 为空占位符，测试 AboutPopup 的空值容错回退逻辑
 // （实际 CREDITS 已填入数据，但空值容错测试需要空数据验证"暂无"回退）
@@ -102,8 +103,9 @@ describe('AboutPopup 关于弹窗组件', () => {
       const dbVersionRow = wrapper.findAll('.about-row').find(r =>
         r.find('.about-label').text() === '数据库版本'
       );
-      expect(dataVersionRow?.find('.about-value').text()).toBe('v1');
-      expect(dbVersionRow?.find('.about-value').text()).toBe('v1');
+      // 版本号数值由 @/config/version 唯一决定（升版不改此断言），此处只验证 v 前缀展示格式
+      expect(dataVersionRow?.find('.about-value').text()).toBe(`v${DATA_VERSION}`);
+      expect(dbVersionRow?.find('.about-value').text()).toBe(`v${DB_SCHEMA_VERSION}`);
     });
   });
 

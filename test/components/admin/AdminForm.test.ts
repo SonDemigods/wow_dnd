@@ -161,6 +161,36 @@ describe('AdminForm 通用表单弹窗组件', () => {
     });
   });
 
+  // P14-923 修复：模板 ref + nextTick + 空值守卫，杜绝 v-if 首开时的 null 聚焦
+  describe('自动聚焦首个输入框', () => {
+    it('初始挂载即 visible=true 时首个输入框获得焦点', async () => {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const wrapper = mount(AdminForm, {
+        props: { visible: true, title: 't', fields: baseFields },
+        attachTo: host,
+      });
+      await wrapper.vm.$nextTick();
+      expect(document.activeElement).toBe(wrapper.find('#field-name').element);
+      wrapper.unmount();
+      host.remove();
+    });
+
+    it('visible 从 false 切到 true（v-if 首次渲染）后首个输入框同样获得焦点', async () => {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const wrapper = mount(AdminForm, {
+        props: { visible: false, title: 't', fields: baseFields },
+        attachTo: host,
+      });
+      await wrapper.setProps({ visible: true });
+      await wrapper.vm.$nextTick();
+      expect(document.activeElement).toBe(wrapper.find('#field-name').element);
+      wrapper.unmount();
+      host.remove();
+    });
+  });
+
   describe('emit cancel', () => {
     it('点击"取消"按钮触发 cancel', async () => {
       const wrapper = mount(AdminForm, {

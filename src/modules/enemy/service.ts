@@ -7,7 +7,16 @@ import type { EnemyInstance, EnemyDrop, EnemyData } from './types';
 import type { Stats } from '@/modules/character/types';
 import { generateId } from '@/utils/db-helpers';
 import { defaultRng, type Rng } from '@/utils/rng';
-import { DAMAGE_BASE_COEFFICIENT, ENEMY_LEVEL_SCALE_COEFFICIENT } from '@/config/combat';
+import {
+  DAMAGE_BASE_COEFFICIENT,
+  ENEMY_LEVEL_SCALE_COEFFICIENT,
+  ENEMY_STAT_STR_COEFFICIENT,
+  ENEMY_STAT_DEX_COEFFICIENT,
+  ENEMY_STAT_CON_COEFFICIENT,
+  ENEMY_STAT_INT_COEFFICIENT,
+  ENEMY_STAT_WIS_COEFFICIENT,
+  ENEMY_STAT_CHA_FIXED
+} from '@/config/combat';
 
 /**
  * 根据模板和等级推导敌人属性统计（含等级缩放）
@@ -43,21 +52,21 @@ export function generateEnemyStats(
     Math.floor(template.damage[1] * levelScale)
   ];
 
-  // 六维属性由缩放后的战斗属性推导：
-  // - str（力量）：物理攻击 × 0.8
-  // - dex（敏捷）：闪避率 × 等级缩放 × 1.5
-  // - con（体质）：最大生命 × 等级缩放 × 0.3
-  // - int（智力）：魔法攻击 × 0.8
-  // - wis（智慧）：魔法防御 × 1.2
-  // - cha（魅力）：固定为 5（敌人不使用魅力属性）
+  // 六维属性由缩放后的战斗属性推导（P14-603 修复：推导系数提取至 @/config/combat）：
+  // - str（力量）：物理攻击 × ENEMY_STAT_STR_COEFFICIENT
+  // - dex（敏捷）：闪避率 × 等级缩放 × ENEMY_STAT_DEX_COEFFICIENT
+  // - con（体质）：最大生命 × 等级缩放 × ENEMY_STAT_CON_COEFFICIENT
+  // - int（智力）：魔法攻击 × ENEMY_STAT_INT_COEFFICIENT
+  // - wis（智慧）：魔法防御 × ENEMY_STAT_WIS_COEFFICIENT
+  // - cha（魅力）：固定为 ENEMY_STAT_CHA_FIXED（敌人不使用魅力属性）
   // P7-018 修复：dex 改为用 levelScale 缩放后的 dodgeChance，与其他属性口径一致
   const stats: Stats = {
-    str: Math.floor(scaledPhysicalAttack * 0.8),
-    dex: Math.floor((template.dodgeChance ?? 5) * levelScale * 1.5),
-    con: Math.floor(template.maxHp * levelScale * 0.3),
-    int: Math.floor(scaledMagicAttack * 0.8),
-    wis: Math.floor(scaledMagicDefense * 1.2),
-    cha: 5
+    str: Math.floor(scaledPhysicalAttack * ENEMY_STAT_STR_COEFFICIENT),
+    dex: Math.floor((template.dodgeChance ?? 5) * levelScale * ENEMY_STAT_DEX_COEFFICIENT),
+    con: Math.floor(template.maxHp * levelScale * ENEMY_STAT_CON_COEFFICIENT),
+    int: Math.floor(scaledMagicAttack * ENEMY_STAT_INT_COEFFICIENT),
+    wis: Math.floor(scaledMagicDefense * ENEMY_STAT_WIS_COEFFICIENT),
+    cha: ENEMY_STAT_CHA_FIXED
   };
 
   const scaledHp = Math.floor(template.maxHp * levelScale);

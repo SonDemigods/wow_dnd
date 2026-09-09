@@ -12,7 +12,7 @@
  *  - 无 Pinia 依赖，使用 mount 真实渲染。
  *  - 不断言计算后 CSS 样式值，仅断言 class、文本、emit、属性。
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
 import AdminTable from '@/components/admin/AdminTable.vue';
 import type { TableColumn } from '@/components/admin/AdminTable.vue';
@@ -205,12 +205,21 @@ describe('AdminTable 通用数据表格组件', () => {
     });
 
     it('搜索框 input 触发 search 并携带关键词', async () => {
-      const wrapper = mount(AdminTable, {
-        props: { columns, data: rows },
-      });
-      await wrapper.find('.search-input').setValue('战士');
-      expect(wrapper.emitted('search')).toBeTruthy();
-      expect(wrapper.emitted('search')![0][0]).toBe('战士');
+      // P12-029 搜索防抖：input 后需等待 300ms 定时器才 emit search，使用假定时器驱动
+      vi.useFakeTimers();
+      try {
+        const wrapper = mount(AdminTable, {
+          props: { columns, data: rows },
+        });
+        await wrapper.find('.search-input').setValue('战士');
+        // 防抖窗口内不应立即 emit
+        expect(wrapper.emitted('search')).toBeFalsy();
+        await vi.advanceTimersByTimeAsync(300);
+        expect(wrapper.emitted('search')).toBeTruthy();
+        expect(wrapper.emitted('search')![0][0]).toBe('战士');
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
@@ -224,6 +233,40 @@ describe('AdminTable 通用数据表格组件', () => {
       expect(trs).toHaveLength(2);
       // 仅验证行正常渲染（key 不暴露为属性，验证无报错且行数正确）
       expect(trs[0].findAll('td')[0].text()).toBe('A');
+    });
+
+    // P14-924 修复：无主键行的 key 含行索引，选择状态不再互相坍缩
+    it('无主键行勾选第 1 行时仅该行选中，其余行不受影响', async () => {
+      const cols: TableColumn[] = [{ key: 'name', label: '名称' }];
+      const wrapper = mount(AdminTable, {
+        props: { columns: cols, data: [{ name: 'A' }, { name: 'B' }], selectable: true },
+      });
+      // Act：勾选第一行的 checkbox
+      await wrapper.findAll('tbody .checkbox-col input[type="checkbox"]')[0].trigger('change');
+      // Assert：仅第一行处于选中态，第二行未被连带选中
+      const bodyRows = wrapper.findAll('tbody tr');
+      expect(bodyRows[0].classes()).toContain('row-selected');
+      expect(bodyRows[1].classes()).not.toContain('row-selected');
+      const checkboxes = wrapper.findAll('tbody .checkbox-col input[type="checkbox"]');
+      expect((checkboxes[0].element as HTMLInputElement).checked).toBe(true);
+      expect((checkboxes[1].element as HTMLInputElement).checked).toBe(false);
+      // 选中集仅含第一行的唯一 key
+      expect(wrapper.emitted('selection-change')?.at(-1)?.[0]).toEqual(['row-0']);
+    });
+
+    it('无主键行可全选：全选后两行均选中且选中集含两个不同 key', async () => {
+      const cols: TableColumn[] = [{ key: 'name', label: '名称' }];
+      const wrapper = mount(AdminTable, {
+        props: { columns: cols, data: [{ name: 'A' }, { name: 'B' }], selectable: true },
+      });
+      // Act：勾选表头全选 checkbox（setValue 会同步 checked 并触发 change）
+      await wrapper.find('thead .checkbox-col input[type="checkbox"]').setValue(true);
+      // Assert：两行均选中
+      const bodyRows = wrapper.findAll('tbody tr');
+      expect(bodyRows[0].classes()).toContain('row-selected');
+      expect(bodyRows[1].classes()).toContain('row-selected');
+      // 全选状态为 true（两行 key 各自唯一且均在选中集内）
+      expect((wrapper.find('thead .checkbox-col input[type="checkbox"]').element as HTMLInputElement).checked).toBe(true);
     });
   });
 });

@@ -122,6 +122,15 @@ export function useInventoryState() {
         inventory.value = [];
       }
       await loadItemTemplates();
+    } catch (err) {
+      // P14-404 修复：加载失败时降级为空背包并上报，避免上层拿到半初始化状态却无任何线索；
+      // 记录后重新抛出，保持调用方可捕获（与 admin/store P14-801 口径一致）
+      inventory.value = [];
+      errorReporter.report(err, 'manual', {
+        context: '背包数据加载失败，已降级为空背包',
+        characterId,
+      });
+      throw err;
     } finally {
       isLoading.value = false;
     }
@@ -136,29 +145,33 @@ export function useInventoryState() {
   }
 
   // ==================== 模板管理 ====================
-  function addItemTemplate(item: Item): void {
+  // P14-407 修复：改为 await DB 写入（原为 fire-and-forget），调用方可确定落库完成时机；
+  // 失败仍按 P8-206 口径记录并上报，不向外抛出（内存已更新，抛出会让调用方误判整体失败）
+  async function addItemTemplate(item: Item): Promise<void> {
     const newMap = new Map(itemTemplates.value);
     newMap.set(item.id, item);
     itemTemplates.value = newMap;
     // P14-401 修复：同步失效统一缓存，防止后续 loadItemTemplates 从旧缓存恢复
     unifiedItemTemplateCache.invalidate();
-    // P8-206 修复：DB 失败时上报 errorReporter，而非仅 console.error
-    inventoryDbService.saveItemTemplate(item).catch(err => {
+    try {
+      await inventoryDbService.saveItemTemplate(item);
+    } catch (err) {
       console.error('[InventoryStore] 保存物品模板失败:', item.id, err);
-      errorReporter.report(err);
-    });
+      errorReporter.report(err, 'manual', { context: '保存物品模板失败', itemId: item.id });
+    }
   }
-  function removeItemTemplate(itemId: string): void {
+  async function removeItemTemplate(itemId: string): Promise<void> {
     const newMap = new Map(itemTemplates.value);
     newMap.delete(itemId);
     itemTemplates.value = newMap;
     // P14-401 修复：同步失效统一缓存
     unifiedItemTemplateCache.invalidate();
-    // P8-206 修复：DB 失败时上报 errorReporter，而非仅 console.error
-    inventoryDbService.deleteItemTemplate(itemId).catch(err => {
+    try {
+      await inventoryDbService.deleteItemTemplate(itemId);
+    } catch (err) {
       console.error('[InventoryStore] 删除物品模板失败:', itemId, err);
-      errorReporter.report(err);
-    });
+      errorReporter.report(err, 'manual', { context: '删除物品模板失败', itemId });
+    }
   }
 
   // ==================== 重置 ====================

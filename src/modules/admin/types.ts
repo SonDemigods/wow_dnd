@@ -107,6 +107,9 @@ export type ConfigTableName =
  * @property {string} description - 表说明（用于提示和帮助文本）
  * @property {string} dbTable - 对应的 Dexie 表全名（如 `config_factions`），
  *   传递给 AdminDbService 进行数据库操作
+ * @property {string} [primaryKey] - 该表的主键字段名（P14-926 新增），供行克隆等
+ *   需要按主键名剥离标识字段的操作使用；省略时为 'id'（与 Dexie schema 中
+ *   config_* 表的 keyPath 一致）。表的主键不是 id 时必须显式声明。
  *
  * @see CONFIG_TABLES 所有表的元信息列表
  * @see AdminDbService 使用 dbTable 字段作为 tableName 参数访问 Dexie 表
@@ -116,6 +119,8 @@ export interface ConfigTableMeta {
   label: string;
   description: string;
   dbTable: string;
+  /** 主键字段名，省略时为 'id'（P14-926：主键非 id 的表必须显式声明） */
+  primaryKey?: string;
 }
 
 // ============================================================================

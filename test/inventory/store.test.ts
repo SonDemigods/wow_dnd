@@ -129,6 +129,11 @@ function mapOf(...items: Item[]): Map<string, Item> {
   return new Map(items.map(i => [i.id, i]));
 }
 
+/** 构造测试用背包槽位（P14-403 用例使用） */
+function makeInventoryItem(itemId: string, count: number): InventoryItem {
+  return { itemId, count };
+}
+
 describe('useInventoryStore - 背包 Store', () => {
   beforeEach(() => {
     createTestPinia();
@@ -887,6 +892,93 @@ describe('useInventoryStore - 背包 Store', () => {
       });
       expect(await store.dropItemsByIndices([-1, 1])).toBe(true);
       expect(store.inventory).toEqual([inv('a', 1), inv('c', 1)]);
+    });
+  });
+
+  // -------------------- P14-403/404：await 后槽位身份校验 / 初始化失败降级 --------------------
+
+  describe('Actions: await 期间背包被改写的防护（P14-403）', () => {
+    it('useItem 在效果应用后槽位身份已变化时中止消耗，不误扣', async () => {
+      // Arrange：effect 的 receiveHeal 期间背包被其他流程改写（同槽位堆叠数变化）
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useInventoryStore();
+      store.$patch({
+        inventory: [makeInventoryItem('p1', 2)] as InventoryItem[],
+        itemTemplates: mapOf(makeItem({ effects: [{ type: 'health_restore', value: 50 }] as never })),
+      });
+      mocks.characterStore.receiveHeal.mockImplementationOnce(async () => {
+        store.$patch({ inventory: [makeInventoryItem('p1', 9)] as InventoryItem[] });
+      });
+
+      // Act
+      const ok = await store.useItem('p1');
+
+      // Assert：中止消耗，外部改写的堆叠数保持原样
+      expect(ok).toBe(false);
+      expect(store.inventory).toEqual([makeInventoryItem('p1', 9)]);
+    });
+
+    it('useItem 在槽位物品被替换为其他物品时中止消耗', async () => {
+      // Arrange
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useInventoryStore();
+      store.$patch({
+        inventory: [makeInventoryItem('p1', 2)] as InventoryItem[],
+        itemTemplates: mapOf(makeItem({ effects: [{ type: 'health_restore', value: 50 }] as never })),
+      });
+      mocks.characterStore.receiveHeal.mockImplementationOnce(async () => {
+        store.$patch({ inventory: [makeInventoryItem('other', 1)] as InventoryItem[] });
+      });
+
+      // Act & Assert
+      await expect(store.useItem('p1')).resolves.toBe(false);
+      expect(store.inventory).toEqual([makeInventoryItem('other', 1)]);
+    });
+
+    it('dropItemsByIndices 跳过 await 期间身份已变化的槽位，只删仍有效的槽位', async () => {
+      // Arrange：索引 0 在日志 await 期间被改写，索引 1 未变
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useInventoryStore();
+      store.$patch({
+        inventory: [makeInventoryItem('m1', 3), makeInventoryItem('m2', 1)] as InventoryItem[],
+        itemTemplates: mapOf(
+          makeItem({ id: 'm1', kind: 'material', effects: [] as never } as never),
+          makeItem({ id: 'm2', kind: 'material', effects: [] as never } as never),
+        ),
+      });
+      mocks.logStore.addLogEntry.mockImplementationOnce(async () => {
+        store.$patch({ inventory: [makeInventoryItem('m1', 9), makeInventoryItem('m2', 1)] as InventoryItem[] });
+      });
+
+      // Act
+      const ok = await store.dropItemsByIndices([0, 1]);
+
+      // Assert：仅索引 1（身份未变）被删除
+      expect(ok).toBe(true);
+      expect(store.inventory).toEqual([makeInventoryItem('m1', 9)]);
+    });
+  });
+
+  describe('Actions: initialize 加载失败（P14-404）', () => {
+    it('getInventory 抛错时降级为空背包、结束 loading 并向上抛出', async () => {
+      // Arrange
+      vi.mocked(inventoryDbService.getInventory).mockRejectedValueOnce(new Error('DB read failed'));
+      const store = useInventoryStore();
+
+      // Act & Assert：错误传播给调用方，同时状态已降级
+      await expect(store.initialize('char-1')).rejects.toThrow('DB read failed');
+      expect(store.inventory).toEqual([]);
+      expect(store.isLoading).toBe(false);
+    });
+
+    it('模板加载抛错同样降级并复位 isLoading', async () => {
+      // Arrange
+      vi.mocked(unifiedItemTemplateCache.getAll).mockRejectedValueOnce(new Error('cache failed'));
+      const store = useInventoryStore();
+
+      // Act & Assert
+      await expect(store.initialize('char-1')).rejects.toThrow('cache failed');
+      expect(store.isLoading).toBe(false);
     });
   });
 

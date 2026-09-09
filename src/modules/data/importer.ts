@@ -12,6 +12,8 @@ import type { Table } from 'dexie';
 import { db, getTable } from './core';
 import type { AdventureLogData, LogEntry } from '../log/types';
 import { BACKUP_CONFIG } from '@/config/database';
+import { CURRENT_DATA_VERSION } from '@/config/version';
+import { runMigrations } from './migrations';
 
 import type {
   BackupFile,
@@ -169,7 +171,13 @@ export class ImportService implements IImportService {
             return;
           }
 
-          const result = await this.importData(backup.data);
+          // P14-704 修复：从备份的 gameState 记录提取数据版本戳（runtime_gameState.dataVersion），
+          // 导入前先经迁移链升级；旧备份缺失该字段时视为当前基线版本，无需迁移
+          const backupDataVersion = backup.data.gameState?.gameState?.dataVersion;
+          const result = await this.importData(
+            backup.data,
+            backupDataVersion ?? CURRENT_DATA_VERSION
+          );
           resolve(result);
         } catch (error) {
           resolve({
@@ -221,21 +229,40 @@ export class ImportService implements IImportService {
    *
    * P4-009 修复：导入前对备份数据做结构性校验，拒绝缺少关键字段的无效备份。
    *
+   * P14-704 修复：原注释声明"未来版本变更时调用 runMigrations"但从未实现，
+   * 现真正接入迁移链：传入 fromVersion 时先经 runMigrations 逐步升级到
+   * CURRENT_DATA_VERSION 再写库；不传则跳过（用于调用方已自行完成迁移的场景，
+   * 如 MigrationService.runStartupMigration，避免迁移被重复应用）。
+   *
    * @param data - 备份数据
+   * @param fromVersion - 备份的数据版本（可选）；传入且与当前版本不一致时执行迁移
    * @returns ImportResult - 导入结果
    */
-  async importData(data: BackupData): Promise<ImportResult> {
+  async importData(inputData: BackupData, fromVersion?: number): Promise<ImportResult> {
     const importedStores: string[] = [];
     const skippedStores: string[] = [];
 
     // P4-009 修复：结构性校验 — 拒绝非对象类型或 null/undefined 的备份数据
-    if (!data || (typeof data !== 'object')) {
+    if (!inputData || (typeof inputData !== 'object')) {
       return { success: false, error: '备份数据格式无效', importedStores, skippedStores };
     }
 
-    // 版本号基线重构后：DATA_VERSION = 1 为基线，导入的备份无需迁移。
-    // 未来版本变更时，此处调用 runMigrations(data, backup.dataVersion)，
-    // 由 migrations/index.ts 中的注册表驱动数据格式升级。
+    // P14-704 修复：由 migrations/index.ts 注册表驱动数据格式升级。
+    // 版本相等时 runMigrations 直接原样返回；备份版本高于当前版本时抛错拒绝导入。
+    let data: BackupData = inputData;
+    if (fromVersion !== undefined && fromVersion !== CURRENT_DATA_VERSION) {
+      try {
+        data = runMigrations(inputData, fromVersion);
+      } catch (error) {
+        console.error('数据迁移失败:', error);
+        return {
+          success: false,
+          error: `数据迁移失败: ${(error as Error).message}`,
+          importedStores,
+          skippedStores
+        };
+      }
+    }
 
     try {
       await db.transaction(

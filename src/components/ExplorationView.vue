@@ -30,10 +30,10 @@
               <div
                 v-for="(cell, x) in row"
                 :key="x"
-                :class="[...getCellClasses(cell, x, y), ...getWallClasses(cell)]"
+                :class="cellRenderData[y][x].classes"
                 :data-x="x"
                 :data-y="y"
-                :style="getIsoStyle(x, y)"
+                :style="cellRenderData[y][x].style"
               >
                 <!-- 立体墙面层（只画 top 和 left） -->
                 <div v-if="cell.walls?.top" class="wall-face wall-top"></div>
@@ -298,6 +298,26 @@ function getCellClasses(cell: ExplorationCell, x: number, y: number) {
   }
   return classes;
 }
+
+/** 单格渲染数据：预计算的 class 列表与等距定位样式 */
+interface CellRenderInfo {
+  classes: string[];
+  style: Record<string, string>;
+}
+
+/**
+ * P14-914 修复：原模板逐格调用 getCellClasses/getIsoStyle 纯函数，
+ * 任何无关重渲染（平移、缩放、hover 等）都会把整张网格的纯计算重复执行一遍。
+ * 改为 computed 缓存：仅当 grid/玩家位置/封印状态等真实依赖变化时重算。
+ */
+const cellRenderData = computed<CellRenderInfo[][]>(() =>
+  grid.value.map((row, y) =>
+    row.map((cell, x) => ({
+      classes: [...getCellClasses(cell, x, y), ...getWallClasses(cell)],
+      style: getIsoStyle(x, y),
+    }))
+  )
+);
 
 // 拖动功能 - 鼠标事件
 const mouseDownTarget = ref<EventTarget | null>(null);

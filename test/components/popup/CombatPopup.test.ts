@@ -8,6 +8,8 @@
  * 4. 点击 .skip-btn 触发 combatStore.skipTurn
  * 5. 点击 .speed-toggle 触发 combatStore.toggleCombatSpeed
  * 6. combatResult="victory" 时点击 .result-close-btn 触发 close 事件并携带结果
+ * 7. P14-902：物品恢复飘字改用 playerAction 返回值的 heal + healType
+ *    （'mana' → MP+n / heal-mp，否则 +n / heal-hp，无 heal → 无恢复飘字）
  *
  * 遵循 code_rule：
  *  - 不断言计算后 CSS 样式值（红线），仅断言 class、文本、emit 与 stub 调用。
@@ -23,10 +25,12 @@ import CombatPopup from '@/components/popup/CombatPopup.vue';
 import { useCombatStore } from '@/modules/combat/store';
 import { useCharacterStore } from '@/modules/character';
 import { useEquipmentStore } from '@/modules/equipment';
+import { useInventoryStore } from '@/modules/inventory';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { createStubPinia } from '../../utils/setup';
 import type { Character } from '@/modules/character/types';
 import type { EquipmentItem, EquippedItem } from '@/modules/item/types';
+import type { Item } from '@/modules/inventory';
 
 vi.mock('@iconify/vue', async () => {
   const { defineComponent, h } = await import('vue');
@@ -353,7 +357,113 @@ describe('CombatPopup 战斗弹窗组件', () => {
     await wrapper.find('.item-option-equipped').trigger('click');
     await flushPromises();
 
-    // 应以法杖 ID 调用 playerAction
-    expect(combatStore.playerAction).toHaveBeenCalledWith({ type: 'item', itemId: 'oak_staff' });
+    // 应以法杖 ID 调用 playerAction；P10-029 后按索引使用，装备来源固定传 index=-1
+    expect(combatStore.playerAction).toHaveBeenCalledWith({ type: 'item', itemId: 'oak_staff', index: -1 });
+  });
+
+  // ==================== P14-902：物品恢复飘字取返回值 heal/healType ====================
+
+  /** 预设背包含一组治疗药水消耗品（驱动物品菜单与 useItem 流程） */
+  function setupConsumablePotion() {
+    const inventoryStore = useInventoryStore();
+    const potion: Item = {
+      id: 'potion_01',
+      name: '治疗药水',
+      kind: 'consumable',
+      capabilities: ['describable', 'usable', 'stackable', 'sellable'],
+      subtype: 'potion',
+      rarity: 'common',
+      icon: 'potion',
+      description: '恢复 50 点生命值',
+      value: 10,
+      stackable: true,
+      consumable: true,
+      effects: [{ type: 'health_restore', value: 50 }],
+      useMode: 'instant',
+    };
+    inventoryStore.$patch((state) => {
+      state.inventory = [{ itemId: 'potion_01', count: 2 }];
+    });
+    vi.mocked(inventoryStore.getItemInfo).mockImplementation(
+      (id: string) => (id === 'potion_01' ? potion : null)
+    );
+    return inventoryStore;
+  }
+
+  it('P14-902 物品返回 heal=50（healType=health）时出现 +50 生命恢复飘字', async () => {
+    const pinia = createStubPinia();
+    const { combatStore } = setupFightState();
+    setupConsumablePotion();
+    vi.mocked(combatStore.playerAction).mockResolvedValue({
+      success: true,
+      type: 'item',
+      heal: 50,
+      healType: 'health',
+      message: '恢复 50 点生命值',
+    });
+
+    const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+
+    // 打开物品菜单并点击消耗品条目
+    await wrapper.find('.item-btn').trigger('click');
+    await flushPromises();
+    await wrapper.find('.item-option').trigger('click');
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+
+    expect(combatStore.playerAction).toHaveBeenCalledWith({ type: 'item', itemId: 'potion_01', index: 0 });
+    const floating = wrapper.find('.player-side .floating-damage');
+    expect(floating.text()).toBe('+50');
+    expect(floating.classes()).toContain('heal-hp');
+    expect(floating.classes()).not.toContain('heal-mp');
+  });
+
+  it('P14-902 物品返回 healType=mana 时出现 MP+ 前缀的法力恢复飘字', async () => {
+    const pinia = createStubPinia();
+    const { combatStore } = setupFightState();
+    setupConsumablePotion();
+    vi.mocked(combatStore.playerAction).mockResolvedValue({
+      success: true,
+      type: 'item',
+      heal: 30,
+      healType: 'mana',
+      message: '恢复 30 点法力值',
+    });
+
+    const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+
+    await wrapper.find('.item-btn').trigger('click');
+    await flushPromises();
+    await wrapper.find('.item-option').trigger('click');
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+
+    const floating = wrapper.find('.player-side .floating-damage');
+    expect(floating.text()).toBe('MP+30');
+    expect(floating.classes()).toContain('heal-mp');
+    expect(floating.classes()).not.toContain('heal-hp');
+  });
+
+  it('P14-902 物品返回无 heal 时不出现恢复飘字', async () => {
+    const pinia = createStubPinia();
+    const { combatStore } = setupFightState();
+    setupConsumablePotion();
+    vi.mocked(combatStore.playerAction).mockResolvedValue({
+      success: true,
+      type: 'item',
+      message: '使用了物品但无恢复量',
+    });
+
+    const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+
+    await wrapper.find('.item-btn').trigger('click');
+    await flushPromises();
+    await wrapper.find('.item-option').trigger('click');
+    await flushPromises();
+    await wrapper.vm.$nextTick();
+
+    // 防御性回归：playerAction 已被调用（流程走完），但飘字文本保持为空
+    expect(combatStore.playerAction).toHaveBeenCalled();
+    expect(wrapper.find('.player-side .floating-damage').text()).toBe('');
   });
 });

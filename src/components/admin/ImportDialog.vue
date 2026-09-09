@@ -79,6 +79,8 @@ const emit = defineEmits<{
 
 const parsedData = ref<Record<string, unknown>[] | null>(null);
 const parseError = ref('');
+/** P14-927 修复：文件输入框引用，关闭时用于清空 value 以便重选同一文件 */
+const fileInput = ref<HTMLInputElement | null>(null);
 
 // P14-927 修复：关闭时重置状态，重开不显示旧预览；清空 file input value 以便重选同文件
 watch(() => props.visible, (v) => {

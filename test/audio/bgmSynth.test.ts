@@ -309,6 +309,48 @@ describe('BgmSynth 背景音乐合成器', () => {
       bgmSynth.applyBgmVolume(-12);
       expect(nodes.bgmChannel.volume.value).toBe(-12);
     });
+
+    // P14-708 修复：静音时停止 Pattern/Loop，不再持续调度消耗 CPU
+    it('P14-708：进入静音时停止 Pattern/Loop 并保留场景', () => {
+      // Arrange：exploration 场景创建 Pattern + Loop（最后一条为 Loop）
+      bgmSynth.setBgmScene('exploration');
+      expect(Tone.Pattern).toHaveBeenCalled();
+      expect(Tone.Loop).toHaveBeenCalled();
+
+      // Act：写入静音 dB（-80）
+      bgmSynth.applyBgmVolume(-80);
+
+      // Assert：Transport 停止 + releaseAll 释放声部 = Pattern/Loop 已停止销毁
+      expect(transportMock.stop).toHaveBeenCalled();
+      expect(nodes.organVoice.releaseAll).toHaveBeenCalled();
+      // 场景保留：取消静音后可由 P14-701 分支重启
+      expect(bgmSynth.getCurrentScene()).toBe('exploration');
+    });
+
+    it('P14-708：取消静音时重新启动 Pattern/Loop（配合 P14-701）', () => {
+      // Arrange：播放后静音（Pattern/Loop 已被停止）
+      bgmSynth.setBgmScene('exploration');
+      bgmSynth.applyBgmVolume(-80);
+      vi.mocked(Tone.Pattern).mockClear();
+      vi.mocked(Tone.Loop).mockClear();
+
+      // Act：取消静音恢复音量
+      bgmSynth.applyBgmVolume(-6);
+
+      // Assert：重新创建 Pattern 与 Loop
+      expect(Tone.Pattern).toHaveBeenCalled();
+      expect(Tone.Loop).toHaveBeenCalled();
+      expect(bgmSynth.getCurrentScene()).toBe('exploration');
+    });
+
+    it('P14-708：BGM 未播放时静音不触发额外停止逻辑', () => {
+      // Act：无 Pattern/Loop 时直接进入静音
+      bgmSynth.applyBgmVolume(-80);
+
+      // Assert：未停止 Transport（无资源可停）
+      expect(transportMock.stop).not.toHaveBeenCalled();
+      expect(nodes.bgmChannel.volume.value).toBe(-80);
+    });
   });
 
   // -------------------- dispose --------------------

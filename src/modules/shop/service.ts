@@ -14,7 +14,15 @@
 import type { Item } from '@/modules/inventory/types';
 import type { ShopConfig, ShopItem, ShopType } from './types';
 import type { Character } from '@/modules/character/types';
-import { RARITY_PRICE_MULTIPLIER, RARITY_SELL_DISCOUNT } from '@/config/inventory';
+import {
+  RARITY_PRICE_MULTIPLIER,
+  RARITY_SELL_DISCOUNT,
+  SHOP_ITEM_COUNT_MIN,
+  SHOP_ITEM_COUNT_MAX,
+  SHOP_ITEM_QUANTITY_MIN,
+  SHOP_ITEM_QUANTITY_MAX,
+  SHOP_RARITY_PURCHASE_LIMIT
+} from '@/config/inventory';
 import { defaultRng, type Rng } from '@/utils/rng';
 import { isWeaponSubtype } from '../equipment/slotRegistry';
 
@@ -158,10 +166,13 @@ function getSellDiscount(rarity: string): number {
  * 算法流程：
  * 1. 通过 {@link SHOP_CATEGORIES} 获取该商店的分类列表（含 match 谓词）
  * 2. 从物品池中筛选匹配任一分类的模板
- * 3. 随机抽取 6~12 件物品（不足时全取）
+ * 3. 随机抽取 SHOP_ITEM_COUNT_MIN~SHOP_ITEM_COUNT_MAX 件物品（不足时全取）
  * 4. 每件物品调用 {@link calculatePrice} 计算购买价
- * 5. 随机生成 1~5 的库存数量
+ * 5. 随机生成 SHOP_ITEM_QUANTITY_MIN~SHOP_ITEM_QUANTITY_MAX 的库存数量
  * 6. BIZ-21：稀有及以上商品携带 `maxPurchaseCount` 限制购买次数，`purchasedCount` 初始化为 0
+ *
+ * P14-604 修复：商品数量、库存数量的上下限均为 `config/inventory.ts` 配置常量，
+ * service 层无硬编码，平衡性调整只需修改 config。
  *
  * P3.3：旧版用 `SHOP_TYPE_ITEM_TYPE_MAP[type].includes(item.type)` 按扁平 ItemType 筛选，
  * 新版用 `SHOP_CATEGORIES[type].some(cat => cat.match(item))` 按判别联合 kind+subtype 筛选。
@@ -179,8 +190,8 @@ export function generateShopItems(shopConfig: ShopConfig, allItems: Item[], rng:
     categories.some(cat => cat.match(item))
   );
 
-  // 随机选择 6-12 件商品
-  const count = Math.min(rng.int(6, 12), availableItems.length);
+  // 随机选择商品（数量区间取自配置常量 SHOP_ITEM_COUNT_MIN/MAX，物品池不足时按池大小取）
+  const count = Math.min(rng.int(SHOP_ITEM_COUNT_MIN, SHOP_ITEM_COUNT_MAX), availableItems.length);
   // BIZ-8：使用 Fisher-Yates 洗牌算法，避免 sort(random) 分布不均匀（阶段十二：复用 rng.shuffle）
   const shuffled = rng.shuffle(availableItems);
   const selected = shuffled.slice(0, count);
@@ -190,7 +201,10 @@ export function generateShopItems(shopConfig: ShopConfig, allItems: Item[], rng:
     const shopItem: ShopItem = {
       itemId: item.id,
       price: calculatePrice(item, true),
-      quantity: Math.max(1, rng.int(1, 5)),
+      quantity: Math.max(
+        SHOP_ITEM_QUANTITY_MIN,
+        rng.int(SHOP_ITEM_QUANTITY_MIN, SHOP_ITEM_QUANTITY_MAX)
+      ),
     };
     // BIZ-21：为稀有及以上商品设置购买次数上限，防止玩家囤积稀有物品
     const maxPurchaseCount = getMaxPurchaseCount(item.rarity);
@@ -211,14 +225,13 @@ export function generateShopItems(shopConfig: ShopConfig, allItems: Item[], rng:
  * - legendary（传说）: 1 次
  * - 其他             : 不限制（返回 undefined）
  *
+ * P14-604 修复：上限表提取至 config/inventory.ts 的 SHOP_RARITY_PURCHASE_LIMIT，
+ * 平衡性调整只需修改 config，service 层无硬编码。
+ *
  * @param rarity - 物品稀有度
  * @returns 购买次数上限，未定义表示不限制
  */
 function getMaxPurchaseCount(rarity: string): number | undefined {
-  const limits: Record<string, number> = {
-    rare: 5,
-    epic: 3,
-    legendary: 1,
-  };
+  const limits = SHOP_RARITY_PURCHASE_LIMIT as Partial<Record<string, number>>;
   return limits[rarity];
 }

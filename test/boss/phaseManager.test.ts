@@ -121,6 +121,63 @@ describe('BossPhaseManager', () => {
     });
   });
 
+  // -------------------- P14-609：phases 未预排序的防御性处理 --------------------
+
+  describe('P14-609：phases 非降序时的防御性排序', () => {
+    /** 构造乱序阶段配置（未按 hpThreshold 降序） */
+    function makeUnorderedPhases(): BossPhase[] {
+      return [
+        { hpThreshold: 0.2, name: '阶段3', dialogue: [], aiStrategy: 'boss_phase', mechanics: [] },
+        { hpThreshold: 1.0, name: '阶段1', dialogue: [], aiStrategy: 'balanced', mechanics: [] },
+        { hpThreshold: 0.5, name: '阶段2', dialogue: [], aiStrategy: 'aggressive', mechanics: [] }
+      ];
+    }
+
+    it('乱序 phases 内部排序后定位正确（满血定位阶段1，与预排序行为一致）', () => {
+      const phases = makeUnorderedPhases();
+      const result = manager.getCurrentPhase(phases, 1000, 1000);
+      expect(result.phase?.name).toBe('阶段1');
+      expect(result.changed).toBe(true);
+    });
+
+    it('乱序 phases 随 HP 下降依次切换阶段', () => {
+      const phases = makeUnorderedPhases();
+      manager.getCurrentPhase(phases, 1000, 1000); // 阶段1
+      const mid = manager.getCurrentPhase(phases, 500, 1000);
+      expect(mid.phase?.name).toBe('阶段2');
+      expect(mid.changed).toBe(true);
+      const low = manager.getCurrentPhase(phases, 100, 1000);
+      expect(low.phase?.name).toBe('阶段3');
+      expect(low.changed).toBe(true);
+    });
+
+    it('排序仅作用于内部副本，不修改调用方原数组', () => {
+      const phases = makeUnorderedPhases();
+      manager.getCurrentPhase(phases, 1000, 1000);
+      expect(phases[0].hpThreshold).toBe(0.2);
+      expect(phases[1].hpThreshold).toBe(1.0);
+      expect(phases[2].hpThreshold).toBe(0.5);
+    });
+
+    it('乱序 phases 触发 console.warn 且去重（仅告警一次）', () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const phases = makeUnorderedPhases();
+      manager.getCurrentPhase(phases, 1000, 1000);
+      manager.getCurrentPhase(phases, 500, 1000);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0][0]).toContain('hpThreshold');
+      warnSpy.mockRestore();
+    });
+
+    it('已按降序排列的 phases 不触发告警（行为与既有逻辑完全一致）', () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const phases = makePhases();
+      manager.getCurrentPhase(phases, 1000, 1000);
+      expect(warnSpy).not.toHaveBeenCalled();
+      warnSpy.mockRestore();
+    });
+  });
+
   describe('reset', () => {
     it('重置后下一次调用 changed 为 true', () => {
       const phases = makePhases();

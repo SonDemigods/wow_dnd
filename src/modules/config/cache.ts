@@ -47,6 +47,9 @@ class ConfigCacheService {
   /** 天赋树加载中 Promise（防止并发重复加载） */
   private _talentLoadingPromise: Promise<TalentTree[]> | null = null;
 
+  /** P14-705 修复：天赋树缓存代际号，invalidate 时递增，用于丢弃 in-flight 加载的过时回填 */
+  private _talentGeneration = 0;
+
   // ==================== 被动技能 ====================
 
   /** 全量被动技能列表（null 表示未加载） */
@@ -58,6 +61,9 @@ class ConfigCacheService {
   /** 被动技能加载中 Promise */
   private _passiveLoadingPromise: Promise<PassiveSkill[]> | null = null;
 
+  /** P14-705 修复：被动技能缓存代际号（语义同 _talentGeneration） */
+  private _passiveGeneration = 0;
+
   // ==================== 套装定义 ====================
 
   /** 全量套装定义列表（null 表示未加载） */
@@ -65,6 +71,9 @@ class ConfigCacheService {
 
   /** 套装定义加载中 Promise */
   private _setLoadingPromise: Promise<ItemSet[]> | null = null;
+
+  /** P14-705 修复：套装定义缓存代际号（语义同 _talentGeneration） */
+  private _setGeneration = 0;
 
   // ==================== 天赋树方法 ====================
 
@@ -82,8 +91,13 @@ class ConfigCacheService {
   }
 
   private async _doLoadTalentTrees(): Promise<TalentTree[]> {
+    // P14-705 修复：捕获发起时的代际号。加载期间若发生 invalidate（代际号递增），
+    // 本次结果已过时，禁止回填缓存，避免旧数据污染 invalidate 后的空缓存
+    const gen = this._talentGeneration;
     try {
       const trees = await db.config_class_talents.toArray();
+      // 代际号已变化 → 不回填共享缓存，仅把本次读到的数据返回给当前调用者
+      if (gen !== this._talentGeneration) return trees;
       this._talentTrees = trees;
       this._talentTreesByClass.clear();
       this._talentById.clear();
@@ -100,10 +114,13 @@ class ConfigCacheService {
       return trees;
     } catch (err) {
       // P6-202 修复：加载失败时复位缓存状态，确保下次调用可重试
-      this._talentTrees = null;
+      // P14-705 修复：仅在未发生 invalidate 时复位，避免误清新代际状态
+      if (gen === this._talentGeneration) this._talentTrees = null;
       throw err;
     } finally {
-      this._talentLoadingPromise = null;
+      // P14-705 修复：仅在代际号未变化时复位 loading promise，
+      // 否则保留 invalidate 后新代际发起的加载 Promise
+      if (gen === this._talentGeneration) this._talentLoadingPromise = null;
     }
   }
 
@@ -137,8 +154,12 @@ class ConfigCacheService {
   }
 
   private async _doLoadPassives(): Promise<PassiveSkill[]> {
+    // P14-705 修复：捕获发起时的代际号，加载期间 invalidate 后本次结果不再回填缓存
+    const gen = this._passiveGeneration;
     try {
       const passives = await db.config_class_passives.toArray();
+      // 代际号已变化 → 不回填共享缓存，仅返回本次读到的数据
+      if (gen !== this._passiveGeneration) return passives;
       this._passives = passives;
       this._passivesByClass.clear();
       for (const p of passives) {
@@ -149,10 +170,11 @@ class ConfigCacheService {
       return passives;
     } catch (err) {
       // P6-202 修复：加载失败时复位缓存状态，确保下次调用可重试
-      this._passives = null;
+      if (gen === this._passiveGeneration) this._passives = null;
       throw err;
     } finally {
-      this._passiveLoadingPromise = null;
+      // P14-705 修复：仅在代际号未变化时复位 loading promise
+      if (gen === this._passiveGeneration) this._passiveLoadingPromise = null;
     }
   }
 
@@ -177,16 +199,21 @@ class ConfigCacheService {
   }
 
   private async _doLoadSetDefinitions(): Promise<ItemSet[]> {
+    // P14-705 修复：捕获发起时的代际号，加载期间 invalidate 后本次结果不再回填缓存
+    const gen = this._setGeneration;
     try {
       const sets = await db.config_set_definitions.toArray();
+      // 代际号已变化 → 不回填共享缓存，仅返回本次读到的数据
+      if (gen !== this._setGeneration) return sets;
       this._setDefinitions = sets;
       return sets;
     } catch (err) {
       // P6-202 修复：加载失败时复位缓存状态，确保下次调用可重试
-      this._setDefinitions = null;
+      if (gen === this._setGeneration) this._setDefinitions = null;
       throw err;
     } finally {
-      this._setLoadingPromise = null;
+      // P14-705 修复：仅在代际号未变化时复位 loading promise
+      if (gen === this._setGeneration) this._setLoadingPromise = null;
     }
   }
 
@@ -224,15 +251,21 @@ class ConfigCacheService {
       this._talentById.clear();
       // P9-019 修复：清除进行中的加载 Promise，防止 invalidate 后仍返回旧数据
       this._talentLoadingPromise = null;
+      // P14-705 修复：递增代际号，使先前发起但尚未完成的加载结果不再回填缓存
+      this._talentGeneration++;
     }
     if (!type || type === 'passives') {
       this._passives = null;
       this._passivesByClass.clear();
       this._passiveLoadingPromise = null;
+      // P14-705 修复：递增代际号（同 talents）
+      this._passiveGeneration++;
     }
     if (!type || type === 'sets') {
       this._setDefinitions = null;
       this._setLoadingPromise = null;
+      // P14-705 修复：递增代际号（同 talents）
+      this._setGeneration++;
     }
   }
 }

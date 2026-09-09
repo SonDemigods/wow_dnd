@@ -90,7 +90,12 @@ export const useLogStore = defineStore('log', () => {
     // 新增日志计入未读
     unreadCount.value++;
     try {
-      await saveToDb();
+      // P14-710 修复：单条增量追加（仅传新增条目，裁剪逻辑保留在数据层），
+      // 不再每次新增都把整个内存日志快照重写进 IndexedDB
+      const id = currentCharacterId.value;
+      if (id) {
+        await adventureLogDbService.appendAdventureLogEntry(id, formatted);
+      }
     } catch (e) {
       // 持久化失败不阻断事件通知，仅记录错误（后台操作，不打扰用户）
       errorHandler.report(e);

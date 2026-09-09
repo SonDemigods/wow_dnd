@@ -178,6 +178,46 @@ describe('useConfigTableMeta 配置表元信息 composable', () => {
       expect(col!.format!('' as never, {} as never)).toBe('无限制');
     });
 
+    // P14-929 修复：多职业限制完整展示，不静默截断
+    it('classRestriction 列：数组多职业值逐项翻译并用 / 完整连接', () => {
+      const store = useAdminStore();
+      store.selectedConfigTable = 'classEquipment';
+      store.referenceClasses = [
+        { value: 'warrior', label: '战士' },
+        { value: 'mage', label: '法师' },
+      ];
+      const { currentColumns } = useConfigTableMeta();
+
+      const col = currentColumns.value.find(c => c.key === 'classRestriction');
+      expect(col!.format!(['warrior', 'mage'] as never, {} as never)).toBe('战士/法师');
+      // 空数组视为无限制（原实现渲染为空白）
+      expect(col!.format!([] as never, {} as never)).toBe('无限制');
+    });
+
+    it('classRestriction 列：斜杠分隔字符串多职业值逐项翻译且不丢项', () => {
+      const store = useAdminStore();
+      store.selectedConfigTable = 'skills';
+      store.referenceClasses = [
+        { value: 'warrior', label: '战士' },
+        { value: 'mage', label: '法师' },
+      ];
+      const { currentColumns } = useConfigTableMeta();
+
+      const col = currentColumns.value.find(c => c.key === 'classRestriction');
+      expect(col!.format!('warrior/mage' as never, {} as never)).toBe('战士/法师');
+      // 未识别的条目保留原值，不丢失
+      expect(col!.format!('warrior/priest' as never, {} as never)).toBe('战士/priest');
+    });
+
+    it('classRestriction 列：classOptions 为空时数组值也以 / 连接展示', () => {
+      const store = useAdminStore();
+      store.selectedConfigTable = 'skills';
+      const { currentColumns } = useConfigTableMeta();
+
+      const col = currentColumns.value.find(c => c.key === 'classRestriction');
+      expect(col!.format!(['warrior', 'mage'] as never, {} as never)).toBe('warrior/mage');
+    });
+
     it('factionId 列：factionOptions 有值时注入 FACTION_NAMES 翻译', () => {
       const store = useAdminStore();
       store.selectedConfigTable = 'races';

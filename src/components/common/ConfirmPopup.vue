@@ -1,5 +1,7 @@
 <template>
-  <BasePopup :visible="visible" :title="title || '确认'" max-width="400px" :show-close="false" :show-footer-close="false" @close="$emit('cancel')">
+  <!-- P14-915 修复：蒙层点击关闭改走 onCancel，与取消按钮语义一致
+       （原 $emit('cancel') 绕过 onCancel，漏发 UI_CLICK(confirm_cancel) 与 CONFIRM_CANCELED 事件） -->
+  <BasePopup :visible="visible" :title="title || '确认'" max-width="400px" :show-close="false" :show-footer-close="false" @close="onCancel">
     <p class="confirm-message">{{ message }}</p>
 
     <template #footer>

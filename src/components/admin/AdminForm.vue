@@ -1,6 +1,6 @@
 <template>
   <div v-if="visible" class="form-overlay" @click.self="$emit('cancel')">
-    <div class="form-dialog" @keydown="onKeydown">
+    <div ref="formDialogRef" class="form-dialog" @keydown="onKeydown">
       <div class="form-header">
         <h3>{{ title }}</h3>
         <button class="close-btn" @click="$emit('cancel')">×</button>
@@ -41,7 +41,7 @@
  * Phase 3 新增：字段校验（required/pattern/min-max/minLength-maxLength/json）
  * + 键盘快捷键（Esc 取消 / Ctrl+S 保存）
  */
-import { reactive, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import { reactive, ref, watch, nextTick } from 'vue';
 import type { Component } from 'vue';
 import type { AdminRecord } from '@/modules/admin';
 import type { FormField, FormFieldValue, FormFieldType } from './fields/types';
@@ -94,8 +94,14 @@ const jsonSubmitErrors = reactive<Record<string, boolean>>({});
 /** 校验引擎 */
 const { errors, validate, validateField, clearErrors } = useFormValidation(props.fields, formData);
 
-/** 表单对话框 ref（用于自动 focus） */
-let formDialogEl: HTMLElement | null = null;
+/**
+ * 表单对话框模板 ref（用于自动 focus）
+ *
+ * P14-923 修复：原实现用 document.querySelector('.form-dialog') 全局查找，
+ * 在 v-if 弹窗首次打开前节点不存在（onMounted 时拿到 null 且不再更新），
+ * 多实例并存时还会跨实例误命中。改用模板 ref，节点随 v-if 自动绑定/解绑。
+ */
+const formDialogRef = ref<HTMLElement | null>(null);
 
 // 监听 initialData / visible 变化，初始化表单数据
 watch(
@@ -127,9 +133,10 @@ watch(
         formData[field.key] = JSON.stringify(formData[field.key], null, 2);
       }
     });
-    // 自动 focus 第一个输入框
+    // P14-923 修复：nextTick 待 v-if 节点渲染后经模板 ref 取首个可聚焦元素，并加空值守卫
     nextTick(() => {
-      (formDialogEl?.querySelector('input, textarea, select') as HTMLElement | null)?.focus();
+      const focusable = formDialogRef.value?.querySelector('input, textarea, select') as HTMLElement | null;
+      focusable?.focus();
     });
   },
   { immediate: true }
@@ -184,12 +191,8 @@ function handleSubmit() {
   emit('submit', data);
 }
 
-onMounted(() => {
-  formDialogEl = document.querySelector('.form-dialog');
-});
-onUnmounted(() => {
-  formDialogEl = null;
-});
+// P14-923 修复：删除原 onMounted/onUnmounted 中的全局 querySelector 逻辑，
+// 聚焦所需节点由模板 ref（formDialogRef）随 v-if 自动维护
 </script>
 
 <style lang="less" scoped>

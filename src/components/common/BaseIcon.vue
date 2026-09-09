@@ -32,7 +32,7 @@ export function nextGradId() {
 </script>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 import { Icon, loadIcon } from '@iconify/vue';
 import { FALLBACK_ICON } from '@/config/icons';
 
@@ -102,6 +102,12 @@ const lastLoadedKey = ref('');
 /** P8-025 修复：加载令牌，防止快速切换 icon 时旧请求覆盖新结果 */
 let loadToken = 0;
 
+/** P14-913 修复：卸载标志，组件销毁后异步 loadIcon 回调不再写入响应式状态 */
+let disposed = false;
+onUnmounted(() => {
+  disposed = true;
+});
+
 watch(
   [finalIcon, () => props.gradient],
   async ([icon, grad]) => {
@@ -111,7 +117,8 @@ watch(
     try {
       const data = await loadIcon(icon);
       // P8-025 修复：检查令牌，若已过期则丢弃本次结果
-      if (myToken !== loadToken) return;
+      // P14-913 修复：组件已卸载时同样丢弃，避免写入已销毁实例的状态
+      if (disposed || myToken !== loadToken) return;
 
       if (!data) {
         // 图标不存在 — 回退为问号
@@ -145,7 +152,8 @@ watch(
       );
       gradientSvgBody.value = defs + body;
     } catch (e) {
-      if (myToken !== loadToken) return;
+      // P14-913 修复：已卸载或过期时不写状态
+      if (disposed || myToken !== loadToken) return;
       // loadIcon 失败 — 图标不存在，回退为问号
       iconExists.value = false;
       gradientSvgBody.value = '';

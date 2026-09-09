@@ -69,7 +69,10 @@ export function parseCSV(text: string): ImportResult {
           }
         }
         // 尝试解析数字
-        if (value !== '' && !isNaN(Number(value))) {
+        // P14-803 修复：仅当数字规范化后与原字符串完全一致时才转换为 number，
+        // 避免 "007"（前导零 ID）、"1e5"（科学计数法）、" 42 "（含空格）等
+        // 被 Number() 强转后丢失原始文本形态；含 NaN/Infinity 字面量亦保持字符串
+        if (value !== '' && Number.isFinite(Number(value)) && value === String(Number(value))) {
           record[header] = Number(value);
           return;
         }

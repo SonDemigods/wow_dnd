@@ -93,11 +93,33 @@ export function useConfigTableMeta(): UseConfigTableMetaReturn {
       if (col.key === 'damage') return { ...col, format: (v: CellValue) => Array.isArray(v) && v.length >= 2 ? `${v[0]} ~ ${v[1]}` : (Array.isArray(v) && v.length === 1 ? String(v[0]) : String(v ?? '-')) };
       if (col.key === 'levelRange') return { ...col, format: (v: CellValue) => Array.isArray(v) && v.length >= 2 ? `${v[0]} ~ ${v[1]}` : (Array.isArray(v) && v.length === 1 ? String(v[0]) : String(v ?? '-')) };
       if (col.key === 'classRestriction') {
+        // P14-929 修复：职业限制可能是多值（数组如 ['warrior','mage']，
+        // 或斜杠分隔字符串如 'warrior/mage'），原实现只按单值处理，
+        // 多职业时整体查不到映射而退化显示原始拼接串。
+        // 现统一拆分为条目，逐项翻译后用 / 完整连接，不静默丢任何限制项。
+        const toRestrictionItems = (v: CellValue): string[] => {
+          if (v === null || v === undefined || v === '') return [];
+          if (Array.isArray(v)) return v.map(item => String(item)).filter(s => s !== '');
+          if (typeof v === 'string') return v.split('/').map(s => s.trim()).filter(Boolean);
+          return [String(v)];
+        };
         if (classOptions.value.length > 0) {
           const map = Object.fromEntries(classOptions.value.map(o => [o.value, o.label]));
-          return { ...col, format: (v: CellValue) => v ? (map[String(v)] ?? String(v)) : '无限制' };
+          return {
+            ...col,
+            format: (v: CellValue) => {
+              const items = toRestrictionItems(v);
+              return items.length > 0 ? items.map(item => map[item] ?? item).join('/') : '无限制';
+            },
+          };
         }
-        return { ...col, format: (v: CellValue) => v ? String(v) : '无限制' };
+        return {
+          ...col,
+          format: (v: CellValue) => {
+            const items = toRestrictionItems(v);
+            return items.length > 0 ? items.join('/') : '无限制';
+          },
+        };
       }
       if (col.key === 'continent') {
         if (continentOptions.value.length > 0) {

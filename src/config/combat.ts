@@ -21,6 +21,53 @@
  */
 export const ENEMY_LEVEL_SCALE_COEFFICIENT = 0.06;
 
+// ==================== 敌人六维属性推导参数 ====================
+
+// P14-603 修复：generateEnemyStats 中六维属性推导系数从硬编码提取为配置常量，
+// 便于统一调整推导口径，避免数值散落在 enemy/service.ts 公式中。
+
+/**
+ * 力量（str）推导系数：str = floor(缩放后物理攻击 × 该系数)
+ *
+ * @see src/modules/enemy/service.ts generateEnemyStats
+ */
+export const ENEMY_STAT_STR_COEFFICIENT = 0.8;
+
+/**
+ * 敏捷（dex）推导系数：dex = floor(闪避率 × 等级缩放 × 该系数)
+ *
+ * @see src/modules/enemy/service.ts generateEnemyStats
+ */
+export const ENEMY_STAT_DEX_COEFFICIENT = 1.5;
+
+/**
+ * 体质（con）推导系数：con = floor(最大生命 × 等级缩放 × 该系数)
+ *
+ * @see src/modules/enemy/service.ts generateEnemyStats
+ */
+export const ENEMY_STAT_CON_COEFFICIENT = 0.3;
+
+/**
+ * 智力（int）推导系数：int = floor(缩放后魔法攻击 × 该系数)
+ *
+ * @see src/modules/enemy/service.ts generateEnemyStats
+ */
+export const ENEMY_STAT_INT_COEFFICIENT = 0.8;
+
+/**
+ * 智慧（wis）推导系数：wis = floor(缩放后魔法防御 × 该系数)
+ *
+ * @see src/modules/enemy/service.ts generateEnemyStats
+ */
+export const ENEMY_STAT_WIS_COEFFICIENT = 1.2;
+
+/**
+ * 魅力（cha）固定值：敌人不使用魅力属性，统一取该固定值
+ *
+ * @see src/modules/enemy/service.ts generateEnemyStats
+ */
+export const ENEMY_STAT_CHA_FIXED = 5;
+
 // ==================== 控制效果参数 ====================
 
 /**

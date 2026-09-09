@@ -188,6 +188,13 @@ function activateSkill(skillId: string) {
       const skillAtSlot0 = skillsStore.skillBar.slots[0];
       if (skillAtSlot0) {
         skillsStore.unequipSkill(skillAtSlot0);
+        // P14-903 修复：技能槽已满时原实现静默替换 0 号槽技能，现明确提示被替换的技能
+        const replacedName = skillsStore.getSkill(skillAtSlot0)?.name || '原技能';
+        const newSkillName = skillsStore.getSkill(skillId)?.name || selectedSkill.value?.name || '新技能';
+        toast.show({
+          message: `技能槽已满，已记忆「${newSkillName}」并替换「${replacedName}」`,
+          type: 'warning'
+        });
       }
       skillsStore.equipSkill(skillId, 0);
     } else {

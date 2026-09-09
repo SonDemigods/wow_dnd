@@ -106,6 +106,31 @@ describe('CharacterSelect 主菜单组件（4 按钮重构后）', () => {
       await wrapper.find('.menu-btn-about').trigger('click');
       expect(wrapper.findComponent(AboutPopup).props('visible')).toBe(true);
     });
+
+    // P14-916 修复：4 个二级弹窗由单一状态驱动，强制互斥
+    it('打开某弹窗时其余二级弹窗全部关闭（互斥）', async () => {
+      const wrapper = mountComp();
+      // Arrange & Act：先打开"关于"，再打开"开始游戏"
+      await wrapper.find('.menu-btn-about').trigger('click');
+      await wrapper.find('.menu-btn-start').trigger('click');
+      // Assert：仅"开始游戏"弹窗可见，其余全部关闭
+      expect(wrapper.findComponent(CharacterSelectPopup).props('visible')).toBe(true);
+      expect(wrapper.findComponent(AboutPopup).props('visible')).toBe(false);
+      expect(wrapper.findComponent(ArchiveManagerPopup).props('visible')).toBe(false);
+      expect(wrapper.findComponent(SystemPopup).props('visible')).toBe(false);
+    });
+
+    it('弹窗 close 事件后单一状态复位，可再次打开同一弹窗', async () => {
+      const wrapper = mountComp();
+      // Act：打开"系统设置" → 触发其 close → 再打开
+      await wrapper.find('.menu-btn-system').trigger('click');
+      wrapper.findComponent(SystemPopup).vm.$emit('close');
+      await wrapper.vm.$nextTick();
+      // Assert：close 后复位为不可见，重新点击可再开
+      expect(wrapper.findComponent(SystemPopup).props('visible')).toBe(false);
+      await wrapper.find('.menu-btn-system').trigger('click');
+      expect(wrapper.findComponent(SystemPopup).props('visible')).toBe(true);
+    });
   });
 
   describe('事件转发', () => {

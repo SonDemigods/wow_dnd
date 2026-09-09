@@ -5,7 +5,8 @@
  * 1. visible 控制 BasePopup 渲染与标题"开始游戏"
  * 2. characterStore.characterList 驱动角色卡片渲染
  * 3. 列表加载后自动选中第一个角色
- * 4. 选择角色 + 进入游戏：点击卡片选中、点击"进入游戏"触发 selectCharacter 与 emit select
+ * 4. 选择角色 + 进入游戏：点击卡片选中、点击"进入游戏"仅 emit select（P9-037 起
+ *    不再由弹窗调用 selectCharacter，统一交由 App.vue 处理）
  * 5. 删除角色：点击删除 → 确认弹窗 → deleteCharacter
  * 6. 创建角色按钮 emit create
  * 7. 角色数量达上限(10)时不渲染"创建角色"按钮
@@ -150,7 +151,7 @@ describe('CharacterSelectPopup 角色选择弹窗组件', () => {
       expect(secondCard.classes()).toContain('selected');
     });
 
-    it('选中角色后点击"进入游戏"触发 selectCharacter 与 emit select', async () => {
+    it('选中角色后点击"进入游戏"仅 emit select，不直接调用 store.selectCharacter', async () => {
       const characterStore = useCharacterStore(pinia);
       characterStore.characterList = characterList;
       const wrapper = mountComp({ visible: true });
@@ -160,7 +161,8 @@ describe('CharacterSelectPopup 角色选择弹窗组件', () => {
       await wrapper.find('.action-btn-primary').trigger('click');
       await flushPromises();
 
-      expect(characterStore.selectCharacter).toHaveBeenCalledWith('c1');
+      // P9-037 修复：弹窗只负责 emit，角色选择由 App.vue 统一处理，避免双重初始化
+      expect(characterStore.selectCharacter).not.toHaveBeenCalled();
       expect(wrapper.emitted('select')).toEqual([['c1']]);
     });
   });

@@ -342,20 +342,44 @@ describe('useShopStore - 商店 Store', () => {
       expect(store.lastRefresh.get('general_goods')).toBe(12345);
     });
 
-    it('isLoading 守卫：重复调用 init 直接返回', async () => {
-      vi.mocked(shopDbService.getAllShopConfigs).mockResolvedValue(SHOPS);
-      vi.mocked(shopDbService.getCurrentShopId).mockResolvedValue(null);
+    // P14-607 修复：并发 init 不再"第二个调用者直接返回"，
+    // 而是复用进行中的加载 Promise，第二个调用者等待首个加载完成后才 resolve
+    it('P14-607：并发调用 init 复用 in-flight Promise，等待首个加载完成', async () => {
+      const configs = [makeShopConfig({ id: 'shop_a' })];
+      // Arrange：延迟 DB 响应，制造两个 init 并发交叠的窗口
+      vi.mocked(shopDbService.getAllShopConfigs).mockImplementationOnce(
+        () => new Promise(resolve => setTimeout(() => resolve(configs), 10))
+      );
       vi.mocked(shopDbService.getAllSoldItems).mockResolvedValue([]);
       vi.mocked(shopDbService.getAllShopItemsStorage).mockResolvedValue([]);
 
       const store = useShopStore();
-      // 第一次调用设置 isLoading=true，模拟并发
-      store.$patch({ isLoading: true });
+      // Act：同时发起两次 init（不 await 第一次）
+      const first = store.init();
+      const second = store.init();
 
+      // 加载进行中：isLoading 为 true
+      expect(store.isLoading).toBe(true);
+
+      await Promise.all([first, second]);
+
+      // Assert：DB 配置只加载一次，两次调用均等待首个加载完成
+      expect(shopDbService.getAllShopConfigs).toHaveBeenCalledTimes(1);
+      expect(store.shops).toEqual(configs);
+      expect(store.isLoading).toBe(false);
+    });
+
+    it('P14-607：init 完成后可再次 init 重新加载（in-flight Promise 已复位）', async () => {
+      vi.mocked(shopDbService.getAllShopConfigs).mockResolvedValue(SHOPS);
+      vi.mocked(shopDbService.getAllSoldItems).mockResolvedValue([]);
+      vi.mocked(shopDbService.getAllShopItemsStorage).mockResolvedValue([]);
+
+      const store = useShopStore();
+      await store.init();
       await store.init();
 
-      // isLoading 为 true 时直接返回，未加载配置
-      expect(shopDbService.getAllShopConfigs).not.toHaveBeenCalled();
+      // 前一次 init 已结束，第二次会重新加载（共 2 次）
+      expect(shopDbService.getAllShopConfigs).toHaveBeenCalledTimes(2);
     });
   });
 

@@ -39,6 +39,8 @@ vi.mock('@/modules/log/db', () => ({
   adventureLogDbService: {
     saveAdventureLog: vi.fn().mockResolvedValue(undefined),
     getAdventureLog: vi.fn().mockResolvedValue(null),
+    // P14-710 修复：addLogEntry 改用单条增量追加
+    appendAdventureLogEntry: vi.fn().mockResolvedValue(undefined),
   },
 }));
 
@@ -208,7 +210,11 @@ describe('useLogStore - 冒险日志 Store', () => {
       expect(store.logs[1].id).toBe('old');
       expect(store.logCount).toBe(2);
       // 持久化（currentCharacterId 已设置）
-      expect(adventureLogDbService.saveAdventureLog).toHaveBeenCalledWith('c1', store.logs);
+      // P14-710 修复：新增日志改为单条增量追加，不再整表重写
+      expect(adventureLogDbService.appendAdventureLogEntry).toHaveBeenCalledWith(
+        'c1',
+        expect.objectContaining({ id: 'new', type: 'combat', message: '新日志' })
+      );
       // emit 事件携带格式化后的字段
       expect(spy).toHaveBeenCalledWith({
         type: 'combat',
@@ -232,7 +238,7 @@ describe('useLogStore - 冒险日志 Store', () => {
     it('持久化失败时调用 errorHandler.report 但仍 emit 事件', async () => {
       const spy = vi.fn();
       eventBus.on(GameEvents.LOG_ENTRY_ADDED, spy);
-      vi.mocked(adventureLogDbService.saveAdventureLog).mockRejectedValueOnce(new Error('db fail'));
+      vi.mocked(adventureLogDbService.appendAdventureLogEntry).mockRejectedValueOnce(new Error('db fail'));
 
       const store = useLogStore();
       mocks.gameStore.currentCharacterId = 'c1';

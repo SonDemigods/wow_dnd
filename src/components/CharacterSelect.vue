@@ -30,33 +30,33 @@
 
     <!-- 二级弹窗：开始游戏 -->
     <CharacterSelectPopup
-      :visible="showCharacterSelectPopup"
+      :visible="activeSecondaryPopup === 'start'"
       :version-mismatch="versionMismatch"
-      @close="showCharacterSelectPopup = false"
+      @close="activeSecondaryPopup = null"
       @select="handleSelect"
       @create="handleCreate"
     />
 
     <!-- 二级弹窗：存档管理 -->
     <ArchiveManagerPopup
-      :visible="showArchiveManager"
+      :visible="activeSecondaryPopup === 'archive'"
       :version-mismatch="versionMismatch"
-      @close="showArchiveManager = false"
+      @close="activeSecondaryPopup = null"
       @migrated="handleMigrated"
     />
 
     <!-- 二级弹窗：系统设置（复用 SystemPopup，隐藏退出游戏按钮） -->
     <SystemPopup
-      :visible="showSystem"
+      :visible="activeSecondaryPopup === 'system'"
       :show-exit-button="false"
-      @close="showSystem = false"
+      @close="activeSecondaryPopup = null"
       @open-audio="openAudioFromSystem"
     />
 
     <!-- 二级弹窗：关于 -->
     <AboutPopup
-      :visible="showAbout"
-      @close="showAbout = false"
+      :visible="activeSecondaryPopup === 'about'"
+      @close="activeSecondaryPopup = null"
     />
 
     <!-- 音量设置弹窗（懒挂载，参照 GameMain 的 popupMounted + showXxx 双标志） -->
@@ -120,12 +120,16 @@ const currentDataVersion = computed(() => gameStore.getCurrentDataVersion() ?? '
 /** 当前代码期望的数据版本（用于警告横幅显示 v{期望版本}） */
 const expectedDataVersion = computed(() => gameStore.getExpectedDataVersion());
 
+// ==================== 二级弹窗标识类型 ====================
+/** 二级弹窗标识（P14-916：4 个二级弹窗的联合类型），需在组件选项之前声明以便暴露给模板 */
+type SecondaryPopupKey = 'start' | 'archive' | 'system' | 'about';
+
 // ==================== 弹窗显隐状态 ====================
-/** 4 个二级弹窗互斥：同一时刻只开一个（用户点击遮罩关闭后再开下一个） */
-const showCharacterSelectPopup = ref(false);
-const showArchiveManager = ref(false);
-const showSystem = ref(false);
-const showAbout = ref(false);
+/**
+ * P14-916 修复：4 个二级弹窗改由单一"当前打开的弹窗"状态驱动，
+ * 打开任一弹窗即隐式关闭其余，强制互斥，杜绝同时打开多个。
+ */
+const activeSecondaryPopup = ref<SecondaryPopupKey | null>(null);
 
 /**
  * 音量设置弹窗懒挂载标志（B1/B2：异步组件延迟加载）
@@ -174,22 +178,22 @@ onMounted(async () => {
 
 function openStartPopup() {
   eventBus.emit(GameEvents.UI_CLICK, { source: 'menu_start_game' });
-  showCharacterSelectPopup.value = true;
+  activeSecondaryPopup.value = 'start';
 }
 
 function openArchivePopup() {
   eventBus.emit(GameEvents.UI_CLICK, { source: 'menu_archive' });
-  showArchiveManager.value = true;
+  activeSecondaryPopup.value = 'archive';
 }
 
 function openSystemPopup() {
   eventBus.emit(GameEvents.UI_CLICK, { source: 'menu_system' });
-  showSystem.value = true;
+  activeSecondaryPopup.value = 'system';
 }
 
 function openAboutPopup() {
   eventBus.emit(GameEvents.UI_CLICK, { source: 'menu_about' });
-  showAbout.value = true;
+  activeSecondaryPopup.value = 'about';
 }
 
 // ==================== 二级弹窗事件转发 ====================
@@ -215,7 +219,7 @@ function handleMigrated() {
 
 /** 从系统菜单打开音量设置：关闭系统弹窗 → 懒挂载并打开音量设置弹窗 */
 function openAudioFromSystem() {
-  showSystem.value = false;
+  activeSecondaryPopup.value = null;
   popupMounted.audioSettings = true;
   showAudioSettings.value = true;
 }

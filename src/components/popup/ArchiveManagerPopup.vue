@@ -258,18 +258,34 @@ async function confirmImport() {
   if (!selectedFile.value) return;
   showImportModal.value = false;
 
+  let result: ImportResult;
   try {
-    const result: ImportResult = await characterStore.importBackup(selectedFile.value);
-    if (result.success) {
-      eventBus.emit(GameEvents.DATA_IMPORTED, null);
-      // 刷新数据和角色列表
+    result = await characterStore.importBackup(selectedFile.value);
+  } catch (error) {
+    // P14-904 修复：仅导入本身的异常才提示"导入失败"
+    showResult(false, '导入失败', (error as Error).message || '未知错误');
+    selectedFile.value = null;
+    return;
+  }
+
+  if (result.success) {
+    eventBus.emit(GameEvents.DATA_IMPORTED, null);
+    // 刷新数据和角色列表
+    // P14-904 修复：DB 导入已成功，refreshData 失败单独提示刷新异常，
+    // 原实现被外层 catch 吞掉并向用户显示"导入失败"，否定了已完成的导入结果
+    try {
       await refreshData();
       showResult(true, '导入成功', `已成功导入 ${result.importedStores.length} 张数据表`);
-    } else {
-      showResult(false, '导入失败', result.error || '未知错误');
+    } catch (refreshError) {
+      showResult(
+        true,
+        '导入成功（刷新异常）',
+        `数据已导入 ${result.importedStores.length} 张数据表，但界面数据刷新失败：` +
+          `${(refreshError as Error).message || '未知错误'}。重新打开界面后生效。`
+      );
     }
-  } catch (error) {
-    showResult(false, '导入失败', (error as Error).message || '未知错误');
+  } else {
+    showResult(false, '导入失败', result.error || '未知错误');
   }
 
   selectedFile.value = null;

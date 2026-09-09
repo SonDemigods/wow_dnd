@@ -23,6 +23,7 @@ import {
   filterItems,
   sortAndFilterInventory,
   computeUseEffect,
+  computeStatBonus,
 } from '@/modules/inventory/service';
 import { getItemDisplayName } from '@/modules/item/typeRegistry';
 import type { Item, InventoryItem, ItemFilters } from '@/modules/inventory/types';
@@ -500,5 +501,53 @@ describe('computeUseEffect 物品使用效果', () => {
     // P3.3：effects 为空数组时返回 null
     const item = makeItem({ effects: [] } as Partial<Item>);
     expect(computeUseEffect(item)).toBeNull();
+  });
+});
+
+describe('computeStatBonus 属性加成提取', () => {
+  it('单个 stat 效果返回其 value', () => {
+    // Arrange
+    const item = makeItem({ effects: [{ type: 'stat', value: { strength: 5 } }] } as Partial<Item>);
+    // Act & Assert
+    expect(computeStatBonus(item)).toEqual({ strength: 5 });
+  });
+
+  it('多个 stat 效果全部合并（P14-406：与 db 层 Object.assign 写入口径一致）', () => {
+    // Arrange：两个 stat 效果，旧实现只取第一个会丢敏捷加成
+    const item = makeItem({
+      effects: [
+        { type: 'stat', value: { strength: 5 } },
+        { type: 'stat', value: { agility: 3, strength: 6 } },
+      ],
+    } as Partial<Item>);
+    // Act
+    const bonus = computeStatBonus(item);
+    // Assert：同名键后写覆盖前写，与 db 写入后的回读结果一致
+    expect(bonus).toEqual({ strength: 6, agility: 3 });
+  });
+
+  it('stat 效果与非 stat 效果混合时只取 stat', () => {
+    const item = makeItem({
+      effects: [
+        { type: 'health_restore', value: 50 },
+        { type: 'stat', value: { intellect: 2 } },
+      ],
+    } as Partial<Item>);
+    expect(computeStatBonus(item)).toEqual({ intellect: 2 });
+  });
+
+  it('无 stat 效果返回 null', () => {
+    const item = makeItem({ effects: [{ type: 'health_restore', value: 50 }] } as Partial<Item>);
+    expect(computeStatBonus(item)).toBeNull();
+  });
+
+  it('stat 效果 value 非对象时忽略并返回 null', () => {
+    const item = makeItem({ effects: [{ type: 'stat', value: 10 }] } as unknown as Partial<Item>);
+    expect(computeStatBonus(item)).toBeNull();
+  });
+
+  it('非消耗品返回 null', () => {
+    const item = makeItem({ kind: 'material', effects: [] } as unknown as Partial<Item>);
+    expect(computeStatBonus(item)).toBeNull();
   });
 });

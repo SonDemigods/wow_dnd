@@ -30,9 +30,10 @@ const props = defineProps<{
   modelValue: FormFieldValue;
 }>();
 
+// P14-928 修复：删除从未 emit 的 blur 声明（复选框组无失焦校验语义），
+// 避免误导调用方以为该组件会触发 blur 事件
 const emit = defineEmits<{
   'update:modelValue': [value: string[]];
-  blur: [];
 }>();
 
 /** 判断是否选中 */

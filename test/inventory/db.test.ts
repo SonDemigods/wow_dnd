@@ -54,6 +54,64 @@ describe('InventoryDbService - 背包数据层（fake-indexeddb 真实 CRUD）',
     ]);
   });
 
+  // -------------------- P14-405：mapToItem 脏数据白名单校验 --------------------
+
+  describe('mapToItem：rarity/subtype 脏数据校验（P14-405）', () => {
+    /** 以脏数据直接写入 config_items，绕过 saveItemTemplate 的正常字段 */
+    async function putRawItem(o: Record<string, unknown>): Promise<void> {
+      await db.config_items.put({
+        id: 'raw-1',
+        name: '脏数据物品',
+        type: 'potion',
+        rarity: 'common',
+        level: 1,
+        icon: 'icon',
+        description: '',
+        bonus: {},
+        effect: null,
+        value: 0,
+        stackable: true,
+        consumable: true,
+        template: null,
+        levelRequirement: null,
+        capabilities: [],
+        ...o,
+      });
+    }
+
+    it('非法 rarity 回退为 common，不将脏值带入运行时', async () => {
+      await putRawItem({ id: 'dirty-rarity', kind: 'material', rarity: 'raee' });
+      const result = await inventoryDbService.getItemTemplate('dirty-rarity');
+      expect(result!.rarity).toBe('common');
+    });
+
+    it('合法 rarity 原样保留', async () => {
+      await putRawItem({ id: 'ok-rarity', kind: 'material', rarity: 'epic' });
+      const result = await inventoryDbService.getItemTemplate('ok-rarity');
+      expect(result!.rarity).toBe('epic');
+    });
+
+    it('非法消耗品 subtype 回退为 potion', async () => {
+      await putRawItem({ id: 'dirty-subtype', kind: 'consumable', subtype: 'cake', effects: [] });
+      const result = await inventoryDbService.getItemTemplate('dirty-subtype');
+      expect(result!.kind).toBe('consumable');
+      expect((result as ConsumableItem).subtype).toBe('potion');
+    });
+
+    it('合法消耗品 subtype 原样保留', async () => {
+      await putRawItem({ id: 'ok-subtype', kind: 'consumable', subtype: 'scroll', effects: [] });
+      const result = await inventoryDbService.getItemTemplate('ok-subtype');
+      expect((result as ConsumableItem).subtype).toBe('scroll');
+    });
+
+    it('货币 subtype 脏值不回传，恒为 gold', async () => {
+      await putRawItem({ id: 'dirty-currency', kind: 'currency', subtype: 'gem' });
+      const result = await inventoryDbService.getItemTemplate('dirty-currency');
+      expect(result!.kind).toBe('currency');
+      expect((result as { subtype: string }).subtype).toBe('gold');
+    });
+  });
+
   // -------------------- 背包表 char_inventory --------------------
 
   describe('saveInventory / getInventory：背包读写', () => {

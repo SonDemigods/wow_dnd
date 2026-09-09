@@ -162,6 +162,13 @@ class AudioService implements IAudioService {
         // 生成混响脉冲响应并建立效果链（需要在 AudioContext 运行后）
         await this.ensureReverbReady();
 
+        // P14-707 修复：首次交互启动成功后，重放未就绪期间排队的音效
+        // （此前 pending 音效仅靠 playSfx 内部的 tryResume 回调重放，
+        //  经此监听器启动的路径会丢失 pending）
+        if (this.isReady()) {
+          this.flushPendingSfx();
+        }
+
         if (import.meta.env.DEV) {
           console.log('[AudioService] AudioContext 已启动，效果链已连接');
         }
@@ -208,6 +215,22 @@ class AudioService implements IAudioService {
         }
       }
     }
+  }
+
+  /**
+   * 重放未就绪期间排队的音效（P14-707 修复）
+   *
+   * AudioContext 就绪后调用：将 pendingSfxTypes 中排队的音效逐一经 sfxSynth 播放后清空。
+   * 由首次交互启动成功路径与 playSfx 的 tryResume 成功回调共同调用；两者都以播放后清空
+   * 收敛，故先后顺序不会造成重复播放。BGM 场景（pendingBgmScene）由 setBgmScene 的就绪回调
+   * 独立重放，不在本方法范围内。
+   */
+  private flushPendingSfx(): void {
+    if (this.pendingSfxTypes.size === 0) return;
+    for (const type of this.pendingSfxTypes) {
+      this.sfxSynth?.playSfx(type);
+    }
+    this.pendingSfxTypes.clear();
   }
 
   /** 生成混响脉冲响应并建立效果链（需在 AudioContext 运行后调用） */
@@ -303,25 +326,27 @@ class AudioService implements IAudioService {
 
   // ==================== 公共 API ====================
 
-  /** 播放指定音效（未就绪时调用 tryResume 尝试启动 AudioContext） */
+  /** 播放指定音效（未就绪时入队并尝试启动 AudioContext） */
   playSfx(type: SfxType): void {
-    if (!this.isReady()) {
-      // P10-023 修复：节流 tryResume 调用，AudioContext 恒不可启动时避免 pendingSfxTypes 无限累积
-      if (Date.now() - this.lastResumeAttempt < 5000) return;
-      this.lastResumeAttempt = Date.now();
-      // P8-023 修复：用 pendingSfxTypes Set 去重，防止 contextReady 后多次重放同一音效
-      if (this.pendingSfxTypes.has(type)) return;
-      this.pendingSfxTypes.add(type);
-      // P7-025 修复：tryResume 后若 context 就绪则重放本次请求，避免首次手势音效被吞
-      this.tryResume().then(() => {
-        this.pendingSfxTypes.delete(type);
-        if (this.isReady()) {
-          this.sfxSynth?.playSfx(type);
-        }
-      });
+    if (this.isReady()) {
+      this.sfxSynth?.playSfx(type);
       return;
     }
-    this.sfxSynth?.playSfx(type);
+    // P14-707 修复：未就绪时"先入队再判节流"——节流窗口内的音效不再被静默丢弃，
+    // 而是保留在 pendingSfxTypes，待任一就绪路径经 flushPendingSfx 重放。
+    // P8-023 修复：用 pendingSfxTypes Set 去重，防止就绪后多次重放同一音效
+    if (this.pendingSfxTypes.has(type)) return;
+    this.pendingSfxTypes.add(type);
+    // P10-023 修复：节流 tryResume 调用，AudioContext 恒不可启动时避免频繁重试。
+    // 节流仅决定是否触发本次重试，不再决定音效是否入队（入队已完成）
+    if (Date.now() - this.lastResumeAttempt < 5000) return;
+    this.lastResumeAttempt = Date.now();
+    // P7-025 修复：tryResume 后若 context 就绪则重放排队的音效，避免首次手势音效被吞
+    this.tryResume().then(() => {
+      if (this.isReady()) {
+        this.flushPendingSfx();
+      }
+    });
   }
 
   /** 切换 BGM 场景（未就绪时调用 tryResume 尝试启动 AudioContext） */

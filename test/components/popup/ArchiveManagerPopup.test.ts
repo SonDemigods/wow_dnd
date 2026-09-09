@@ -17,6 +17,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import ArchiveManagerPopup from '@/components/popup/ArchiveManagerPopup.vue';
 import { useCharacterStore } from '@/modules/character';
+import { useBaseStore } from '@/modules/base';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { migrationService } from '@/modules/data';
 import { createStubPinia } from '../../utils/setup';
@@ -139,6 +140,73 @@ describe('ArchiveManagerPopup 存档管理弹窗组件', () => {
       const titles = wrapper.findAll('.confirm-modal h3');
       const successTitle = titles.filter(h => h.text().includes('修复成功'));
       expect(successTitle.length).toBe(1);
+    });
+  });
+
+  // P14-904 修复：导入成功但刷新失败时不再误报"导入失败"
+  describe('导入存档', () => {
+    /** 通过文件 input 的 change 事件走完整验证 + 确认导入流程 */
+    async function selectAndConfirmImport(wrapper: ReturnType<typeof mountComp>) {
+      const file = new File(['{}'], 'backup.json', { type: 'application/json' });
+      const input = wrapper.find('input[type="file"]');
+      Object.defineProperty(input.element, 'files', { value: [file], configurable: true });
+      await input.trigger('change');
+      await flushPromises();
+      await wrapper.find('.confirm-btn-delete').trigger('click');
+      await flushPromises();
+    }
+
+    it('P14-904：导入成功但 refreshData 失败时提示刷新异常而非"导入失败"', async () => {
+      const characterStore = useCharacterStore(pinia);
+      const baseStore = useBaseStore(pinia);
+      vi.mocked(characterStore.validateImportBackup).mockResolvedValue({ success: true } as ValidationResult);
+      vi.mocked(characterStore.importBackup).mockResolvedValue({
+        success: true,
+        importedStores: ['t1', 't2'],
+        skippedStores: [],
+      } as ImportResult);
+      vi.mocked(baseStore.loadAllData).mockRejectedValue(new Error('刷新失败'));
+      const importedSpy = vi.fn();
+      eventBus.on(GameEvents.DATA_IMPORTED, importedSpy);
+
+      const wrapper = mountComp({ visible: true });
+      await selectAndConfirmImport(wrapper);
+
+      // 导入本身已成功：DATA_IMPORTED 已发出
+      expect(importedSpy).toHaveBeenCalledTimes(1);
+      const titles = wrapper.findAll('.confirm-modal h3');
+      const resultTitle = titles.map(h => h.text()).find(t => t.includes('导入'));
+      expect(resultTitle).toContain('导入成功');
+      expect(resultTitle).toContain('刷新异常');
+      expect(resultTitle).not.toContain('导入失败');
+    });
+
+    it('P14-904：导入与刷新均成功时提示"导入成功"', async () => {
+      const characterStore = useCharacterStore(pinia);
+      vi.mocked(characterStore.validateImportBackup).mockResolvedValue({ success: true } as ValidationResult);
+      vi.mocked(characterStore.importBackup).mockResolvedValue({
+        success: true,
+        importedStores: ['t1'],
+        skippedStores: [],
+      } as ImportResult);
+
+      const wrapper = mountComp({ visible: true });
+      await selectAndConfirmImport(wrapper);
+
+      const titles = wrapper.findAll('.confirm-modal h3');
+      expect(titles.some(h => h.text() === '导入成功')).toBe(true);
+    });
+
+    it('P14-904：importBackup 抛异常时才提示"导入失败"', async () => {
+      const characterStore = useCharacterStore(pinia);
+      vi.mocked(characterStore.validateImportBackup).mockResolvedValue({ success: true } as ValidationResult);
+      vi.mocked(characterStore.importBackup).mockRejectedValue(new Error('DB 写入失败'));
+
+      const wrapper = mountComp({ visible: true });
+      await selectAndConfirmImport(wrapper);
+
+      const titles = wrapper.findAll('.confirm-modal h3');
+      expect(titles.some(h => h.text() === '导入失败')).toBe(true);
     });
   });
 

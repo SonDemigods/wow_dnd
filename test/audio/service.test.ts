@@ -285,6 +285,42 @@ describe('AudioService 音频服务核心', () => {
     });
   });
 
+  // -------------------- P14-707：resume 节流期内 SFX 不得静默丢弃 --------------------
+
+  describe('P14-707：playSfx 节流期内排队与重放', () => {
+    it('节流期内的不同类型 SFX 入队，resume 成功后全部重放', async () => {
+      await audioService.init();
+
+      // 第 1 次调用：非节流期触发 tryResume，但 Tone.start 失败（context 保持 suspended）
+      vi.mocked(Tone.start).mockRejectedValueOnce(new Error('not allowed'));
+      audioService.playSfx('attack_hit');
+      await new Promise(r => setTimeout(r, 10)); // 等待 tryResume 回调完成
+      expect(sfxSynthMock.playSfx).not.toHaveBeenCalled();
+
+      // 第 2 次调用：处于 5s 节流期内且类型不同 → 旧实现会静默丢弃，新实现入队
+      audioService.playSfx('ui_click');
+
+      // 模拟首次交互启动成功 → 就绪后 flushPendingSfx 重放两个 pending 音效
+      await simulateFirstInteraction();
+
+      expect(sfxSynthMock.playSfx).toHaveBeenCalledWith('attack_hit');
+      expect(sfxSynthMock.playSfx).toHaveBeenCalledWith('ui_click');
+    });
+
+    it('节流期内重复同类型 playSfx 去重，就绪后仅重放一次', async () => {
+      await audioService.init();
+      vi.mocked(Tone.start).mockRejectedValueOnce(new Error('not allowed'));
+      audioService.playSfx('step');
+      await new Promise(r => setTimeout(r, 10));
+
+      // 同类型重复调用：pending 已有则直接返回，不产生重复队列项
+      audioService.playSfx('step');
+
+      await simulateFirstInteraction();
+      expect(sfxSynthMock.playSfx).toHaveBeenCalledTimes(1);
+    });
+  });
+
   // -------------------- getSettings / updateSettings --------------------
 
   describe('getSettings / updateSettings', () => {

@@ -118,6 +118,25 @@ describe('ConfigManager 配置表管理组件', () => {
     });
   });
 
+  // P14-926 修复：克隆按当前表元数据的主键名（省略时默认 'id'）剥离标识字段
+  describe('行克隆', () => {
+    it('AdminTable emit clone → 以 create 模式打开表单且克隆数据剥离主键字段', async () => {
+      const store = useAdminStore(pinia);
+      store.selectedConfigTable = 'factions';
+      const wrapper = shallowMount(ConfigManager, { global: { plugins: [pinia] } });
+      await wrapper.findComponent(AdminTable).vm.$emit('clone', { id: 'alliance', name: '光辉盟约' });
+      const openEditForm = vi.mocked(store.openEditForm);
+      expect(openEditForm).toHaveBeenCalledTimes(1);
+      const [cloned, title] = openEditForm.mock.calls[0];
+      // 主键字段已按元数据主键名剥离，其余字段保留
+      expect(cloned).not.toHaveProperty('id');
+      expect(cloned).toEqual({ name: '光辉盟约' });
+      expect(title).toContain('克隆');
+      // 克隆必须以 create 模式保存，避免覆盖原记录
+      expect(store.formConfig.mode).toBe('create');
+    });
+  });
+
   describe('删除流程', () => {
     it('AdminTable emit delete → 显示 .confirm-overlay 确认弹窗', async () => {
       const wrapper = shallowMount(ConfigManager, { global: { plugins: [pinia] } });

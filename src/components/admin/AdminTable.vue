@@ -59,13 +59,13 @@
             <td :colspan="visibleColumns.length + (selectable ? 2 : 1)" class="empty-cell">暂无数据</td>
           </tr>
           <template v-for="(row, index) in data" :key="getRowKey(row, index)">
-            <tr :class="{ 'row-selected': isRowSelected(row) }">
+            <tr :class="{ 'row-selected': isRowSelected(row, index) }">
               <!-- 批量选择 checkbox -->
               <td v-if="selectable" class="checkbox-col">
                 <input
                   type="checkbox"
-                  :checked="isRowSelected(row)"
-                  @change="toggleSelectRow(row)"
+                  :checked="isRowSelected(row, index)"
+                  @change="toggleSelectRow(row, index)"
                 />
               </td>
               <td v-for="col in visibleColumns" :key="col.key">
@@ -204,7 +204,13 @@ const visibleColumns = computed(() => {
 
 const selectedIds = ref<Set<string>>(new Set());
 
-/** 获取行的唯一 key */
+/**
+ * 获取行的唯一 key
+ *
+ * P14-924 修复：无 id/characterId/__pk 的行回退为 `row-${index}`，
+ * key 的来源必须包含行索引以保证唯一；所有调用方一律传入真实行索引，
+ * 禁止再传固定 0（否则多行 key 全部坍缩为 row-0，选择/展开互相错行）。
+ */
 function getRowKey(row: T, index: number): string {
   return (row.id ?? row.characterId ?? row.__pk ?? `row-${index}`) as string;
 }
@@ -212,35 +218,35 @@ function getRowKey(row: T, index: number): string {
 /** 全选状态 */
 const isAllSelected = computed(() => {
   if (props.data.length === 0) return false;
-  return props.data.every(row => selectedIds.value.has(getRowKey(row, 0)));
+  return props.data.every((row, i) => selectedIds.value.has(getRowKey(row, i)));
 });
 
 /** 半选状态（部分选中） */
 const isIndeterminate = computed(() => {
   if (props.data.length === 0) return false;
-  const selectedCount = props.data.filter(row => selectedIds.value.has(getRowKey(row, 0))).length;
+  const selectedCount = props.data.filter((row, i) => selectedIds.value.has(getRowKey(row, i))).length;
   return selectedCount > 0 && selectedCount < props.data.length;
 });
 
-/** 判断行是否选中 */
-function isRowSelected(row: T): boolean {
-  return selectedIds.value.has(getRowKey(row, 0));
+/** 判断行是否选中（index 为行在 data 中的真实索引，用于无主键行的唯一 key） */
+function isRowSelected(row: T, index: number): boolean {
+  return selectedIds.value.has(getRowKey(row, index));
 }
 
 /** 切换全选 */
 function toggleSelectAll(e: Event): void {
   const target = e.target as HTMLInputElement;
   if (target.checked) {
-    props.data.forEach(row => selectedIds.value.add(getRowKey(row, 0)));
+    props.data.forEach((row, i) => selectedIds.value.add(getRowKey(row, i)));
   } else {
-    props.data.forEach(row => selectedIds.value.delete(getRowKey(row, 0)));
+    props.data.forEach((row, i) => selectedIds.value.delete(getRowKey(row, i)));
   }
   emitSelectionChange();
 }
 
-/** 切换单行选择 */
-function toggleSelectRow(row: T): void {
-  const key = getRowKey(row, 0);
+/** 切换单行选择（index 为行在 data 中的真实索引） */
+function toggleSelectRow(row: T, index: number): void {
+  const key = getRowKey(row, index);
   if (selectedIds.value.has(key)) {
     selectedIds.value.delete(key);
   } else {
@@ -316,8 +322,9 @@ function formatDetailValue(value: unknown): string {
 // 暴露方法供父组件调用
 defineExpose({
   clearSelection,
-  toggleRowDetail: (row: T) => {
-    const key = getRowKey(row, 0);
+  // P14-924 修复：index 必传，保证无主键行的展开 key 与模板渲染一致
+  toggleRowDetail: (row: T, index: number) => {
+    const key = getRowKey(row, index);
     if (expandedRows.value.has(key)) {
       expandedRows.value.delete(key);
     } else {

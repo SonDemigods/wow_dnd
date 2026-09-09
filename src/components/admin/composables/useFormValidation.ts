@@ -66,7 +66,8 @@ export function useFormValidation(
 
     // min/max 校验（仅对 number 类型）
     if (field.type === 'number') {
-      const numValue = typeof value === 'string' ? Number(value) : Number(value);
+      // P14-930 修复：原三元两分支均为 Number(value) 完全相同，合并为单一表达式，校验行为不变
+      const numValue = Number(value);
       if (!isNaN(numValue)) {
         if (field.min !== undefined && numValue < field.min) {
           return `不能小于 ${field.min}`;

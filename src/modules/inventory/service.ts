@@ -305,12 +305,22 @@ export function computeUseEffect(itemTemplate: Item): ItemEffect | null {
  *
  * 非消耗品或无 stat 效果时返回 null。
  *
+ * P14-406 修复：与 db 层 `extractLegacyEffectBonus` 的写入口径对齐——DB 侧用
+ * `Object.assign` 合并全部 stat 效果为单个 bonus 字段，运行时若只取第一个，
+ * 同一物品经历一次存读后加成会静默缩水（内存与 DB 行为不一致）。
+ *
  * @param itemTemplate - 物品模板
  * @returns 属性加成对象，无属性加成返回 null
  */
 export function computeStatBonus(itemTemplate: Item): Partial<Stats> | null {
   if (itemTemplate.kind !== 'consumable') return null;
-  const statEffect = itemTemplate.effects.find(e => e.type === 'stat');
-  if (!statEffect || typeof statEffect.value !== 'object') return null;
-  return statEffect.value as Partial<Stats>;
+  const merged: Partial<Stats> = {};
+  let hasStatEffect = false;
+  for (const e of itemTemplate.effects) {
+    if (e.type === 'stat' && typeof e.value === 'object' && e.value !== null) {
+      Object.assign(merged, e.value as Partial<Stats>);
+      hasStatEffect = true;
+    }
+  }
+  return hasStatEffect ? merged : null;
 }

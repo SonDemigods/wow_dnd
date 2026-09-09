@@ -1,112 +1,8 @@
 # 当前待修复问题
 
-> 最近检查：2026-08-27（第十二轮 P3 续修复完成 — 18 项已修复归档）
-> tsc / eslint：零错误 | vitest：5869 通过 / 52 失败（51 项预存失败）
+> 最近检查：2026-09-09（第十三轮 P14 系列收尾完成 — 44 项已修复归档，P14 系列清零）
+> tsc / eslint：零错误 | vitest：5990 通过 / 0 失败（218 个测试文件全绿）
 > 归档目录：[doc/fixed/](./)
-
----
-
-## Batch 1: Combat 模块
-
-### P2（重要逻辑错误）— 未修复
-
-| 编号 | 文件 | 说明 |
-|------|------|------|
-| P14-204 | pets/types.ts + pets/service.ts | **宠物 AI 目标选择未实现**：死代码，暂不修复（非 bug）。 |
-
-### P3（次要 — 代码质量/边界情况）— 未修复
-
-| 编号 | 文件 | 说明 |
-|------|------|------|
-| P14-009 | useEnemyAction.ts 模块闭包 | availableSkillsCache 可变闭包变量造成隐式顺序耦合。 |
-| P14-010 | combat/store.ts vs usePlayerSkill.ts | canCastSkill/consumeSkillResource 重复实现。 |
-| P14-015 | combat/effects/handlers/shield.ts | 查询方法带副作用；护盾耗尽后残留至下次 tick。 |
-| P14-016 | combat/ai/types.ts + strategies.ts | BattleContext.playerHasDebuff 死字段。 |
-| P14-017 | combat/ai/strategies.ts AggressiveStrategy | 注释与实际行为不一致。 |
-| P14-018 | combat/ai/strategies.ts BalancedStrategy | 低血治疗受概率门控。 |
-| P14-021 | combat/effects/pipeline.ts | attack_multiplier 乘法与 bonus_percent 加法语义不一致。 |
-
----
-
-## Batch 2: Character + Equipment + Inventory
-
-### P3（次要 — 代码质量/边界情况）— 未修复
-
-| 编号 | 文件 | 说明 |
-|------|------|------|
-| P14-303 | equipment/composables/useSetBonus.ts | reapplySetBonuses apply 中途抛错时部分 apply 不被清理。 |
-| P14-304 | equipment/composables/useEquipmentState.ts reset() | 死代码重复。 |
-| P14-305 | character/db.ts fromStorageFormat() | defaultZeroStats 模块级常量共享引用。 |
-| P14-306 | equipment/composables/useEquipmentState.ts initialize() | equippedAt 仅运行时。 |
-| P14-307 | equipment/setTypes.ts + useSetBonus.ts | percent_stat/resource/trigger 套装效果被静默忽略。 |
-| P14-310 | equipment/composables/useEquipmentState.ts totalStats | 不含套装 stat 加成。 |
-| P14-403 | useItemEffect.ts + useInventoryItems.ts | await 后用陈旧 index 操作。 |
-| P14-404 | useInventoryState.ts initialize() | 无 try-catch/errorReporter。 |
-| P14-405 | inventory/db.ts mapToItem | rarity/subtype 直接 as 转换无校验。 |
-| P14-406 | inventory/db.ts vs service.ts | extractLegacyEffectBonus 合并所有 stat 效果但运行时只取第一个。 |
-| P14-407 | useInventoryState.ts | addItemTemplate/removeItemTemplate fire-and-forget DB 写。 |
-
----
-
-## Batch 3: Exploration + Game + Map + Quest + Boss + Enemy + Shop
-
-### P3（次要 — 代码质量/边界情况）— 未修复
-
-| 编号 | 文件 | 说明 |
-|------|------|------|
-| P14-603 | enemy/service.ts | 敌人六维属性推导系数硬编码。 |
-| P14-604 | shop/service.ts | 商店生成魔法数字硬编码。 |
-| P14-607 | shop/store.ts init() | isLoading 并发调用不等待。 |
-| P14-609 | boss/phaseManager.ts | 依赖 phases 预排序，不做校验。 |
-
----
-
-## Batch 4A: Audio + Data + Console + Bus + Log + Config
-
-### P3（次要 — 代码质量/边界情况）— 未修复
-
-| 编号 | 文件 | 说明 |
-|------|------|------|
-| P14-704 | data/importer.ts | 注释声明 runMigrations 但从未实现。 |
-| P14-705 | config/cache.ts | invalidate 与 in-flight 加载竞态。同 P11-505。 |
-| P14-707 | audio/service.ts playSfx | resume 节流期内 SFX 被静默丢弃。 |
-| P14-708 | audio/synth/bgmSynth.ts | 静音时 Pattern/Loop 持续运行消耗 CPU。 |
-| P14-709 | log/db.ts saveAdventureLog | 每次写入强制覆盖原始时间戳。 |
-| P14-710 | log/store.ts addLogEntry | 每次新增整表重写。 |
-
----
-
-## Batch 4B: Services + Utils + Composables + Components
-
-### P3（次要 — 代码质量/边界情况）— 未修复
-
-| 编号 | 文件 | 说明 |
-|------|------|------|
-| P14-803 | utils/importData.ts parseCSV | 纯数字字符串被 Number() 强转。 |
-
----
-
-## Batch 4C: Components + Composables 补查
-
-### P3（次要 — 代码质量/边界情况）— 未修复
-
-| 编号 | 文件 | 说明 |
-|------|------|------|
-| P14-902 | popup/CombatPopup.vue useItem | heal floater 用 HP 差值计算会被敌人伤害抵消。 |
-| P14-903 | popup/SkillsPopup.vue activateSkill | 满槽时静默替换已记忆技能。 |
-| P14-904 | popup/ArchiveManagerPopup.vue confirmImport | DB 导入成功但 refresh 抛错时显示"导入失败"。 |
-| P14-905 | popup/QuestBoardPopup.vue getBoardId | 非探索上下文用硬编码 'village'。 |
-| P14-908 | popup/InventoryPopup.vue useItem | await 后 find 返回第一个剩余堆叠。 |
-| P14-913 | common/BaseIcon.vue | async loadIcon 无 disposed 标志。 |
-| P14-914 | ExplorationView.vue | 纯函数逐格在每次渲染时运行。 |
-| P14-915 | common/ConfirmPopup.vue | 蒙层点击关闭绕过 onCancel。 |
-| P14-916 | CharacterSelect.vue | 4 个二级弹窗互斥无强制。 |
-| P14-923 | admin/AdminForm.vue | document.querySelector 在 v-if 弹窗首次打开时可能为 null。 |
-| P14-924 | admin/AdminTable.vue | 无 id 行全部坍缩为 `row-0`。 |
-| P14-926 | admin/ConfigManager.vue handleClone | 仅删 `id`，部分表用其他主键。 |
-| P14-928 | admin/fields/MultiselectField.vue | 声明 emit('blur') 但从未 emit。 |
-| P14-929 | admin/composables/useConfigTableMeta.ts | 多职业限制数据被静默截断。 |
-| P14-930 | admin/composables/useFormValidation.ts | 两分支相同，冗余但无害。 |
 
 ---
 
@@ -162,6 +58,7 @@
 | P11-201 | boardId=location.id 为设计约定。 |
 | P11-216 | 任务奖励物品添加失败仍标记完成是审计决策。 |
 | P13-EX-01 | Forms switchTo 中 receiveHeal 在 setFormHpMultiplier 之前调用——内部已钳制。 |
+| P14-204 | 宠物 AI 目标选择为预留死代码，非缺陷。 |
 
 ---
 
@@ -186,5 +83,6 @@
 
 | 轮次 | 归档 | 项数 |
 |------|------|------|
+| 2026-09-09（第十三轮 P14 系列收尾：Combat / Character / Equipment / Inventory / Exploration / Enemy / Shop / Boss / Audio / Data / Log / Config / Utils / Components） | [fixed_20260909104045.md](./fixed_20260909104045.md) | 44 |
 | 2026-08 全月（怪物 ID 规范化 / 宠物 / 商店 / 战斗系统五阶段 / 架构重构 / 第一至十二轮全量审查） | [archive_2026_08.md](./archive_2026_08.md) | 约 524 |
 | 2026-07 及更早 | [archive_2026_07.md](./archive_2026_07.md) | — |

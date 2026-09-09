@@ -7,6 +7,8 @@
  * 3. $patch 预设 grid 数据后断言单元格渲染（revealed/accessible/hidden class、探索进度百分比）
  * 4. 单元格点击（mousedown + mouseup 未拖动）触发 explorationStore.revealGrid
  * 5. 已 completed 单元格不触发 revealGrid；拖动超过阈值后释放不触发 revealGrid
+ * 6. P14-914 cellRenderData computed 缓存：格子 class 同时含状态 class 与墙线 class，
+ *    style 为等距定位键（不断言具体值），grid 数据变化后 class 响应式更新
  *
  * 遵循 code_rule：
  *  - shallowMount + createStubPinia 隔离子组件与 store 副作用。
@@ -254,6 +256,91 @@ describe('ExplorationView 探索视图组件', () => {
       await wrapper.vm.$nextTick();
       // 2/4 = 50%
       expect(wrapper.find('.exploration-progress').text()).toContain('50');
+    });
+  });
+
+  describe('P14-914 cellRenderData 缓存渲染', () => {
+    /** 预设 1×2 网格：(0,0) 已探索且带 top/left 墙；(1,0) 未探索无墙 */
+    function setupWallGrid() {
+      const mapStore = useMapStore(pinia);
+      mapStore.$patch((state) => {
+        // 测试桩数据仅覆盖渲染所需字段，用 as unknown as 收窄到 store 状态类型（不新增 any）
+        state.currentLocation = makeLocation() as unknown as typeof state.currentLocation;
+      });
+      const explorationStore = useExplorationStore(pinia);
+      explorationStore.$patch((state) => {
+        state.grid = [
+          [
+            {
+              ...makeCell({ x: 0, y: 0, type: 'empty', explored: true, accessible: false, visited: true }),
+              walls: { top: true, right: false, bottom: false, left: true },
+            },
+            makeCell({ x: 1, y: 0, type: 'empty', explored: false, accessible: false, visited: false }),
+          ],
+        ];
+      });
+      return explorationStore;
+    }
+
+    it('格子 class 同时包含单元格状态 class 与墙线 class（wall-top / wall-left）', async () => {
+      setupWallGrid();
+      const wrapper = shallowMount(ExplorationView, { global: { plugins: [pinia] } });
+      await wrapper.vm.$nextTick();
+
+      const cell = wrapper.find('[data-x="0"][data-y="0"]');
+      // getCellClasses 产出的状态 class 与 getWallClasses 产出的墙线 class 合并渲染
+      expect(cell.classes()).toContain('revealed');
+      expect(cell.classes()).toContain('wall-top');
+      expect(cell.classes()).toContain('wall-left');
+      // 无 walls 字段的格子不应出现墙线 class
+      const plainCell = wrapper.find('[data-x="1"][data-y="0"]');
+      expect(plainCell.classes()).not.toContain('wall-top');
+      expect(plainCell.classes()).not.toContain('wall-left');
+    });
+
+    it('格子 style 含等距定位键（position/left/top，仅断言键存在不断言具体值）', async () => {
+      setupWallGrid();
+      const wrapper = shallowMount(ExplorationView, { global: { plugins: [pinia] } });
+      await wrapper.vm.$nextTick();
+
+      const style = wrapper.find('[data-x="0"][data-y="0"]').attributes('style') ?? '';
+      // 断言 getIsoStyle 输出的键存在（红线：不断言具体 CSS 值）
+      expect(style).toMatch(/position\s*:/);
+      expect(style).toMatch(/left\s*:/);
+      expect(style).toMatch(/top\s*:/);
+    });
+
+    it('grid 数据变化后格子 class 正确更新（cellRenderData 保持响应式）', async () => {
+      const explorationStore = setupWallGrid();
+      const wrapper = shallowMount(ExplorationView, { global: { plugins: [pinia] } });
+      await wrapper.vm.$nextTick();
+
+      // 初始：(1,0) 未探索不可达 → hidden，且无墙线
+      expect(wrapper.find('[data-x="1"][data-y="0"]').classes()).toContain('hidden');
+
+      // 将 (1,0) 改为已探索 monster 格并新增左侧墙
+      explorationStore.$patch((state) => {
+        state.grid = [
+          [
+            state.grid[0][0],
+            {
+              ...state.grid[0][1],
+              explored: true,
+              visited: true,
+              type: 'monster',
+              walls: { top: false, right: false, bottom: false, left: true },
+            },
+          ],
+        ];
+      });
+      await wrapper.vm.$nextTick();
+
+      // 缓存随 grid 依赖失效重算：状态 class 与墙线 class 均更新
+      const updated = wrapper.find('[data-x="1"][data-y="0"]');
+      expect(updated.classes()).toContain('revealed');
+      expect(updated.classes()).not.toContain('hidden');
+      expect(updated.classes()).toContain('wall-left');
+      expect(updated.classes()).not.toContain('wall-top');
     });
   });
 

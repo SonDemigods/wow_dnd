@@ -19,10 +19,28 @@
  * - 写入：saveItemTemplate 从 `kind`+`subtype` 反推旧 `type`，`effects[]` 拆为 `effect`+`bonus`
  */
 import { db as gameDb, dbService } from '@/modules/data';
-import type { Item, InventoryItem, ItemEffect, InventoryDataStorage, ItemDataStorage } from './types';
+import type { Item, InventoryItem, ItemEffect, InventoryDataStorage, ItemDataStorage, ItemRarity } from './types';
 import type { Stats } from '../character/types';
 import { toRawData } from '../../utils';
 import { isWeaponSubtype } from '../equipment/slotRegistry';
+
+/**
+ * P14-405 修复：DB 可被管理后台编辑，`rarity`/`subtype` 是自由字符串列，
+ * 原先直接 `as ItemRarity` 断言会把非法值（如拼错的 "raee"）带入运行时，
+ * 导致稀有度配色/排序/筛选静默失效。读取时按联合类型白名单校验并回退。
+ */
+const VALID_RARITIES: readonly unknown[] = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
+const VALID_CONSUMABLE_SUBTYPES: readonly unknown[] = ['potion', 'food', 'scroll'];
+
+/** 校验 DB 稀有度值，非法时回退为 common */
+function toRarity(raw: unknown): ItemRarity {
+  return typeof raw === 'string' && VALID_RARITIES.includes(raw) ? raw as ItemRarity : 'common';
+}
+
+/** 校验 DB 消耗品子类值，非法时回退为 potion */
+function toConsumableSubtype(raw: unknown): 'potion' | 'food' | 'scroll' {
+  return typeof raw === 'string' && VALID_CONSUMABLE_SUBTYPES.includes(raw) ? raw as 'potion' | 'food' | 'scroll' : 'potion';
+}
 
 /**
  * 背包数据层服务
@@ -216,7 +234,7 @@ export class InventoryDbService {
     const base = {
       id: data.id,
       name: data.name,
-      rarity: data.rarity as Item['rarity'],
+      rarity: toRarity(data.rarity),
       level: data.level,
       icon: data.icon,
       description: data.description,
@@ -238,7 +256,7 @@ export class InventoryDbService {
           return {
             ...base,
             kind: 'consumable',
-            subtype: (data.subtype as 'potion' | 'food' | 'scroll') ?? 'potion',
+            subtype: toConsumableSubtype(data.subtype),
             stackable: true as const,
             consumable: true as const,
             effects: data.effects ?? [],
@@ -268,7 +286,8 @@ export class InventoryDbService {
           return {
             ...base,
             kind: 'currency',
-            subtype: (data.subtype as 'gold') ?? 'gold',
+            // P14-405 修复：CurrencySubtype 目前仅 'gold'，DB 脏值不再原样透传
+            subtype: 'gold',
             stackable: false as const,
             consumable: false as const,
           };

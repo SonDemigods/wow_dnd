@@ -62,8 +62,10 @@ export function usePlayerItem(
     const damageEffect = itemEffects.find(e =>
       (e.type === 'magic_damage' || e.type === 'physical_damage') && typeof e.value === 'number' && e.value > 0
     );
+    // P14-902 修复：仅带 percentValue 的百分比恢复也计入（与 inventory useItemEffect 生效口径一致）
     const restoreEffect = itemEffects.find(e =>
-      (e.type === 'health_restore' || e.type === 'mana_restore') && typeof e.value === 'number' && e.value > 0
+      (e.type === 'health_restore' || e.type === 'mana_restore')
+      && ((typeof e.value === 'number' && e.value > 0) || (typeof e.percentValue === 'number' && e.percentValue > 0))
     );
 
     if (damageEffect) {
@@ -147,6 +149,10 @@ export function usePlayerItem(
     }
 
     // 生命/法力恢复音效事件
+    // P14-902 修复：记录实际恢复量（与 inventory useItemEffect 应用口径一致：固定值 + 按上限百分比），
+    // 供 UI 层恢复飘字使用，替代前后 HP/MP 差值计算（await 期间敌人回合伤害会抵消差值导致显示错误）
+    let restoreAmount: number | undefined;
+    let restoreHealType: 'health' | 'mana' | undefined;
     if (restoreEffect) {
       const { type, value } = restoreEffect;
       if ((type === 'health_restore' || type === 'mana_restore') && typeof value === 'number' && value > 0) {
@@ -161,6 +167,14 @@ export function usePlayerItem(
           targetName: ctx.character.name
         });
       }
+      // P14-902 修复：实际恢复量 = 固定值 + 按上限百分比恢复（useItemEffect 应用时不叠加 healBonus，两者不可混用）
+      const numValue = typeof value === 'number' ? value : 0;
+      const percentValue = restoreEffect.percentValue;
+      const percentHeal = typeof percentValue === 'number' && percentValue > 0
+        ? Math.floor((type === 'mana_restore' ? ctx.character.maxMana : ctx.character.maxHp) * percentValue / 100)
+        : 0;
+      restoreAmount = numValue + percentHeal;
+      restoreHealType = type === 'mana_restore' ? 'mana' : 'health';
     }
 
     // 战斗日志
@@ -217,6 +231,9 @@ export function usePlayerItem(
       type: 'item',
       damage: damageResult?.damage,
       isCrit: damageResult?.isCrit,
+      // P14-902 修复：返回实际恢复量与资源类型，UI 恢复飘字不再用前后 HP/MP 差值推算
+      heal: restoreAmount,
+      healType: restoreHealType,
       message: damageResult
         ? `使用 ${itemInfo?.name || '卷轴'} 造成 ${damageResult.damage} 点伤害！`
         : '使用了物品！'

@@ -41,3 +41,46 @@ export const RARITY_PRICE_MULTIPLIER: Record<ItemRarity, number> = {
   epic: 15,
   legendary: 50
 };
+
+// ==================== 商店商品生成参数（P14-604 修复：魔法数字提取为配置常量） ====================
+
+/**
+ * 单次商店生成的商品数量下限
+ *
+ * @see src/modules/shop/service.ts generateShopItems
+ */
+export const SHOP_ITEM_COUNT_MIN = 6;
+
+/**
+ * 单次商店生成的商品数量上限（物品池不足时按池大小取）
+ *
+ * @see src/modules/shop/service.ts generateShopItems
+ */
+export const SHOP_ITEM_COUNT_MAX = 12;
+
+/**
+ * 单件商品库存数量下限
+ *
+ * @see src/modules/shop/service.ts generateShopItems
+ */
+export const SHOP_ITEM_QUANTITY_MIN = 1;
+
+/**
+ * 单件商品库存数量上限
+ *
+ * @see src/modules/shop/service.ts generateShopItems
+ */
+export const SHOP_ITEM_QUANTITY_MAX = 5;
+
+/**
+ * 稀有及以上稀有度商品的购买次数上限（BIZ-21）
+ *
+ * 未列出的稀有度（common/uncommon）不限购。
+ *
+ * @see src/modules/shop/service.ts getMaxPurchaseCount
+ */
+export const SHOP_RARITY_PURCHASE_LIMIT: Partial<Record<ItemRarity, number>> = {
+  rare: 5,
+  epic: 3,
+  legendary: 1
+};

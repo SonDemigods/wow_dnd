@@ -63,8 +63,18 @@ export const useShopStore = defineStore('shop', () => {
   /** 当前商店的商品列表（生成商品 + 回购物品合并后） */
   const currentItems = ref<ShopItem[]>([]);
 
-  /** 初始化加载标志，防止重复 init */
+  /** 初始化加载标志，防止重复 init（供 UI 展示加载态） */
   const isLoading = ref(false);
+
+  /**
+   * P14-607 修复：init 的 in-flight Promise
+   *
+   * 原实现仅用 isLoading 标志守卫，第二个并发调用者会立即返回，
+   * 此时商店配置尚未加载完成（拿到空 shops）。改为缓存进行中的 Promise，
+   * 后续调用者直接等待首个加载完成（与 audio/service.ts P14-702 的
+   * ensureReverbReady in-flight 去重写法一致）。
+   */
+  let initPromise: Promise<void> | null = null;
 
   // ==================== 内部状态（仅 ref 层面响应式） ====================
 
@@ -250,7 +260,16 @@ export const useShopStore = defineStore('shop', () => {
    * BIZ-20：从 IndexedDB 恢复各商店 lastRefresh 时间戳，避免刷新检查被跳过。
    */
   async function init(): Promise<void> {
-    if (isLoading.value) return;
+    // P14-607 修复：复用进行中的加载 Promise —— 并发 init 的第二个调用者
+    // 等待首个加载完成后才 resolve，而非旧实现"isLoading 为 true 时立即返回"
+    // 导致拿到尚未加载完成的空 shops（与 audio/service.ts P14-702 去重口径一致）
+    if (initPromise) return initPromise;
+    initPromise = doInit();
+    return initPromise;
+  }
+
+  /** init 的实际加载逻辑（由 init 通过 in-flight Promise 去重调用） */
+  async function doInit(): Promise<void> {
     isLoading.value = true;
 
     try {
@@ -291,6 +310,8 @@ export const useShopStore = defineStore('shop', () => {
       errorHandler.report(err, '加载商店失败');
     } finally {
       isLoading.value = false;
+      // P14-607 修复：加载结束后清除 in-flight Promise，允许后续 init 重新加载
+      initPromise = null;
     }
   }
 

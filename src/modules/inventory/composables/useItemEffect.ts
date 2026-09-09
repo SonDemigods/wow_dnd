@@ -17,8 +17,21 @@ export function useItemEffect(state: InventoryState) {
     const idx = findItemIndex(inventory.value, itemId);
     if (idx === -1) return false;
 
-    const invItem = inventory.value[idx];
-    const itemTemplate = itemTemplates.value.get(itemId);
+    return useItemAt(idx);
+  }
+
+  /**
+   * 使用指定槽位索引的堆叠（useItem / useItemByIndex 的共同核心逻辑）
+   * P14-908 修复：useItemByIndex 原实现按索引取 itemId 后再查找第一个同 ID 堆叠，
+   * 多组同 ID 堆叠时实际扣减与指定索引（用户点击项）错位，现直接按索引定位
+   */
+  async function useItemAt(index: number): Promise<boolean> {
+    if (!currentCharacterId.value) return false;
+
+    const invItem = inventory.value[index];
+    if (!invItem) return false;
+
+    const itemTemplate = itemTemplates.value.get(invItem.itemId);
     if (!itemTemplate || !hasCapability(itemTemplate, 'usable')) return false;
 
     const characterStore = useCharacterStore();
@@ -79,12 +92,20 @@ export function useItemEffect(state: InventoryState) {
       }
     }
 
+    // P14-403 修复：效果应用含 await，期间背包可能被装备/丢弃/整理等流程改写，
+    // 不可再直接用 await 前捕获的 index 与 count 落库。消耗前重新校验目标槽位身份，
+    // 身份（itemId 或堆叠数）已变化则中止，避免扣错槽位或凭空多扣。
+    const current = inventory.value[index];
+    if (!current || current.itemId !== invItem.itemId || current.count !== invItem.count) {
+      return false;
+    }
+
     if (invItem.count > 1) {
       inventory.value = inventory.value.map((item, i) =>
-        i === idx ? { ...item, count: item.count - 1 } : item
+        i === index ? { ...item, count: item.count - 1 } : item
       );
     } else {
-      inventory.value = inventory.value.filter((_, i) => i !== idx);
+      inventory.value = inventory.value.filter((_, i) => i !== index);
     }
 
     await persistInventory();
@@ -95,7 +116,8 @@ export function useItemEffect(state: InventoryState) {
 
   async function useItemByIndex(index: number): Promise<boolean> {
     if (index < 0 || index >= inventory.value.length) return false;
-    return useItem(inventory.value[index].itemId);
+    // P14-908 修复：直接对指定索引的堆叠执行使用逻辑，不再转 itemId 后回退到第一个同 ID 堆叠
+    return useItemAt(index);
   }
 
   return { useItem, useItemByIndex };

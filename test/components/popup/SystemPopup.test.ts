@@ -19,6 +19,7 @@ import { defineComponent, h } from 'vue';
 import { mount } from '@vue/test-utils';
 import SystemPopup from '@/components/popup/SystemPopup.vue';
 import { eventBus, GameEvents } from '@/modules/bus';
+import { DATA_VERSION, DB_SCHEMA_VERSION } from '@/config/version';
 
 vi.mock('@iconify/vue', () => ({
   Icon: defineComponent({
@@ -90,8 +91,9 @@ describe('SystemPopup 系统弹窗组件', () => {
       const rows = wrapper.findAll('.info-row');
       const dataVersionRow = rows.find(r => r.find('.info-label').text() === '数据');
       const dbVersionRow = rows.find(r => r.find('.info-label').text() === '数据库');
-      expect(dataVersionRow?.find('.info-value').text()).toBe('v1');
-      expect(dbVersionRow?.find('.info-value').text()).toBe('v1');
+      // 版本号数值由 @/config/version 唯一决定（升版不改此断言），此处只验证 v 前缀展示格式
+      expect(dataVersionRow?.find('.info-value').text()).toBe(`v${DATA_VERSION}`);
+      expect(dbVersionRow?.find('.info-value').text()).toBe(`v${DB_SCHEMA_VERSION}`);
     });
   });
 

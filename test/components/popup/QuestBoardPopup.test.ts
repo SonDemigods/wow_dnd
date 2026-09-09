@@ -21,6 +21,9 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import QuestBoardPopup from '@/components/popup/QuestBoardPopup.vue';
 import { useQuestStore } from '@/modules/quest';
+import { useExplorationStore } from '@/modules/exploration';
+import { useMapStore } from '@/modules/map';
+import type { LocationData } from '@/modules/map/types';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { createStubPinia } from '../../utils/setup';
 
@@ -147,13 +150,52 @@ describe('QuestBoardPopup 任务看板弹窗组件', () => {
     eventBus.on(GameEvents.UI_CLICK, uiClickSpy);
 
     const wrapper = mount(QuestBoardPopup, {
-      props: { visible: true },
+      // P14-905 修复后不再回退硬编码 'village'，显式传入 boardId 保持用例语义
+      props: { visible: true, boardId: 'village' },
       global: { plugins: [pinia] },
     });
     await wrapper.find('.accept-btn').trigger('click');
 
     expect(uiClickSpy).toHaveBeenCalledWith({ source: 'quest_board_accept' });
     expect(questStore.acceptQuestFromBoard).toHaveBeenCalledWith('village', 'q1');
+  });
+
+  // P14-905 修复：getBoardId 不再回退硬编码 'village'，改为从游戏状态推导
+  it('P14-905：无 boardId prop 且不在探索中时，从 mapStore 当前地点推导 boardId', async () => {
+    const pinia = createStubPinia();
+    const questStore = useQuestStore();
+    const mapStore = useMapStore();
+    mapStore.currentLocation = { id: 'teldrassil', name: '泰达希尔' } as LocationData;
+    vi.mocked(questStore.getQuestsFromBoard).mockReturnValue([]);
+    vi.mocked(questStore.isQuestAvailable).mockReturnValue(true);
+
+    mount(QuestBoardPopup, {
+      props: { visible: true },
+      global: { plugins: [pinia] },
+    });
+    await flushPromises();
+
+    expect(questStore.getQuestsFromBoard).toHaveBeenCalledWith('teldrassil');
+    expect(questStore.getQuestsFromBoard).not.toHaveBeenCalledWith('village');
+  });
+
+  it('P14-905：探索上下文中优先使用探索区域 ID 作为 boardId', async () => {
+    const pinia = createStubPinia();
+    const questStore = useQuestStore();
+    const explorationStore = useExplorationStore();
+    const mapStore = useMapStore();
+    explorationStore.currentAreaId = 'elwynn';
+    mapStore.currentLocation = { id: 'teldrassil', name: '泰达希尔' } as LocationData;
+    vi.mocked(questStore.getQuestsFromBoard).mockReturnValue([]);
+    vi.mocked(questStore.isQuestAvailable).mockReturnValue(true);
+
+    mount(QuestBoardPopup, {
+      props: { visible: true },
+      global: { plugins: [pinia] },
+    });
+    await flushPromises();
+
+    expect(questStore.getQuestsFromBoard).toHaveBeenCalledWith('elwynn');
   });
 
   it('BasePopup 关闭按钮触发 close 事件', async () => {

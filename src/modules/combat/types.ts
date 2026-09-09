@@ -155,6 +155,8 @@ export interface CombatActionResult {
   type: CombatActionType;
   damage?: number;
   heal?: number;
+  /** 恢复资源类型（P14-902：物品恢复飘字需区分生命/法力，缺省按 health 处理） */
+  healType?: 'health' | 'mana';
   isCrit?: boolean;
   isDodge?: boolean;
   /** 是否因眩晕/冰冻/沉默等控制效果导致回合被跳过 */

@@ -796,9 +796,6 @@ async function useItem(itemId: string, index: number) {
   isAnimating.value = true;
 
   try {
-    const prevPlayerHp = playerHp.value;
-    const prevPlayerMp = playerMp.value;
-
     // P10-029 修复：不再忽略 index 参数，传入 playerAction 以便按索引使用指定物品组
     const result = await combatStore.playerAction({ type: 'item', itemId, index });
 
@@ -824,18 +821,18 @@ async function useItem(itemId: string, index: number) {
         triggerParticles('enemy', result.isCrit ? CRIT_PARTICLES : PHYSICAL_PARTICLES, currentTarget.value?.id);
       }
 
-      // 物品恢复效果（通过 HP/MP 差值计算）
-      const hpHeal = playerHp.value - prevPlayerHp;
-      if (hpHeal > 0) {
-        showFloating('player', `+${hpHeal}`, 'heal-hp');
-        triggerHealGlow();
-        triggerParticles('player', HEAL_PARTICLES);
-      }
-      const mpHeal = playerMp.value - prevPlayerMp;
-      if (mpHeal > 0) {
-        showFloating('player', `MP+${mpHeal}`, 'heal-mp');
-        triggerManaGlow();
-        triggerParticles('player', MANA_PARTICLES);
+      // P14-902 修复：恢复飘字改用行动返回值中的实际恢复量（healType 区分生命/法力），
+      // 原 HP/MP 差值计算会被 await 期间同时到来的敌人回合伤害抵消，导致飘字数值错误
+      if (result.heal && result.heal > 0) {
+        if (result.healType === 'mana') {
+          showFloating('player', `MP+${result.heal}`, 'heal-mp');
+          triggerManaGlow();
+          triggerParticles('player', MANA_PARTICLES);
+        } else {
+          showFloating('player', `+${result.heal}`, 'heal-hp');
+          triggerHealGlow();
+          triggerParticles('player', HEAL_PARTICLES);
+        }
       }
     }
     // P14-907 修复：若 playerAction resolve 后仍为玩家回合或战斗已结束，主动复位 isAnimating

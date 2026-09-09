@@ -216,8 +216,11 @@ watch(() => store.selectedConfigTable, (tableName) => {
 
 function handleClone(row: AdminRecord): void {
   const cloned = { ...row };
-  // 清空 ID 字段，提示用户输入新 ID
-  delete (cloned as Record<string, unknown>).id;
+  // P14-926 修复：按当前表元数据声明的主键名剥离标识字段（省略时为 'id'），
+  // 而非硬编码删除 id，避免主键非 id 的配置表克隆出重复主键；
+  // 剥离后提示用户输入新主键
+  const primaryKey = store.currentTableMeta?.primaryKey ?? 'id';
+  delete cloned[primaryKey];
   store.openEditForm(cloned, `克隆${store.currentTableMeta?.label || '记录'}`);
   // 修正为 create 模式
   store.formConfig.mode = 'create';

@@ -24,6 +24,7 @@ import { mount, flushPromises } from '@vue/test-utils';
 import SkillsPopup from '@/components/popup/SkillsPopup.vue';
 import { useSkillStore } from '@/modules/skill';
 import { useGameStore } from '@/modules/game';
+import { useToast, disposeToast } from '@/composables/useToast';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { createStubPinia } from '../../utils/setup';
 
@@ -48,6 +49,8 @@ vi.mock('@iconify/vue', async () => {
 describe('SkillsPopup 技能面板弹窗组件', () => {
   beforeEach(() => {
     eventBus.clearAll();
+    // P14-903：useToast 为模块级单例，用例间必须复位避免 toast 状态互相污染
+    disposeToast();
   });
 
   it('characterStore.currentCharacterId 有值时 onMounted 调用 skillsStore.initialize', async () => {
@@ -225,6 +228,45 @@ describe('SkillsPopup 技能面板弹窗组件', () => {
 
     expect(uiClickSpy).toHaveBeenCalledWith({ source: 'skill_forget' });
     expect(skillsStore.unequipSkill).toHaveBeenCalledWith('s1');
+  });
+
+  // P14-903 修复：技能槽满时不再静默替换 0 号槽技能，需给出明确 toast 反馈
+  it('P14-903：技能槽满时点击"记忆"提示替换信息而非静默覆盖', async () => {
+    const pinia = createStubPinia();
+    const gameStore = useGameStore();
+    const skillsStore = useSkillStore();
+    gameStore.$patch((state) => {
+      state.currentCharacterId = 'char1';
+    });
+    vi.mocked(skillsStore.getSkillTemplatesByClass).mockResolvedValue([
+      {
+        id: 's2', name: '治疗术', icon: 'heal', description: '恢复生命',
+        mpCost: 3, type: 'health_restore',
+        effect: { type: 'health_restore', value: 5 }, unlockLevel: 1,
+      },
+    ]);
+    // 4 个槽位全部被占，且都不是待记忆技能 s2
+    skillsStore.$patch((state) => {
+      state.skillBar = { slots: ['x1', 'x2', 'x3', 'x4'] };
+    });
+
+    const wrapper = mount(SkillsPopup, {
+      props: { visible: true },
+      global: { plugins: [pinia] },
+    });
+    await flushPromises();
+    await wrapper.find('.skill-slot').trigger('click');
+    await wrapper.find('.action-btn.memorize').trigger('click');
+    await flushPromises();
+
+    const toast = useToast();
+    expect(toast.visible.value).toBe(true);
+    expect(toast.message.value).toContain('技能槽已满');
+    expect(toast.message.value).toContain('治疗术');
+    expect(toast.type.value).toBe('warning');
+    // 替换行为仍然发生但被显式告知：卸下 0 号槽并装备到 0 号槽
+    expect(skillsStore.unequipSkill).toHaveBeenCalledWith('x1');
+    expect(skillsStore.equipSkill).toHaveBeenCalledWith('s2', 0);
   });
 
   it('BasePopup 关闭按钮触发 close 事件', async () => {

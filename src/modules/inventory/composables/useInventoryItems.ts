@@ -113,13 +113,28 @@ export function useInventoryItems(state: InventoryState) {
 
     // P9-014 修复：批量丢弃前记录日志
     // P11-306 修复：await logItemDropped，避免 fire-and-forget 异步
-    for (const index of validIndices) {
+    // P14-403 修复：await 前先把槽位身份（索引 + itemId + 堆叠数）固定下来，
+    // 日志与后续写入都以固定身份为准；await 期间背包若被其他流程改写，
+    // 身份已变的槽位直接跳过，避免按陈旧索引删错行。
+    const targets = validIndices.map(index => {
       const invItem = inventory.value[index];
       const itemTemplate = itemTemplates.value.get(invItem.itemId);
-      if (itemTemplate) await logItemDropped(itemTemplate.name, invItem.count);
+      return { index, itemId: invItem.itemId, count: invItem.count, name: itemTemplate?.name };
+    });
+
+    for (const target of targets) {
+      if (target.name) await logItemDropped(target.name, target.count);
     }
 
-    const sortedIndices = [...validIndices].sort((a, b) => b - a);
+    const safeIndices = targets
+      .filter(target => {
+        const current = inventory.value[target.index];
+        return !!current && current.itemId === target.itemId && current.count === target.count;
+      })
+      .map(target => target.index);
+    if (safeIndices.length === 0) return false;
+
+    const sortedIndices = [...safeIndices].sort((a, b) => b - a);
     const newInventory = [...inventory.value];
     sortedIndices.forEach(index => {
       if (index >= 0 && index < newInventory.length) {

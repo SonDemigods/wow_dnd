@@ -499,12 +499,26 @@ export class BgmSynth {
     if (!this.isFading) {
       this.nodes.bgmChannel.volume.value = bgmDb;
     }
+    // P14-708 修复：进入静音时停止 Pattern/Loop（与 P14-701 静音挂起口径一致），
+    // 避免静音期间 Transport/Pattern/Loop 持续调度消耗 CPU；
+    // 保留 currentBgmScene 以便取消静音时由下方 P14-701 分支重新启动场景
+    const nowMuted = bgmDb <= -80 || bgmDb === -Infinity;
+    if (!wasMuted && nowMuted && (this.bgmPattern || this.bgmLoop)) {
+      const scene = this.currentBgmScene;
+      this.stopBgm();
+      // stopBgm 会重置 currentBgmScene（P13-011），此处恢复以支持静音恢复重启
+      this.currentBgmScene = scene;
+      return;
+    }
     // P14-701 修复：BGM 从静音恢复时，若场景已记录但 Pattern/Loop 缺失（静音时 setBgmScene 早退未创建），重新启动场景
     if (wasMuted && bgmDb > -80 && this.currentBgmScene && !this.bgmPattern && !this.bgmLoop) {
       const scene = this.currentBgmScene;
       // 临时清除 currentBgmScene 使 startScene 能正常运行（startScene 内部不检查 currentBgmScene）
       this.currentBgmScene = null;
       this.startScene(scene);
+      // P14-708 修复：重启后必须回写场景，否则 currentBgmScene 永久为 null，
+      // 会让 victory/defeat 的"5 秒后切回探索"判定与后续 setBgmScene 去重全部失效
+      this.currentBgmScene = scene;
     }
   }
 

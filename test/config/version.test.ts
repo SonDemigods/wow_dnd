@@ -54,8 +54,10 @@ describe('config/version 版本号统一源', () => {
       expect(DB_SCHEMA_VERSION).toBeGreaterThan(0);
     });
 
-    it('当前基线版本为 1（GameDatabase 构造函数使用此常量调用 version()）', () => {
-      expect(DB_SCHEMA_VERSION).toBe(1);
+    it('当前基线版本为 2（GameDatabase 构造函数使用此常量调用 version()）', () => {
+      // P14-703 修复：runtime_combatLogs 主键由 combatId 改为 battleLogId，
+      // 索引变更需升 Dexie schema 版本，故基线由 1 升至 2。
+      expect(DB_SCHEMA_VERSION).toBe(2);
     });
   });
 });
