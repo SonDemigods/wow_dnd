@@ -15,8 +15,7 @@ export interface BattleContext {
   turnCount: number;
   /** 敌人是否已有激活的增益效果（避免重复 buff） */
   enemyHasBuff: boolean;
-  /** 玩家是否已有激活的减益效果（避免重复 debuff） */
-  playerHasDebuff: boolean;
+  // P14-016 修复：playerHasDebuff 死字段已移除（全策略未消费）
 }
 
 /** AI 策略接口 */

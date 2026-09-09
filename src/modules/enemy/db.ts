@@ -124,7 +124,8 @@ interface EnemyStorageBase {
 export function fromStorageBase(data: EnemyStorageBase): EnemyData {
   const rawDamage = data.damage;
   const damage: [number, number] = (Array.isArray(rawDamage) && rawDamage.length >= 2)
-    ? [Number(rawDamage[0]), Number(rawDamage[1])]
+    // P14-605 修复：与 maxHp/xp/gold 一致，NaN 时回退到默认值
+    ? [Number(rawDamage[0]) || 1, Number(rawDamage[1]) || 3]
     : [1, 3];
 
   // P3-95：attackType 仅允许 'physical' | 'magical'，非法值视为未配置（默认 physical）

@@ -222,11 +222,11 @@ function showToast(msg: string): void {
   toastTimer = setTimeout(() => { toastMessage.value = ''; }, 2500);
 }
 
-function onNodeClick(node: GridNode): void {
+async function onNodeClick(node: GridNode): Promise<void> {
   selectedTalent.value = node.talent;
   if (talentStore.canLearn(node.talent.id)) {
     // P8-503 修复：检查 learn 返回值，失败时提示
-    if (!talentStore.learn(node.talent.id)) {
+    if (!(await talentStore.learn(node.talent.id))) {
       showToast('无法学习该天赋');
     }
   } else {
@@ -235,11 +235,11 @@ function onNodeClick(node: GridNode): void {
   }
 }
 
-function onNodeRightClick(node: GridNode): void {
+async function onNodeRightClick(node: GridNode): Promise<void> {
   selectedTalent.value = node.talent;
   if (talentStore.canUnlearn(node.talent.id)) {
     // P8-503 修复：检查 unlearn 返回值，失败时提示
-    if (!talentStore.unlearn(node.talent.id)) {
+    if (!(await talentStore.unlearn(node.talent.id))) {
       showToast('无法取消该天赋');
     }
   } else {
@@ -257,16 +257,16 @@ function canLearnReason(talentId: string): string | null {
 }
 
 // P8-503 修复：模板按钮包装函数，检查 learn/unlearn 返回值
-function learnSelected(): void {
+async function learnSelected(): Promise<void> {
   if (!selectedTalent.value) return;
-  if (!talentStore.learn(selectedTalent.value.id)) {
+  if (!(await talentStore.learn(selectedTalent.value.id))) {
     showToast('无法学习该天赋');
   }
 }
 
-function unlearnSelected(): void {
+async function unlearnSelected(): Promise<void> {
   if (!selectedTalent.value) return;
-  if (!talentStore.unlearn(selectedTalent.value.id)) {
+  if (!(await talentStore.unlearn(selectedTalent.value.id))) {
     showToast('无法取消该天赋');
   }
 }

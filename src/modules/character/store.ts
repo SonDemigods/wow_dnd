@@ -667,6 +667,17 @@ export const useCharacterStore = defineStore('character', () => {
     if (!isClassRaceCompatible(classData, character.value.raceId)) {
       throw new Error(`职业「${classData.name}」不支持种族「${character.value.raceId}」`);
     }
+
+    // P14-302 修复：转职时清除旧职业天赋加成和分配
+    if (character.value.classId !== classIdParam) {
+      const { useTalentStore } = await import('./talents/store');
+      const talentStore = useTalentStore();
+      // reset 内部调用 removeStatBonusesFromCharacter 清除旧职业 stat_bonus
+      talentStore.reset();
+      // 清除角色数据中的旧天赋分配
+      character.value = { ...character.value, talentAllocations: {} };
+    }
+
     classBonus.value = classData?.bonus || {};
     character.value = {
       ...character.value,
@@ -686,13 +697,16 @@ export const useCharacterStore = defineStore('character', () => {
   /** 设置角色名称 */
   async function setName(nameStr: string): Promise<void> {
     if (!character.value) return;
+    // P14-309 修复：与 createCharacter 一致，校验名称非空
+    if (!nameStr || !nameStr.trim()) return;
     const id = currentCharacterId.value;
     if (!id) return;
-    character.value = { ...character.value, name: nameStr };
+    const trimmedName = nameStr.trim();
+    character.value = { ...character.value, name: trimmedName };
     // 通过主键精确更新角色列表项（浅拷贝 DB 返回对象，避免直接 mutate 持久化层引用）
     const item = await characterDbService.getCharacterListItem(id);
     if (item) {
-      const updatedItem = { ...item, name: nameStr };
+      const updatedItem = { ...item, name: trimmedName };
       await characterDbService.saveCharacterListItem(updatedItem);
     }
     await persistCharacter();

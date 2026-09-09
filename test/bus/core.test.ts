@@ -170,14 +170,16 @@ describe('EventBus 事件总线', () => {
     });
 
     it('同一回调同时注册到分组和 on，clearGroup 仅移除一份', () => {
+      // P14-706 修复后 on() 查重：onGroup 内部已调用 on() 注册 cb，
+      // 再调 on() 注册同一 cb 为 no-op（查重跳过），clearGroup 移除后 cb 不应被触发
       const cb = vi.fn();
       bus.onGroup('g1', GameEvents.UI_CLICK, cb);
-      bus.on(GameEvents.UI_CLICK, cb);
+      bus.on(GameEvents.UI_CLICK, cb); // no-op: 同引用已注册
       bus.clearGroup('g1');
 
       bus.emit(GameEvents.UI_CLICK, { source: 'btn' });
-      // on 注册的那一份仍存在
-      expect(cb).toHaveBeenCalledTimes(1);
+      // on() 查重后仅注册了一份，clearGroup 已移除
+      expect(cb).toHaveBeenCalledTimes(0);
     });
 
     it('listeners[event] 已被删除时 clearGroup 跳过 splice（防御性分支）', () => {

@@ -40,6 +40,9 @@ import type { useInitiative } from './useInitiative';
 import type { usePassiveSkills } from './usePassiveSkills';
 import type { useBossMechanics } from './useBossMechanics';
 import type { usePetAction } from './usePetAction';
+// P14-307：套装触发效果钩子
+import type { useSetBonusHooks } from './useSetBonusHooks';
+import { defaultRng } from '@/utils/rng';
 
 export function usePlayerAction(
   state: ReturnType<typeof useCombatState>,
@@ -52,6 +55,8 @@ export function usePlayerAction(
   boss: ReturnType<typeof useBossMechanics>,
   // P3-156 M4-4：注入宠物行动层，传递给 usePlayerSkill 用于狩猎指令联动与召唤/解散技能
   pet: ReturnType<typeof usePetAction>,
+  // P14-307：套装触发效果钩子（可选，on_kill 接入）
+  setBonusHooks?: ReturnType<typeof useSetBonusHooks>,
 ) {
   // P3-146：passive.getStatModifiers() 用于将 stat_modifier 类被动接入伤害管线与暴击判定。
   // P3-82 修复说明：passive 参数原本为预留扩展点，现已用于 stat_modifier 接入。
@@ -290,6 +295,8 @@ export function usePlayerAction(
       if (isDead) {
         state.resourceSystems.value.forEach(sys => sys.onKill?.());
         passive.onKill();
+        // P14-307：套装 on_kill 触发效果
+        setBonusHooks?.onKill((p) => defaultRng.bool(p));
       }
       if (aliveEnemies.value.length === 0) {
         endCombat('victory');

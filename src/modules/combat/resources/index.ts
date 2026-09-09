@@ -18,3 +18,4 @@ export { FurySystem } from './FurySystem';
 export { SoulSystem } from './SoulSystem';
 export { EssenceSystem } from './EssenceSystem';
 export { ResourceSystemFactory } from './ResourceSystemFactory';
+export { hasEnoughSkillResource, consumeSkillResourceBySystems } from './skillResource';

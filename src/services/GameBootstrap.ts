@@ -219,8 +219,13 @@ export class GameBootstrapService {
       useAudioStore(),
       useBaseStore(),
     ];
+    // P14-804 修复：每个 dispose 单独 try/catch，防止单个 Store dispose 抛错跳过后续清理
     for (const disposable of disposables) {
-      disposable.dispose();
+      try {
+        disposable.dispose();
+      } catch (e) {
+        console.error('[GameBootstrap] dispose 异常:', e);
+      }
     }
 
     // 清除装备模块的背包回调引用（A1/G1 修复：避免角色切换后回调指向旧 Store 实例）

@@ -23,6 +23,7 @@ export class EventBus implements IEventBus {
 
   /**
    * 注册事件监听器
+   * P14-706 修复：查重，同事件同回调不重复注册（HMR 或重复 init 时防止双触发）
    * @param event - 事件名称
    * @param callback - 回调函数
    */
@@ -30,17 +31,26 @@ export class EventBus implements IEventBus {
     if (!this.listeners[event]) {
       this.listeners[event] = [];
     }
+    // P14-706：同引用回调已注册则跳过
+    if (this.listeners[event].includes(callback as EventCallback)) return;
     this.listeners[event].push(callback as EventCallback);
   }
 
   /**
    * 取消事件监听器
+   * P14-011 修复：使用 splice 原地移除，保持数组引用不变
    * @param event - 事件名称
    * @param callback - 要取消的回调函数
    */
   off<K extends keyof GameEventPayloadMap>(event: K, callback: (data: GameEventPayloadMap[K]) => void): void {
     if (!this.listeners[event]) return;
-    this.listeners[event] = this.listeners[event].filter(cb => cb !== (callback as EventCallback));
+    const idx = this.listeners[event].indexOf(callback as EventCallback);
+    if (idx !== -1) {
+      this.listeners[event].splice(idx, 1);
+    }
+    if (this.listeners[event].length === 0) {
+      delete this.listeners[event];
+    }
   }
 
   /**

@@ -140,6 +140,8 @@ export function useInventoryState() {
     const newMap = new Map(itemTemplates.value);
     newMap.set(item.id, item);
     itemTemplates.value = newMap;
+    // P14-401 修复：同步失效统一缓存，防止后续 loadItemTemplates 从旧缓存恢复
+    unifiedItemTemplateCache.invalidate();
     // P8-206 修复：DB 失败时上报 errorReporter，而非仅 console.error
     inventoryDbService.saveItemTemplate(item).catch(err => {
       console.error('[InventoryStore] 保存物品模板失败:', item.id, err);
@@ -150,6 +152,8 @@ export function useInventoryState() {
     const newMap = new Map(itemTemplates.value);
     newMap.delete(itemId);
     itemTemplates.value = newMap;
+    // P14-401 修复：同步失效统一缓存
+    unifiedItemTemplateCache.invalidate();
     // P8-206 修复：DB 失败时上报 errorReporter，而非仅 console.error
     inventoryDbService.deleteItemTemplate(itemId).catch(err => {
       console.error('[InventoryStore] 删除物品模板失败:', itemId, err);

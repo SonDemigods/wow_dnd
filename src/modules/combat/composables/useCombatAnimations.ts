@@ -351,6 +351,11 @@ export function useCombatAnimations(options: UseCombatAnimationsOptions) {
     if (options.isUnmounted.value) return;
     // 震动目标：玩家暴击震敌人，敌人暴击震玩家
     const shakeTarget = data.actorType === 'player' ? 'enemy' : 'player';
+    // P14-205 修复：玩家暴击时 enemyId 为 undefined 不应 shake（无目标元素，会误震玩家方）
+    if (shakeTarget === 'enemy' && !data.enemyId) {
+      triggerScreenFlash('crit');
+      return;
+    }
     triggerCritShake(shakeTarget, data.enemyId);
     triggerScreenFlash('crit');
     // 玩家暴击时浮动文字由 applyCombatDamageEffects 处理，此处仅处理敌人暴击

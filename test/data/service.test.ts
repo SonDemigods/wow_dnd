@@ -245,8 +245,8 @@ function makeCombatLog(overrides: Partial<CombatLogStorage> & { combatId: string
     ...rest,
   };
   return withBattleLogId ? base : (() => {
-    const { battleLogId: _omit, ...withoutId } = base;
-    return withoutId as CombatLogStorage;
+    // P14-703: battleLogId 作为主键不能为 undefined，用 combatId_timestamp 回退
+    return { ...base, battleLogId: `${rest.combatId}_${rest.timestamp}` } as CombatLogStorage;
   })();
 }
 

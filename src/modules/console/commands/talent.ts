@@ -38,7 +38,7 @@ registerCommand({
       if (!talentId) {
         return { success: false, message: '用法：talent learn <天赋ID>' };
       }
-      const ok = talentStore.learn(talentId);
+      const ok = await talentStore.learn(talentId);
       if (ok) {
         return { success: true, message: `已学习天赋 ${talentId}（当前等级 ${talentStore.getTalentRank(talentId)}）` };
       }
@@ -51,7 +51,7 @@ registerCommand({
       if (!talentId) {
         return { success: false, message: '用法：talent unlearn <天赋ID>' };
       }
-      const ok = talentStore.unlearn(talentId);
+      const ok = await talentStore.unlearn(talentId);
       if (ok) {
         return { success: true, message: `已取消天赋 ${talentId}（当前等级 ${talentStore.getTalentRank(talentId)}）` };
       }
@@ -60,7 +60,7 @@ registerCommand({
 
     // ---- 子命令：reset ----
     if (sub === 'reset') {
-      talentStore.resetAllAllocations();
+      await talentStore.resetAllAllocations();
       return { success: true, message: '已重置所有天赋分配，点数已全额返还' };
     }
 

@@ -138,6 +138,8 @@ export function usePlayerItem(
 
     // 调用 inventoryStore 使用物品（扣减数量 + 应用恢复/属性效果）
     // P10-029 修复：有有效索引时按索引使用指定物品组，否则按 itemId 使用（装备来源 index=-1）
+    // P14-002 修复：useItem 返回值不阻塞流程（法杖等装备类物品 useItem 返回 false 是设计意图，
+    // 伤害效果仍应施加）。恢复型效果的原子性已在 useItemEffect.ts P14-402 修复中处理。
     if (index !== undefined && index >= 0) {
       await ctx.inventory.useItemByIndex(index);
     } else {

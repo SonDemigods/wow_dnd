@@ -4,6 +4,7 @@
  */
 
 import type { Effect, EffectContainer, EffectContext, EffectType, TickResult } from './types';
+import { DAMAGE_TAKEN_MOD_MAX, DAMAGE_TAKEN_MOD_MIN } from '@/config/combat';
 
 /** 效果处理器接口 */
 export interface EffectHandler {
@@ -96,6 +97,9 @@ export class EffectHandlerRegistry {
 
   /**
    * 遍历容器中所有效果，调用指定倍率方法，累乘结果（用于伤害修正）
+   *
+   * P14-005 修复：getDefenderDamageMod 累乘结果钳制在 [DAMAGE_TAKEN_MOD_MIN, DAMAGE_TAKEN_MOD_MAX]，
+   * 防止多个 defense_up 效果累乘后趋近 0（近乎免疫）或减益叠加后无限放大。
    */
   reduceMultiplier(
     container: EffectContainer,
@@ -110,6 +114,10 @@ export class EffectHandlerRegistry {
       if (fn) {
         result *= fn(effect, ctx);
       }
+    }
+    // P14-005：防御方修正钳制下限防止近乎免疫，攻击方修正钳制下限防止伤害归零
+    if (method === 'getDefenderDamageMod') {
+      return Math.max(DAMAGE_TAKEN_MOD_MIN, Math.min(DAMAGE_TAKEN_MOD_MAX, result));
     }
     return result;
   }
@@ -187,8 +195,12 @@ export class EffectHandlerRegistry {
       }
     }
 
-    // 清理过期效果
-    container.effects = container.effects.filter(e => e.remainingTurns > 0);
+    // P14-011 修复：使用 splice 原地移除过期效果，保持数组引用不变（与 removeEffectFromContainer 策略一致）
+    for (let i = container.effects.length - 1; i >= 0; i--) {
+      if (container.effects[i].remainingTurns <= 0) {
+        container.effects.splice(i, 1);
+      }
+    }
 
     return { expiredIds, dotDamage, regenAmount };
   }

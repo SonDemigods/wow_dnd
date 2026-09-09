@@ -33,17 +33,21 @@ const FALLBACK_EFFECT_CONTEXT: EffectContext = {
  * P5-020 修复：新增可选 ctx 参数，供 onRemove 回调读取真实上下文；
  * 未传入时使用 FALLBACK_EFFECT_CONTEXT 兜底。
  *
+ * P14-004 修复：返回布尔值表示效果是否实际被添加到容器中（max 合并/additive 溢出时返回 false），
+ * 供调用方决定是否调用 onApply 回调，避免对未入容器的"幽灵效果"施加副作用。
+ *
  * @param container - 效果容器
  * @param effect - 要添加的效果
  * @param registry - 效果处理器注册表（可选，用于调用 onRemove 回调）
  * @param ctx - 效果持有者上下文（可覆盖交互时语义受损的实测数据）
+ * @returns 效果是否实际被添加到容器（true = 新增 push，false = 合并/刷新/替换未 push）
  */
 export function addEffectToContainer(
   container: EffectContainer,
   effect: Effect,
   registry?: EffectHandlerRegistry,
   ctx?: EffectContext,
-): void {
+): boolean {
   const strategy: StackStrategy = effect.stackStrategy || 'max';
   const existing = container.effects.find(e => e.type === effect.type);
   const removeCtx = ctx ?? FALLBACK_EFFECT_CONTEXT;
@@ -70,7 +74,10 @@ export function addEffectToContainer(
       if (existing) {
         existing.remainingTurns = Math.max(existing.remainingTurns, effect.remainingTurns);
         existing.value = Math.max(existing.value, effect.value);
-        return;
+        // P14-014 修复：合并时更新 source/sourceName，保持日志/UI 归因正确
+        existing.source = effect.source;
+        existing.sourceName = effect.sourceName;
+        return false;
       }
       break;
     case 'additive':
@@ -97,7 +104,7 @@ export function addEffectToContainer(
             oldest.value = effect.value;
             oldest.source = effect.source;
             oldest.sourceName = effect.sourceName;
-            return;
+            return false;
           }
         }
       }
@@ -105,6 +112,7 @@ export function addEffectToContainer(
   }
 
   container.effects.push({ ...effect });
+  return true;
 }
 
 /**
@@ -171,5 +179,6 @@ export function clearContainer(container: EffectContainer, registry?: EffectHand
       handler?.onRemove?.(effect, removeCtx);
     }
   }
-  container.effects = [];
+  // P14-012 修复：使用 splice 原地清空，保持数组引用不变（与 removeEffectFromContainer 策略一致）
+  container.effects.splice(0, container.effects.length);
 }

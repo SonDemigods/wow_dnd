@@ -390,7 +390,10 @@ export const useShopStore = defineStore('shop', () => {
 
     // 查找商品（可能在回购列表或生成商品中）
     const shopItem = currentItems.value.find(item => item.itemId === itemId);
-    if (!shopItem || shopItem.quantity < quantity) return false;
+    if (!shopItem) return false;
+
+    // P14-601 修复：库存校验移到限购校验之后，允许限购部分购买
+    // 先执行限购校验（可能调低 quantity），再校验库存是否足够
 
     // 判断是否为回购物品（回购物品不限制购买次数，其可购买次数由 quantity 自然限制）
     const soldMap = soldItems.value.get(shopId);
@@ -420,6 +423,9 @@ export const useShopStore = defineStore('shop', () => {
         }
       }
     }
+
+    // P14-601 修复：限购校验后再校验库存
+    if (shopItem.quantity < quantity) return false;
 
     // P9-049 修复：校验商品价格为正数，价格为 0 或负数时拒绝购买
     if (shopItem.price <= 0) return false;
@@ -485,7 +491,11 @@ export const useShopStore = defineStore('shop', () => {
         // 从生成商品中扣减（读取完整 storage 以保留原 lastRefresh，避免重置刷新计时器）
         const storage = await shopDbService.getShopItemsStorage(shopId);
         generated = storage?.items ?? null;
-        if (generated) {
+        // P14-610 修复：storage 为 null（DB 记录被清除）时仅记录警告，不回滚购买
+        // 购买流程已扣金币加背包成功，库存扣减为 best-effort；若回滚会导致玩家已付款但无物品
+        if (!generated) {
+          console.warn('[ShopStore] buyItem: 商店 storage 为 null，无法持久化库存扣减');
+        } else {
           const idx = generated.findIndex(i => i.itemId === itemId);
           if (idx !== -1) {
             generated[idx].quantity -= quantity;

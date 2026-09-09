@@ -109,6 +109,7 @@ import { useCharacterStore } from '@/modules/character';
 import { eventBus, GameEvents } from '@/modules/bus';
 import type { MapZone, ZoneStatus } from '@/modules/map';
 import ConfirmPopup from './common/ConfirmPopup.vue';
+import { useToast } from '@/composables/useToast';
 import worldBgImg from '@/images/worldBg.jpg';
 // P7-031 修复：魔法数字提取到 config/map.ts
 import { MAP_ASPECT_RATIO, MAP_ZOOM_STEP, MAP_ZOOM_MIN, MAP_ZOOM_MAX, PAN_BOUND_MARGIN } from '@/config/map';
@@ -312,6 +313,10 @@ function onConfirmEnter() {
   if (success) {
     showConfirm.value = false;
     emit('enter-zone');
+  } else {
+    // P14-912 修复：等级不足时关闭弹窗并提示
+    showConfirm.value = false;
+    useToast().show({ message: '等级不足，无法进入该区域', type: 'warning', duration: 2500 });
   }
 }
 

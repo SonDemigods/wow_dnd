@@ -81,6 +81,11 @@ export function useBossIntroOverlay(options: UseBossIntroOverlayOptions) {
       bossIntroController.cancel();
       bossIntroController = null;
     }
+    // P14-201 修复：清除旧 autoCloseTimerId，防止旧定时器 fire 后提前关闭新 intro
+    if (autoCloseTimerId) {
+      clearTimeout(autoCloseTimerId);
+      autoCloseTimerId = null;
+    }
 
     // 使用 anime.js 时间线播放演出
     nextTick(() => {
@@ -91,7 +96,7 @@ export function useBossIntroOverlay(options: UseBossIntroOverlayOptions) {
           bossIntroIconRef.value,
           bossIntroNameRef.value,
           lineEls,
-          data.duration,
+          actualDuration,
           options.getCombatSpeed(),
         );
       }
@@ -99,8 +104,8 @@ export function useBossIntroOverlay(options: UseBossIntroOverlayOptions) {
 
     // 演出结束后自动关闭（+ BOSS_INTRO_FADE_BUFFER_MS 给淡出动画留时间）
     const minDuration = BOSS_INTRO_BASE_MS + data.lines.length * BOSS_INTRO_PER_LINE_MS;
+    // P14-209 修复：动画时长与自动关闭时长统一使用 actualDuration
     const actualDuration = Math.max(data.duration, minDuration);
-    // P9-073 修复：记录 timer id 供 dispose 清理
     autoCloseTimerId = options.setAnimTimer(() => {
       showBossIntro.value = false;
       bossIntroController = null;

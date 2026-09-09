@@ -203,7 +203,7 @@ export const useTalentStore = defineStore('talent', () => {
    * @param talentId - 要学习的天赋 ID
    * @returns 是否学习成功
    */
-  function learn(talentId: string): boolean {
+  async function learn(talentId: string): Promise<boolean> {
     if (!currentClassId.value) return false;
 
     const result = canLearnTalent(
@@ -222,9 +222,10 @@ export const useTalentStore = defineStore('talent', () => {
     // P3-156 M4-2：学习含 unlock_pet 效果的天赋时，即时调用 petStore.unlockPet
     applyUnlockPetEffects(talentId);
 
+    // P14-301/P13-009 修复：await 确保串行持久化，防止并发 persistCharacter 写入乱序
     // 应用 stat_bonus 变化到角色
-    applyStatBonusesToCharacter();
-    syncAllocationsToCharacter();
+    await applyStatBonusesToCharacter();
+    await syncAllocationsToCharacter();
 
     return true;
   }
@@ -264,9 +265,9 @@ export const useTalentStore = defineStore('talent', () => {
    * 将当前天赋 stat_bonus 应用到角色
    *
    * 计算 delta（当前 - 上次），正数部分 applyBonus，负数部分 removeBonus。
-   * 跳过战斗状态（战斗中属性变更走 combat pipeline）。
+   * P14-301/P13-009 修复：改为 async，await removeBonus/applyBonus 确保串行持久化。
    */
-  function applyStatBonusesToCharacter(): void {
+  async function applyStatBonusesToCharacter(): Promise<void> {
     const current = statBonuses.value;
     const delta: Partial<Stats> = {};
     const removeDelta: Partial<Stats> = {};
@@ -279,13 +280,11 @@ export const useTalentStore = defineStore('talent', () => {
       else if (diff < 0) removeDelta[key] = -diff;
     }
     const characterStore = useCharacterStore();
-    // P9-027 修复：同步执行 applyBonus/removeBonus（Pinia action 的同步部分立即更新 bonusStats），
-    // 避免异步 IIFE 导致快速连续调用时 lastAppliedStats 未更新而重复叠加
     if (Object.keys(removeDelta).length > 0) {
-      characterStore.removeBonus(removeDelta);
+      await characterStore.removeBonus(removeDelta);
     }
     if (Object.keys(delta).length > 0) {
-      characterStore.applyBonus(delta);
+      await characterStore.applyBonus(delta);
     }
     lastAppliedStats = { ...current };
   }
@@ -311,12 +310,12 @@ export const useTalentStore = defineStore('talent', () => {
    * P9-026 修复：同步后调用 persistCharacter 确保落盘，
    * 避免非 stat_bonus 天赋（如 unlock_pet）学习后分配丢失。
    */
-  function syncAllocationsToCharacter(): void {
+  async function syncAllocationsToCharacter(): Promise<void> {
     const characterStore = useCharacterStore();
     const char = characterStore.getCharacterData();
     if (char) {
       characterStore.character = { ...char, talentAllocations: { ...allocations.value } };
-      void characterStore.persistCharacter();
+      await characterStore.persistCharacter();
     }
   }
 
@@ -326,11 +325,10 @@ export const useTalentStore = defineStore('talent', () => {
    * 清空所有已学习天赋，返还所有点数。
    * 注意：实际游戏中可能需要消耗道具或金币，此处仅实现纯逻辑。
    */
-  function resetAllAllocations(): void {
+  async function resetAllAllocations(): Promise<void> {
     allocations.value = resetAllocations();
-    // 重置后需移除所有已应用的 stat_bonus 并重新应用（此时为空 = 全部移除）
-    applyStatBonusesToCharacter();
-    syncAllocationsToCharacter();
+    await applyStatBonusesToCharacter();
+    await syncAllocationsToCharacter();
   }
 
   // ==================== Action：取消学习天赋 ====================
@@ -346,7 +344,7 @@ export const useTalentStore = defineStore('talent', () => {
    * @param talentId - 要取消的天赋 ID
    * @returns 是否取消成功
    */
-  function unlearn(talentId: string): boolean {
+  async function unlearn(talentId: string): Promise<boolean> {
     if (!currentClassId.value) return false;
     const currentRank = allocations.value[talentId] || 0;
     if (currentRank <= 0) return false;
@@ -361,9 +359,9 @@ export const useTalentStore = defineStore('talent', () => {
       rollbackUnlockPetEffects(talentId);
     }
 
-    // 应用 stat_bonus 变化到角色
-    applyStatBonusesToCharacter();
-    syncAllocationsToCharacter();
+    // P14-301 修复：await 确保串行持久化
+    await applyStatBonusesToCharacter();
+    await syncAllocationsToCharacter();
 
     return true;
   }

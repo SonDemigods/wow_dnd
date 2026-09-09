@@ -494,9 +494,17 @@ export class BgmSynth {
    * @param bgmDb - BGM 通道音量（dB）
    */
   applyBgmVolume(bgmDb: number): void {
+    const wasMuted = this.lastBgmDb <= -80 || this.lastBgmDb === -Infinity;
     this.lastBgmDb = bgmDb;
     if (!this.isFading) {
       this.nodes.bgmChannel.volume.value = bgmDb;
+    }
+    // P14-701 修复：BGM 从静音恢复时，若场景已记录但 Pattern/Loop 缺失（静音时 setBgmScene 早退未创建），重新启动场景
+    if (wasMuted && bgmDb > -80 && this.currentBgmScene && !this.bgmPattern && !this.bgmLoop) {
+      const scene = this.currentBgmScene;
+      // 临时清除 currentBgmScene 使 startScene 能正常运行（startScene 内部不检查 currentBgmScene）
+      this.currentBgmScene = null;
+      this.startScene(scene);
     }
   }
 

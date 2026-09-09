@@ -29,6 +29,9 @@ export class BossPhaseManager {
   /** 当前阶段索引（响应式），-1 表示未初始化（战斗开始时自动定位到对应阶段） */
   private readonly _currentPhaseIndex: Ref<number> = ref(-1);
 
+  /** P14-606 修复：全零阈值警告去重标志 */
+  private _allZeroWarned = false;
+
   /**
    * 当前阶段索引的只读响应式引用
    *
@@ -84,8 +87,10 @@ export class BossPhaseManager {
    */
   private findPhaseIndex(phases: BossPhase[], hpPercent: number): number | null {
     // P9-089 修复：检测全 0 阈值（仅基础阶段），显式记录日志而非静默回退
+    // P14-606 修复：去重，仅首次 warn
     const hasNonZeroThreshold = phases.some(p => p.hpThreshold > 0);
-    if (!hasNonZeroThreshold && phases.length > 0) {
+    if (!hasNonZeroThreshold && phases.length > 0 && !this._allZeroWarned) {
+      this._allZeroWarned = true;
       console.warn('[BossPhaseManager] 所有阶段阈值为 0，Boss 将始终处于基础阶段');
     }
     for (let i = phases.length - 1; i >= 0; i--) {

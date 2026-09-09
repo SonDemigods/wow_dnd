@@ -188,7 +188,7 @@ async function confirmResetAll(): Promise<void> {
 
   for (let i = 0; i < configTables.length; i++) {
     try {
-      const result = await store.resetTable();
+      const result = await store.resetTable(configTables[i].key);
       if (result) success++;
       else fail++;
     } catch {

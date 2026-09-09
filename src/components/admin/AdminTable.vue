@@ -130,7 +130,7 @@
  * 提供搜索、排序、分页、批量选择、行详情展开的通用表格，
  * 通过插槽支持自定义单元格渲染。
  */
-import { ref, computed } from 'vue';
+import { ref, computed, onUnmounted } from 'vue';
 
 /** 单元格值类型 */
 export type CellValue = string | number | boolean | null | unknown[];
@@ -280,6 +280,14 @@ function onSearchInput(): void {
     emit('search', searchValue.value);
   }, 300);
 }
+
+// P14-925 修复：卸载时清除防抖定时器
+onUnmounted(() => {
+  if (searchTimer) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+});
 
 function onPageSizeChange(e: Event): void {
   const target = e.target as HTMLSelectElement;

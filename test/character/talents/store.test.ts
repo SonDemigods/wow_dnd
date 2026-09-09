@@ -263,8 +263,8 @@ describe('useTalentStore - 天赋 Store', () => {
       const store = useTalentStore();
       await store.initialize('warrior', 10);
 
-      // learn 应返回 true
-      const result = store.learn('t1');
+      // learn 应返回 true（P14-301: learn 现为 async）
+      const result = await store.learn('t1');
       expect(result).toBe(true);
 
       // P9-026 修复：syncAllocationsToCharacter 应调用 persistCharacter
@@ -286,9 +286,9 @@ describe('useTalentStore - 天赋 Store', () => {
 
   // -------------------- Action: learn --------------------
   describe('Action: learn', () => {
-    it('无 classId 时返回 false 且不调用 service', () => {
+    it('无 classId 时返回 false 且不调用 service', async () => {
       const store = useTalentStore();
-      expect(store.learn('t1')).toBe(false);
+      expect(await store.learn('t1')).toBe(false);
       expect(canLearnTalent).not.toHaveBeenCalled();
     });
 
@@ -298,7 +298,7 @@ describe('useTalentStore - 天赋 Store', () => {
       await store.initialize('warrior', 10);
       store.$patch({ allocations: { t1: 1 } });
 
-      expect(store.learn('t2')).toBe(false);
+      expect(await store.learn('t2')).toBe(false);
       expect(learnTalent).not.toHaveBeenCalled();
       expect(store.allocations).toEqual({ t1: 1 });
     });
@@ -310,7 +310,7 @@ describe('useTalentStore - 天赋 Store', () => {
       const store = useTalentStore();
       await store.initialize('warrior', 10);
 
-      expect(store.learn('t1')).toBe(true);
+      expect(await store.learn('t1')).toBe(true);
       expect(canLearnTalent).toHaveBeenCalledWith('t1', 'warrior', {}, 2);
       expect(learnTalent).toHaveBeenCalledWith({}, 't1');
       expect(store.allocations).toEqual({ t1: 1 });
@@ -336,7 +336,7 @@ describe('useTalentStore - 天赋 Store', () => {
       // P3-172：通过回调注入替代直接 import usePetStore
       store.setPetCallbacks(mockPetStore.unlockPet, vi.fn());
 
-      expect(store.learn('hunter_beast_t4')).toBe(true);
+      expect(await store.learn('hunter_beast_t4')).toBe(true);
       expect(mockPetStore.unlockPet).toHaveBeenCalledWith('cat');
     });
 
@@ -356,7 +356,7 @@ describe('useTalentStore - 天赋 Store', () => {
       const store = useTalentStore();
       await store.initialize('hunter', 10);
 
-      expect(store.learn('hunter_beast_t1')).toBe(true);
+      expect(await store.learn('hunter_beast_t1')).toBe(true);
       expect(mockPetStore.unlockPet).not.toHaveBeenCalled();
     });
   });

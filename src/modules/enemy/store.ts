@@ -244,7 +244,8 @@ export const useEnemyStore = defineStore('enemies', () => {
       ? enemy.magicAttack
       : enemy.physicalAttack) ?? 10;
     const coefficient = skill.effect.coefficient ?? 1;
-    const baseDamage = Math.round(attackStat * coefficient + skill.effect.value);
+    // P14-608 修复：effect.value 缺少 ?? 0 兜底，DB 数据损坏时 NaN 伤害进入 takeDamage
+    const baseDamage = Math.round(attackStat * coefficient + (skill.effect.value ?? 0));
 
     if (isHeal) {
       // 生命恢复技能：恢复敌人生命值

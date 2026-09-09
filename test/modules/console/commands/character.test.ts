@@ -23,9 +23,10 @@ const characterMock = {
   resurrect: vi.fn().mockResolvedValue(undefined),
   applyBonus: vi.fn().mockResolvedValue(undefined),
   persistCharacter: vi.fn().mockResolvedValue(undefined),
-  character: null as { level: number; exp: number; expToNextLevel: number } | null,
+  character: null as Record<string, unknown> | null,
   level: 1,
   currentCharacterId: 'c1',
+  bonusStats: {},
   effectiveStats: { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
   attributes: {
     physicalAttack: 5, physicalDefense: 5,
@@ -51,7 +52,14 @@ describe('console/commands/character - 角色类命令', () => {
     characterMock.level = 1;
     characterMock.currentCharacterId = 'c1';
     // P11-503：level 降级命令通过 store.character 直接修改属性
-    characterMock.character = { level: 5, exp: 100, expToNextLevel: 500 };
+    // P14-715：降级后调用 recalculateHpMp，需提供完整字段
+    characterMock.character = {
+      level: 5, exp: 100, expToNextLevel: 500,
+      hp: 50, maxHp: 100, mana: 30, maxMana: 60,
+      stats: { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
+      potionStats: { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 },
+      allocatedStats: { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 },
+    };
     characterMock.getCharacterData.mockReturnValue({
       id: 'c1', name: 'Hero', level: 5,
       hp: 50, maxHp: 100, mana: 30, maxMana: 60,

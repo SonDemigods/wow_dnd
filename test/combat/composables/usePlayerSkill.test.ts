@@ -538,7 +538,7 @@ describe('usePlayerSkill - 玩家技能 Composable（QA-9）', () => {
   });
 
   describe('buff / debuff 分支', () => {
-    it('buff 技能调用注入的 effectRegistry.onApply 并发射 COMBAT_CAST_HEAL 事件', async () => {
+    it('buff 技能调用注入的 effectRegistry.onApply（P14-006: 不再发射 COMBAT_CAST_HEAL）', async () => {
       const state = makeStateMock();
       skillStoreMock.getSkill.mockReturnValue({
         id: 'sk1', name: '坚韧', targetType: 'self',
@@ -551,11 +551,12 @@ describe('usePlayerSkill - 玩家技能 Composable（QA-9）', () => {
         state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(), makeBossMock(), makeHelpersMock(), makePassiveMock(), makePetMock(),
       ).playerSkill('sk1');
 
+      // P14-006 修复：buff 分支不再 emit COMBAT_CAST_HEAL
       const { eventBus, GameEvents } = await import('@/modules/bus');
-      expect(eventBus.emit).toHaveBeenCalledWith(GameEvents.COMBAT_CAST_HEAL, expect.objectContaining({
-        healType: 'buff',
-        amount: 10,
-      }));
+      const healCall = (eventBus.emit as ReturnType<typeof vi.fn>).mock.calls.find(
+        (c: unknown[]) => c[0] === GameEvents.COMBAT_CAST_HEAL
+      );
+      expect(healCall).toBeUndefined();
     });
 
     it('debuff all_enemies 技能调用注入的 applyDebuffToEnemy 多次', async () => {

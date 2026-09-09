@@ -18,6 +18,9 @@ import type { useEnemyAction } from './useEnemyAction';
 import type { useBossMechanics } from './useBossMechanics';
 import type { usePassiveSkills } from './usePassiveSkills';
 import type { usePetAction } from './usePetAction';
+// P14-307：套装触发效果钩子（on_turn_start/on_kill）
+import type { useSetBonusHooks } from './useSetBonusHooks';
+import { defaultRng } from '@/utils/rng';
 
 export function useInitiative(
   state: ReturnType<typeof useCombatState>,
@@ -30,6 +33,8 @@ export function useInitiative(
   passive?: ReturnType<typeof usePassiveSkills>,
   // P3-156：宠物行动层（可选，术士/猎人战斗中注入）
   pet?: ReturnType<typeof usePetAction>,
+  // P14-307：套装触发效果钩子（可选，装备套装后激活）
+  setBonusHooks?: ReturnType<typeof useSetBonusHooks>,
 ) {
   // ==================== 内部辅助：先攻排序 ====================
 
@@ -170,6 +175,8 @@ export function useInitiative(
       state.resourceSystems.value.forEach(sys => sys.onTurnStart?.());
       // 触发被动技能 onTurnStart 钩子（如法师法力涌动、德鲁伊自然治愈、牧师神圣冥想）
       passive?.onTurnStart();
+      // P14-307：套装 on_turn_start 触发效果（如能量/真气/符文/精华/法力百分比恢复）
+      setBonusHooks?.onTurnStart();
       eventBus.emit(GameEvents.COMBAT_PLAYER_TURN, null);
     } else if (next.unitId === 'pet') {
       // P3-156：宠物回合
@@ -286,6 +293,8 @@ export function useInitiative(
             // P13-002 修复：同时触发被动技能 onKill（与直接击杀路径一致）
             state.resourceSystems.value.forEach(sys => sys.onKill?.());
             passive?.onKill();
+            // P14-307：套装 on_kill 触发效果（如术士灵魂碎片概率生成）
+            setBonusHooks?.onKill((p) => defaultRng.bool(p));
           }
         }
       }
@@ -356,6 +365,8 @@ export function useInitiative(
       // P13-003 修复：宠物击杀时统一触发 onKill
       state.resourceSystems.value.forEach(sys => sys.onKill?.());
       passive?.onKill();
+      // P14-307：套装 on_kill 触发效果
+      setBonusHooks?.onKill((p) => defaultRng.bool(p));
       endCombat('victory');
       return;
     }

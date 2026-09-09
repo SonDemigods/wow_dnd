@@ -121,10 +121,13 @@ export class ResourceSystemFactory {
    * 用于非战斗 UI（主界面、角色面板）显示职业专属资源条。
    * 返回的实例携带初始值（战士怒气 0、潜行者能量 100、猎人集中值 100 等），仅供展示。
    *
+   * P14-020 修复：不复用 _cache 中的战斗实例（战后值残留），每次创建新实例用于 UI 展示。
+   *
    * @param classId - 职业 ID
    * @returns 替代型资源系统数组（空数组表示该职业使用 MP）
    */
   static getManaReplacingSystems(classId: string): ResourceSystem[] {
-    return this.create(classId).filter(sys => this.MANA_REPLACING_TYPES.has(sys.type));
+    // P14-020: 不使用缓存，避免战后脏值影响 UI 显示
+    return this._doCreate(classId).filter(sys => this.MANA_REPLACING_TYPES.has(sys.type));
   }
 }

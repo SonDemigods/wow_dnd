@@ -82,12 +82,13 @@ export function rollPlayerCrit(
   statModifiers?: ReadonlyArray<StatModifierEntry>,
 ): PlayerCritResult {
   const { critChanceBonus, critDamageMultiplierBonus } = extractCritModifiers(statModifiers);
-  // critChance 与 critChanceBonus 均为百分点（0~100），相加后归一化为 0~1
-  // Math.min(100, ...) 防止暴击率超过 100% 时 rng.bool 接收 >1 概率
-  const critChance = Math.min(100, attrs.critChance + critChanceBonus) / 100;
+  // P14-008 修复：critChance 钳制 [0, 100]，防止 NaN/负值传入 rng.bool
+  const rawChance = attrs.critChance + critChanceBonus;
+  const critChance = Math.max(0, Math.min(100, Number.isFinite(rawChance) ? rawChance : 0)) / 100;
   const isCrit = rng.bool(critChance);
+  // P14-008 修复：暴击倍率上限钳制，防止极端 crit_damage_multiplier 叠加导致一击必杀
   const multiplier = isCrit
-    ? CRIT_DAMAGE_MULTIPLIER * (1 + critDamageMultiplierBonus)
+    ? Math.min(CRIT_DAMAGE_MULTIPLIER * 4, CRIT_DAMAGE_MULTIPLIER * (1 + critDamageMultiplierBonus))
     : 1;
   return { isCrit, multiplier };
 }

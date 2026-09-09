@@ -171,7 +171,7 @@ export class GameDatabase extends Dexie {
      * - 角色表（char_*）：绑定角色 ID，每个角色独立
      * - 运行时表（runtime_*）：日志和临时状态
      */
-    this.version(DB_SCHEMA_VERSION).stores({
+    this.version(1).stores({
       // 配置表
       config_factions: 'id, name',
       config_races: 'id, name, factionId',
@@ -206,6 +206,12 @@ export class GameDatabase extends Dexie {
       runtime_shopItems: 'shopId',
       // 商店回购列表持久化表（原 v2，BIZ-16）
       runtime_shopSoldItems: 'shopId'
+    });
+
+    // P14-703 修复：runtime_combatLogs 主键改为 battleLogId（每条日志唯一），
+    // combatId 作为索引（同一场战斗多条日志）。原主键 combatId 导致同场战斗日志互相覆盖。
+    this.version(DB_SCHEMA_VERSION).stores({
+      runtime_combatLogs: 'battleLogId, combatId, timestamp',
     });
 
     /**

@@ -97,7 +97,9 @@ export abstract class BaseResourceSystem implements ResourceSystem {
 
   reset(): void {
     this._value.value = this.initialValue;
-    this._maxValue.value = this.baseMaxValue;
+    // P14-023 修复：保留 addMaxBonus 累加的上限加成，不丢弃天赋 resource_bonus
+    // baseMaxValue 是无加成的基础值，addMaxBonus 可能已提升 _maxValue
+    // 战斗中 reset 应重置当前值但保留上限加成（天赋在战斗开始时应用，战斗中不应丢失）
   }
 
   /**

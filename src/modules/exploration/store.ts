@@ -35,8 +35,9 @@ import { VISION_RANGE, BOSS_SEAL_REQUIRED_CELLS } from '@/config/exploration';
 import { getAreaEventTemplates } from '@/data/config_area_events';
 import { dispatchCellEvent, applyEventEffect } from './events';
 
-/** P5-014 修复：新区域默认已访问格子数（起点+商店+任务板） */
-const DEFAULT_VISITED_CELLS = 3;
+/** P5-014 修复：新区域默认已访问格子数（起点+商店+任务板+营地） */
+/** P14-501 修复：placeFixedEvents 标记 4 格 visited=true，此处须与之一致 */
+const DEFAULT_VISITED_CELLS = 4;
 import { defaultRng, type Rng } from '@/utils/rng';
 
 export const useExplorationStore = defineStore('exploration', () => {
@@ -503,8 +504,12 @@ export const useExplorationStore = defineStore('exploration', () => {
     }
 
     // P11-204 修复：未完成的多选项事件格不重新生成事件
-    // 玩家走开后再回来时，pendingEventCell 仍指向该格，不应分发新事件
-    if (cell.type === 'event' && cell.explored && !cell.completed && pendingEventCell.value) {
+    // P14-502 修复：仅阻塞 pendingEventCell 指向的那一格，不阻塞其他事件格
+    if (
+      cell.type === 'event' && cell.explored && !cell.completed &&
+      pendingEventCell.value &&
+      pendingEventCell.value.x === x && pendingEventCell.value.y === y
+    ) {
       return false;
     }
 

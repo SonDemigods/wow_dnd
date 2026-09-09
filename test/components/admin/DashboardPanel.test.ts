@@ -28,6 +28,8 @@ vi.mock('@/modules/data', () => ({
 // Mock APP_VERSION
 vi.mock('@/config/version', () => ({
   APP_VERSION: '1.0.0',
+  // P14-703 修复：DB_SCHEMA_VERSION 升级为 2，测试 mock 需包含
+  DB_SCHEMA_VERSION: 2,
 }));
 
 // Mock BACKUP_CONFIG（保留 DATABASE_CONFIG 等其他导出）

@@ -25,4 +25,4 @@ export const CURRENT_DATA_VERSION = DATA_VERSION;
  *
  * core.ts 中 GameDatabase 构造函数直接使用此常量调用 version(DB_SCHEMA_VERSION)。
  */
-export const DB_SCHEMA_VERSION = 1;
+export const DB_SCHEMA_VERSION = 2;

@@ -103,11 +103,17 @@ vi.mock('@/modules/combat/effects', () => ({
   createDefaultRegistry: vi.fn(),
 }));
 
-vi.mock('@/modules/combat/resources', () => ({
-  ResourceSystemFactory: {
-    create: vi.fn(() => []),
-  },
-}));
+vi.mock('@/modules/combat/resources', async (importOriginal) => {
+  // P14-010：store 现在从 resources 导入 hasEnoughSkillResource/consumeSkillResourceBySystems，
+  // 需保留真实实现（纯函数，无副作用），仅 mock ResourceSystemFactory
+  const actual = await importOriginal<typeof import('@/modules/combat/resources')>();
+  return {
+    ...actual,
+    ResourceSystemFactory: {
+      create: vi.fn(() => []),
+    },
+  };
+});
 
 // ==================== Mock：combat db（store 不直接使用，按规约隔离） ====================
 vi.mock('@/modules/combat/db', () => ({
@@ -652,7 +658,7 @@ describe('useCombatStore - 战斗 Store', () => {
       expect(mocks.log!.saveLogs).not.toHaveBeenCalled();
     });
 
-    it('空敌人短路：设置 state=ended 但不 emit COMBAT_END', async () => {
+    it('空敌人短路：设置 state=ended 并 emit COMBAT_END（P14-003 修复）', async () => {
       const endSpy = vi.fn();
       eventBus.on(GameEvents.COMBAT_END, endSpy);
 
@@ -662,7 +668,8 @@ describe('useCombatStore - 战斗 Store', () => {
       await store.endCombat('victory');
 
       expect(store.state).toBe('ended');
-      expect(endSpy).not.toHaveBeenCalled();
+      // P14-003 修复：空敌人分支现在也 emit COMBAT_END + cleanup + petStore.reset
+      expect(endSpy).toHaveBeenCalledWith({ result: 'victory' });
     });
 
     it('victory：设置 combatResult、emit COMBAT_END、调用 gainExp/gainGold', async () => {

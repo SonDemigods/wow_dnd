@@ -132,7 +132,16 @@ export function usePetAction(
 
     // 获取 AI 选择的技能（内部已设置冷却）
     const skill = petStore.petTakeAction();
-    if (!skill) return;
+    // P14-007 修复：skill 为 null 时记录日志，提供反馈
+    if (!skill) {
+      addPetLog({
+        eventType: 'combat_event',
+        isCrit: false,
+        isDodge: false,
+        message: `${pet.name} 无可用技能，跳过回合`,
+      }, pet);
+      return;
+    }
 
     // 检查敌人闪避（dodgeChance 是百分比，如 3 表示 3%）
     const enemyDodgeChance = (target.dodgeChance || 0) / 100;

@@ -1,0 +1,160 @@
+/**
+ * @fileoverview 套装触发效果战斗接入 Composable（P14-307 修复）
+ *
+ * 将 equipment 模块的 setBonusRegistry 执行器接入战斗循环：
+ * - on_hit / on_kill / on_turn_start / passive 四个时机遍历已激活套装触发效果
+ * - 通过 executeSetBonus 收集 SetBonusIntent，再统一应用到资源系统/修正系数
+ *
+ * 接入位置（与资源系统钩子同步调用）：
+ * - onHit：combat/store.ts playerAction attack/skill 命中后
+ * - onKill：usePlayerAction/usePlayerSkill/usePlayerItem/useInitiative 击杀路径
+ * - onTurnStart：useInitiative 玩家回合开始
+ * - passive（heal/crit/elemental_damage 修正）：本 composable 以 getter 形式暴露，
+ *   由 usePlayerSkill/critCalc 消费（见 getSetBonusModifiers）
+ *
+ * 设计遵循 combatContext 模式：不直接 import useEquipmentStore 于 composable，
+ * 通过依赖注入接收 activeSetBonuses（SetProgress[]），保持测试隔离。
+ *
+ * @module combat/composables/useSetBonusHooks
+ */
+import { computed } from 'vue';
+import type { SetProgress } from '@/modules/equipment/setService';
+import { executeSetBonus, type SetBonusIntent } from '@/modules/equipment/setBonusRegistry';
+import type { ResourceSystem } from '../resources';
+
+/** 套装修正系数聚合（passive 时机效果的消费接口） */
+export interface SetBonusModifiers {
+  /** 治疗效果加成（加性小数，0.10 = +10%） */
+  readonly healBonus: number;
+  /** 暴击率加成（加性小数，0.03 = +3%） */
+  readonly critBonus: number;
+  /** 元素伤害加成（加性小数，0.05 = +5%） */
+  readonly elementalDamageBonus: number;
+}
+
+/** 收集指定时机的所有已激活 triggerId 对应的效果意图 */
+function collectIntents(
+  activeSetBonuses: ReadonlyArray<SetProgress>,
+  source: 'on_hit' | 'on_kill' | 'on_turn_start' | 'passive',
+): SetBonusIntent[] {
+  const intents: SetBonusIntent[] = [];
+  const emit = (intent: SetBonusIntent): void => { intents.push(intent); };
+  for (const progress of activeSetBonuses) {
+    for (const tier of progress.activeTiers) {
+      for (const bonus of tier.bonuses) {
+        if (bonus.kind === 'trigger') {
+          executeSetBonus(bonus.triggerId, {
+            characterId: '',
+            piecesEquipped: progress.equippedPieces,
+            source,
+            emit,
+          });
+        }
+      }
+    }
+  }
+  return intents;
+}
+
+export function useSetBonusHooks(
+  activeSetBonuses: () => ReadonlyArray<SetProgress>,
+  resourceSystems: () => ResourceSystem[],
+  /** MP 恢复回调（'mp' 无 ResourceSystem 实例，走 character.changeMp） */
+  applyManaRegen: (amount: number) => void,
+) {
+  /** 将资源类意图应用到资源系统（no-op 安全：无匹配系统时跳过） */
+  function applyResourceIntents(intents: ReadonlyArray<SetBonusIntent>, rngBool: (p: number) => boolean): void {
+    const systems = resourceSystems();
+    for (const intent of intents) {
+      switch (intent.kind) {
+        case 'resource': {
+          const sys = systems.find(s => s.type === intent.resource);
+          if (sys) sys.generate(intent.amount, 'passive');
+          break;
+        }
+        case 'percent_regen': {
+          // 'mp' 走回调（法力不在资源系统内）；其余按资源系统上限百分比恢复
+          if (intent.resource === 'mp') {
+            applyManaRegen(intent.percent);
+          } else {
+            const sys = systems.find(s => s.type === intent.resource);
+            if (sys) sys.generate(Math.floor(sys.maxValue * intent.percent), 'passive');
+          }
+          break;
+        }
+        case 'chance_grant': {
+          if (rngBool(intent.chance)) {
+            const sys = systems.find(s => s.type === intent.resource);
+            if (sys) sys.generate(intent.amount, 'kill');
+          }
+          break;
+        }
+        case 'modifier':
+          // modifier 仅由 getSetBonusModifiers 消费（passive 聚合），此处不处理
+          break;
+      }
+    }
+  }
+
+  /** on_hit：玩家攻击/技能命中后触发（与资源系统 onAttack 钩子同步） */
+  function onHit(rngBool: (p: number) => boolean): void {
+    const intents = collectIntents(activeSetBonuses(), 'on_hit');
+    applyResourceIntents(intents, rngBool);
+  }
+
+  /** on_kill：击杀敌人后触发（与资源系统 onKill 钩子同步） */
+  function onKill(rngBool: (p: number) => boolean): void {
+    const intents = collectIntents(activeSetBonuses(), 'on_kill');
+    applyResourceIntents(intents, rngBool);
+  }
+
+  /** on_turn_start：玩家回合开始时触发（与资源系统 onTurnStart 钩子同步） */
+  function onTurnStart(): void {
+    const intents = collectIntents(activeSetBonuses(), 'on_turn_start');
+    applyResourceIntents(intents, () => true);
+  }
+
+  /** passive 修正系数聚合（computed 缓存，装备变更时自动重算） */
+  const setBonusModifiers = computed<SetBonusModifiers>(() => {
+    let healBonus = 0;
+    let critBonus = 0;
+    let elementalDamageBonus = 0;
+    for (const intent of collectIntents(activeSetBonuses(), 'passive')) {
+      if (intent.kind === 'modifier') {
+        if (intent.modifier === 'heal') healBonus += intent.value;
+        else if (intent.modifier === 'crit') critBonus += intent.value;
+        else if (intent.modifier === 'elemental_damage') elementalDamageBonus += intent.value;
+      }
+    }
+    return { healBonus, critBonus, elementalDamageBonus };
+  });
+
+  /**
+   * 以 passive stat_modifier 口径返回修正条目（P14-307）
+   *
+   * - crit → `crit_chance`（百分点，0.03 → 3.0，与 critCalc.extractCritModifiers
+   *   的 value×100 转换口径一致）
+   * - elemental_damage → `bonus_magic_damage_percent`（加性小数，pipeline
+   *   extractAttackerModifiers 的 bonusKey 口径，减伤后乘入预期伤害）
+   * - heal 无 stat_modifier 管线字段，由 usePlayerSkill 直接读取 setBonusModifiers
+   */
+  function getPassiveStatModifiers(): Array<{ stat: string; value: number }> {
+    const m = setBonusModifiers.value;
+    const result: Array<{ stat: string; value: number }> = [];
+    if (m.critBonus > 0) {
+      result.push({ stat: 'crit_chance', value: m.critBonus * 100 });
+    }
+    if (m.elementalDamageBonus > 0) {
+      result.push({ stat: 'bonus_magic_damage_percent', value: m.elementalDamageBonus });
+    }
+    return result;
+  }
+
+  return {
+    onHit,
+    onKill,
+    onTurnStart,
+    setBonusModifiers,
+    getPassiveStatModifiers,
+  };
+}

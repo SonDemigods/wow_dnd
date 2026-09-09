@@ -146,6 +146,16 @@ export const BURN_DAMAGE_MULTIPLIER = 1.5;
 export const DAMAGE_TAKEN_MOD_MAX = 3.0;
 
 /**
+ * 承伤倍率下限（defense_up 的 getDefenderDamageMod 累乘结果不低于此值）
+ *
+ * P14-005 修复：多个 defense_up 效果乘法累乘后可趋近 0（5层 v=100 → 0.05^5 ≈ 3e-7），
+ * 近乎免疫。设置全局下限防止过度减伤。
+ *
+ * @see src/modules/combat/effects/handler.ts reduceMultiplier
+ */
+export const DAMAGE_TAKEN_MOD_MIN = 0.1;
+
+/**
  * 易伤（vulnerable）额外承伤系数
  *
  * vulnerable 的承伤倍率 = 1 + value * 该系数 / 100

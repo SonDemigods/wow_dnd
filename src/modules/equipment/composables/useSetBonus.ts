@@ -47,11 +47,27 @@ export function useSetBonus(state: EquipmentState) {
       }
     }
 
-    for (const s of currentStats) {
-      const key = buildKey(s);
-      if (!appliedKeys.has(key)) {
-        await characterStore.applyBonus({ [s.stat]: s.value } as Partial<Stats>);
+    // P14-303 修复：apply 循环中途抛错时回滚本次已新应用的套装 stat，
+    // 防止其永久残留在 bonusStats（appliedSetBonuses 不记录它们，后续 reapply 无法感知）。
+    const appliedThisRound: Array<{ stat: keyof Stats; value: number }> = [];
+    try {
+      for (const s of currentStats) {
+        const key = buildKey(s);
+        if (!appliedKeys.has(key)) {
+          await characterStore.applyBonus({ [s.stat]: s.value } as Partial<Stats>);
+          appliedThisRound.push({ stat: s.stat, value: s.value });
+        }
       }
+    } catch (err) {
+      // 回滚本次已应用的（移除等量），再向上抛出保持 P11-102 的错误传播语义
+      for (const applied of appliedThisRound) {
+        try {
+          await characterStore.removeBonus({ [applied.stat]: applied.value } as Partial<Stats>);
+        } catch (rollbackErr) {
+          console.error('[EquipmentStore] reapplySetBonuses 回滚新应用套装 bonus 失败:', rollbackErr);
+        }
+      }
+      throw err;
     }
 
     appliedSetBonuses.value = currentStats;

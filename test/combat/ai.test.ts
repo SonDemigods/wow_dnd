@@ -250,16 +250,15 @@ describe('BalancedStrategy 均衡型', () => {
     expect(strategy.decideAction(enemy, ctx).type).toBe('heal');
   });
 
-  it('HP<50% 但 random>=0.6 → 不治疗，进入技能判定', () => {
-    // 第一次 random 用于治疗判定（0.7>=0.6 不治疗）
+  it('HP<50% 有治疗技能 → 必定治疗（P14-018：不再受概率门控）', () => {
     vi.spyOn(Math, 'random').mockReturnValue(0.7);
     const ctx = makeCtx({
       enemyHp: 40,
       enemyMaxHp: 100,
       availableSkills: [healSkill, attackSkill],
     });
-    // 0.7>=0.3 也不技能 → basic_attack
-    expect(strategy.decideAction(enemy, ctx).type).toBe('basic_attack');
+    // P14-018 修复：低血时治疗优先，不受概率门控
+    expect(strategy.decideAction(enemy, ctx).type).toBe('heal');
   });
 
   it('HP>=50% 且有攻击技能 且 random<0.3 → 技能', () => {

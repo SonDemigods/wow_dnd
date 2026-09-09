@@ -112,7 +112,8 @@ export function useSkillDisplay() {
         return `${names[b.type] ?? b.type} (${b.turns}回合)`;
       }).join('，');
     }
-    return `${value}`;
+    // P14-931 修复：buff/debuff 为空时 fallthrough 显示 value，可能为 undefined
+    return `${value ?? 0}`;
   }
 
   /** 获取技能效果简述（紧凑版，用于战斗按钮） */

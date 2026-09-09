@@ -278,8 +278,8 @@ describe('useExplorationStore - 探索 Store', () => {
       expect(store.campUsed).toBe(false);
       expect(store.bossDefeated).toBe(false);
       expect(store.playerPosition).toEqual({ x: 0, y: 0 });
-      // visitedCells 初始化为 3（起点/商店/任务板）
-      expect(store.visitedCells).toBe(3);
+      // P14-501 修复：visitedCells 初始化为 4（起点/商店/任务板/营地）
+      expect(store.visitedCells).toBe(4);
       // 持久化（currentCharacterId 未设置时不持久化）
       // emit 事件
       expect(startSpy).toHaveBeenCalledWith({ characterId: null, areaId: 'forest' });
@@ -1200,7 +1200,7 @@ describe('useExplorationStore - 探索 Store', () => {
 
       await store.revealGrid(0, 0);
 
-      // 已访问过，visitedCells 不增加
+      // 已访问过，visitedCells 不增加（初始值为 3，无增加）
       expect(store.visitedCells).toBe(3);
     });
   });

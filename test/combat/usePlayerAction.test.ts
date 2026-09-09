@@ -1834,8 +1834,8 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       expect(logEntry.message).toContain('技能');
     });
 
-    it('buff 技能空名 + appliedEffects[0].value 为 0 时 amount 回退为 0', async () => {
-      // 覆盖 usePlayerAction.ts 第 694, 714 行
+    it('buff 技能空名 + appliedEffects[0].value 为 0 时不发射 COMBAT_CAST_HEAL（P14-006 修复）', async () => {
+      // P14-006 修复：buff 分支不再 emit COMBAT_CAST_HEAL
       const state = makeStateMock();
       skillStoreMock.getSkill.mockReturnValue({
         id: 'sk1', name: '',
@@ -1849,11 +1849,12 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
 
       await action.playerSkill('sk1');
 
+      // P14-006: buff 分支不再 emit COMBAT_CAST_HEAL
       const { eventBus, GameEvents } = await import('@/modules/bus');
-      expect(eventBus.emit).toHaveBeenCalledWith(GameEvents.COMBAT_CAST_HEAL, expect.objectContaining({
-        amount: 0,
-        healType: 'buff',
-      }));
+      const healCall = (eventBus.emit as ReturnType<typeof vi.fn>).mock.calls.find(
+        (c: unknown[]) => c[0] === GameEvents.COMBAT_CAST_HEAL
+      );
+      expect(healCall).toBeUndefined();
       // 日志 message 包含 '技能'（effectSourceName 回退）
       const buffLogCall = log.addCombatLog.mock.calls.find(
         (call: unknown[]) => (call[0] as { eventType: string }).eventType === 'combat_skill_cast'

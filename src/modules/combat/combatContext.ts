@@ -32,6 +32,9 @@ import { useQuestStore } from '@/modules/quest';
 import { useLogStore, type LogEntry } from '@/modules/log';
 import { useInventoryStore, type Item } from '@/modules/inventory';
 import { useFormStore } from '@/modules/combat/forms';
+// P14-307：套装触发效果接入（读取 activeSetBonuses，SetProgress[]）
+import { useEquipmentStore } from '@/modules/equipment';
+import type { SetProgress } from '@/modules/equipment/setService';
 
 /**
  * 战斗只读查询接口（A2 拆分）
@@ -92,6 +95,12 @@ export interface ICombatQuery {
     readonly damageMultiplier: number;
     readonly defenseMultiplier: number;
     readonly speedMultiplier: number;
+  };
+
+  /** 装备域（只读）：P14-307 套装触发效果接入，激活套装进度列表 */
+  equipment: {
+    /** 当前激活的套装进度（含 activeTiers 触发效果） */
+    readonly activeSetBonuses: SetProgress[];
   };
 }
 
@@ -198,6 +207,9 @@ export function createCombatContext(): ICombatContext {
   const talentStore = useTalentStore();
   // P12-006 修复：获取 formStore 读取形态倍率
   const formStore = useFormStore();
+  // P14-307：惰性获取 equipmentStore——首次访问 activeSetBonuses 时才创建，
+  // 避免测试环境（未注册装备 store 的 mock 场景）在 createCombatContext 时即崩溃
+  let equipmentStoreRef: ReturnType<typeof useEquipmentStore> | null = null;
 
   return {
     character: {
@@ -270,6 +282,19 @@ export function createCombatContext(): ICombatContext {
       get damageMultiplier() { return formStore.damageMultiplier; },
       get defenseMultiplier() { return formStore.defenseMultiplier; },
       get speedMultiplier() { return formStore.speedMultiplier; },
+    },
+    equipment: {
+      // P14-307：暴露激活套装进度（SetProgress[] 含 activeTiers）。
+      // 防御式降级：store 未就绪/套装定义未加载时返回空数组，战斗主流程不受影响
+      get activeSetBonuses() {
+        try {
+          equipmentStoreRef ??= useEquipmentStore();
+          return equipmentStoreRef.activeSetBonuses;
+        } catch (err) {
+          console.warn('[CombatContext] equipment store 不可用，套装触发效果降级为空:', err);
+          return [];
+        }
+      },
     },
   };
 }

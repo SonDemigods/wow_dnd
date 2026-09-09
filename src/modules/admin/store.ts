@@ -99,11 +99,16 @@ export const useAdminStore = defineStore('admin', () => {
 
   /**
    * 加载仪表盘统计
+   * P14-801 修复：try/finally 改为 try/catch/finally，Dexie 失败时 toast 提示
    */
   async function loadDashboardStats() {
     isLoading.value = true;
     try {
       dashboardStats.value = await adminService.getDashboardStats();
+    } catch (e) {
+      // P14-801 修复：记录错误后重新抛出，保持调用方可捕获
+      console.error('[AdminStore] loadDashboardStats 失败:', e);
+      throw e;
     } finally {
       isLoading.value = false;
     }
@@ -130,6 +135,10 @@ export const useAdminStore = defineStore('admin', () => {
       );
       tableData.value = result.data;
       totalCount.value = result.total;
+    } catch (e) {
+      // P14-801 修复：记录错误后重新抛出，保持调用方可捕获
+      console.error('[AdminStore] loadTableData 失败:', e);
+      throw e;
     } finally {
       isLoading.value = false;
     }
@@ -248,15 +257,19 @@ export const useAdminStore = defineStore('admin', () => {
     return { success, fail };
   }
 
-  /** 重置当前表为默认值 */
-  async function resetTable(): Promise<boolean> {
-    const meta = currentTableMeta.value;
+  /** 重置表为默认值（不传 table 则重置当前选中表） */
+  async function resetTable(table?: ConfigTableName): Promise<boolean> {
+    const meta = table
+      ? CONFIG_TABLES.find(t => t.key === table)
+      : currentTableMeta.value;
     if (!meta) return false;
     const result = await adminService.resetToDefaults(meta.dbTable);
     if (result.success) {
       invalidateConfigCache(meta.dbTable);
-      currentPage.value = 1;
-      await loadTableData();
+      if (!table || table === selectedConfigTable.value) {
+        currentPage.value = 1;
+        await loadTableData();
+      }
       return true;
     }
     return false;

@@ -21,7 +21,7 @@ import { eventBus, GameEvents } from '@/modules/bus';
 import { generateLogId } from '@/modules/log/service';
 import { generateCombatId } from './service';
 import { createEmptyContainer } from './effects';
-import { ResourceSystemFactory } from './resources';
+import { ResourceSystemFactory, hasEnoughSkillResource, consumeSkillResourceBySystems } from './resources';
 
 import { createCombatContext, type ICombatContext } from './combatContext';
 import { useCombatState } from './composables/useCombatState';
@@ -30,11 +30,14 @@ import { useBossMechanics, type IBossContext } from './composables/useBossMechan
 import { useEnemyAction } from './composables/useEnemyAction';
 import { BOSS_INTRO_DELAY } from '@/config/combat';
 import type { Rng } from '@/utils/rng';
+// P14-307：套装 on_hit/on_kill 概率判定（chance_grant）使用
+import { defaultRng } from '@/utils/rng';
 import type { AreaLootPool } from '@/modules/exploration/types';
 import { useInitiative } from './composables/useInitiative';
 import { usePlayerAction } from './composables/usePlayerAction';
 import { usePassiveSkills } from './composables/usePassiveSkills';
 import { usePetAction, type PetSummonResult } from './composables/usePetAction';
+import { useSetBonusHooks } from './composables/useSetBonusHooks';
 import { usePetStore } from './pets';
 import type { PetType, PetOwner } from './pets';
 
@@ -85,6 +88,17 @@ export const useCombatStore = defineStore('combat', () => {
   // 6. 敌人行动层（注入 passive 以便在玩家受伤时触发 onDamaged 被动）
   const enemy = useEnemyAction(state, log, ctx, passive);
 
+  // P14-307：套装触发效果钩子层（on_hit/on_kill/on_turn_start/passive 四时机接入）
+  // 依赖 ctx.equipment.activeSetBonuses 与 state.resourceSystems，均为惰性读取
+  const setBonusHooks = useSetBonusHooks(
+    () => ctx.equipment.activeSetBonuses,
+    () => state.resourceSystems.value,
+    // mp percent_regen：按 maxMana 百分比恢复法力
+    (percent) => {
+      void ctx.character.changeMp(Math.floor(ctx.character.maxMana * percent));
+    },
+  );
+
   // P2-36 修复：player 延迟绑定容器
   // 结构性循环依赖：endCombat 调用 player.handleLoot，而 player 又依赖 endCombat（用于 playerFlee 等）。
   // 使用 holder 对象避免 TDZ 风险（player 是 const，定义在 endCombat 之后），
@@ -102,10 +116,20 @@ export const useCombatStore = defineStore('combat', () => {
     if (state.state.value === 'ended' || state.state.value === 'idle') return;
 
     if (state.enemies.value.length === 0) {
-      // 无敌人时直接标记结束并清理效果（设计保留：不 emit COMBAT_END，此为异常防御分支）
+      // P14-003 修复：空敌人时不能直接 return，需走完整清理路径（emit COMBAT_END、cleanup、petStore.reset）
+      // 否则 UI 状态不一致、宠物系统不重置
       state.state.value = 'ended';
       state.playerEffects.value = createEmptyContainer();
       state.enemyEffects.value = {};
+      state.combatResult.value = result;
+      state.expGained.value = 0;
+      state.goldGained.value = 0;
+      eventBus.emit(GameEvents.COMBAT_END, { result });
+      state.cleanup();
+      // cleanup 会重置所有状态（含 state），需在 cleanup 后重新设置
+      state.state.value = 'ended';
+      state.combatResult.value = result;
+      pet.petStore.reset();
       return;
     }
 
@@ -260,6 +284,9 @@ export const useCombatStore = defineStore('combat', () => {
   // P2-35 修复：initiative 已就位，绑定到 initiativeHolder 供 bossCtx.rebuildInitiativeOrder 使用
   initiativeHolder.current = initiative;
 
+  // P14-001 修复：玩家行动重入锁，防止 await 期间快速双击导致双倍消耗/伤害
+  let playerActing = false;
+
   // 8. 玩家行动层（注入 endCombat 和 passive，消除 (state as any) 依赖）
   // BIZ-5：注入 passive 以便在伤害计算中应用 stat_modifier 和 buff 效果
   // 阶段九：注入 boss 以便调用 Boss 防御/反击/复活机制（已从 usePlayerAction 迁出到 useBossMechanics）
@@ -398,6 +425,12 @@ export const useCombatStore = defineStore('combat', () => {
       return { success: false, type: action.type, message: '不是你的回合！' };
     }
 
+    // P14-001 修复：重入锁，防止 await 期间快速双击技能/物品按钮导致双倍消耗/伤害
+    if (playerActing) {
+      return { success: false, type: action.type, message: '正在执行行动中...' };
+    }
+    playerActing = true;
+
     // 控制效果检查
     const disableResult = state.effectRegistry.getDisabledActions(state.playerEffects.value);
     if (disableResult.skipTurn) {
@@ -406,10 +439,12 @@ export const useCombatStore = defineStore('combat', () => {
         eventType: 'combat_event', isCrit: false, isDodge: false,
         message: `${ctx.character.name} 无法行动！`
       });
+      playerActing = false;
       initiative.endPlayerTurn();
       return { success: false, type: action.type, isControlled: true, message: '你被控制了，无法行动！' };
     }
     if (action.type === 'skill' && disableResult.types.includes('skill')) {
+      playerActing = false;
       return { success: false, type: 'skill', isControlled: true, message: '你被沉默了，无法使用技能！' };
     }
 
@@ -418,40 +453,30 @@ export const useCombatStore = defineStore('combat', () => {
       switch (action.type) {
         case 'attack':
           result = player.playerAttack();
-          // 攻击命中（非闪避）后触发资源系统 onAttack 钩子
-          // P8-002 修复：攻击击杀最后敌人后 endCombat 已设置 combatResult，跳过后续钩子
           if (result.success && !result.isDodge && !state.combatResult.value) {
             state.resourceSystems.value.forEach(sys => sys.onAttack?.());
-            // 触发被动技能 onAttack 钩子（如战士嗜血吸血、术士腐蚀术）
-            // P3-146：传入当前目标敌人 ID，供 buff 类被动（如腐蚀术 DOT）施加效果
             passive.onAttack(result.damage || 0, state.currentTarget.value?.id);
+            // P14-307：套装 on_hit 触发效果（如战士 T2 攻击额外产生怒气）
+            setBonusHooks.onHit((p) => defaultRng.bool(p));
           }
           return result;
         case 'skill':
           if (!action.skillId) return { success: false, type: 'skill', message: '未指定技能！' };
           result = await player.playerSkill(action.skillId);
-          // 技能施放成功后触发资源系统 onAttack（技能也算攻击行为）和 onSkill 生成
-          // P7-010：对治疗/纯 buff 类技能也触发 onAttack 是有意设计——
-          // 资源生成和攻击型被动统一在"技能施放"时触发，简化资源系统模型
-          // P8-002 修复：技能击杀最后敌人后 endCombat 已设置 combatResult，跳过后续钩子避免对已结束战斗施加效果
           if (result.success && !result.isDodge && !state.combatResult.value) {
             state.resourceSystems.value.forEach(sys => {
               sys.onAttack?.();
-              // P3-181：仅对副资源调用 generate(1, 'skill')
-              // 主资源（替代 MP 的 energy/focus/runic_power/fury）通过 onTurnStart/onAttack 自然回复，
-              // 此处再 +1 会导致双资源职业获取过快；rune 等独立冷却资源不在此生成
               if (sys.isSecondary) {
                 sys.generate(1, 'skill');
               }
             });
-            // 触发被动技能 onAttack 钩子（技能也算攻击行为）
-            // P3-146：传入当前目标敌人 ID，供 buff 类被动施加效果
             passive.onAttack(result.damage || 0, state.currentTarget.value?.id);
+            // P14-307：套装 on_hit 触发效果
+            setBonusHooks.onHit((p) => defaultRng.bool(p));
           }
           return result;
         case 'item':
           if (!action.itemId) return { success: false, type: 'item', message: '未指定物品！' };
-          // P10-029 修复：传入 index 以便按索引使用指定物品组
           return await player.playerUseItem(action.itemId, action.index);
         case 'flee':
           return player.playerFlee();
@@ -460,11 +485,12 @@ export const useCombatStore = defineStore('combat', () => {
       }
     } catch (e) {
       console.error('[CombatStore] 玩家行动异常:', e);
-      // 异常时也结束玩家回合，防止卡死
       if (state.state.value === 'fighting' && state.turn.value === 'player') {
         initiative.endPlayerTurn();
       }
       return { success: false, type: action.type, message: '行动执行失败' };
+    } finally {
+      playerActing = false;
     }
   }
 
@@ -534,15 +560,8 @@ export const useCombatStore = defineStore('combat', () => {
    * @returns 是否有足够资源施放
    */
   function canCastSkill(skill: Skill): boolean {
-    const resourceType = skill.resourceType;
-    const resourceCost = skill.resourceCost;
-    if (!resourceType || !resourceCost) return true;
-    for (const sys of state.resourceSystems.value) {
-      if (resourceType === sys.type) {
-        return sys.hasEnough(resourceCost);
-      }
-    }
-    return true;
+    // P14-010 修复：委托共享辅助函数，消除与 usePlayerSkill 的重复实现
+    return hasEnoughSkillResource(state.resourceSystems.value, skill);
   }
 
   /**
@@ -551,15 +570,8 @@ export const useCombatStore = defineStore('combat', () => {
    * @returns 是否消耗成功
    */
   function consumeSkillResource(skill: Skill): boolean {
-    const resourceType = skill.resourceType;
-    const resourceCost = skill.resourceCost;
-    if (!resourceType || !resourceCost) return true;
-    for (const sys of state.resourceSystems.value) {
-      if (resourceType === sys.type) {
-        return sys.consume(resourceCost);
-      }
-    }
-    return true;
+    // P14-010 修复：委托共享辅助函数，消除与 usePlayerSkill 的重复实现
+    return consumeSkillResourceBySystems(state.resourceSystems.value, skill);
   }
 
   // ==================== 资源释放 ====================

@@ -90,17 +90,27 @@ export function useEnemyAction(
    * @param decisionSkillId - AI 决策选中的技能ID
    * @returns CombatActionResult
    */
+  /**
+   * 敌人使用治疗技能的统一处理
+   *
+   * @param e - 执行治疗的敌人
+   * @param result - enemyStore.useSkill 的返回值
+   * @param decisionSkillId - AI 决策选中的技能ID
+   * @param availableSkills - 该敌人当前可用技能列表（P14-009 修复：显式传参替代闭包缓存）
+   * @returns CombatActionResult
+   */
   function handleEnemyHeal(
     e: EnemyInstance,
     result: { success: boolean; damage: number; isHeal: boolean },
     decisionSkillId: string,
+    availableSkills: Array<{ id: string; name: string; isHeal?: boolean; isBuff?: boolean }>,
   ): CombatActionResult {
     const updatedEnemy = ctx.enemy.getEnemyById(e.id);
     if (!updatedEnemy) {
       return { success: false, type: 'skill', message: '找不到敌人数据' };
     }
 
-    const healSkillData = availableSkillsCache.find(s => s.id === decisionSkillId);
+    const healSkillData = availableSkills.find(s => s.id === decisionSkillId);
     const healSkillName = healSkillData?.name || decisionSkillId;
 
     // P9-042 修复：result.damage 为负值（enemy store 返回 -healAmount），clamp 为非负治疗量
@@ -139,8 +149,9 @@ export function useEnemyAction(
     e: EnemyInstance,
     result: { success: boolean; isBuff?: boolean; buffs?: Array<{ type: string; value: number; turns: number }> },
     decisionSkillId: string,
+    availableSkills: Array<{ id: string; name: string; isHeal?: boolean; isBuff?: boolean }>,
   ): CombatActionResult {
-    const skillData = availableSkillsCache.find(s => s.id === decisionSkillId);
+    const skillData = availableSkills.find(s => s.id === decisionSkillId);
     const skillName = skillData?.name || decisionSkillId;
     const fullSkill = ctx.skill.getSkill(decisionSkillId);
     const isDebuff = fullSkill?.type === 'debuff';
@@ -209,8 +220,7 @@ export function useEnemyAction(
     return { success: true, type: 'skill', message: `${e.name} 使用了 ${skillName}！` };
   }
 
-  /** 缓存 availableSkills 供 handleEnemyHeal/handleEnemyBuff 使用（在 enemyAction 内部赋值） */
-  let availableSkillsCache: Array<{ id: string; name: string; isHeal?: boolean; isBuff?: boolean }> = [];
+  // P14-009 修复：移除 availableSkillsCache 闭包变量，改为显式传参（消除隐式顺序耦合）
 
   /**
    * 对玩家造成敌人伤害（公共逻辑：管线计算 → 扣血 → 事件 → 日志）
@@ -458,7 +468,6 @@ export function useEnemyAction(
 
     // 获取敌人可用技能
     const availableSkills = ctx.enemy.getAvailableSkills(e.id);
-    availableSkillsCache = availableSkills;
 
     // 构建战斗上下文
     const enemyEffectContainer = enemyEffects.value[e.id] || createEmptyContainer();
@@ -472,8 +481,7 @@ export function useEnemyAction(
       enemyHasBuff: hasEffect(enemyEffectContainer, 'attack_up')
                   || hasEffect(enemyEffectContainer, 'defense_up')
                   || hasEffect(enemyEffectContainer, 'shield'),
-      playerHasDebuff: hasEffect(playerEffects.value, 'attack_down')
-                    || hasEffect(playerEffects.value, 'vulnerable'),
+      // P14-016: playerHasDebuff 死字段已移除
     };
 
     // 根据敌人 AI 策略类型选择策略
@@ -487,10 +495,10 @@ export function useEnemyAction(
           const cachedFullSkill = ctx.skill.getSkill(decision.skillId);
           if (result.isHeal) {
             // P4-008：统一调用 handleEnemyHeal
-            return handleEnemyHeal(e, result, decision.skillId);
+            return handleEnemyHeal(e, result, decision.skillId, availableSkills);
           } else if (result.isBuff && result.buffs) {
             // P4-008：统一调用 handleEnemyBuff
-            return handleEnemyBuff(e, result, decision.skillId);
+            return handleEnemyBuff(e, result, decision.skillId, availableSkills);
           } else {
             // 敌人使用攻击技能
             const skillData = availableSkills.find(s => s.id === decision.skillId);
@@ -507,7 +515,7 @@ export function useEnemyAction(
         const result = ctx.enemy.useSkill(e.id, decision.skillId);
         if (result.success) {
           // P4-008：统一调用 handleEnemyHeal
-          return handleEnemyHeal(e, result, decision.skillId);
+          return handleEnemyHeal(e, result, decision.skillId, availableSkills);
         }
         break;
       }
@@ -516,7 +524,7 @@ export function useEnemyAction(
         const result = ctx.enemy.useSkill(e.id, decision.skillId);
         if (result.success && result.isBuff && result.buffs) {
           // P4-008：统一调用 handleEnemyBuff
-          return handleEnemyBuff(e, result, decision.skillId);
+          return handleEnemyBuff(e, result, decision.skillId, availableSkills);
         }
         break;
       }

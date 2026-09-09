@@ -23,7 +23,6 @@ import {
   DEFENSIVE_DEFEND_CHANCE,
   DEFENSIVE_DEFEND_CHANCE_LOW_HP,
   BALANCED_HEAL_HP_THRESHOLD,
-  BALANCED_HEAL_CHANCE,
   BALANCED_SKILL_CHANCE,
   BALANCED_BUFF_CHANCE,
   BALANCED_DEFEND_CHANCE,
@@ -51,7 +50,7 @@ export class AggressiveStrategy implements IAiStrategy {
     const attackSkills = ctx.availableSkills.filter(s => !s.isHeal && !s.isBuff);
     const buffSkills = ctx.availableSkills.filter(s => s.isBuff);
 
-    // 1. 玩家残血（<25%）→ 必定攻击终结
+    // 1. 玩家残血（<25%）→ 70% 概率使用攻击技能终结
     if (playerHpPercent < PLAYER_LOW_HP_THRESHOLD) {
       if (attackSkills.length > 0 && this.rng.bool(0.7)) {
         const skill = this.rng.pick(attackSkills);
@@ -151,9 +150,11 @@ export class BalancedStrategy implements IAiStrategy {
     const healSkills = ctx.availableSkills.filter(s => s.isHeal);
 
     // 1. 低血（<50%）→ 治疗优先
+    // P14-018 修复：低血时治疗不再受概率门控（低血放弃治疗不合理），且改用 rng.pick
     if (hpPercent < BALANCED_HEAL_HP_THRESHOLD) {
-      if (healSkills.length > 0 && this.rng.bool(BALANCED_HEAL_CHANCE)) {
-        return { type: 'heal', skillId: healSkills[0].id };
+      if (healSkills.length > 0) {
+        const skill = this.rng.pick(healSkills);
+        return { type: 'heal', skillId: skill.id };
       }
       if (attackSkills.length > 0 && this.rng.bool(0.25)) {
         const skill = this.rng.pick(attackSkills);

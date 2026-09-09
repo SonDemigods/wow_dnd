@@ -118,9 +118,12 @@ function toggleJsonMode(): void {
 }
 
 /** 同步键值对到 modelValue */
+// P14-922 修复：标记内部更新，防止 watch modelValue 时重置 KV 编辑器状态
+let internalUpdate = false;
 function syncJsonKv(): void {
   const obj: Record<string, string> = {};
   jsonEntries.value.forEach(e => { if (e.key) obj[e.key] = e.value; });
+  internalUpdate = true;
   emit('update:modelValue', JSON.stringify(obj, null, 2));
   parseError.value = false;
 }
@@ -137,9 +140,14 @@ function removeJsonEntry(index: number): void {
 }
 
 // 当 modelValue 变化（切换记录时），重置内部状态
+// P14-922 修复：内部 emit 引起的 modelValue 变化不重置 KV 编辑器状态
 watch(
   () => props.modelValue,
   () => {
+    if (internalUpdate) {
+      internalUpdate = false;
+      return;
+    }
     jsonMode.value = false;
     parseError.value = false;
     jsonEntries.value = [];

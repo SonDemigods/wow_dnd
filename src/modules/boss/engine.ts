@@ -98,6 +98,16 @@ type MechanicParams = Partial<
 type MechanicExecutor = (boss: BossInstance, params?: MechanicParams) => void;
 
 /**
+ * P14-602 修复：将 DB 配置中的 params 值安全转为 number
+ * 处理字符串数字（如 "3" → 3），非有限数返回 undefined（交由执行器默认值兜底）
+ */
+function toNum(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+/**
  * 机制执行器注册表
  *
  * 将 BossMechanicType 映射为具体的执行函数。执行器按职责拆分为三组
@@ -242,7 +252,19 @@ export function executeBossMechanic(boss: BossInstance, mechanic: BossMechanic, 
   if (executor) {
     // 阶段二升级：params 类型为 Record<string, string | number>，
     // 此处安全窄化为 MechanicParams 联合类型（所有字段均为 optional，结构兼容）
-    const params = mechanic.params as MechanicParams | undefined;
+    // P14-602 修复：params 来源于可编辑 DB 配置，数值字段运行时可能是字符串，
+    // 强制将已知数值字段转为 number，防止字符串拼接/NaN
+    const rawParams = mechanic.params as Record<string, unknown> | undefined;
+    const params: MechanicParams | undefined = rawParams
+      ? {
+          attackMultiplier: toNum(rawParams.attackMultiplier),
+          shieldAmount: toNum(rawParams.shieldAmount),
+          reflectPercent: toNum(rawParams.reflectPercent),
+          count: toNum(rawParams.count),
+          debuffType: typeof rawParams.debuffType === 'string' ? rawParams.debuffType : rawParams.debuffType as string | undefined,
+          healPerTurn: toNum(rawParams.healPerTurn),
+        }
+      : undefined;
     executor(boss, params);
     // 阶段三 3.5：执行器修改 boss.runtime.xxx，combat 层通过 bossInstances Map 直接读取 runtime
     //（不再需要 syncRuntimeToBase 同步到 base 顶层）

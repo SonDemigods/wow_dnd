@@ -211,16 +211,30 @@ class AudioService implements IAudioService {
   }
 
   /** 生成混响脉冲响应并建立效果链（需在 AudioContext 运行后调用） */
+  // P14-702 修复：in-flight Promise 去重，防止并发调用重复 connectEffectChains
+  private reverbReadyPromise: Promise<void> | null = null;
+
   private async ensureReverbReady(): Promise<void> {
     if (this.reverbReady || !this.nodes) return;
-    await Promise.all([
-      this.nodes.sfxReverb.generate(),
-      this.nodes.cathedralReverb.generate(),
-      this.nodes.combatReverb.generate(),
-      this.nodes.bgmReverb.generate(),
-    ]);
-    this.reverbReady = true;
-    connectEffectChains(this.nodes);
+    if (this.reverbReadyPromise) return this.reverbReadyPromise;
+    this.reverbReadyPromise = this.doEnsureReverbReady();
+    return this.reverbReadyPromise;
+  }
+
+  private async doEnsureReverbReady(): Promise<void> {
+    if (!this.nodes) return;
+    try {
+      await Promise.all([
+        this.nodes.sfxReverb.generate(),
+        this.nodes.cathedralReverb.generate(),
+        this.nodes.combatReverb.generate(),
+        this.nodes.bgmReverb.generate(),
+      ]);
+      this.reverbReady = true;
+      connectEffectChains(this.nodes);
+    } finally {
+      this.reverbReadyPromise = null;
+    }
   }
 
   /** 检查音频服务是否已初始化并可用 */

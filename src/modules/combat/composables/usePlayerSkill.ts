@@ -27,12 +27,17 @@ import {
   type DamageType,
 } from '../effects';
 import { rollPlayerCrit } from './helpers/critCalc';
+// P14-010 修复：使用共享资源检查/消耗辅助函数，消除与 combat/store.ts 的重复实现
+import { hasEnoughSkillResource, consumeSkillResourceBySystems } from '../resources';
 import type { useCombatState } from './useCombatState';
 import type { useCombatLog } from './useCombatLog';
 import type { useInitiative } from './useInitiative';
 import type { usePassiveSkills } from './usePassiveSkills';
 import type { useBossMechanics } from './useBossMechanics';
 import type { usePetAction } from './usePetAction';
+// P14-307：套装触发效果钩子（on_kill + passive 修正）
+import type { useSetBonusHooks } from './useSetBonusHooks';
+import { defaultRng } from '@/utils/rng';
 
 /** P3-1：AOE 技能对每个目标造成的伤害占面板值的比例（设计文档：AOE 每目标 70% 基础伤害）
  * P3-147：常量已抽离至 @/config/combat，此处仅保留导入。 */
@@ -71,6 +76,8 @@ export function usePlayerSkill(
   passive: ReturnType<typeof usePassiveSkills>,
   // P3-156 M4-4：注入宠物行动层，用于狩猎指令宠物联动与召唤/解散技能
   pet: ReturnType<typeof usePetAction>,
+  // P14-307：套装触发效果钩子（可选，on_kill + 治疗加成/暴击/元素伤害修正）
+  setBonusHooks?: ReturnType<typeof useSetBonusHooks>,
 ) {
   const { addCombatLog, createPlayerEffectContext, createEnemyEffectContext } = log;
   const { aliveEnemies, currentTarget, playerEffects, enemyEffects, effectRegistry, resourceSystems } = state;
@@ -104,15 +111,13 @@ export function usePlayerSkill(
     }
 
     // BIZ-10：检查专属资源（怒气/能量/连击点等）是否足够（MP 由 castSkill 内部检查）
-    if (skill?.resourceType && skill?.resourceCost) {
-      const resourceSys = resourceSystems.value.find(sys => sys.type === skill.resourceType);
-      if (resourceSys && !resourceSys.hasEnough(skill.resourceCost)) {
-        return {
-          success: false,
-          type: 'skill',
-          message: '资源不足'
-        };
-      }
+    // P14-010 修复：委托共享辅助函数，消除与 combat/store.ts 的重复实现
+    if (skill && !hasEnoughSkillResource(resourceSystems.value, skill)) {
+      return {
+        success: false,
+        type: 'skill',
+        message: '资源不足'
+      };
     }
 
     // 终结技校验：scalingResource 技能至少需要 1 点副资源
@@ -141,11 +146,9 @@ export function usePlayerSkill(
     }
 
     // BIZ-10：消耗专属资源（MP 已由 castSkill 内部消耗）
-    if (skill?.resourceType && skill?.resourceCost) {
-      const resourceSys = resourceSystems.value.find(sys => sys.type === skill.resourceType);
-      if (resourceSys) {
-        resourceSys.consume(skill.resourceCost);
-      }
+    // P14-010 修复：委托共享辅助函数
+    if (skill) {
+      consumeSkillResourceBySystems(resourceSystems.value, skill);
     }
 
     // 终结技：消耗全部副资源（castSkill 已用 consumedAmount 计算缩放伤害）
@@ -248,7 +251,11 @@ export function usePlayerSkill(
 
         for (const e of livingEnemies) {
           // P3-146：读取 stat_modifier 类被动，按目标独立评估含 target_hp 条件的被动（如斩杀本能）
-          const statModifiers = passive.getStatModifiers(e.id);
+          // P14-307：融合套装 passive 修正（crit_chance / bonus_magic_damage_percent）
+          const statModifiers = [
+            ...passive.getStatModifiers(e.id),
+            ...setBonusHooks?.getPassiveStatModifiers() ?? [],
+          ];
           // AOE 惩罚在管线前应用，与攻防修正独立计算
           const aoeBaseDamage = Math.round(result.damage * PLAYER_AOE_DAMAGE_PENALTY);
           const pipeResult = processDamagePipeline(
@@ -280,6 +287,8 @@ export function usePlayerSkill(
             if (aoeKill && !boss.checkBossRevive(e)) {
               state.resourceSystems.value.forEach(sys => sys.onKill?.());
               passive.onKill();
+              // P14-307：套装 on_kill 触发效果
+              setBonusHooks?.onKill((p) => defaultRng.bool(p));
             }
           }
 
@@ -367,7 +376,11 @@ export function usePlayerSkill(
         const damageType: DamageType = result.type === 'magic_damage' ? 'magical' : 'physical';
 
         // P3-146：读取 stat_modifier 类被动（传 target.id 支持 target_hp 条件评估）
-        const statModifiers = passive.getStatModifiers(target.id);
+        // P14-307：融合套装 passive 修正（crit_chance / bonus_magic_damage_percent）
+        const statModifiers = [
+          ...passive.getStatModifiers(target.id),
+          ...setBonusHooks?.getPassiveStatModifiers() ?? [],
+        ];
 
         const pipeResult = processDamagePipeline(
           effectRegistry,
@@ -500,6 +513,8 @@ export function usePlayerSkill(
           if (isDead) {
             state.resourceSystems.value.forEach(sys => sys.onKill?.());
             passive.onKill();
+            // P14-307：套装 on_kill 触发效果
+            setBonusHooks?.onKill((p) => defaultRng.bool(p));
           }
           if (aliveEnemies.value.length === 0) {
             endCombat('victory');
@@ -531,12 +546,8 @@ export function usePlayerSkill(
           effectRegistry.get(effect.type as EffectType)?.onApply?.(effect, playerCtx);
         }
 
-        eventBus.emit(GameEvents.COMBAT_CAST_HEAL, {
-          amount: result.appliedEffects[0]?.value || 0,
-          healType: 'buff',
-          targetName: ctx.character.name
-        });
-
+        // P14-006 修复：buff 分支不应 emit COMBAT_CAST_HEAL（误导音频播放治疗音效），
+        // 改为仅记录战斗日志
         addCombatLog({
           actorType: 'player', actorId: 'player', actorName: ctx.character.name,
           eventType: 'combat_skill_cast', skillId, skillName: effectSourceName,
@@ -591,15 +602,21 @@ export function usePlayerSkill(
       // P5-006 修复：治疗暴击使用 rollPlayerCrit 返回的 multiplier（含被动 crit_damage_multiplier 加成）
       // P5-001 修复：mana_restore 也设置 heal 字段以进入此分支并结束回合
       const isManaRestore = result.type === 'mana_restore';
-      const statModifiers = passive.getStatModifiers();
+      // P14-307：治疗判定融合套装 passive 修正（crit_chance）
+      const statModifiers = [
+        ...passive.getStatModifiers(),
+        ...setBonusHooks?.getPassiveStatModifiers() ?? [],
+      ];
       const healBonus = ctx.character.attributes.healBonus ?? 0;
+      // P14-307：套装治疗加成（加性小数 0.10 = +10%，转换为百分点与 healBonus 同口径）
+      const setHealBonus = (setBonusHooks?.setBonusModifiers.value.healBonus ?? 0) * 100;
       const { isCrit: healCrit, multiplier: healCritMultiplier } = rollPlayerCrit(ctx.character.attributes, undefined, statModifiers);
       // P4-017：天赋 damageMultiplier 对治疗生效（与伤害对齐）+ P12-006 形态 damageMultiplier
       const talentDmgMult = ctx.talent.damageMultiplier;
       const formDmgMult = ctx.form.damageMultiplier;
       const combinedHealMult = (talentDmgMult > 0 ? 1 + talentDmgMult : 1) * formDmgMult;
       const preHeal = Math.floor(result.heal * combinedHealMult);
-      const finalHeal = Math.floor(preHeal * (1 + healBonus / HEAL_BONUS_DIVISOR) * healCritMultiplier);
+      const finalHeal = Math.floor(preHeal * (1 + (healBonus + setHealBonus) / HEAL_BONUS_DIVISOR) * healCritMultiplier);
       // mana_restore 的 MP 已在 castSkill 中恢复，此处仅对 health_restore 调用 receiveHeal
       if (!isManaRestore) {
         ctx.character.receiveHeal(finalHeal);

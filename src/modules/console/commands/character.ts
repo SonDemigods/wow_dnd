@@ -97,6 +97,9 @@ registerCommand({
   description: '添加经验值（自动处理升级）',
   usage: 'exp <数量>',
   async handler(args) {
+    // P14-711 修复：添加 requireCharacter 前置检查
+    const req = requireCharacter();
+    if (!req.ok) return req.result;
     const amount = parseInt(args[0], 10);
     if (isNaN(amount) || amount <= 0) {
       return { success: false, message: '请输入有效的正整数' };
@@ -203,6 +206,9 @@ registerCommand({
   description: `设置角色等级（1-${MAX_LEVEL}）`,
   usage: 'level <等级>',
   async handler(args) {
+    // P14-713 修复：添加 requireCharacter 前置检查
+    const req = requireCharacter();
+    if (!req.ok) return req.result;
     const targetLevel = parseInt(args[0], 10);
     if (isNaN(targetLevel) || targetLevel < 1 || targetLevel > MAX_LEVEL) {
       return { success: false, message: `等级必须在 1-${MAX_LEVEL} 之间` };
@@ -221,6 +227,14 @@ registerCommand({
         char.level = targetLevel;
         char.exp = 0;
         char.expToNextLevel = getExpForLevel(targetLevel + 1);
+        // P14-715 修复：降级后重算 maxHp/maxMana 与新等级匹配
+        const { computeEffectiveStats, recalculateHpMp } = await import('@/modules/character/service');
+        const effStats = computeEffectiveStats(char.stats, char.potionStats, char.allocatedStats, store.bonusStats);
+        const recalculated = recalculateHpMp(char, effStats);
+        char.maxHp = recalculated.maxHp;
+        char.maxMana = recalculated.maxMana;
+        char.hp = Math.min(char.hp, char.maxHp);
+        char.mana = Math.min(char.mana, char.maxMana);
         await store.persistCharacter();
       }
     } else {
@@ -273,6 +287,9 @@ registerCommand({
   description: '应用临时属性加成',
   usage: 'buff <属性名> <数值>  (属性: str/dex/con/int/wis/cha)',
   async handler(args) {
+    // P14-712 修复：添加 requireCharacter 前置检查
+    const req = requireCharacter();
+    if (!req.ok) return req.result;
     if (args.length < 2) {
       return { success: false, message: '用法: buff <属性名> <数值>，如 buff str 10' };
     }

@@ -120,13 +120,27 @@ export const usePetStore = defineStore('warlock-pets', () => {
    *
    * 根据主人职业加载对应的宠物数据（术士/猎人）。
    *
+   * P14-203 修复：保留已解锁宠物，不覆盖为默认值。
+   * 天赋解锁的宠物在 initialize 后重新应用（startCombat 中已处理），
+   * 但 initialize 本身不应静默清除已解锁列表。
+   *
    * @param level - 主人等级
    * @param logFn - 战斗日志回调（可选）
    * @param owner - 所有者职业（默认 'warlock'，猎人传 'hunter'）
    */
   function initialize(level: number, logFn?: (message: string) => void, owner: PetOwner = 'warlock'): void {
+    const previousUnlocked = state.value.unlockedPets;
+    const previousOwner = currentOwner.value;
     currentOwner.value = owner;
     state.value = createInitialPetState(owner);
+    // P14-203：恢复已解锁宠物（天赋解锁的不被覆盖），仅保留属于当前 owner 的宠物
+    if (previousOwner === owner && previousUnlocked.length > 0) {
+      for (const petId of previousUnlocked) {
+        if (!state.value.unlockedPets.includes(petId)) {
+          state.value = unlockPetFn(state.value, petId);
+        }
+      }
+    }
     currentLevel.value = level;
     if (logFn) logCallback.value = logFn;
   }
@@ -201,7 +215,8 @@ export const usePetStore = defineStore('warlock-pets', () => {
 
     const resourceName = petDef.resourceType === 'soul_shard' ? '灵魂碎片' : '集中值';
     const cost = getPetResourceCost(petDef);
-    log(`召唤了 ${petDef.name}！消耗 ${cost} 个${resourceName}`);
+    // P14-208 修复：日志改为"需消耗"而非"消耗"，因为资源扣除由调用方负责
+    log(`召唤了 ${petDef.name}！需消耗 ${cost} 个${resourceName}`);
     return true;
   }
 

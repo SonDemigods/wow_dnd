@@ -1,4 +1,5 @@
 <template>
+  <div class="talents-panel-wrap">
   <div class="talent-content" v-if="talentStore.currentClassId">
     <!-- 头部：点数信息 + 重置按钮 -->
     <div class="talent-header">
@@ -96,6 +97,7 @@
   <div v-else class="talent-empty">
     <span>请先选择角色</span>
   </div>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -121,8 +123,9 @@ const selectedTalent = ref<Talent | null>(null);
 const toastMessage = ref('');
 // P12-026 修复：移除未使用的 containerRef 死绑定
 
+// P14-906 修复：无匹配时不回退到第一棵树（可能是其他职业），返回 undefined 避免跨职业分配
 const tree = computed(() =>
-  talentStore.talentTrees.find(t => t.classId === characterStore.classId) ?? talentStore.talentTrees[0]
+  talentStore.talentTrees.find(t => t.classId === characterStore.classId)
 );
 
 interface GridNode {
@@ -214,10 +217,10 @@ function showToast(msg: string): void {
   toastTimer = setTimeout(() => { toastMessage.value = ''; }, 2500);
 }
 
-function onNodeClick(node: GridNode): void {
+async function onNodeClick(node: GridNode): Promise<void> {
   selectedTalent.value = node.talent;
   if (talentStore.canLearn(node.talent.id)) {
-    if (!talentStore.learn(node.talent.id)) {
+    if (!(await talentStore.learn(node.talent.id))) {
       showToast('无法学习该天赋');
     }
   } else {
@@ -226,10 +229,10 @@ function onNodeClick(node: GridNode): void {
   }
 }
 
-function onNodeRightClick(node: GridNode): void {
+async function onNodeRightClick(node: GridNode): Promise<void> {
   selectedTalent.value = node.talent;
   if (talentStore.canUnlearn(node.talent.id)) {
-    if (!talentStore.unlearn(node.talent.id)) {
+    if (!(await talentStore.unlearn(node.talent.id))) {
       showToast('无法取消该天赋');
     }
   } else {
@@ -246,23 +249,23 @@ function canLearnReason(talentId: string): string | null {
   return null;
 }
 
-function learnSelected(): void {
+async function learnSelected(): Promise<void> {
   if (!selectedTalent.value) return;
-  if (!talentStore.learn(selectedTalent.value.id)) {
+  if (!(await talentStore.learn(selectedTalent.value.id))) {
     showToast('无法学习该天赋');
   }
 }
 
-function unlearnSelected(): void {
+async function unlearnSelected(): Promise<void> {
   if (!selectedTalent.value) return;
-  if (!talentStore.unlearn(selectedTalent.value.id)) {
+  if (!(await talentStore.unlearn(selectedTalent.value.id))) {
     showToast('无法取消该天赋');
   }
 }
 
 const showResetConfirm = ref(false);
 
-function confirmReset(): void {
+async function confirmReset(): Promise<void> {
   if (!showResetConfirm.value) {
     showResetConfirm.value = true;
     showToast('再次点击「重置天赋」以确认重置');
@@ -270,7 +273,7 @@ function confirmReset(): void {
     resetConfirmTimer = setTimeout(() => { showResetConfirm.value = false; }, 3000);
     return;
   }
-  talentStore.resetAllAllocations();
+  await talentStore.resetAllAllocations();
   showResetConfirm.value = false;
   showToast('已重置所有天赋分配');
 }

@@ -50,6 +50,8 @@ const mocks = vi.hoisted(() => ({
   /** unifiedItemTemplateCache stub：A1/G1 修复后 inventory 通过聚合层获取合并模板 */
   unifiedCache: {
     getAll: vi.fn().mockResolvedValue([]),
+    // P14-401 修复：addItemTemplate/removeItemTemplate 现在调用 invalidate
+    invalidate: vi.fn(),
   },
   // P3-153 扩展：currentCharacterId 收敛到 GameStore 只读 computed 代理
   gameStore: {

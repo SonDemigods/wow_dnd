@@ -30,7 +30,8 @@ export class CharacterDbService {
       // （如历史遗留字段或意外写入的临时字段）。
       // 新建场景下 existing 不存在，使用合理默认值占位（随后 persistCharacter 会写入完整数据覆盖）。
       const defaultStats: Stats = { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 };
-      const defaultZeroStats: Stats = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
+      // P14-305 修复：工厂函数替代单一常量，避免共享引用
+      const createZeroStats = (): Stats => ({ str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 });
       await gameDb.char_data.put({
         characterId: character.id,
         name: character.name,
@@ -44,8 +45,8 @@ export class CharacterDbService {
         gold: existing?.gold ?? 0,
         baseStats: existing?.baseStats ?? defaultStats,
         // 四层属性新字段：existing 存在则保留，否则初始化为 0（新角色或旧存档由 fromStorageFormat 迁移）
-        potionStats: existing?.potionStats ?? defaultZeroStats,
-        allocatedStats: existing?.allocatedStats ?? defaultZeroStats,
+        potionStats: existing?.potionStats ?? createZeroStats(),
+        allocatedStats: existing?.allocatedStats ?? createZeroStats(),
         unallocatedPoints: existing?.unallocatedPoints ?? 0,
         currentHp: existing?.currentHp ?? 100,
         maxHp: existing?.maxHp ?? 100,
@@ -202,7 +203,8 @@ export class CharacterDbService {
    * @returns 角色数据
    */
   fromStorageFormat(storage: CharacterDataStorage): Character {
-    const defaultZeroStats: Stats = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
+    // P14-305 修复：工厂函数替代单一常量，避免 potionStats/allocatedStats 共享同一对象引用
+    const createZeroStats = (): Stats => ({ str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 });
     const isOldSave = storage.potionStats === undefined;
 
     // 旧存档反推 baseStats：剥离 (level - 1) 的等级加成
@@ -232,8 +234,8 @@ export class CharacterDbService {
       maxMana: storage.maxMp,
       stats: migratedBaseStats,
       // 四层属性：旧存档迁移为默认值，新存档直接使用
-      potionStats: storage.potionStats ?? defaultZeroStats,
-      allocatedStats: storage.allocatedStats ?? defaultZeroStats,
+      potionStats: storage.potionStats ?? createZeroStats(),
+      allocatedStats: storage.allocatedStats ?? createZeroStats(),
       unallocatedPoints: storage.unallocatedPoints ?? levelBonus * POINTS_PER_LEVEL,
       gold: storage.gold,
       // 坐骑配置：旧存档缺失时迁移为全 null（5 档未选）；新存档直接使用

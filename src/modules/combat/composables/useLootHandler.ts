@@ -78,7 +78,12 @@ function rollMonsterDrop(
 
   // equipment: 按稀有度权重选择
   const bracket = getRarityBracket(pool.areaLevel);
+  // P14-206 修复：未知 bracket 时 RARITY_WEIGHTS_BY_BRACKET[bracket] 为 undefined，Object.entries(undefined) 崩溃
   const rarityWeights = RARITY_WEIGHTS_BY_BRACKET[bracket];
+  if (!rarityWeights) {
+    const itemId = rng.pick(allEquip);
+    return { itemId, amount: 1 };
+  }
 
   const availableRarities = Object.entries(rarityWeights)
     .filter(([rarity, weight]) => weight! > 0 && (pool.equipmentByRarity[rarity]?.length ?? 0) > 0)

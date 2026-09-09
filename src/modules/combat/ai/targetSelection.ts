@@ -108,5 +108,9 @@ const selectorRegistry = new Map<string, ITargetSelector>([
  * @returns 选择器实例，未注册时回退到仇恨优先选择器
  */
 export function getTargetSelector(name: string): ITargetSelector {
-  return selectorRegistry.get(name) ?? selectorRegistry.get('threat_based')!;
+  // P14-019 修复：移除非空断言，threat_based 总是注册的，但用 ?? 而非 !
+  const fallback = selectorRegistry.get('threat_based');
+  if (fallback) return selectorRegistry.get(name) ?? fallback;
+  // 极端兜底：threat_based 未注册时用 random
+  return selectorRegistry.get(name) ?? selectorRegistry.get('random')!;
 }

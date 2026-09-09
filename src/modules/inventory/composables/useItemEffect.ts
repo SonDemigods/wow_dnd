@@ -28,29 +28,38 @@ export function useItemEffect(state: InventoryState) {
     }
 
     // P9-046 修复：遍历处理所有非 stat 效果（此前仅处理首个非 stat 效果）
+    // P14-402 修复：先验证所有非 stat 效果是否可处理，再统一应用，避免部分效果应用后 return false 导致物品未消耗
     if (itemTemplate.kind === 'consumable') {
       const nonStatEffects = itemTemplate.effects.filter(e => e.type !== 'stat');
+      // 预校验：所有非 stat 效果必须为可处理的类型
       for (const effect of nonStatEffects) {
         const { type, value, percentValue } = effect;
-        if (type === 'health_restore' && typeof value === 'number' && (value > 0 || (percentValue && percentValue > 0))) {
-          // B-005：药水恢复 = floor(maxHp × percentValue / 100) + value（保底值）
-          const percentHeal = percentValue
-            ? Math.floor(characterStore.maxHp * percentValue / 100)
-            : 0;
-          await characterStore.receiveHeal(value + percentHeal);
-        } else if (type === 'mana_restore' && typeof value === 'number' && (value > 0 || (percentValue && percentValue > 0))) {
-          const percentHeal = percentValue
-            ? Math.floor(characterStore.maxMana * percentValue / 100)
-            : 0;
-          await characterStore.changeMp(value + percentHeal);
-        } else {
-          // P6-050 修复：未处理的效果类型（如 buff/physical_damage 等），拒绝消耗物品
+        const isSupported =
+          (type === 'health_restore' && typeof value === 'number' && (value > 0 || (percentValue && percentValue > 0))) ||
+          (type === 'mana_restore' && typeof value === 'number' && (value > 0 || (percentValue && percentValue > 0)));
+        if (!isSupported) {
           if (import.meta.env.DEV) {
             console.warn(
               `[InventoryStore] 消耗品 ${itemTemplate.id} (${itemTemplate.name}) 的效果类型 ${type} 未被处理，已阻止消耗。`
             );
           }
           return false;
+        }
+      }
+      // 全部通过校验后统一应用效果
+      for (const effect of nonStatEffects) {
+        const { type, value, percentValue } = effect;
+        const numValue = typeof value === 'number' ? value : 0;
+        if (type === 'health_restore') {
+          const percentHeal = percentValue
+            ? Math.floor(characterStore.maxHp * percentValue / 100)
+            : 0;
+          await characterStore.receiveHeal(numValue + percentHeal);
+        } else if (type === 'mana_restore') {
+          const percentHeal = percentValue
+            ? Math.floor(characterStore.maxMana * percentValue / 100)
+            : 0;
+          await characterStore.changeMp(numValue + percentHeal);
         }
       }
     }

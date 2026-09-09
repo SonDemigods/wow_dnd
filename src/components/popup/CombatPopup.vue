@@ -645,8 +645,8 @@ const resultIconGradient = computed(() => {
   return 'dodge';
 });
 
-/** 战斗日志变化时自动滚动到顶部（倒序显示，最新在最上面） */
-watch(logs, () => {
+/** P14-802 修复：watch logs.length 而非 logs 引用（P13-015 后 addCombatLog 用 push 不替换引用，watch 不触发） */
+watch(() => logs.value.length, () => {
   nextTick(() => scrollToTop());
 });
 
@@ -698,6 +698,10 @@ async function doAction(type: CombatActionType) {
       // 战斗结束（击败/逃跑失败等）
       isAnimating.value = false;
     }
+    // P14-907 修复：若 playerAction resolve 后仍为玩家回合（如 buff/防御无回合切换），主动复位 isAnimating
+    else if (combatStore.turn === 'player') {
+      isAnimating.value = false;
+    }
     // 否则 isAnimating 由 watch(turn) 在敌人回合结束后恢复
   } catch (e) {
     isAnimating.value = false;
@@ -747,6 +751,10 @@ async function doSkill(skillId: string) {
     }
 
     if (combatStore.combatResult) {
+      isAnimating.value = false;
+    }
+    // P14-907 修复：若 playerAction resolve 后仍为玩家回合，主动复位 isAnimating
+    else if (combatStore.turn === 'player') {
       isAnimating.value = false;
     }
   } catch (e) {
@@ -830,7 +838,11 @@ async function useItem(itemId: string, index: number) {
         triggerParticles('player', MANA_PARTICLES);
       }
     }
-    // isAnimating 由 watch(turn) 在敌人回合结束后恢复
+    // P14-907 修复：若 playerAction resolve 后仍为玩家回合或战斗已结束，主动复位 isAnimating
+    if (combatStore.combatResult || combatStore.turn === 'player') {
+      isAnimating.value = false;
+    }
+    // 否则 isAnimating 由 watch(turn) 在敌人回合结束后恢复
   } catch (e) {
     isAnimating.value = false;
     errorHandler.report(e instanceof Error ? e : new Error(String(e)));

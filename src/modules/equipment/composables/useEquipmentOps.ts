@@ -101,6 +101,8 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
           console.error('[EquipmentStore] equipItem 回滚 weapon2 bonus 失败:', rollbackErr);
         }
       }
+      // P14-308 修复：与其他 3 个失败回滚分支一致，补充 flushPersist
+      if (cb.flushPersist()) await cb.flushPersist()!();
       return false;
     }
 

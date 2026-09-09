@@ -134,18 +134,37 @@ export const useFormStore = defineStore('druidForm', () => {
    */
   function initialize(savedState?: Partial<FormState>): void {
     // P10-018: initialize 恢复非 humanoid 形态时不应用 stat bonus（设计保留）
-    // 原因：initialize 在战斗开始时调用，战斗初始化流程会通过 switchTo 或 combat pipeline 统一应用形态属性
-    // 若直接在此处 applyBonus 可能与战斗初始化重复叠加
     formState.value = {
       ...createInitialFormState(),
       ...savedState
     };
+    // P14-207 修复：恢复非 humanoid 形态时需设置 HP 倍率，否则 HP 倍率静默为 1.0
+    if (formState.value.currentForm !== 'humanoid' && formCtx) {
+      const formDef = getFormByType(formState.value.currentForm);
+      formCtx.setFormHpMultiplier(formDef.modifiers.hpMultiplier);
+    }
   }
 
   /**
    * 重置形态系统（退出战斗时调用）
+   *
+   * P14-202 修复：若当前处于非 humanoid 形态，需移除该形态的属性加成，
+   * 否则属性膨胀持续到战斗后。
    */
   function reset(): void {
+    // P14-202：退出非 humanoid 形态时移除属性加成
+    if (formState.value.currentForm !== 'humanoid' && formCtx) {
+      const statDiff = calculateFormStatDifference(formState.value.currentForm, 'humanoid');
+      const negativeDiff: Partial<Stats> = {};
+      const statKeys = Object.keys(statDiff.statModifiers) as Array<keyof Stats>;
+      for (const key of statKeys) {
+        const delta = statDiff.statModifiers[key] || 0;
+        if (delta > 0) negativeDiff[key] = delta;
+      }
+      if (Object.keys(negativeDiff).length > 0) {
+        try { formCtx.removeBonus(negativeDiff); } catch (e) { console.error('[FormsStore] reset removeBonus 失败:', e); }
+      }
+    }
     formState.value = createInitialFormState();
     // P12-006 修复：退出战斗时重置形态 HP 倍率
     formCtx?.setFormHpMultiplier(1);

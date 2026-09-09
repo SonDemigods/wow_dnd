@@ -74,6 +74,12 @@ export function useEquipmentState() {
         });
       }
     });
+    // P14-310 修复：累加套装 stat 加成（appliedSetBonuses），与 effectiveStats 口径一致
+    appliedSetBonuses.value.forEach(b => {
+      if (validStatKeys.has(b.stat)) {
+        stats[b.stat] += b.value;
+      }
+    });
     return stats;
   });
 
@@ -123,6 +129,8 @@ export function useEquipmentState() {
         const itemId = idMap[slot];
         if (itemId) {
           const template = map.get(itemId);
+          // P14-306：DB 仅存 itemId 不存 equippedAt，重载后回退为加载时刻。
+          // 当前无功能依赖穿戴时长（equippedAt 无读取方），若未来需要持久化需扩展 DB 结构。
           if (template) resolved[slot] = { item: template, equippedAt: Date.now() };
         }
       }
@@ -181,6 +189,16 @@ export function useEquipmentState() {
         if (Object.keys(bonus).length > 0) {
           await useCharacterStore().removeBonus(bonus);
         }
+      }
+      // P14-304 修复：同时移除已应用的套装 stat 加成，防止误调时泄漏到 bonusStats
+      // （store.ts 的内联 reset 走 reapplySetBonuses 路径，此处直接按快照移除，语义等价）
+      if (appliedSetBonuses.value.length > 0) {
+        const setBonusDelta: Partial<Stats> = {};
+        for (const b of appliedSetBonuses.value) {
+          setBonusDelta[b.stat] = (setBonusDelta[b.stat] || 0) + b.value;
+        }
+        await useCharacterStore().removeBonus(setBonusDelta);
+        appliedSetBonuses.value = [];
       }
     }
     equipment.value = getDefaultEquipment();

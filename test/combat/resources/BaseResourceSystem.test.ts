@@ -94,12 +94,13 @@ describe('BaseResourceSystem 通用逻辑', () => {
   });
 
   // P9-001 修复：reset 同时重置 maxValue 到 baseMaxValue，防止 addMaxBonus 跨战斗累积
-  it('reset 恢复 maxValue 到 baseMaxValue', () => {
+  it('reset 保留 addMaxBonus 的上限加成（P14-023 修复）', () => {
     const r = new TestResource({ maxValue: 100, initialValue: 0 });
     r.addMaxBonus(50);
     expect(r.maxValue).toBe(150);
     r.reset();
-    expect(r.maxValue).toBe(100);
+    // P14-023: reset 不再丢弃 addMaxBonus 加成
+    expect(r.maxValue).toBe(150);
     expect(r.currentValue).toBe(0);
   });
 

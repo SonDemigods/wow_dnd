@@ -80,18 +80,20 @@ function extractAttackerModifiers(
   if (!modifiers || modifiers.length === 0) {
     return { attackMultiplier: 1, bonusPercent: 0 };
   }
-  let attackMultiplier = 1;
+  let attackBonus = 0;
   let bonusPercent = 0;
   const attackKey = damageType === 'physical' ? 'physical_attack_multiplier' : 'magic_attack_multiplier';
   const bonusKey = damageType === 'physical' ? 'bonus_physical_damage_percent' : 'bonus_magic_damage_percent';
   for (const m of modifiers) {
     if (m.stat === attackKey && Number.isFinite(m.value)) {
-      attackMultiplier *= (1 + m.value);
+      // P14-021 修复：attack_multiplier 改为加法叠加（与 bonus_percent 语义一致），
+      // 原复利乘法（1.1×1.1=1.21）导致多个百分比加成时收益被高估
+      attackBonus += m.value;
     } else if (m.stat === bonusKey && Number.isFinite(m.value)) {
       bonusPercent += m.value;
     }
   }
-  return { attackMultiplier, bonusPercent };
+  return { attackMultiplier: 1 + attackBonus, bonusPercent };
 }
 
 /**
@@ -119,7 +121,10 @@ export function processDamagePipeline(
   attackerStatModifiers?: ReadonlyArray<StatModifierEntry>,
 ): DamagePipelineResult {
   // 阶段 0: 原始伤害（技能传 override，普攻打 calcAttackDamage）
-  const rawDamage = baseDamageOverride ?? calcAttackDamage(attackerCtx.baseStats, damageType, rng);
+  // P14-022 修复：负的 baseDamageOverride 静默变为 1 点伤害，难定位。改为显式记录并钳制为 0
+  const rawDamage = baseDamageOverride !== undefined
+    ? Math.max(0, baseDamageOverride)
+    : calcAttackDamage(attackerCtx.baseStats, damageType, rng);
 
   // 提取 passive stat_modifier 的攻击力倍率与最终伤害加成
   const { attackMultiplier, bonusPercent } = extractAttackerModifiers(attackerStatModifiers, damageType);
@@ -158,6 +163,9 @@ export function processDamagePipeline(
 
 /**
  * 对目标施加效果（辅助函数，封装 addEffect + registry.onApply）
+ *
+ * P14-004 修复：仅当效果实际被添加到容器中时才调用 onApply 回调，
+ * 避免 max 合并/additive 溢出时对未入容器的"幽灵效果"施加副作用。
  */
 export function applyEffect(
   registry: EffectHandlerRegistry,
@@ -167,8 +175,10 @@ export function applyEffect(
 ): void {
   // P4-004：传入 registry 使 addEffectToContainer 能调用旧 effect 的 onRemove 回调
   // P10-017 修复：透传 ctx，使 onRemove 回调能读取真实上下文
-  addEffectToContainer(container, effect, registry, ctx);
+  const wasAdded = addEffectToContainer(container, effect, registry, ctx);
 
-  const handler = registry.get(effect.type);
-  handler?.onApply?.(effect, ctx);
+  if (wasAdded) {
+    const handler = registry.get(effect.type);
+    handler?.onApply?.(effect, ctx);
+  }
 }

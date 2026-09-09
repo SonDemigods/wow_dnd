@@ -61,7 +61,7 @@
  *
  * 用户选择文件后解析并预览前 5 条记录，确认后触发 import 事件。
  */
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { readFileAsText, parseJSON, parseCSV } from '@/utils/importData';
 
 const props = defineProps<{
@@ -79,6 +79,15 @@ const emit = defineEmits<{
 
 const parsedData = ref<Record<string, unknown>[] | null>(null);
 const parseError = ref('');
+
+// P14-927 修复：关闭时重置状态，重开不显示旧预览；清空 file input value 以便重选同文件
+watch(() => props.visible, (v) => {
+  if (!v) {
+    parsedData.value = null;
+    parseError.value = '';
+    if (fileInput.value) fileInput.value.value = '';
+  }
+});
 
 /** 预览表头（取前 5 列） */
 const previewKeys = computed(() => {
