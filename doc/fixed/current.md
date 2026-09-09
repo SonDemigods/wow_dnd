@@ -13,7 +13,6 @@
 | P11-005 | usePlayerItem 伤害在物品消耗前施加，需较大重构。 |
 | P11-106 | castSkill fallback 到 skillTemplates。 |
 | P11-108 | 天赋初始化未校验存档分配合法性。 |
-| P11-505 | ConfigCache invalidate 竞态条件。 |
 | P12-023 | InventoryPopup isEquipped 同 itemId 副本判定。 |
 | P12-024 | BasePopup 缺少 Escape 键关闭与 a11y。 |
 | P12-032 | AdminForm 空数字字段 Number('') 变 0。 |
