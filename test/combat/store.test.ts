@@ -395,7 +395,11 @@ describe('useCombatStore - 战斗 Store', () => {
     vi.mocked(useLogStore).mockReturnValue(createLogStoreStub() as never);
     vi.mocked(useQuestStore).mockReturnValue(createQuestStoreStub() as never);
     // P2-3：startCombat 会调用 useSkillStore().resetCooldowns()，需注入 stub
-    vi.mocked(useSkillStore).mockReturnValue({ resetCooldowns: vi.fn() } as never);
+    // P15-014：playerAction skill 分支读取 ctx.skill.getSkill 判定生成器/终结技，默认返回 null（普通技能）
+    vi.mocked(useSkillStore).mockReturnValue({
+      resetCooldowns: vi.fn(),
+      getSkill: vi.fn(() => null),
+    } as never);
     // bossCtx.createMinion 在 useBossMechanics mock 中被调用，需注入 enemyStore.createEnemy stub
     vi.mocked(useEnemyStore).mockReturnValue({
       createEnemy: vi.fn().mockResolvedValue(null),
@@ -640,6 +644,89 @@ describe('useCombatStore - 战斗 Store', () => {
       expect(spy).not.toHaveBeenCalled();
       expect(mocks.initiative!.endPlayerTurn).not.toHaveBeenCalled();
     });
+
+    it('P15-003：技能 await 期间调用 skipTurn 被重入锁拦截，同回合只结束一次回合', async () => {
+      // Arrange：playerSkill 返回待定 Promise 模拟施法 await 窗口
+      //（真实实现会在施放结束时调用一次 endPlayerTurn，此处由 finishSkill 模拟）
+      const store = setupFightingStore([makeEnemy()]);
+      let finishSkill: (() => void) | undefined;
+      mocks.player!.playerSkill.mockImplementationOnce(
+        () => new Promise(resolve => {
+          finishSkill = () => {
+            mocks.initiative!.endPlayerTurn();
+            resolve({ success: true, type: 'skill', damage: 10, message: '命中' });
+          };
+        }),
+      );
+
+      // Act：不 await 技能行动，在 await 窗口内点击"跳过回合"
+      const action = store.playerAction({ type: 'skill', skillId: 'fireball' });
+      store.skipTurn();
+
+      // Assert：跳过回合被拦截，回合尚未结束
+      expect(mocks.initiative!.endPlayerTurn).not.toHaveBeenCalled();
+
+      finishSkill!();
+      await action;
+
+      // Assert：仅技能自身结束了一次回合，未二次推进先攻
+      expect(mocks.initiative!.endPlayerTurn).toHaveBeenCalledTimes(1);
+    });
+
+    it('P15-003：被眩晕时 skipTurn 按无法行动处理，不 emit COMBAT_SKIP_TURN', () => {
+      // Arrange
+      const spy = vi.fn();
+      eventBus.on(GameEvents.COMBAT_SKIP_TURN, spy);
+      const store = setupFightingStore([makeEnemy()]);
+      mocks.state!.effectRegistry.getDisabledActions.mockReturnValueOnce({ skipTurn: true, types: [] });
+
+      // Act
+      store.skipTurn();
+
+      // Assert：走"无法行动"分支但仍结束回合，避免玩家卡住
+      expect(spy).not.toHaveBeenCalled();
+      expect(mocks.initiative!.endPlayerTurn).toHaveBeenCalledTimes(1);
+      const logged = mocks.log!.addCombatLog.mock.calls
+        .some(call => String(call[0]?.message).includes('无法行动'));
+      expect(logged).toBe(true);
+    });
+
+    it('P15-003：被眩晕时无法解散宠物', () => {
+      // Arrange
+      const store = setupFightingStore([makeEnemy()]);
+      mocks.state!.effectRegistry.getDisabledActions.mockReturnValueOnce({ skipTurn: true, types: [] });
+
+      // Act
+      const result = store.dismissPet();
+
+      // Assert：宠物操作被拒且不推进先攻
+      expect(result.success).toBe(false);
+      expect(result.message).toContain('无法解散');
+      expect(mocks.initiative!.buildInitiativeOrder).not.toHaveBeenCalled();
+      expect(mocks.initiative!.endPlayerTurn).not.toHaveBeenCalled();
+    });
+
+    it('P15-003：技能 await 期间解散宠物同样被重入锁拦截', async () => {
+      // Arrange
+      const store = setupFightingStore([makeEnemy()]);
+      let finishSkill: (() => void) | undefined;
+      mocks.player!.playerSkill.mockImplementationOnce(
+        () => new Promise(resolve => {
+          finishSkill = () => resolve({ success: true, type: 'skill', damage: 10, message: '命中' });
+        }),
+      );
+
+      // Act
+      const action = store.playerAction({ type: 'skill', skillId: 'fireball' });
+      const result = store.dismissPet();
+      finishSkill!();
+      await action;
+
+      // Assert
+      expect(result.success).toBe(false);
+      expect(result.message).toContain('正在执行行动');
+      expect(mocks.initiative!.buildInitiativeOrder).not.toHaveBeenCalled();
+    });
   });
 
   // -------------------- Actions：endCombat --------------------
@@ -658,7 +745,7 @@ describe('useCombatStore - 战斗 Store', () => {
       expect(mocks.log!.saveLogs).not.toHaveBeenCalled();
     });
 
-    it('空敌人短路：设置 state=ended 并 emit COMBAT_END（P14-003 修复）', async () => {
+    it('空敌人短路：emit COMBAT_END + saveLogs(true) 落盘，终态与正常分支一致停留 idle（P14-003/P15-012 修复）', async () => {
       const endSpy = vi.fn();
       eventBus.on(GameEvents.COMBAT_END, endSpy);
 
@@ -667,9 +754,34 @@ describe('useCombatStore - 战斗 Store', () => {
       mocks.state!.enemies.value = [];
       await store.endCombat('victory');
 
-      expect(store.state).toBe('ended');
-      // P14-003 修复：空敌人分支现在也 emit COMBAT_END + cleanup + petStore.reset
+      // P15-012 修复：不再强制回 'ended'，cleanup 后与正常分支统一为 'idle'
+      expect(store.state).toBe('idle');
+      // P14-003 修复：空敌人分支也 emit COMBAT_END + cleanup + petStore.reset
       expect(endSpy).toHaveBeenCalledWith({ result: 'victory' });
+      // P15-012 修复：空敌人分支补充 saveLogs(true) 落盘剩余日志
+      expect(mocks.log!.saveLogs).toHaveBeenCalledWith(true);
+      // 结果保留供 UI 弹窗展示
+      expect(store.combatResult).toBe('victory');
+    });
+
+    it('startCombat 空敌人列表：拒绝开战，不开战不落终态、不 emit COMBAT_START/COMBAT_END（P15-012）', async () => {
+      // Arrange
+      const startSpy = vi.fn();
+      const endSpy = vi.fn();
+      eventBus.on(GameEvents.COMBAT_START, startSpy);
+      eventBus.on(GameEvents.COMBAT_END, endSpy);
+      const store = useCombatStore();
+
+      // Act
+      await store.startCombat([]);
+
+      // Assert：终态 'idle'（P6-008：无敌人分支不 emit COMBAT_END），无任何战斗初始化副作用
+      expect(store.state).toBe('idle');
+      expect(store.combatResult).toBeNull();
+      expect(startSpy).not.toHaveBeenCalled();
+      expect(endSpy).not.toHaveBeenCalled();
+      expect(mocks.initiative!.buildInitiativeOrder).not.toHaveBeenCalled();
+      expect(mocks.passive!.loadPassives).not.toHaveBeenCalled();
     });
 
     it('victory：设置 combatResult、emit COMBAT_END、调用 gainExp/gainGold', async () => {
@@ -945,6 +1057,28 @@ describe('useCombatStore - 战斗 Store', () => {
     });
   });
 
+  // -------------------- Actions：setTargetEnemy（P15-991）--------------------
+  describe('Actions：setTargetEnemy（P15-991）', () => {
+    it('设置目标后 targetEnemyId 更新为传入 ID', () => {
+      // Arrange
+      const store = useCombatStore();
+      // Act
+      store.setTargetEnemy('enemy_1');
+      // Assert
+      expect(store.targetEnemyId).toBe('enemy_1');
+    });
+
+    it('传 null 时清除当前目标', () => {
+      // Arrange
+      const store = useCombatStore();
+      store.setTargetEnemy('enemy_1');
+      // Act
+      store.setTargetEnemy(null);
+      // Assert
+      expect(store.targetEnemyId).toBeNull();
+    });
+  });
+
   // -------------------- Actions：playerAction --------------------
   describe('Actions：playerAction', () => {
     it('guard：非 fighting 状态返回失败', async () => {
@@ -1091,20 +1225,35 @@ describe('useCombatStore - 战斗 Store', () => {
       expect(mocks.passive!.onAttack).not.toHaveBeenCalled();
     });
 
-    it('skill：damage 为 undefined 时 passive.onAttack 收到 0（|| 0 兜底）', async () => {
+    it('skill：无伤害的治疗/辅助技能不触发 passive.onAttack（P15-002）', async () => {
+      // Arrange：施放成功但结果不含 damage（治疗 / 增益 / 减益技能）
       const store = setupFightingStore([makeEnemy()]);
       const sys = makeResourceSystem({ type: 'rage' });
       mocks.state!.resourceSystems.value = [sys];
-      // success=true, isDodge=false, 但 damage 未定义 → 走 `result.damage || 0` 的 falsy 分支
       mocks.player!.playerSkill.mockResolvedValueOnce({
-        success: true, type: 'skill', isDodge: false, message: '技能命中无伤害',
+        success: true, type: 'skill', isDodge: false, heal: 30, message: '恢复了生命值',
       } as never);
 
-      await store.playerAction({ type: 'skill', skillId: 'buff_skill' });
+      // Act
+      await store.playerAction({ type: 'skill', skillId: 'heal_skill' });
 
+      // Assert：资源系统按技能行动照常触发，但 on_attack 被动不得触发
       expect(sys.onAttack).toHaveBeenCalled();
-      // P3-146：onAttack 新增 targetId 参数
-      expect(mocks.passive!.onAttack).toHaveBeenCalledWith(0, 'enemy_1');
+      expect(mocks.passive!.onAttack).not.toHaveBeenCalled();
+    });
+
+    it('skill：伤害为 0 时同样不触发 passive.onAttack（P15-002）', async () => {
+      // Arrange
+      const store = setupFightingStore([makeEnemy()]);
+      mocks.player!.playerSkill.mockResolvedValueOnce({
+        success: true, type: 'skill', isDodge: false, damage: 0, message: '伤害被完全吸收',
+      } as never);
+
+      // Act
+      await store.playerAction({ type: 'skill', skillId: 'fireball' });
+
+      // Assert
+      expect(mocks.passive!.onAttack).not.toHaveBeenCalled();
     });
 
     it('item：委托 player.playerUseItem 并返回结果', async () => {
@@ -1269,6 +1418,184 @@ describe('useCombatStore - 战斗 Store', () => {
       store.dispose();
       store.dispose();
       expect(mocks.state!.cleanup).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  // -------------------- P15-010~014：初始化门态 / 胜败复查 / 奖励如实 / 副资源条件生成 --------------------
+  describe('P15-010~014：回合驱动与结算收口修复', () => {
+    /** 注入带 getSkill 的技能 store stub，控制 P15-014 判定的技能定义（须在 useCombatStore 前调用） */
+    function setupSkillDefStore(skillDef: {
+      generatesResource?: { type: string; amount: number };
+      scalingResource?: string;
+    } | null) {
+      vi.mocked(useSkillStore).mockReturnValue({
+        resetCooldowns: vi.fn(),
+        getSkill: vi.fn(() => skillDef),
+      } as never);
+    }
+
+    it('初始化未完成时 playerAction/skipTurn/summonPet 统一拒绝，就绪后恢复（P15-010）', async () => {
+      // Arrange：loadPassives 返回挂起 Promise，将 startCombat 冻结在 await 窗口
+      let release!: () => void;
+      mocks.passive!.loadPassives.mockReturnValueOnce(new Promise<void>((resolve) => { release = resolve; }));
+      const store = useCombatStore();
+
+      // Act：startCombat 挂起于 await loadPassives（已置 fighting，但先攻未构建）
+      const startPromise = store.startCombat([makeEnemy()]);
+
+      // Assert：所有玩家行动入口按"初始化中"拒绝，不推进回合
+      expect(store.state).toBe('fighting');
+      const attackResult = await store.playerAction({ type: 'attack' });
+      expect(attackResult.success).toBe(false);
+      expect(attackResult.message).toBe('战斗初始化中，请稍候...');
+      store.skipTurn();
+      expect(mocks.initiative!.endPlayerTurn).not.toHaveBeenCalled();
+      const summonResult = store.summonPet('imp' as never);
+      expect(summonResult.success).toBe(false);
+      expect(summonResult.message).toBe('战斗初始化中，请稍候...');
+      const dismissResult = store.dismissPet();
+      expect(dismissResult.success).toBe(false);
+
+      // 初始化完成后门态释放，行动不再被拒绝
+      release();
+      await startPromise;
+      mocks.player!.playerAttack.mockReturnValueOnce({
+        success: true, type: 'attack', message: '命中', isDodge: false, damage: 10,
+      });
+      const afterResult = await store.playerAction({ type: 'attack' });
+      expect(afterResult.success).toBe(true);
+    });
+
+    it('初始化窗口内敌人全部异常死亡：完成时补胜负检查走 victory 结算（P15-011）', async () => {
+      // Arrange
+      const startSpy = vi.fn();
+      const endSpy = vi.fn();
+      eventBus.on(GameEvents.COMBAT_START, startSpy);
+      eventBus.on(GameEvents.COMBAT_END, endSpy);
+      mocks.passive!.loadPassives.mockImplementationOnce(async () => {
+        // await 窗口内敌人全部异常死亡
+        mocks.state!.enemies.value = [makeEnemy({ id: 'e1', hp: 0 })];
+      });
+      const store = useCombatStore();
+
+      // Act
+      await store.startCombat([makeEnemy({ id: 'e1', hp: 0 })]);
+
+      // Assert：走同一 endCombat 收口（COMBAT_END + 结算弹窗数据 + 奖励），不再 emit COMBAT_START
+      expect(endSpy).toHaveBeenCalledWith({ result: 'victory' });
+      expect(store.combatResult).toBe('victory');
+      expect(store.expGained).toBe(20);
+      expect(store.goldGained).toBe(10);
+      expect(startSpy).not.toHaveBeenCalled();
+      expect(store.state).toBe('idle');
+    });
+
+    it('初始化窗口内玩家死亡：完成时补胜负检查走 defeat 结算（P15-011）', async () => {
+      // Arrange：character hp=0 须在 store 创建前注入（ctx 在 store 初始化时捕获 stub）
+      const charStub = createCharStub();
+      charStub.hp = 0;
+      vi.mocked(useCharacterStore).mockReturnValue(charStub as never);
+      const endSpy = vi.fn();
+      eventBus.on(GameEvents.COMBAT_END, endSpy);
+      const store = useCombatStore();
+
+      // Act
+      await store.startCombat([makeEnemy()]);
+
+      // Assert
+      expect(endSpy).toHaveBeenCalledWith({ result: 'defeat' });
+      expect(store.combatResult).toBe('defeat');
+      expect(store.state).toBe('idle');
+    });
+
+    it('奖励入账后发生结算异常：弹窗回填真实入账值并 saveLogs(true)（P15-013）', async () => {
+      // Arrange：handleLoot 在 gainExp/gainGold 之后抛异常 → 走 catch 分支
+      const charStub = createCharStub();
+      vi.mocked(useCharacterStore).mockReturnValue(charStub as never);
+      const store = setupFightingStore([makeEnemy({ expReward: 20, goldReward: 10 })]);
+      mocks.player!.handleLoot.mockImplementationOnce(() => {
+        throw new Error('loot persist failed');
+      });
+
+      // Act
+      await store.endCombat('victory');
+
+      // Assert：奖励已入账 → 按实际入账值回填（不归零），且异常路径补落盘
+      expect(charStub.gainExp).toHaveBeenCalledWith(20);
+      expect(store.expGained).toBe(20);
+      expect(store.goldGained).toBe(10);
+      expect(mocks.log!.saveLogs).toHaveBeenCalledWith(true);
+      expect(store.state).toBe('idle');
+    });
+
+    it('奖励入账前发生结算异常：奖励归零并 saveLogs(true)（P15-013）', async () => {
+      // Arrange：gainExp 抛异常 → rewardsCredited 保持 false
+      const charStub = createCharStub();
+      charStub.gainExp = vi.fn().mockRejectedValueOnce(new Error('gainExp failed'));
+      vi.mocked(useCharacterStore).mockReturnValue(charStub as never);
+      const store = setupFightingStore([makeEnemy({ expReward: 20, goldReward: 10 })]);
+
+      // Act
+      await store.endCombat('victory');
+
+      // Assert
+      expect(store.expGained).toBe(0);
+      expect(store.goldGained).toBe(0);
+      expect(mocks.log!.saveLogs).toHaveBeenCalledWith(true);
+    });
+
+    it('生成器技能不再被无条件 +1 副资源（P15-014 双重生成修复）', async () => {
+      // Arrange
+      setupSkillDefStore({ generatesResource: { type: 'combo_point', amount: 2 } });
+      const store = setupFightingStore([makeEnemy()]);
+      const sys = makeResourceSystem({ type: 'combo_point', isSecondary: true });
+      mocks.state!.resourceSystems.value = [sys];
+      mocks.player!.playerSkill.mockResolvedValueOnce({
+        success: true, type: 'skill', damage: 30, isDodge: false, message: '生成器技能命中',
+      });
+
+      // Act
+      const result = await store.playerAction({ type: 'skill', skillId: 'generator_skill' });
+
+      // Assert：onAttack 照常触发，但 store 层无条件 generate(1) 不再执行（由 generatesResource 路径负责）
+      expect(result.success).toBe(true);
+      expect(sys.onAttack).toHaveBeenCalled();
+      expect(sys.generate).not.toHaveBeenCalled();
+    });
+
+    it('终结技消耗清零后不被回补 1 点副资源（P15-014 全清修复）', async () => {
+      // Arrange
+      setupSkillDefStore({ scalingResource: 'combo_point' });
+      const store = setupFightingStore([makeEnemy()]);
+      const sys = makeResourceSystem({ type: 'combo_point', isSecondary: true });
+      mocks.state!.resourceSystems.value = [sys];
+      mocks.player!.playerSkill.mockResolvedValueOnce({
+        success: true, type: 'skill', damage: 80, isDodge: false, message: '终结技命中',
+      });
+
+      // Act
+      const result = await store.playerAction({ type: 'skill', skillId: 'finisher_skill' });
+
+      // Assert：consume 清零后不得回补，副资源可全清
+      expect(result.success).toBe(true);
+      expect(sys.onAttack).toHaveBeenCalled();
+      expect(sys.generate).not.toHaveBeenCalled();
+    });
+
+    it('普通技能保留副资源每次命中 +1（P15-014 口径保留）', async () => {
+      // Arrange：getSkill 返回 null（默认 stub 即普通技能口径）
+      const store = setupFightingStore([makeEnemy()]);
+      const sys = makeResourceSystem({ type: 'combo_point', isSecondary: true });
+      mocks.state!.resourceSystems.value = [sys];
+      mocks.player!.playerSkill.mockResolvedValueOnce({
+        success: true, type: 'skill', damage: 40, isDodge: false, message: '技能命中',
+      });
+
+      // Act
+      await store.playerAction({ type: 'skill', skillId: 'normal_skill' });
+
+      // Assert
+      expect(sys.generate).toHaveBeenCalledWith(1, 'skill');
     });
   });
 });

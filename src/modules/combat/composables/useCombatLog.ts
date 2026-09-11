@@ -48,6 +48,9 @@ export function useCombatLog(state: ReturnType<typeof useCombatState>, ctx: ICom
       timestamp: Date.now(),
       turn: state.turnCount.value,
       ...data,
+      // P15-114 修复：统一标记日志归属角色（置于 ...data 之后，以战斗上下文为准，
+      // 不允许调用方覆写），删除角色时据此清理 runtime_combatLogs 残留
+      characterId: ctx.character.characterId ?? undefined,
       // P4-021：对 message 做 HTML 实体转义
       message: data.message
         ? data.message.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')

@@ -313,4 +313,39 @@ describe('EffectContainer 叠加策略', () => {
       expect(container.effects.filter(e => e.type === 'poison')).toHaveLength(2);
     });
   });
+
+  // ==================== 生效结果 outcome（P15-016） ====================
+  describe('addEffectToContainer 返回生效结果', () => {
+    it('容器无同类时新增条目：applied=true，outcome=added', () => {
+      const result = addEffectToContainer(container, makeEffect('shield', 50, 3, 'replace'));
+      expect(result).toEqual({ applied: true, outcome: 'added' });
+    });
+
+    it('replace 命中同类旧效果：applied=true，outcome=replaced', () => {
+      addEffectToContainer(container, makeEffect('shield', 30, 2, 'replace'));
+      const result = addEffectToContainer(container, makeEffect('shield', 60, 3, 'replace'));
+      expect(result).toEqual({ applied: true, outcome: 'replaced' });
+      // 仅保留新效果，旧效果被替换
+      const shields = container.effects.filter(e => e.type === 'shield');
+      expect(shields).toHaveLength(1);
+      expect(shields[0].value).toBe(60);
+    });
+
+    it('max 命中同类走合并：applied=false，outcome=refreshed', () => {
+      addEffectToContainer(container, makeEffect('shield', 60, 3, 'max'));
+      const result = addEffectToContainer(container, makeEffect('shield', 30, 2, 'max'));
+      expect(result).toEqual({ applied: false, outcome: 'refreshed' });
+      // 合并未新增条目，且更弱的 value 不会覆盖更强的已有效果
+      const shields = container.effects.filter(e => e.type === 'shield');
+      expect(shields).toHaveLength(1);
+      expect(shields[0].value).toBe(60);
+    });
+
+    it('additive 达到 maxStacks 被吞：applied=false，outcome=ignored', () => {
+      addEffectToContainer(container, makeEffect('poison', 10, 3, 'additive', 1));
+      const result = addEffectToContainer(container, makeEffect('poison', 12, 3, 'additive', 1));
+      expect(result).toEqual({ applied: false, outcome: 'ignored' });
+      expect(container.effects.filter(e => e.type === 'poison')).toHaveLength(1);
+    });
+  });
 });

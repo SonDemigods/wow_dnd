@@ -767,6 +767,19 @@ describe('P3-162 DefensiveStrategy buff/defend', () => {
     expect(decision.type).toBe('heal');
   });
 
+  it('低血有多个治疗技能 → rng.pick 随机选择而非固定第一个（P15-032）', () => {
+    // P15-032 修复：旧逻辑固定 healSkills[0]（注入随机值也不会选中非首个）；
+    // 修复后走 rng.pick：注入 0.9 → 索引 floor(0.9×2)=1 → 选中第二个治疗技能
+    const strategy = new DefensiveStrategy(rngFromSequence([0.9]));
+    const decision = strategy.decideAction(enemy, makeCtx({
+      enemyHp: 30,
+      enemyMaxHp: 100,
+      availableSkills: [healSkill, { id: 'heal_greater', name: '强效治疗', isHeal: true }],
+    })) as { type: 'heal'; skillId: string };
+    expect(decision.type).toBe('heal');
+    expect(decision.skillId).toBe('heal_greater');
+  });
+
   it('低血（<40%）无治疗技能 → 可返回 defend 苟活', () => {
     const strategy = new DefensiveStrategy(rngFromSequence([0.1]));
     const decision = strategy.decideAction(enemy, makeCtx({
@@ -887,5 +900,73 @@ describe('P3-162 BattleContext 扩展', () => {
       availableSkills: [attackSkill],
     }));
     expect(['skill', 'basic_attack']).toContain(decision.type);
+  });
+});
+
+// ============================================================
+// P15-017 — debuff 类 buff 技能不受 enemyHasBuff 门控
+// ============================================================
+
+/** P15-017：施加给玩家的减益技能（isBuff + isDebuff），不应被"敌人已有增益"门控 */
+const curse = { id: 'curse', name: '诅咒', isBuff: true, isDebuff: true };
+
+describe('P15-017 debuff 不受 enemyHasBuff 门控', () => {
+  const enemy = makeEnemy();
+
+  it('Aggressive：enemyHasBuff=true 开场仍可决策 buff 施放减益', () => {
+    const strategy = new AggressiveStrategy(rngFromSequence([0.1]));
+    const decision = strategy.decideAction(enemy, makeCtx({
+      turnCount: 1,
+      enemyHasBuff: true,
+      availableSkills: [attackSkill, curse],
+    })) as { type: 'buff'; skillId: string };
+    expect(decision.type).toBe('buff');
+    expect(decision.skillId).toBe('curse');
+  });
+
+  it('Defensive：enemyHasBuff=true 高血仍可决策 buff 施放减益', () => {
+    const strategy = new DefensiveStrategy(rngFromSequence([0.1]));
+    const decision = strategy.decideAction(enemy, makeCtx({
+      enemyHp: 80,
+      enemyMaxHp: 100,
+      enemyHasBuff: true,
+      availableSkills: [curse],
+    })) as { type: 'buff'; skillId: string };
+    expect(decision.type).toBe('buff');
+    expect(decision.skillId).toBe('curse');
+  });
+
+  it('Balanced：enemyHasBuff=true 常规回合仍可决策 buff 施放减益', () => {
+    const strategy = new BalancedStrategy(rngFromSequence([0.1]));
+    const decision = strategy.decideAction(enemy, makeCtx({
+      turnCount: 5,
+      enemyHasBuff: true,
+      availableSkills: [curse],
+    })) as { type: 'buff'; skillId: string };
+    expect(decision.type).toBe('buff');
+    expect(decision.skillId).toBe('curse');
+  });
+
+  it('BossPhase：enemyHasBuff=true 正常阶段开场仍可决策 buff 施放减益', () => {
+    const strategy = new BossPhaseStrategy(rngFromSequence([0.1]));
+    const decision = strategy.decideAction(enemy, makeCtx({
+      turnCount: 1,
+      enemyHasBuff: true,
+      availableSkills: [attackSkill, curse],
+    })) as { type: 'buff'; skillId: string };
+    expect(decision.type).toBe('buff');
+    expect(decision.skillId).toBe('curse');
+  });
+
+  it('对照：warCry（无 isDebuff 的自身增益）在 enemyHasBuff=true 时仍被过滤', () => {
+    // buffSkills 过滤后仅剩 curse（warCry 被门控剔除），开场命中概率必选 curse
+    const strategy = new AggressiveStrategy(rngFromSequence([0.1, 0.9]));
+    const decision = strategy.decideAction(enemy, makeCtx({
+      turnCount: 1,
+      enemyHasBuff: true,
+      availableSkills: [warCry, curse],
+    })) as { type: 'buff'; skillId: string };
+    expect(decision.type).toBe('buff');
+    expect(decision.skillId).toBe('curse');
   });
 });

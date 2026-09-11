@@ -18,7 +18,7 @@
  * @module combat/composables/useSetBonusHooks
  */
 import { computed } from 'vue';
-import type { SetProgress } from '@/modules/equipment/setService';
+import { reportUnownedSetBonusKind, type SetProgress } from '@/modules/equipment/setService';
 import { executeSetBonus, type SetBonusIntent } from '@/modules/equipment/setBonusRegistry';
 import type { ResourceSystem } from '../resources';
 
@@ -49,7 +49,12 @@ function collectIntents(
             source,
             emit,
           });
+        } else if (bonus.kind === 'percent_stat' || bonus.kind === 'resource') {
+          // P15-213 修复：战斗侧只执行 trigger，percent_stat / resource 在此同样无归属方，
+          // 配置出现即静默失效 → 复用 equipment 侧按 setId+kind 的去重上报，使问题可观测
+          reportUnownedSetBonusKind(progress.setId, bonus.kind);
         }
+        // kind === 'stat' 由 equipment/useSetBonus 计入 bonusStats，此处不处理
       }
     }
   }

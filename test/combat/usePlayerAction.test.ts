@@ -86,9 +86,12 @@ vi.mock('@/modules/skill/store', () => ({
 }));
 
 // mock inventoryStore
+// P15-001 修复：useItem 返回值决定后续效果是否施加（消耗品消耗失败即中止），
+// 默认模拟"消耗成功"，需要验证消耗失败分支的用例在各自用例内覆盖为 false
 const inventoryStoreMock = {
   getItemInfo: vi.fn(() => null),
-  useItem: vi.fn().mockResolvedValue(undefined),
+  useItem: vi.fn().mockResolvedValue(true),
+  useItemByIndex: vi.fn().mockResolvedValue(true),
   addItem: vi.fn(),
 };
 vi.mock('@/modules/inventory/store', () => ({
@@ -350,6 +353,7 @@ function makeMockCtx(overrides: Partial<ICombatContext> = {}): ICombatContext {
     inventory: {
       getItemInfo: inventoryStoreMock.getItemInfo,
       useItem: inventoryStoreMock.useItem,
+      useItemByIndex: inventoryStoreMock.useItemByIndex,
       addItem: inventoryStoreMock.addItem,
     },
     talent: { damageMultiplier: 0, damageReduction: 0, resourceBonuses: {}, skillEnhancements: [], unlockedPets: [] },
@@ -372,6 +376,9 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
     enemyStoreMock.takeDamage.mockReturnValue(false);
     enemyStoreMock.getEnemyById.mockReturnValue(null);
     inventoryStoreMock.getItemInfo.mockReturnValue(null);
+    // P15-001 修复：clearAllMocks 不清实现，需恢复"消耗成功"默认值，避免用例间相互污染
+    inventoryStoreMock.useItem.mockResolvedValue(true);
+    inventoryStoreMock.useItemByIndex.mockResolvedValue(true);
     skillStoreMock.getSkill.mockReturnValue(null);
     skillStoreMock.castSkill.mockResolvedValue({ success: false, message: 'fail' });
   });
@@ -672,6 +679,8 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       expect(result.success).toBe(false);
       expect(result.type).toBe('item');
       expect(result.message).toContain('目标');
+      // P15-001 修复：无目标时在消耗前中止，不得白扣物品
+      expect(inventoryStoreMock.useItem).not.toHaveBeenCalled();
     });
 
     it('非伤害型物品正常使用，调用 inventoryStore.useItem', async () => {
@@ -1938,8 +1947,9 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       expect((critLogCall![0] as { message: string }).message).toContain('暴击');
     });
 
-    it('damageResult 存在但 useItem 后 currentTarget 为 null 时 updatedTarget 回退为 null', async () => {
-      // 覆盖 usePlayerAction.ts 第 897 行：target ? ctx.enemy.getEnemyById(target.id) : null 的 falsy 分支
+    it('消耗期间 currentTarget 变为 null 时返回失败且不造成伤害', async () => {
+      // P15-001 修复：消耗改为异步先行，消耗期间目标消失须在施加伤害前中止，
+      // 覆盖 usePlayerItem.ts 消耗后重新读取 currentTarget 的 falsy 分支
       const enemy = makeEnemy({ id: 'e1', name: '史莱姆' });
       const state = makeStateMock({ target: enemy, alive: [enemy] });
       inventoryStoreMock.getItemInfo.mockReturnValue({
@@ -1949,25 +1959,44 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       enemyStoreMock.takeDamage.mockReturnValue(false);
       pipeResultMock.finalDamage = 40;
 
-      // 在 useItem 调用时清除 currentTarget，模拟目标在物品使用过程中变为空
+      // 在 useItem 调用时清除 currentTarget，模拟目标在物品消耗过程中死亡/离场
       inventoryStoreMock.useItem.mockImplementation(() => {
         state.currentTarget.value = null;
-        return Promise.resolve();
+        return Promise.resolve(true);
       });
 
       const log = makeLogMock();
-      const action = usePlayerAction(state, log, makeMockCtx(), makeInitiativeMock(), vi.fn(), makePassiveMock(), makeBossMock(), makePetMock());
+      const initiative = makeInitiativeMock();
+      const action = usePlayerAction(state, log, makeMockCtx(), initiative, vi.fn(), makePassiveMock(), makeBossMock(), makePetMock());
 
-      await action.playerUseItem('item1');
+      const result = await action.playerUseItem('item1');
 
-      // updatedTarget 为 null，日志中 targetId 和 targetName 回退为空字符串
-      // playerUseItem 非暴击日志 eventType 为 'combat_skill_cast'
-      const damageLogCall = log.addCombatLog.mock.calls.find(
-        (call: unknown[]) => (call[0] as { eventType: string }).eventType === 'combat_skill_cast'
-      );
-      expect(damageLogCall).toBeDefined();
-      expect((damageLogCall![0] as { targetId: string }).targetId).toBe('');
-      expect((damageLogCall![0] as { targetName: string }).targetName).toBe('');
+      expect(result.success).toBe(false);
+      expect(result.message).toContain('目标');
+      expect(enemyStoreMock.takeDamage).not.toHaveBeenCalled();
+      expect(initiative.endPlayerTurn).not.toHaveBeenCalled();
+    });
+
+    it('消耗品消耗失败时不施加伤害并提示无法使用', async () => {
+      // P15-001 修复：useItem 返回 false 表示消耗失败，消耗品不得白嫖一次伤害
+      const enemy = makeEnemy({ id: 'e1', name: '史莱姆' });
+      const state = makeStateMock({ target: enemy, alive: [enemy] });
+      inventoryStoreMock.getItemInfo.mockReturnValue({
+        name: '炸弹', kind: 'consumable', capabilities: ['describable', 'usable', 'stackable', 'sellable'], effects: [{ type: 'physical_damage', value: 50 }],
+      });
+      enemyStoreMock.getEnemyById.mockReturnValue(enemy);
+      inventoryStoreMock.useItem.mockResolvedValue(false);
+      pipeResultMock.finalDamage = 40;
+
+      const initiative = makeInitiativeMock();
+      const action = usePlayerAction(state, makeLogMock(), makeMockCtx(), initiative, vi.fn(), makePassiveMock(), makeBossMock(), makePetMock());
+
+      const result = await action.playerUseItem('item1');
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain('无法使用');
+      expect(enemyStoreMock.takeDamage).not.toHaveBeenCalled();
+      expect(initiative.endPlayerTurn).not.toHaveBeenCalled();
     });
   });
 

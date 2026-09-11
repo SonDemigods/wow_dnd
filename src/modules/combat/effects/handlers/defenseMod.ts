@@ -42,3 +42,19 @@ export const vulnerableHandler: EffectHandler = {
     return Math.min(DAMAGE_TAKEN_MOD_MAX, 1 + effect.value * VULNERABLE_DAMAGE_COEFFICIENT / 100);
   },
 };
+
+/**
+ * defend_stance — 敌方防御姿态（P15-018）
+ *
+ * 与 defense_up 的减伤公式一致（value 为百分比点数），但使用独立效果类型，
+ * 使敌方 defend 不再与 buff 技能的 defense_up 抢占同一单例槽（value 互相污染）。
+ * defend 以 replace 策略挂载：每轮重挂只保留单个姿态实例并按其自身时长过期，
+ * 不再通过 max 策略把 duration 无限续期成永久减伤。
+ */
+export const defendStanceHandler: EffectHandler = {
+  type: 'defend_stance',
+
+  getDefenderDamageMod(effect) {
+    return Math.max(0.05, 1 - effect.value / 100);
+  },
+};

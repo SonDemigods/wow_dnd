@@ -626,6 +626,47 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       expect(log.addCombatLog).toHaveBeenCalledWith(expect.objectContaining({ heal: 20, eventType: 'combat_heal' }));
     });
 
+    it('P15-019：player 同轮 dot+regen 时先 receiveHeal 后 takeDamage', () => {
+      const state = makeStateMock();
+      state.initiativeOrder.value = ['player', 'e1'];
+      state.currentInitiativeIndex.value = 1;
+      const ctx = makeMockCtx();
+      vi.mocked(state.effectRegistry.tickAll).mockReturnValue({ expiredIds: [], dotDamage: 15, regenAmount: 20 });
+      const init = useInitiative(state, makeLogMock(), ctx, makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
+
+      init.advanceToNextUnit();
+
+      expect(ctx.character.receiveHeal).toHaveBeenCalledWith(20);
+      expect(ctx.character.takeDamage).toHaveBeenCalledWith(15);
+      // P15-019：regen 必须先于 DOT 结算，致死 DOT 不再被同轮 regen 救回
+      expect(ctx.character.receiveHeal.mock.invocationCallOrder[0])
+        .toBeLessThan(ctx.character.takeDamage.mock.invocationCallOrder[0]);
+    });
+
+    it('P15-019：enemy 同轮 dot+regen 时先 receiveHeal 后 takeDamage', () => {
+      const state = makeStateMock();
+      const enemy = makeEnemy({ id: 'e1', hp: 30, maxHp: 50 });
+      state.enemies = computed(() => [enemy]);
+      state.enemyEffects.value = { e1: createEmptyContainer() };
+      state.initiativeOrder.value = ['player', 'e1'];
+      state.currentInitiativeIndex.value = 1;
+      const ctx = makeMockCtx();
+      ctx.enemy.getEnemyById = vi.fn(() => enemy);
+      // tickAll 第一次（player）返回 0，第二次（enemy e1）同轮返回 dot+regen
+      vi.mocked(state.effectRegistry.tickAll)
+        .mockReturnValueOnce({ expiredIds: [], dotDamage: 0, regenAmount: 0 })
+        .mockReturnValueOnce({ expiredIds: [], dotDamage: 15, regenAmount: 20 });
+      const init = useInitiative(state, makeLogMock(), ctx, makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
+
+      init.advanceToNextUnit();
+
+      expect(ctx.enemy.receiveHeal).toHaveBeenCalledWith('e1', 20);
+      expect(ctx.enemy.takeDamage).toHaveBeenCalledWith('e1', 15);
+      // P15-019：敌人侧同样先回血后扣血
+      expect(ctx.enemy.receiveHeal.mock.invocationCallOrder[0])
+        .toBeLessThan(ctx.enemy.takeDamage.mock.invocationCallOrder[0]);
+    });
+
     it('enemy dotDamage>0 且敌人存在时调用 takeDamage 并记录日志', () => {
       const state = makeStateMock();
       const enemy = makeEnemy({ id: 'e1', hp: 50, maxHp: 50 });
@@ -892,9 +933,27 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
 
       init.singleEnemyTurn('e1');
 
-      expect(enemyAction.enemyAction).toHaveBeenCalledWith(enemy);
+      // P15-008：敌人回合需感知自身 silence，enemyAction 新增 skillsDisabled 上下文参数
+      expect(enemyAction.enemyAction).toHaveBeenCalledWith(enemy, { skillsDisabled: false });
       expect(ctx.enemy.tickCooldowns).toHaveBeenCalledWith('e1');
       expect(log.addCombatLog).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'combat_turn_start' }));
+    });
+
+    it('P15-702：单个敌人回合只推进一次自身技能冷却（避免双重递减提前解封）', () => {
+      // P15-702：敌人冷却采用与玩家侧 P15-400 相同的 N+1 补偿口径，
+      // 前提是"每个自身回合恰好 tick 一次"——回合内多处递减会让 cooldown=N 提前解封。
+      const state = makeStateMock();
+      const enemy = makeEnemy({ id: 'e1', hp: 50 });
+      state.enemies = computed(() => [enemy]);
+      state.initiativeOrder.value = ['player', 'e1'];
+      state.currentInitiativeIndex.value = 1;
+      const ctx = makeMockCtx();
+      const init = useInitiative(state, makeLogMock(), ctx, makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
+
+      init.singleEnemyTurn('e1');
+
+      expect(ctx.enemy.tickCooldowns).toHaveBeenCalledTimes(1);
+      expect(ctx.enemy.tickCooldowns).toHaveBeenCalledWith('e1');
     });
 
     it('敌人行动后玩家 hp<=0 时调用 endCombat("defeat")', () => {
@@ -1432,6 +1491,158 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       expect(state.currentInitiativeIndex.value).toBe(0);
       // initiativeOrder 中不含 player
       expect(state.initiativeOrder.value).not.toContain('player');
+    });
+  });
+
+  // -------------------- P15-015：玩家被控自动结束回合 --------------------
+
+  describe('P15-015：玩家回合检测到 skipTurn 自动结束回合', () => {
+    it('玩家被眩晕时回合开始即自动推进，不 emit COMBAT_PLAYER_TURN，敌人回合不受影响', async () => {
+      vi.useFakeTimers();
+      const state = makeStateMock();
+      const enemy = makeEnemy({ id: 'e1', hp: 50 });
+      state.enemies = computed(() => [enemy]);
+      state.initiativeOrder.value = ['e1', 'player'];
+      state.currentInitiativeIndex.value = 0; // 推进一步即进入玩家回合
+      // 仅玩家容器命中 skipTurn（敌人容器不受影响，与真实效果系统一致）
+      vi.mocked(state.effectRegistry.getDisabledActions).mockImplementation(
+        (container: unknown) => ({
+          skipTurn: container === state.playerEffects.value,
+          types: [],
+        }),
+      );
+      const log = makeLogMock();
+      const enemyAction = makeEnemyActionMock();
+      const init = useInitiative(state, log, makeMockCtx(), enemyAction, makeBossMock(), vi.fn(), makePassiveMock());
+
+      init.advanceToNextUnit();
+
+      // 记录"无法行动"日志（与 store 端 endTurnWhenControlled 文案一致）
+      expect(log.addCombatLog).toHaveBeenCalledWith(expect.objectContaining({ message: '英雄 无法行动！' }));
+      // 自动结束回合后由敌人接管（停留界面不再停摆）
+      expect(state.turn.value).toBe('enemy');
+      expect(state.turnTimerId.value).not.toBeNull();
+      // 不向 UI 推送玩家回合事件
+      const { eventBus, GameEvents } = await import('@/modules/bus');
+      expect(eventBus.emit).not.toHaveBeenCalledWith(GameEvents.COMBAT_PLAYER_TURN, null);
+      // 敌人回合正常执行
+      vi.advanceTimersByTime(500);
+      expect(enemyAction.enemyAction).toHaveBeenCalledWith(enemy, { skillsDisabled: false });
+      vi.useRealTimers();
+    });
+
+    it('玩家未被控时不自动结束回合（正常等待玩家行动）', () => {
+      const state = makeStateMock();
+      state.initiativeOrder.value = ['e1', 'player'];
+      state.currentInitiativeIndex.value = 0;
+      const init = useInitiative(state, makeLogMock(), makeMockCtx(), makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
+
+      init.advanceToNextUnit();
+
+      expect(state.turn.value).toBe('player');
+      expect(state.currentInitiativeIndex.value).toBe(1);
+    });
+  });
+
+  // -------------------- P15-020：回合切换时未行动单位按当前速度重排 --------------------
+
+  describe('P15-020：回合切换时按当前有效速度重排未行动单位', () => {
+    it('中途减速的先攻靠前敌人被重排到后行动单位之后，已行动前缀保持原位', () => {
+      vi.useFakeTimers();
+      const state = makeStateMock();
+      const e1 = makeEnemy({ id: 'e1', stats: { str: 5, dex: 8, con: 5, int: 5, wis: 5, cha: 5 } });
+      const e2 = makeEnemy({ id: 'e2', stats: { str: 5, dex: 3, con: 5, int: 5, wis: 5, cha: 5 } });
+      state.enemies = computed(() => [e1, e2]);
+      // 开战构建的先攻表：e1（dex 8）原本排在 e2（dex 3）之前
+      state.initiativeOrder.value = ['player', 'e1', 'e2'];
+      state.currentInitiativeIndex.value = 0; // 玩家行动结束，触发回合切换
+      // 战斗中途对 e1 施加减速（getSpeedMod -20，容器级区分）
+      // 注意：enemyEffects 经 ref 深代理，比较须取回代理后的容器
+      state.enemyEffects.value = { e1: createEmptyContainer() };
+      const slowedContainer = state.enemyEffects.value.e1;
+      vi.mocked(state.effectRegistry.reduceSum).mockImplementation(
+        (container: unknown) => (container === slowedContainer ? -20 : 0),
+      );
+      const enemyAction = makeEnemyActionMock();
+      const init = useInitiative(state, makeLogMock(), makeMockCtx(), enemyAction, makeBossMock(), vi.fn(), makePassiveMock());
+
+      init.advanceToNextUnit();
+
+      // 未行动后缀按当前有效速度重排：e1(8-20=-12) 落到 e2(3) 之后；已行动前缀（player）不动
+      expect(state.initiativeOrder.value).toEqual(['player', 'e2', 'e1']);
+      expect(state.currentInitiativeIndex.value).toBe(1);
+      expect(state.turn.value).toBe('enemy');
+      // 下一个实际行动的是 e2（减速后顺位生效）
+      vi.advanceTimersByTime(500);
+      expect(enemyAction.enemyAction).toHaveBeenCalledWith(e2, { skillsDisabled: false });
+      vi.useRealTimers();
+    });
+
+    it('未行动单位不足两个时序列保持不变（无抖动）', () => {
+      vi.useFakeTimers();
+      const state = makeStateMock();
+      const enemy = makeEnemy({ id: 'e1' });
+      state.enemies = computed(() => [enemy]);
+      state.initiativeOrder.value = ['player', 'e1'];
+      state.currentInitiativeIndex.value = 0;
+      const init = useInitiative(state, makeLogMock(), makeMockCtx(), makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
+
+      init.advanceToNextUnit();
+
+      expect(state.initiativeOrder.value).toEqual(['player', 'e1']);
+      vi.useRealTimers();
+    });
+  });
+
+  // -------------------- P15-021：先攻重建保留当前行动单位 --------------------
+
+  describe('P15-021：buildInitiativeOrder 保留当前行动单位（Boss 异步召唤不回拨回合）', () => {
+    it('Boss 回合中召唤落地后重建，当前索引按单位 id 重定位到 Boss 而非回拨玩家位', () => {
+      const state = makeStateMock();
+      const boss = makeEnemy({ id: 'boss1', stats: { str: 5, dex: 5, con: 5, int: 5, wis: 5, cha: 5 } });
+      const minion = makeEnemy({ id: 'm1', stats: { str: 5, dex: 20, con: 5, int: 5, wis: 5, cha: 5 } });
+      state.enemies = computed(() => [boss, minion]);
+      // Boss 正在行动（玩家 dex=10 高于 Boss dex=5，旧逻辑会把索引重置到玩家位）
+      state.initiativeOrder.value = ['player', 'boss1'];
+      state.currentInitiativeIndex.value = 1;
+      const init = useInitiative(state, makeLogMock(), makeMockCtx(), makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
+
+      init.buildInitiativeOrder();
+
+      // 新序列：m1(20) > player(10) > boss1(5)
+      expect(state.initiativeOrder.value).toEqual(['m1', 'player', 'boss1']);
+      // 索引定位到 boss1（旧行为为玩家位 1）
+      expect(state.currentInitiativeIndex.value).toBe(2);
+      // Boss 正常结束回合：推进至下一未行动单位（回绕到 m1），不回拨玩家回合
+      expect(init.advanceTurn().unitId).toBe('m1');
+    });
+
+    it('当前行动单位已在重建前消失时回退玩家位置', () => {
+      const state = makeStateMock();
+      state.enemies = computed(() => []);
+      state.initiativeOrder.value = ['player', 'e1'];
+      state.currentInitiativeIndex.value = 1; // e1 正在行动但已从战场消失
+      const init = useInitiative(state, makeLogMock(), makeMockCtx(), makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
+
+      init.buildInitiativeOrder();
+
+      expect(state.initiativeOrder.value).toEqual(['player']);
+      expect(state.currentInitiativeIndex.value).toBe(0);
+    });
+
+    it('首次构建（开战）保持原行为：索引指向玩家位置', () => {
+      const state = makeStateMock();
+      const enemy = makeEnemy({ id: 'e1', stats: { str: 5, dex: 15, con: 5, int: 5, wis: 5, cha: 5 } });
+      state.enemies = computed(() => [enemy]);
+      state.initiativeOrder.value = [];
+      state.currentInitiativeIndex.value = 0;
+      const init = useInitiative(state, makeLogMock(), makeMockCtx(), makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
+
+      init.buildInitiativeOrder();
+
+      // e1(15) 快于 player(10)，索引仍应指向玩家位 1
+      expect(state.initiativeOrder.value).toEqual(['e1', 'player']);
+      expect(state.currentInitiativeIndex.value).toBe(1);
     });
   });
 });

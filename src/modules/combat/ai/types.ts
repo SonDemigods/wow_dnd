@@ -11,9 +11,9 @@ export interface BattleContext {
   playerMaxHp: number;
   enemyHp: number;
   enemyMaxHp: number;
-  availableSkills: { id: string; name: string; isHeal?: boolean; isBuff?: boolean }[];
+  availableSkills: { id: string; name: string; isHeal?: boolean; isBuff?: boolean; /** P15-017：isBuff 技能中是否为施加给玩家的减益（不受 enemyHasBuff 门控） */ isDebuff?: boolean }[];
   turnCount: number;
-  /** 敌人是否已有激活的增益效果（避免重复 buff） */
+  /** 敌人是否已有激活的增益效果（仅用于门控"施加给自身"的增益技能，P15-017） */
   enemyHasBuff: boolean;
   // P14-016 修复：playerHasDebuff 死字段已移除（全策略未消费）
 }

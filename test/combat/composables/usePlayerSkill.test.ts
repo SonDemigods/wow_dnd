@@ -7,6 +7,7 @@
  *   - AOE / single / self 三个伤害技能分支
  *   - buff / debuff（all_enemies / single）效果分支
  *   - heal 恢复分支
+ *   - P15-411：施放前向 skill 层注入资源判定、finally 以 null 清除，判定委托资源系统
  *
  * Mock 策略与 usePlayerAction.test.ts 一致，applySkillBuffs / applyDebuffToEnemy
  * 通过 SkillHelpers 接口注入 mock 实现。
@@ -58,6 +59,15 @@ const skillStoreMock = {
 };
 vi.mock('@/modules/skill/store', () => ({
   useSkillStore: vi.fn(() => skillStoreMock),
+}));
+
+// P15-411：捕获 usePlayerSkill 施放期间对 skill 层的资源判定注入/清除，其余导出保持真实实现
+const skillModuleMocks = vi.hoisted(() => ({
+  setSkillResourceChecker: vi.fn(),
+}));
+vi.mock('@/modules/skill', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/modules/skill')>()),
+  setSkillResourceChecker: skillModuleMocks.setSkillResourceChecker,
 }));
 
 const inventoryStoreMock = {
@@ -1012,6 +1022,69 @@ describe('usePlayerSkill - 玩家技能 Composable（QA-9）', () => {
       expect(petMock.dismiss).toHaveBeenCalled();
       expect(initiative.buildInitiativeOrder).toHaveBeenCalled();
       expect(initiative.endPlayerTurn).toHaveBeenCalled();
+    });
+  });
+
+  // ==================== P15-411：施放期间向 skill 层注入资源判定 ====================
+  describe('P15-411：施放期间向 skill 层注入资源判定', () => {
+    it('playerSkill 调用期间注入判定函数，结束后以 null 清除', async () => {
+      // Arrange
+      skillStoreMock.getSkill.mockReturnValue({ id: 'sk1', name: '怒击', targetType: 'single' } as never);
+      skillStoreMock.castSkill.mockResolvedValue({ success: false, message: '资源不足' } as never);
+
+      // Act
+      const result = await usePlayerSkill(
+        makeStateMock(), makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(),
+        makeBossMock(), makeHelpersMock(), makePassiveMock(), makePetMock(),
+      ).playerSkill('sk1');
+
+      // Assert：castSkill 前注入函数本体，finally 清除为 null，避免跨场景残留
+      expect(result.success).toBe(false);
+      const calls = skillModuleMocks.setSkillResourceChecker.mock.calls;
+      expect(calls).toHaveLength(2);
+      expect(typeof calls[0][0]).toBe('function');
+      expect(calls[1][0]).toBeNull();
+    });
+
+    it('注入的判定函数委托给同类型资源系统的 hasEnough', async () => {
+      // Arrange：在 castSkill 执行时刻抓取注入函数（此时注入仍生效）
+      const state = makeStateMock();
+      const rageSystem = { type: 'rage', hasEnough: vi.fn(() => true), consume: vi.fn() };
+      state.resourceSystems.value = [rageSystem];
+      skillStoreMock.getSkill.mockReturnValue({ id: 'sk1', name: '怒击', targetType: 'single' } as never);
+      let injected: unknown;
+      skillStoreMock.castSkill.mockImplementation(async () => {
+        injected = skillModuleMocks.setSkillResourceChecker.mock.calls[0][0];
+        return { success: false, message: '提前结束，仅验证注入内容' };
+      });
+
+      // Act
+      await usePlayerSkill(
+        state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(),
+        makeBossMock(), makeHelpersMock(), makePassiveMock(), makePetMock(),
+      ).playerSkill('sk1');
+
+      // Assert：rage 请求委托给rage 系统的 hasEnough(30)
+      const checker = injected as (resourceType: string, cost: number) => boolean;
+      expect(typeof checker).toBe('function');
+      expect(checker('rage', 30)).toBe(true);
+      expect(rageSystem.hasEnough).toHaveBeenCalledWith(30);
+      // 无匹配资源系统时保守放行，避免误封非资源型技能
+      expect(checker('energy', 20)).toBe(true);
+      expect(rageSystem.hasEnough).toHaveBeenCalledTimes(1);
+    });
+
+    it('castSkill 抛错时仍在 finally 清除注入', async () => {
+      // Arrange
+      skillStoreMock.castSkill.mockRejectedValueOnce(new Error('db down'));
+
+      // Act & Assert：异常向上冒泡，但注入已被清除
+      await expect(usePlayerSkill(
+        makeStateMock(), makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(),
+        makeBossMock(), makeHelpersMock(), makePassiveMock(), makePetMock(),
+      ).playerSkill('sk1')).rejects.toThrow('db down');
+      const calls = skillModuleMocks.setSkillResourceChecker.mock.calls;
+      expect(calls[calls.length - 1][0]).toBeNull();
     });
   });
 });

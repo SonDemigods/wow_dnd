@@ -361,10 +361,11 @@ describe('usePetStore 宠物召唤 Store', () => {
       store.initialize(1);
       store.summon('imp', 10);
       const skill = store.petTakeAction();
-      // imp 最高优先级技能是 firebolt（priority=10）
+      // P15-030 修复：特色技能优先于普攻 —— 选中可用特色技能中最高优先级的 fire_shield
+      //（旧断言 firebolt 是"普攻恒最高优先级"缺陷下的产物）
       expect(skill).not.toBeNull();
-      expect(skill!.id).toBe('firebolt');
-      expect(skill!.damageMultiplier).toBe(1.0);
+      expect(skill!.id).toBe('fire_shield');
+      expect(skill!.cooldown).toBeGreaterThan(0);
     });
 
     it('无激活宠物时返回 null', () => {

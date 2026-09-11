@@ -366,8 +366,8 @@ describe('useCombatState - 战斗状态 Composable', () => {
     });
   });
 
-  describe('cleanup：删除死亡敌人 + reset', () => {
-    it('cleanup 删除 hp <= 0 的敌人（调用 enemiesStore.deleteEnemy）', () => {
+  describe('cleanup：删除本场全部敌人 + reset（P15-714）', () => {
+    it('P15-714：cleanup 删除本场全部敌人（含存活/逃跑），不再只删 hp<=0', () => {
       const store = useEnemyStore();
       store.$patch({
         enemiesCache: {
@@ -383,12 +383,30 @@ describe('useCombatState - 战斗状态 Composable', () => {
 
       s.cleanup();
 
-      // e1 存活保留，e2/e3 死亡被删除
-      expect(store.getEnemyById('e1')).not.toBeNull();
+      // 本场敌人无论存活与否全部回收，缓存不随战斗场次累积
+      expect(store.getEnemyById('e1')).toBeNull();
       expect(store.getEnemyById('e2')).toBeNull();
       expect(store.getEnemyById('e3')).toBeNull();
       // 状态被重置
       expect(s.state.value).toBe('idle');
+    });
+
+    it('P15-714：cleanup 只删本场敌人，不误伤缓存中的其他敌人', () => {
+      const store = useEnemyStore();
+      store.$patch({
+        enemiesCache: {
+          e1: makeEnemy({ id: 'e1', hp: 50 }),
+          other: makeEnemy({ id: 'other', hp: 50 }),
+        },
+      });
+
+      const s = useCombatState(createCombatContext());
+      s.enemyIds.value = ['e1'];
+
+      s.cleanup();
+
+      expect(store.getEnemyById('e1')).toBeNull();
+      expect(store.getEnemyById('other')).not.toBeNull();
     });
 
     it('cleanup 后 enemyIds 清空（reset 行为）', () => {
@@ -405,7 +423,7 @@ describe('useCombatState - 战斗状态 Composable', () => {
       expect(s.enemyIds.value).toEqual([]);
     });
 
-    it('cleanup 无死亡敌人时正常 reset', () => {
+    it('P15-714：全场无死亡敌人时仍回收存活敌人并正常 reset', () => {
       const store = useEnemyStore();
       store.$patch({
         enemiesCache: { e1: makeEnemy({ id: 'e1', hp: 50 }) },
@@ -416,7 +434,8 @@ describe('useCombatState - 战斗状态 Composable', () => {
       s.state.value = 'fighting';
 
       s.cleanup();
-      expect(store.getEnemyById('e1')).not.toBeNull();
+      // 原断言为"存活敌人保留"，P15-714 后存活/逃跑敌人同样需回收
+      expect(store.getEnemyById('e1')).toBeNull();
       expect(s.state.value).toBe('idle');
     });
   });

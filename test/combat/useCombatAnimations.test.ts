@@ -35,8 +35,11 @@ const { animationMocks } = vi.hoisted(() => ({
     animateHealGlow: vi.fn(),
     animateManaGlow: vi.fn(),
     animateCritBorderFlash: vi.fn(),
-    createParticleBurst: vi.fn(),
-    animatePhaseTransition: vi.fn(),
+    // P15-967：createParticleBurst 返回带 cancel 的控制器，animatePhaseTransition 返回带 cancel 的句柄
+    particleCancelSpy: vi.fn(),
+    phaseCancelSpy: vi.fn(),
+    createParticleBurst: vi.fn(() => ({ animations: [], cancel: (animationMocks as unknown as { particleCancelSpy: () => void }).particleCancelSpy })),
+    animatePhaseTransition: vi.fn(() => ({ timeline: {}, cancel: (animationMocks as unknown as { phaseCancelSpy: () => void }).phaseCancelSpy })),
   },
 }));
 

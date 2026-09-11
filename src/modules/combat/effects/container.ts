@@ -3,7 +3,7 @@
  * @description 效果的增删查改、ID 生成等纯函数操作
  */
 
-import type { Effect, EffectContainer, EffectType, StackStrategy, EffectContext } from './types';
+import type { Effect, EffectContainer, EffectType, StackStrategy, EffectContext, EffectApplyResult } from './types';
 import type { EffectHandlerRegistry } from './handler';
 import { generateId } from '@/utils/db-helpers';
 
@@ -36,21 +36,27 @@ const FALLBACK_EFFECT_CONTEXT: EffectContext = {
  * P14-004 修复：返回布尔值表示效果是否实际被添加到容器中（max 合并/additive 溢出时返回 false），
  * 供调用方决定是否调用 onApply 回调，避免对未入容器的"幽灵效果"施加副作用。
  *
+ * P15-016 修复：返回值升级为 EffectApplyResult，除 applied（是否新增条目）外，
+ * 额外携带 outcome（added/replaced/refreshed/ignored），供施盾等调用方区分
+ * "真正新增/同类合并/被更弱同类吞掉"并据实反馈。
+ *
  * @param container - 效果容器
  * @param effect - 要添加的效果
  * @param registry - 效果处理器注册表（可选，用于调用 onRemove 回调）
  * @param ctx - 效果持有者上下文（可覆盖交互时语义受损的实测数据）
- * @returns 效果是否实际被添加到容器（true = 新增 push，false = 合并/刷新/替换未 push）
+ * @returns 实际生效结果（applied=是否新增条目；outcome=生效类型）
  */
 export function addEffectToContainer(
   container: EffectContainer,
   effect: Effect,
   registry?: EffectHandlerRegistry,
   ctx?: EffectContext,
-): boolean {
+): EffectApplyResult {
   const strategy: StackStrategy = effect.stackStrategy || 'max';
   const existing = container.effects.find(e => e.type === effect.type);
   const removeCtx = ctx ?? FALLBACK_EFFECT_CONTEXT;
+  // P15-016：replace 策略命中同类旧效果并移除后置为 true，最终 push 的 outcome 记为 replaced
+  let replaced = false;
 
   switch (strategy) {
     case 'replace':
@@ -62,6 +68,7 @@ export function addEffectToContainer(
         }
         const idx = container.effects.indexOf(existing);
         if (idx !== -1) container.effects.splice(idx, 1);
+        replaced = true;
       }
       break;
     case 'max':
@@ -77,7 +84,7 @@ export function addEffectToContainer(
         // P14-014 修复：合并时更新 source/sourceName，保持日志/UI 归因正确
         existing.source = effect.source;
         existing.sourceName = effect.sourceName;
-        return false;
+        return { applied: false, outcome: 'refreshed' };
       }
       break;
     case 'additive':
@@ -104,7 +111,7 @@ export function addEffectToContainer(
             oldest.value = effect.value;
             oldest.source = effect.source;
             oldest.sourceName = effect.sourceName;
-            return false;
+            return { applied: false, outcome: 'ignored' };
           }
         }
       }
@@ -112,7 +119,7 @@ export function addEffectToContainer(
   }
 
   container.effects.push({ ...effect });
-  return true;
+  return { applied: true, outcome: replaced ? 'replaced' : 'added' };
 }
 
 /**

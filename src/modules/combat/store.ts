@@ -118,16 +118,18 @@ export const useCombatStore = defineStore('combat', () => {
     if (state.enemies.value.length === 0) {
       // P14-003 修复：空敌人时不能直接 return，需走完整清理路径（emit COMBAT_END、cleanup、petStore.reset）
       // 否则 UI 状态不一致、宠物系统不重置
+      // P15-012 修复：与正常分支统一终态（await 前置 'ended' 防重入，cleanup 后停留 'idle'，
+      // 不再强制回 'ended'），并补充 saveLogs(true) 落盘剩余日志
       state.state.value = 'ended';
       state.playerEffects.value = createEmptyContainer();
       state.enemyEffects.value = {};
       state.combatResult.value = result;
       state.expGained.value = 0;
       state.goldGained.value = 0;
+      await log.saveLogs(true);
       eventBus.emit(GameEvents.COMBAT_END, { result });
       state.cleanup();
-      // cleanup 会重置所有状态（含 state），需在 cleanup 后重新设置
-      state.state.value = 'ended';
+      // cleanup 会重置所有状态（含 combatResult），需在 cleanup 后重新设置结果供 UI 弹窗展示
       state.combatResult.value = result;
       pet.petStore.reset();
       return;
@@ -137,6 +139,12 @@ export const useCombatStore = defineStore('combat', () => {
     state.playerEffects.value = createEmptyContainer();
     state.enemyEffects.value = {};
 
+    // P15-013 修复：totalExp/totalGold/rewardsCredited 声明在 try 外，
+    // 供 catch 分支按实际入账情况如实回填弹窗数值
+    let totalExp = 0;
+    let totalGold = 0;
+    let rewardsCredited = false;
+
     try {
       // 双日志职责说明（CMB-3）：
       // - ctx.log（useLogStore）：冒险日志，记录战斗结果的摘要（击败/获得经验/逃跑等），面向玩家回顾
@@ -145,8 +153,6 @@ export const useCombatStore = defineStore('combat', () => {
       state.state.value = 'ended';
 
       const enemyNames = state.enemies.value.map(e => e.name).join('、');
-      let totalExp = 0;
-      let totalGold = 0;
 
       if (result === 'victory') {
         totalExp = state.enemies.value.reduce((sum, e) => sum + (e.expReward || 0), 0);
@@ -184,12 +190,17 @@ export const useCombatStore = defineStore('combat', () => {
           ctx.character.gainExp(totalExp),
           ctx.character.gainGold(totalGold)
         ]);
+        // P15-013 修复：奖励已实际入账，后续步骤异常时弹窗仍显示真实入账值
+        rewardsCredited = true;
 
         // P13-002/P13-003 修复：onKill 已移动到各击杀路径（playerAttack/playerSkill/playerUseItem/
         // tickAllEffects DOT/singlePetTurn）在敌人死亡时统一触发一次。
         // 此处不再调用，避免与 DOT 击杀（tickAllEffects）重复触发导致资源翻倍。
 
-        // 处理掉落（所有敌人均可配置 drops，普通怪物与 Boss 统一处理）
+        // 处理掉落
+        // P15-712 校正：原注释"所有敌人均可配置 drops，普通怪物与 Boss 统一处理"与实际不符。
+        // handleLoot 内部分两条互斥路径：Boss 消费自身 drops，普通怪物只 roll 区域 lootPool，
+        // 普通怪物模板上的 drops 不参与结算（详见 useLootHandler.handleLoot）。
         // P2-36 修复：通过 playerHolder 延迟引用 player，避免 TDZ 风险
         for (const e of state.enemies.value) {
           playerHolder.current?.handleLoot(e, state.lootPool.value);
@@ -197,6 +208,8 @@ export const useCombatStore = defineStore('combat', () => {
 
         // 更新击杀进度
         // P7-002 修复：await + catch 防止 unhandled rejection 和竞态
+        // P15-501 修复：并发上报安全 —— questStore.onEnemyKilled 内部按角色串行排队，
+        // 链内读取最新实例并复核状态，故此处 Promise.all 可保留
         await Promise.all(
           state.enemies.value
             .filter(e => e.dataId)
@@ -266,11 +279,19 @@ export const useCombatStore = defineStore('combat', () => {
       state.goldGained.value = result === 'victory' ? totalGold : 0;
     } catch (e) {
       console.error('[CombatStore] 结束战斗异常:', e);
+      // P15-013 修复：结算异常也需落盘剩余战斗日志（best-effort，二次异常仅记录不吞原异常语义）
+      try {
+        await log.saveLogs(true);
+      } catch (saveErr) {
+        console.error('[CombatStore] 结算异常后保存战斗日志失败:', saveErr);
+      }
       state.cleanup();
       // P8-001 修复：异常时仍设置结果并通知下游，避免战斗状态机不一致
       state.combatResult.value = result;
-      state.expGained.value = 0;
-      state.goldGained.value = 0;
+      // P15-013 修复：异常发生在 gainExp/gainGold 之后时奖励已实际入账，
+      // 按入账标记回填真实值，未入账才归零，避免弹窗显示 0 奖励
+      state.expGained.value = rewardsCredited ? totalExp : 0;
+      state.goldGained.value = rewardsCredited ? totalGold : 0;
       eventBus.emit(GameEvents.COMBAT_END, { result });
     } finally {
       // P3-156：无论战斗结果如何，都重置宠物系统（清理激活的召唤物、冷却、日志回调）
@@ -285,7 +306,13 @@ export const useCombatStore = defineStore('combat', () => {
   initiativeHolder.current = initiative;
 
   // P14-001 修复：玩家行动重入锁，防止 await 期间快速双击导致双倍消耗/伤害
+  // P15-003 修复：skipTurn / summonPet / dismissPet 同样持有此锁，避免 await 窗口内二次结束回合
   let playerActing = false;
+
+  // P15-010 修复：startCombat 初始化门态。置 fighting 后至先攻构建完成前存在 await 窗口，
+  // 期间先攻数组为空，玩家行动即使成功也不推进回合（advanceToNextUnit 空数组直接 return）。
+  // 未就绪时与 playerActing 锁并列拒绝所有玩家行动入口。
+  let combatInitializing = false;
 
   // 8. 玩家行动层（注入 endCombat 和 passive，消除 (state as any) 依赖）
   // BIZ-5：注入 passive 以便在伤害计算中应用 stat_modifier 和 buff 效果
@@ -298,10 +325,36 @@ export const useCombatStore = defineStore('combat', () => {
 
   // ==================== Action：开始战斗 ====================
 
+  /**
+   * 开始战斗（P15-010 修复：增加"初始化中"门态收口）
+   *
+   * 空敌人列表直接拒绝开战（P15-012：按 P6-008 既定设计，无敌人分支不 emit COMBAT_END，
+   * 终态与正常战斗结束一致停留 'idle'）；初始化全程持有门态，未就绪时玩家行动入口拒绝。
+   */
   async function startCombat(enemiesData: EnemyInstance[], options?: { lootPool?: AreaLootPool | null }): Promise<void> {
     // P3-1：防御性重置，防止上一场战斗未正常 endCombat（组件异常卸载等）时
     // 旧的 turnTimerId/bossIntroTimerId 残留并向新战斗 UI 推送过期数据
     state.reset();
+
+    // P15-012 修复：开战前校验敌人列表，空敌人属于非法请求，不开战、不 emit COMBAT_END
+    if (enemiesData.length === 0) {
+      console.warn('[CombatStore] startCombat 拒绝执行：敌人列表为空');
+      return;
+    }
+
+    combatInitializing = true;
+    try {
+      await startCombatInternal(enemiesData, options);
+    } finally {
+      // P15-010：无论初始化成功或异常，都必须释放门态，避免战斗永久拒绝玩家行动
+      combatInitializing = false;
+    }
+  }
+
+  /**
+   * startCombat 的初始化主体（由 startCombat 在门态保护下调用）
+   */
+  async function startCombatInternal(enemiesData: EnemyInstance[], options?: { lootPool?: AreaLootPool | null }): Promise<void> {
     state.combatId.value = generateCombatId();
     state.state.value = 'fighting';
     state.enemyIds.value = enemiesData.map(e => e.id);
@@ -382,6 +435,17 @@ export const useCombatStore = defineStore('combat', () => {
 
     initiative.buildInitiativeOrder();
 
+    // P15-011 修复：初始化 await 窗口内敌人全部异常死亡 / 玩家死亡时，常规结算路径
+    // （玩家行动、敌人回合、效果 tick）皆不命中，补一次胜/负条件检查，走同一 endCombat 收口
+    if (state.enemies.value.length > 0 && state.enemies.value.every(e => e.hp <= 0)) {
+      await endCombat('victory');
+      return;
+    }
+    if (ctx.character.hp <= 0) {
+      await endCombat('defeat');
+      return;
+    }
+
     const enemyNames = enemiesData.map(e => e.name).join('、');
 
     log.addCombatLog({
@@ -420,9 +484,28 @@ export const useCombatStore = defineStore('combat', () => {
 
   // ==================== Action：玩家行动 ====================
 
+  /**
+   * P15-003 修复：玩家被眩晕/冻结（skipTurn 类控制效果）时的统一处理
+   *
+   * 记录"无法行动"日志并结束回合，供 playerAction 与 skipTurn 复用，避免两处行为漂移。
+   */
+  function endTurnWhenControlled(): void {
+    log.addCombatLog({
+      actorType: 'player', actorId: 'player', actorName: ctx.character.name,
+      eventType: 'combat_event', isCrit: false, isDodge: false,
+      message: `${ctx.character.name} 无法行动！`
+    });
+    initiative.endPlayerTurn();
+  }
+
   async function playerAction(action: CombatAction): Promise<CombatActionResult> {
     if (state.state.value !== 'fighting' || state.turn.value !== 'player') {
       return { success: false, type: action.type, message: '不是你的回合！' };
+    }
+
+    // P15-010 修复：初始化未完成时先攻数组为空，行动即使成功也不推进回合，统一拒绝
+    if (combatInitializing) {
+      return { success: false, type: action.type, message: '战斗初始化中，请稍候...' };
     }
 
     // P14-001 修复：重入锁，防止 await 期间快速双击技能/物品按钮导致双倍消耗/伤害
@@ -434,13 +517,8 @@ export const useCombatStore = defineStore('combat', () => {
     // 控制效果检查
     const disableResult = state.effectRegistry.getDisabledActions(state.playerEffects.value);
     if (disableResult.skipTurn) {
-      log.addCombatLog({
-        actorType: 'player', actorId: 'player', actorName: ctx.character.name,
-        eventType: 'combat_event', isCrit: false, isDodge: false,
-        message: `${ctx.character.name} 无法行动！`
-      });
       playerActing = false;
-      initiative.endPlayerTurn();
+      endTurnWhenControlled();
       return { success: false, type: action.type, isControlled: true, message: '你被控制了，无法行动！' };
     }
     if (action.type === 'skill' && disableResult.types.includes('skill')) {
@@ -464,13 +542,22 @@ export const useCombatStore = defineStore('combat', () => {
           if (!action.skillId) return { success: false, type: 'skill', message: '未指定技能！' };
           result = await player.playerSkill(action.skillId);
           if (result.success && !result.isDodge && !state.combatResult.value) {
+            // P15-014 修复：副资源"+1/击"仅保留给普通技能。
+            // 生成器技能（generatesResource）已由 usePlayerSkill 按配置数额生成，此处再生成会双重产出；
+            // 终结技（scalingResource）已 consume 清零，此处补 1 会导致副资源永远无法全清。
+            const skillDef = ctx.skill.getSkill(action.skillId);
+            const allowFlatGenerate = !skillDef?.generatesResource && !skillDef?.scalingResource;
             state.resourceSystems.value.forEach(sys => {
               sys.onAttack?.();
-              if (sys.isSecondary) {
+              if (sys.isSecondary && allowFlatGenerate) {
                 sys.generate(1, 'skill');
               }
             });
-            passive.onAttack(result.damage || 0, state.currentTarget.value?.id);
+            // P15-002 修复：仅伤害类技能触发 on_attack 被动（playerSkill 只在伤害分支回填 result.damage），
+            // 治疗/增益/减益技能不得触发，否则会给敌人挂 on_attack 减益并经 resource_gen 额外产资源
+            if ((result.damage ?? 0) > 0) {
+              passive.onAttack(result.damage || 0, state.currentTarget.value?.id);
+            }
             // P14-307：套装 on_hit 触发效果
             setBonusHooks.onHit((p) => defaultRng.bool(p));
           }
@@ -498,14 +585,30 @@ export const useCombatStore = defineStore('combat', () => {
 
   function skipTurn(): void {
     if (state.state.value !== 'fighting' || state.turn.value !== 'player') return;
+    // P15-010 修复：初始化未完成时先攻数组为空，跳过回合不推进，统一拒绝
+    if (combatInitializing) return;
 
-    log.addCombatLog({
-      actorType: 'player', actorId: 'player', actorName: ctx.character.name,
-      eventType: 'combat_turn_end', message: `${ctx.character.name} 跳过了回合`,
-      isCrit: false, isDodge: false
-    });
-    eventBus.emit(GameEvents.COMBAT_SKIP_TURN, null);
-    initiative.endPlayerTurn();
+    // P15-003 修复：纳入与 playerAction 相同的重入锁——异步行动 await 期间跳过回合
+    // 会与本行动各自调用一次 endPlayerTurn，导致同一回合二次推进先攻、跳过其他单位回合
+    if (playerActing) return;
+    playerActing = true;
+    try {
+      // P15-003 修复：补齐控制效果检查，被眩晕/冻结时按"无法行动"处理（与 playerAction 一致）
+      if (state.effectRegistry.getDisabledActions(state.playerEffects.value).skipTurn) {
+        endTurnWhenControlled();
+        return;
+      }
+
+      log.addCombatLog({
+        actorType: 'player', actorId: 'player', actorName: ctx.character.name,
+        eventType: 'combat_turn_end', message: `${ctx.character.name} 跳过了回合`,
+        isCrit: false, isDodge: false
+      });
+      eventBus.emit(GameEvents.COMBAT_SKIP_TURN, null);
+      initiative.endPlayerTurn();
+    } finally {
+      playerActing = false;
+    }
   }
 
   // ==================== Action：宠物召唤/解散（P3-156） ====================
@@ -523,14 +626,26 @@ export const useCombatStore = defineStore('combat', () => {
     if (state.state.value !== 'fighting' || state.turn.value !== 'player') {
       return { success: false, message: '不是你的回合，无法召唤' };
     }
-    const result = pet.summon(petType);
-    if (result.success) {
-      // 召唤成功后重建先攻顺序，让宠物加入回合调度
-      initiative.buildInitiativeOrder();
-      // 召唤消耗回合（与 hunter_summon_pet 技能行为一致）
-      initiative.endPlayerTurn();
+    // P15-010 修复：初始化未完成时拒绝召唤（先攻尚未构建）
+    if (combatInitializing) return { success: false, message: '战斗初始化中，请稍候...' };
+    // P15-003 修复：纳入与 playerAction 相同的重入锁与控制效果检查
+    if (playerActing) return { success: false, message: '正在执行行动中...' };
+    if (state.effectRegistry.getDisabledActions(state.playerEffects.value).skipTurn) {
+      return { success: false, message: '你被控制了，无法召唤宠物！' };
     }
-    return result;
+    playerActing = true;
+    try {
+      const result = pet.summon(petType);
+      if (result.success) {
+        // 召唤成功后重建先攻顺序，让宠物加入回合调度
+        initiative.buildInitiativeOrder();
+        // 召唤消耗回合（与 hunter_summon_pet 技能行为一致）
+        initiative.endPlayerTurn();
+      }
+      return result;
+    } finally {
+      playerActing = false;
+    }
   }
 
   /**
@@ -543,13 +658,25 @@ export const useCombatStore = defineStore('combat', () => {
     if (state.state.value !== 'fighting' || state.turn.value !== 'player') {
       return { success: false, message: '不是你的回合，无法解散' };
     }
-    const result = pet.dismiss();
-    if (result.success) {
-      initiative.buildInitiativeOrder();
-      // 解散消耗回合（与 hunter_dismiss_pet 技能行为一致）
-      initiative.endPlayerTurn();
+    // P15-010 修复：初始化未完成时拒绝解散（先攻尚未构建）
+    if (combatInitializing) return { success: false, message: '战斗初始化中，请稍候...' };
+    // P15-003 修复：纳入与 playerAction 相同的重入锁与控制效果检查
+    if (playerActing) return { success: false, message: '正在执行行动中...' };
+    if (state.effectRegistry.getDisabledActions(state.playerEffects.value).skipTurn) {
+      return { success: false, message: '你被控制了，无法解散宠物！' };
     }
-    return result;
+    playerActing = true;
+    try {
+      const result = pet.dismiss();
+      if (result.success) {
+        initiative.buildInitiativeOrder();
+        // 解散消耗回合（与 hunter_dismiss_pet 技能行为一致）
+        initiative.endPlayerTurn();
+      }
+      return result;
+    } finally {
+      playerActing = false;
+    }
   }
 
   // ==================== 资源系统辅助方法 ====================
@@ -590,6 +717,19 @@ export const useCombatStore = defineStore('combat', () => {
   }
 
   // ==================== 导出 ====================
+
+  /**
+   * P15-991：设置当前攻击目标。
+   *
+   * 原 CombatPopup.selectTarget 直接写 `combatStore.targetEnemyId = id`，绕过 action
+   * 直改 store 状态，目标变更分散且无法在 action 层统一校验/收口。收敛为公开 action，
+   * UI 经此设置目标（存活等前置校验仍由调用方按交互语义负责）。
+   *
+   * @param enemyId - 目标敌人 ID；传 null 清除目标
+   */
+  function setTargetEnemy(enemyId: string | null): void {
+    state.targetEnemyId.value = enemyId;
+  }
 
   return {
     // 状态
@@ -636,6 +776,8 @@ export const useCombatStore = defineStore('combat', () => {
     // P3-156：宠物召唤/解散
     summonPet,
     dismissPet,
+    // P15-991：设置攻击目标（供 UI 经公开 action 修改，替代直写 targetEnemyId）
+    setTargetEnemy,
     // 资源释放
     dispose,
   };

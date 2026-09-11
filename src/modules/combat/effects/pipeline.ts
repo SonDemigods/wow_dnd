@@ -6,7 +6,7 @@
  * bonus_physical/magic_damage_percent），让法师奥术精通、猎手精准等被动生效。
  */
 
-import type { EffectContainer, EffectContext, DamageType, DamagePipelineResult, Effect } from './types';
+import type { EffectContainer, EffectContext, DamageType, DamagePipelineResult, Effect, EffectApplyResult } from './types';
 import { EffectHandlerRegistry } from './handler';
 import { addEffectToContainer } from './container';
 import { defaultRng, type Rng } from '@/utils/rng';
@@ -166,19 +166,51 @@ export function processDamagePipeline(
  *
  * P14-004 修复：仅当效果实际被添加到容器中时才调用 onApply 回调，
  * 避免 max 合并/additive 溢出时对未入容器的"幽灵效果"施加副作用。
+ *
+ * P15-016 修复：返回 addEffectToContainer 的实际生效结果（含 outcome），
+ * 供调用方（如施盾逻辑）据"新增/合并/被吞"给出准确反馈。
  */
 export function applyEffect(
   registry: EffectHandlerRegistry,
   container: EffectContainer,
   effect: Effect,
   ctx: EffectContext
-): void {
+): EffectApplyResult {
   // P4-004：传入 registry 使 addEffectToContainer 能调用旧 effect 的 onRemove 回调
   // P10-017 修复：透传 ctx，使 onRemove 回调能读取真实上下文
-  const wasAdded = addEffectToContainer(container, effect, registry, ctx);
+  const result = addEffectToContainer(container, effect, registry, ctx);
 
-  if (wasAdded) {
+  if (result.applied) {
     const handler = registry.get(effect.type);
     handler?.onApply?.(effect, ctx);
   }
+  return result;
+}
+
+/**
+ * P15-024 修复：计算反伤（thorn）反弹量
+ *
+ * thorn 效果此前仅存在于类型与 UI 文案，伤害管线无反弹计算 → 纯展示不生效。
+ * 受击结算后，攻击者应按受击方容器内 thorn 效果的 value（百分比点数，
+ * 与 defense_up/attack_up 等 value 语义一致）反弹等量伤害。
+ *
+ * 简化直伤规则（避免连锁/复杂化）：
+ * - 多个 thorn 效果的 value 累加后一次性计算，不逐条触发；
+ * - 不暴击、不参与攻防修正/护盾、不触发连锁反伤；
+ * - 至少造成 1 点（value>0 时），value<=0 或无 thorn 时返回 0。
+ *
+ * @param defenderEffects - 受击方（持有 thorn 效果）的效果容器
+ * @param incomingDamage - 受击方本次实际承受的最终伤害
+ * @returns 反弹给攻击者的伤害量
+ */
+export function computeThornReflect(defenderEffects: EffectContainer, incomingDamage: number): number {
+  if (incomingDamage <= 0) return 0;
+  let percent = 0;
+  for (const effect of defenderEffects.effects) {
+    if (effect.type === 'thorn' && Number.isFinite(effect.value) && effect.value > 0) {
+      percent += effect.value;
+    }
+  }
+  if (percent <= 0) return 0;
+  return Math.max(1, Math.floor(incomingDamage * percent / 100));
 }

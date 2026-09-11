@@ -62,6 +62,7 @@ vi.mock('@/modules/skill/store', () => ({
 const inventoryStoreMock = {
   getItemInfo: vi.fn(() => null),
   useItem: vi.fn().mockResolvedValue(undefined),
+  useItemByIndex: vi.fn().mockResolvedValue(undefined),
   addItem: vi.fn(),
 };
 vi.mock('@/modules/inventory/store', () => ({
@@ -254,6 +255,7 @@ function makeMockCtx(): ICombatContext {
     inventory: {
       getItemInfo: inventoryStoreMock.getItemInfo,
       useItem: inventoryStoreMock.useItem,
+      useItemByIndex: inventoryStoreMock.useItemByIndex,
       addItem: inventoryStoreMock.addItem,
     },
     talent: { damageMultiplier: 0, damageReduction: 0, resourceBonuses: {}, skillEnhancements: [], unlockedPets: [] },
@@ -273,7 +275,9 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
     enemyStoreMock.takeDamage.mockReturnValue(false);
     enemyStoreMock.getEnemyById.mockReturnValue(null);
     inventoryStoreMock.getItemInfo.mockReturnValue(null);
-    inventoryStoreMock.useItem.mockResolvedValue(undefined);
+    // P15-001 修复：战斗侧开始检查消耗返回值，默认按"消耗成功"构造正常路径
+    inventoryStoreMock.useItem.mockResolvedValue(true);
+    inventoryStoreMock.useItemByIndex.mockResolvedValue(true);
   });
 
   it('返回包含 playerUseItem 方法的对象', () => {
@@ -483,6 +487,71 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
     });
   });
 
+  // ==================== P15-001：消耗与效果施加的一致性 ====================
+
+  describe('P15-001 消耗失败时不施加效果', () => {
+    it('消耗品消耗失败时返回 success=false 且不造成伤害', async () => {
+      // Arrange：伤害卷轴有有效目标，但背包侧拒绝消耗（返回 false）
+      const enemy = makeEnemy({ id: 'e1', name: '史莱姆' });
+      const state = makeStateMock({ target: enemy, alive: [enemy] });
+      inventoryStoreMock.getItemInfo.mockReturnValue({
+        name: '攻击符文', kind: 'consumable', capabilities: ['describable', 'usable', 'stackable', 'sellable'], effects: [{ type: 'physical_damage', value: 50 }],
+      });
+      inventoryStoreMock.useItem.mockResolvedValue(false);
+      enemyStoreMock.getEnemyById.mockReturnValue(enemy);
+      const initiative = makeInitiativeMock();
+
+      // Act
+      const result = await usePlayerItem(
+        state, makeLogMock(), makeMockCtx(), initiative, vi.fn(), makeBossMock(), makePassiveMock(),
+      ).playerUseItem('rune1');
+
+      // Assert：不施加伤害、不推进回合，并给出失败提示
+      expect(result.success).toBe(false);
+      expect(result.type).toBe('item');
+      expect(result.message).toContain('无法使用');
+      expect(enemyStoreMock.takeDamage).not.toHaveBeenCalled();
+      expect(initiative.endPlayerTurn).not.toHaveBeenCalled();
+    });
+
+    it('按索引消耗失败时同样不施加效果', async () => {
+      // Arrange：战斗弹窗传入背包索引，按索引消耗失败
+      const enemy = makeEnemy({ id: 'e1', name: '史莱姆' });
+      const state = makeStateMock({ target: enemy, alive: [enemy] });
+      inventoryStoreMock.getItemInfo.mockReturnValue({
+        name: '攻击卷轴', kind: 'consumable', capabilities: ['describable', 'usable', 'stackable', 'sellable'], effects: [{ type: 'magic_damage', value: 50 }],
+      });
+      inventoryStoreMock.useItemByIndex.mockResolvedValue(false);
+
+      // Act
+      const result = await usePlayerItem(
+        state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(), makeBossMock(), makePassiveMock(),
+      ).playerUseItem('scroll1', 3);
+
+      // Assert
+      expect(result.success).toBe(false);
+      expect(inventoryStoreMock.useItemByIndex).toHaveBeenCalledWith(3);
+      expect(inventoryStoreMock.useItem).not.toHaveBeenCalled();
+      expect(enemyStoreMock.takeDamage).not.toHaveBeenCalled();
+    });
+
+    it('伤害型物品无目标时不消耗物品', async () => {
+      // Arrange
+      inventoryStoreMock.getItemInfo.mockReturnValue({
+        name: '攻击符文', kind: 'consumable', capabilities: ['describable', 'usable', 'stackable', 'sellable'], effects: [{ type: 'physical_damage', value: 50 }],
+      });
+
+      // Act
+      const result = await usePlayerItem(
+        makeStateMock({ target: null, alive: [] }), makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(), makeBossMock(), makePassiveMock(),
+      ).playerUseItem('rune1');
+
+      // Assert：无目标时提前返回，物品不被扣减
+      expect(result.success).toBe(false);
+      expect(inventoryStoreMock.useItem).not.toHaveBeenCalled();
+    });
+  });
+
   // ==================== C3：复合物品（魔法武器主动技能）====================
 
   describe('C3 复合物品：已装备法杖施放主动技能', () => {
@@ -543,7 +612,7 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
 
       // useItem 被调用（内部 findItemIndex 返回 -1 → 返回 false，不消耗）
       expect(inventoryStoreMock.useItem).toHaveBeenCalledWith('oak_staff');
-      // usePlayerItem 不检查 useItem 返回值，仍视为成功
+      // P15-001：装备类物品消耗返回 false 不阻塞效果施加（P14-002 设计意图），仍视为成功
       expect(result.success).toBe(true);
     });
 
@@ -595,6 +664,72 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
       ).playerUseItem('oak_staff');
 
       expect(endCombat).toHaveBeenCalledWith('victory');
+    });
+  });
+
+  // ==================== P15-302：背包内装备副本拒绝使用 ====================
+
+  describe('P15-302 背包内装备副本拒绝使用', () => {
+    /** 与 C3 同款法杖（equippable + usable，带 magic_damage 主动效果） */
+    function makeStaffItem() {
+      return {
+        name: '橡木法杖',
+        kind: 'equipment' as const,
+        subtype: 'staff',
+        grip: 'two_handed',
+        stackable: false,
+        consumable: false,
+        capabilities: ['describable', 'equippable', 'usable', 'sellable', 'enchantable'],
+        effects: [{ type: 'magic_damage', value: 50 }],
+        bonus: { int: 10 },
+        slots: ['weapon1'],
+        occupies: ['weapon1', 'weapon2'],
+      };
+    }
+
+    it('传入背包索引时使用装备副本被拒绝，不施加伤害也不扣减', async () => {
+      // Arrange：背包槽 2 放着一把与已装备同 ID 的法杖副本
+      const enemy = makeEnemy({ id: 'e1', name: '史莱姆' });
+      const state = makeStateMock({ target: enemy, alive: [enemy] });
+      inventoryStoreMock.getItemInfo.mockReturnValue(makeStaffItem());
+      enemyStoreMock.getEnemyById.mockReturnValue(enemy);
+      const initiative = makeInitiativeMock();
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      // Act：战斗弹窗按背包索引发起（会被 useItemByIndex 整槽销毁）
+      const result = await usePlayerItem(
+        state, makeLogMock(), makeMockCtx(), initiative, vi.fn(), makeBossMock(), makePassiveMock(),
+      ).playerUseItem('oak_staff', 2);
+
+      // Assert：拒绝、不消耗、不造成伤害、不推进回合
+      expect(result.success).toBe(false);
+      expect(result.type).toBe('item');
+      expect(result.message).toContain('装备');
+      expect(inventoryStoreMock.useItemByIndex).not.toHaveBeenCalled();
+      expect(inventoryStoreMock.useItem).not.toHaveBeenCalled();
+      expect(enemyStoreMock.takeDamage).not.toHaveBeenCalled();
+      expect(initiative.endPlayerTurn).not.toHaveBeenCalled();
+      expect(consoleSpy).toHaveBeenCalledWith(expect.stringContaining('拒绝对背包内装备副本使用物品'));
+      consoleSpy.mockRestore();
+    });
+
+    it('装备来源（index=-1）施放不受门禁影响，伤害照常结算', async () => {
+      // Arrange：持杖施法走"装备来源"通道（CombatPopup 的 equippedUsableItems 传 -1）
+      const enemy = makeEnemy({ id: 'e1', name: '史莱姆' });
+      const state = makeStateMock({ target: enemy, alive: [enemy] });
+      inventoryStoreMock.getItemInfo.mockReturnValue(makeStaffItem());
+      inventoryStoreMock.useItem.mockResolvedValue(false);
+      enemyStoreMock.getEnemyById.mockReturnValue(enemy);
+      pipeResultMock.finalDamage = 35;
+
+      // Act
+      const result = await usePlayerItem(
+        state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(), makeBossMock(), makePassiveMock(),
+      ).playerUseItem('oak_staff', -1);
+
+      // Assert：P15-302 门禁只封锁背包索引路径，装备主动技能仍可用
+      expect(result.success).toBe(true);
+      expect(enemyStoreMock.takeDamage).toHaveBeenCalledWith('e1', 35);
     });
   });
 });

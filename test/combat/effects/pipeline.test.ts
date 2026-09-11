@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { EffectHandlerRegistry } from '@/modules/combat/effects/handler';
-import { processDamagePipeline, applyEffect } from '@/modules/combat/effects/pipeline';
+import { processDamagePipeline, applyEffect, computeThornReflect } from '@/modules/combat/effects/pipeline';
 import { createDefaultRegistry } from '@/modules/combat/effects/handlers';
 import { createEmptyContainer, addEffectToContainer } from '@/modules/combat/effects/container';
 import type {
@@ -522,5 +522,98 @@ describe('applyEffect — 施加效果', () => {
     expect(container.effects).toHaveLength(1);
     expect(container.effects[0].value).toBe(15);
     expect(container.effects[0].remainingTurns).toBe(3);
+  });
+
+  it('P15-031：max 合并（未新增条目）时不重复调用 onApply', () => {
+    // Arrange：attack_up 默认 max 策略，注册 onApply 钩子
+    const onApply = vi.fn();
+    registry.register({ type: 'attack_up', onApply });
+    const container = createEmptyContainer();
+    // Act：首次真正入容器，二次同类仅 max 合并（applied=false）
+    applyEffect(registry, container, makeEffect('attack_up', 10, 3), ctx);
+    applyEffect(registry, container, makeEffect('attack_up', 15, 3), ctx);
+    // Assert：合并未新增条目，onApply 只在首次入容器时调用一次，不重复施加副作用
+    expect(container.effects).toHaveLength(1);
+    expect(container.effects[0].value).toBe(15);
+    expect(onApply).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ============================================================
+// computeThornReflect — 荆棘反伤计算（P15-024）
+// ============================================================
+
+describe('computeThornReflect — 荆棘反伤计算（P15-024）', () => {
+  it('incomingDamage=0 → 返回 0（无伤无反）', () => {
+    // Arrange
+    const defender = createEmptyContainer();
+    addEffectToContainer(defender, makeEffect('thorn', 30, 3));
+    // Act & Assert
+    expect(computeThornReflect(defender, 0)).toBe(0);
+  });
+
+  it('incomingDamage 为负数 → 返回 0', () => {
+    // Arrange
+    const defender = createEmptyContainer();
+    addEffectToContainer(defender, makeEffect('thorn', 30, 3));
+    // Act & Assert
+    expect(computeThornReflect(defender, -10)).toBe(0);
+  });
+
+  it('无 thorn 效果 → 返回 0', () => {
+    // Arrange：容器内只有非 thorn 效果
+    const defender = createEmptyContainer();
+    addEffectToContainer(defender, makeEffect('defense_up', 20, 3));
+    // Act & Assert
+    expect(computeThornReflect(defender, 100)).toBe(0);
+  });
+
+  it('value=30 且 incoming=100 → 反弹 30', () => {
+    // Arrange
+    const defender = createEmptyContainer();
+    addEffectToContainer(defender, makeEffect('thorn', 30, 3));
+    // Act & Assert：floor(100 * 30 / 100) = 30
+    expect(computeThornReflect(defender, 100)).toBe(30);
+  });
+
+  it('多个 thorn 效果 value 累加后一次性计算', () => {
+    // Arrange：independent 策略允许同类叠加共存（默认 max 会合并成单条）
+    const defender = createEmptyContainer();
+    addEffectToContainer(defender, makeEffect('thorn', 10, 3, { stackStrategy: 'independent' }));
+    addEffectToContainer(defender, makeEffect('thorn', 20, 3, { stackStrategy: 'independent' }));
+    // Act & Assert：percent = 10 + 20 = 30 → floor(100 * 30 / 100) = 30
+    expect(computeThornReflect(defender, 100)).toBe(30);
+  });
+
+  it('小伤害保底 1 点（floor 结果为 0 时不低于 1）', () => {
+    // Arrange：floor(1 * 1 / 100) = 0 → 保底 1
+    const defender = createEmptyContainer();
+    addEffectToContainer(defender, makeEffect('thorn', 1, 3));
+    // Act & Assert
+    expect(computeThornReflect(defender, 1)).toBe(1);
+  });
+
+  it('value<=0 的 thorn 效果被忽略 → 返回 0', () => {
+    // Arrange
+    const defender = createEmptyContainer();
+    addEffectToContainer(defender, makeEffect('thorn', 0, 3));
+    // Act & Assert
+    expect(computeThornReflect(defender, 100)).toBe(0);
+  });
+
+  it('value 为 NaN 的脏数据 thorn 被忽略 → 返回 0', () => {
+    // Arrange：手改/脏数据不能让反伤产出 NaN 腐蚀 HP
+    const defender = createEmptyContainer();
+    addEffectToContainer(defender, makeEffect('thorn', NaN, 3));
+    // Act & Assert
+    expect(computeThornReflect(defender, 100)).toBe(0);
+  });
+
+  it('伤害向下取整（floor）', () => {
+    // Arrange：floor(25 * 30 / 100) = floor(7.5) = 7
+    const defender = createEmptyContainer();
+    addEffectToContainer(defender, makeEffect('thorn', 30, 3));
+    // Act & Assert
+    expect(computeThornReflect(defender, 25)).toBe(7);
   });
 });

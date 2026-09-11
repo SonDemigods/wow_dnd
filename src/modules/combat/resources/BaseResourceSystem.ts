@@ -95,11 +95,19 @@ export abstract class BaseResourceSystem implements ResourceSystem {
     return this._value.value >= amount;
   }
 
+  /**
+   * 重置到战斗初始状态
+   *
+   * P15-007 修复：上限以 baseMaxValue 为基准重算，不保留上一场的 addMaxBonus 累加值。
+   * 工厂按 classId 缓存实例且生产环境不 clearCache，而 startCombat 的顺序是
+   * create → reset → 应用天赋 resource_bonus；若 reset 不动上限，
+   * 每场战斗都会再叠一次天赋加成，带 *_max 天赋的职业资源上限随场次线性膨胀。
+   * （P14-023 关注的"战斗中丢失天赋加成"不成立：reset 的唯一调用点在 startCombat
+   * 应用天赋之前，战斗中不会被调用。）
+   */
   reset(): void {
     this._value.value = this.initialValue;
-    // P14-023 修复：保留 addMaxBonus 累加的上限加成，不丢弃天赋 resource_bonus
-    // baseMaxValue 是无加成的基础值，addMaxBonus 可能已提升 _maxValue
-    // 战斗中 reset 应重置当前值但保留上限加成（天赋在战斗开始时应用，战斗中不应丢失）
+    this._maxValue.value = this.baseMaxValue;
   }
 
   /**

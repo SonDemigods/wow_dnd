@@ -33,7 +33,7 @@ import {
   createParticleBurst,
   animatePhaseTransition,
 } from '@/modules/animation';
-import type { FloatingType, ParticleConfig } from '@/modules/animation';
+import type { FloatingType, ParticleConfig, ParticleBurstController, AnimationHandle } from '@/modules/animation';
 
 /**
  * 战斗视觉特效选项
@@ -81,6 +81,19 @@ export function useCombatAnimations(options: UseCombatAnimationsOptions) {
   const phaseBackdropRef = ref<HTMLElement | null>(null);
   const phaseContentRef = ref<HTMLElement | null>(null);
   const vsDividerRef = ref<HTMLElement | null>(null);
+
+  // ==================== 动画资源引用（供 dispose 卸载清理，P15-967 修复） ====================
+  /**
+   * 进行中的粒子爆发控制器集合。
+   * createParticleBurst 返回的 cancel（P10-046）此前被丢弃，卸载时未完成动画的
+   * 粒子 DOM 会泄漏。现由 dispose 统一 cancel，并在每次触发后按动画时长自动移除，避免无界增长。
+   */
+  const activeParticleBursts = new Set<ParticleBurstController>();
+  /**
+   * 最近一次 Boss 阶段转换动画句柄（P15-967：animatePhaseTransition 现已返回 cancel 句柄）。
+   * 阶段转换互斥，单槽即可；dispose 时 cancel 暂停时间线。
+   */
+  let activePhaseHandle: AnimationHandle | null = null;
 
   // ==================== 粒子配置常量 ====================
   /** 物理伤害粒子配置 */
@@ -275,12 +288,19 @@ export function useCombatAnimations(options: UseCombatAnimationsOptions) {
       const container = document.querySelector('.combat-container') as HTMLElement;
       if (!container) return;
       const containerRect = container.getBoundingClientRect();
-      createParticleBurst(container, {
+      // P15-967 修复：接收 createParticleBurst 返回的控制器并纳入 dispose 卸载清理，
+      // 避免组件卸载时未完成动画的粒子 DOM 泄漏（此前 cancel 被直接丢弃）。
+      const controller = createParticleBurst(container, {
         left: rect.left - containerRect.left,
         top: rect.top - containerRect.top,
         width: rect.width,
         height: rect.height,
       }, config, options.getCombatSpeed());
+      activeParticleBursts.add(controller);
+      // 粒子动画播放完毕（粒子自身 onComplete 已移除 DOM）后从集合移除，防止集合无界增长。
+      // 以缩放后的动画时长 + 余量作为清理时机。
+      const ttl = Math.round(config.duration / Math.max(0.1, options.getCombatSpeed())) + 100;
+      options.setAnimTimer(() => { activeParticleBursts.delete(controller); }, ttl);
     });
   }
 
@@ -405,7 +425,14 @@ export function useCombatAnimations(options: UseCombatAnimationsOptions) {
 
     nextTick(() => {
       if (phaseBackdropRef.value && phaseContentRef.value) {
-        animatePhaseTransition(phaseBackdropRef.value, phaseContentRef.value, options.getCombatSpeed());
+        // P15-967：animatePhaseTransition 现返回 cancel 句柄，记录以供 dispose 暂停，
+        // 并先取消上一次仍在进行的时间线，避免叠加。
+        activePhaseHandle?.cancel();
+        activePhaseHandle = animatePhaseTransition(
+          phaseBackdropRef.value,
+          phaseContentRef.value,
+          options.getCombatSpeed(),
+        );
       }
     });
 
@@ -416,13 +443,19 @@ export function useCombatAnimations(options: UseCombatAnimationsOptions) {
   }
 
   /**
-   * 清理资源（占位，当前无内部定时器需清理）
+   * 清理资源（P15-967 修复：闭合动画卸载清理）
    *
-   * 所有动画定时器通过 setAnimTimer 注册，由组件统一清理；
-   * 此方法保留以符合 Disposable 模式，便于未来扩展。
+   * 动画定时器通过 setAnimTimer 注册，由组件统一清理；此外取消进行中的
+   * 粒子爆发（cancel 移除粒子 DOM）与 Boss 阶段转换时间线（cancel 暂停），
+   * 避免组件卸载后动画继续访问已分离 DOM 或泄漏粒子节点。
    */
   function dispose(): void {
-    // 当前无内部资源需清理
+    for (const controller of activeParticleBursts) {
+      controller.cancel();
+    }
+    activeParticleBursts.clear();
+    activePhaseHandle?.cancel();
+    activePhaseHandle = null;
   }
 
   return {

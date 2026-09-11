@@ -23,6 +23,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ref } from 'vue';
 import { usePassiveSkills } from '@/modules/combat/composables/usePassiveSkills';
 import { createRngFromFn } from '@/utils/rng';
+// 加载失败路径通过 errorReporter 上报，spy 真实单例断言上报行为
+import { errorReporter } from '@/utils/errorReport';
 import type { PassiveSkill, PassiveEffect } from '@/modules/character/types';
 import type { ICombatContext } from '@/modules/combat/combatContext';
 
@@ -40,10 +42,11 @@ vi.mock('@/modules/character/store', () => ({
 
 // mock configCache（替代原 @/data/config_class_passives）
 const getPassivesByClassIdMock = vi.fn<(classId: string) => PassiveSkill[]>();
+const loadPassivesMock = vi.fn<() => Promise<void>>(() => Promise.resolve());
 vi.mock('@/modules/config', () => ({
   configCache: {
     getPassivesByClassId: (classId: string) => getPassivesByClassIdMock(classId),
-    loadPassives: vi.fn(() => Promise.resolve()),
+    loadPassives: () => loadPassivesMock(),
     loadAll: vi.fn(() => Promise.resolve()),
   },
 }));
@@ -172,6 +175,27 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
       characterMock.classId = 'mage' as never;
       await passive.loadPassives();
       expect(passive.getPassives()).toEqual(magePassives);
+    });
+
+    // P15-414 修复：加载失败不得沿用上一场/上一职业的残留被动
+    it('loadPassives 失败时清空被动列表并上报，不向上抛出', async () => {
+      // Arrange：先正常加载一场被动
+      getPassivesByClassIdMock.mockReturnValue([makePassive({ id: 'stale' })]);
+      const passive = usePassiveSkills(makeStateMock(), makeLogMock(), makeMockCtx());
+      await passive.loadPassives();
+      expect(passive.getPassives()).toHaveLength(1);
+
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      loadPassivesMock.mockRejectedValueOnce(new Error('被动配置加载失败'));
+
+      // Act & Assert：异常被吞掉（调用方仅记日志即可继续开局），但被动被清空
+      await expect(passive.loadPassives()).resolves.toBeUndefined();
+      expect(passive.getPassives()).toEqual([]);
+      expect(passive.getDamageReduction()).toBe(0);
+      expect(passive.getStatModifiers()).toEqual([]);
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      expect(String(reportSpy.mock.calls[0][0])).toContain('被动配置加载失败');
+      reportSpy.mockRestore();
     });
   });
 

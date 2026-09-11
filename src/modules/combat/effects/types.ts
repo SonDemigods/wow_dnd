@@ -53,6 +53,28 @@ export interface EffectContext {
   maxHp: number;
 }
 
+/**
+ * P15-016 修复：效果添加的实际生效结果
+ *
+ * 全库此前无 stackStrategy/maxStacks 配置，addEffect 仅返回 boolean（是否 push），
+ * 调用方无法区分"真正新增""与已有同类合并刷新""被更弱的同类效果吞掉"，
+ * 导致护盾等效果"弱盾被吞仍提示成功"。此处携带实际生效信息供调用方据实反馈。
+ *
+ * - `added`     未找到同类效果，作为新条目加入容器
+ * - `replaced`  replace 策略：移除同类旧效果后加入新条目
+ * - `refreshed` max 策略：与同类已有效果合并（value/duration 取大），未新增条目
+ * - `ignored`   additive/independent 已达 maxStacks：仅刷新最早条目，未新增条目
+ */
+export type EffectApplyOutcome = 'added' | 'replaced' | 'refreshed' | 'ignored';
+
+/** addEffectToContainer 的返回值（P15-016） */
+export interface EffectApplyResult {
+  /** 是否作为新条目实际写入容器（true 时才应对"新条目"施加 onApply 副作用） */
+  applied: boolean;
+  /** 实际生效类型，供调用方区分新增/合并/被吞 */
+  outcome: EffectApplyOutcome;
+}
+
 /** 效果每回合推进的返回值 */
 export interface TickResult {
   /** 持续伤害量 */

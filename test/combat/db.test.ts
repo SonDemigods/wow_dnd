@@ -21,8 +21,8 @@
  *  deleteCombatLog(key) 按主键删除，deleteCombatLogs 按 combatId 查询后逐条删除。
  */
 import 'fake-indexeddb/auto';
-import { describe, it, expect, beforeEach } from 'vitest';
-import { combatDbService } from '@/modules/combat/db';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { combatDbService, MAX_RETAINED_COMBAT_LOGS } from '@/modules/combat/db';
 import { db } from '@/modules/data/core';
 import type { CombatLog } from '@/modules/combat/types';
 
@@ -283,6 +283,119 @@ describe('CombatDbService - 战斗数据层（fake-indexeddb 真实 CRUD）', ()
       expect(result).toHaveLength(1);
       expect(result[0].actorType).toBe('system');
       expect(result[0].eventType).toBe('combat_turn_start');
+    });
+  });
+
+  // -------------------- pruneCombatLogs：保留策略裁剪（P15-025） --------------------
+
+  describe('pruneCombatLogs：保留策略裁剪（P15-025）', () => {
+    /** 写入 count 条不同 combatId、timestamp 递增的日志（timestamp = 100*(i+1)） */
+    async function seedLogs(count: number): Promise<void> {
+      for (let i = 0; i < count; i++) {
+        await combatDbService.saveCombatLog(makeLog({
+          combatId: `prune-${i + 1}`,
+          battleLogId: `prune-${i + 1}`,
+          timestamp: 100 * (i + 1),
+        }));
+      }
+    }
+
+    it('超出上限时按 timestamp 裁剪最旧条目，仅保留最新 maxLogs 条', async () => {
+      // Arrange：5 条日志，上限 2
+      await seedLogs(5);
+
+      // Act
+      await combatDbService.pruneCombatLogs(2);
+
+      // Assert：最旧的 prune-1 ~ prune-3 被删除，保留最新两条
+      const remaining = await combatDbService.getAllCombatLogs();
+      expect(remaining).toHaveLength(2);
+      expect(remaining.map(l => l.timestamp).sort((a, b) => a - b)).toEqual([400, 500]);
+    });
+
+    it('未超出上限时不删除任何日志', async () => {
+      // Arrange：3 条日志，上限 5
+      await seedLogs(3);
+
+      // Act
+      await combatDbService.pruneCombatLogs(5);
+
+      // Assert
+      expect(await combatDbService.getAllCombatLogs()).toHaveLength(3);
+    });
+
+    it('空表时裁剪不抛错', async () => {
+      // Act & Assert
+      await expect(combatDbService.pruneCombatLogs(2)).resolves.toBeUndefined();
+      expect(await combatDbService.getAllCombatLogs()).toEqual([]);
+    });
+
+    it('saveCombatLog 落盘后自动触发裁剪（默认上限常量生效）', async () => {
+      // Arrange：spy 监听裁剪触发，避免为验证默认上限写入 5000 条
+      const pruneSpy = vi.spyOn(combatDbService, 'pruneCombatLogs');
+
+      // Act
+      await combatDbService.saveCombatLog(makeLog({
+        combatId: 'combat-prune-hook', battleLogId: 'combat-prune-hook',
+      }));
+
+      // Assert：写入主流程成功后触发一次保留策略裁剪
+      expect(pruneSpy).toHaveBeenCalledTimes(1);
+      pruneSpy.mockRestore();
+      // 默认上限常量已导出（测试可注入小上限直测裁剪逻辑）
+      expect(MAX_RETAINED_COMBAT_LOGS).toBe(5000);
+      // 小表未超限，日志正常保留
+      expect(await combatDbService.getCombatLogs('combat-prune-hook')).toHaveLength(1);
+    });
+  });
+
+  // -------------------- deleteCharacterCombatLogs：按角色删除（P15-114） --------------------
+
+  describe('deleteCharacterCombatLogs：按 characterId 删除（P15-114）', () => {
+    it('仅删除归属该 characterId 的日志，其他角色日志保留', async () => {
+      // Arrange：三个角色各写入若干日志（battleLogId 为主键，逐条唯一）
+      await combatDbService.saveCombatLog(makeLog({
+        combatId: 'c1', battleLogId: 'l1', characterId: 'char-A', timestamp: 100,
+      }));
+      await combatDbService.saveCombatLog(makeLog({
+        combatId: 'c1', battleLogId: 'l2', characterId: 'char-A', timestamp: 200,
+      }));
+      await combatDbService.saveCombatLog(makeLog({
+        combatId: 'c2', battleLogId: 'l3', characterId: 'char-B', timestamp: 300,
+      }));
+      // 缺 characterId 的旧日志（历史存档无该字段）
+      await combatDbService.saveCombatLog(makeLog({
+        combatId: 'c3', battleLogId: 'l4', timestamp: 400,
+      }));
+
+      // Act
+      await combatDbService.deleteCharacterCombatLogs('char-A');
+
+      // Assert：归属 char-A 的两条被删除，char-B 与无 characterId 的旧日志保留
+      const remaining = await combatDbService.getAllCombatLogs();
+      expect(remaining).toHaveLength(2);
+      const ids = remaining.map(l => l.battleLogId).sort();
+      expect(ids).toEqual(['l3', 'l4']);
+      expect(remaining.some(l => l.characterId === 'char-A')).toBe(false);
+    });
+
+    it('旧日志缺省 characterId 时不被误删（等值比较自然跳过）', async () => {
+      // Arrange：仅有一条缺省 characterId 的旧日志
+      await combatDbService.saveCombatLog(makeLog({
+        combatId: 'c-legacy', battleLogId: 'legacy-1', timestamp: 500,
+      }));
+
+      // Act：以任一 characterId 删除
+      await combatDbService.deleteCharacterCombatLogs('char-anything');
+
+      // Assert：旧日志保留
+      expect(await combatDbService.getAllCombatLogs()).toHaveLength(1);
+    });
+
+    it('无匹配日志时删除不抛错', async () => {
+      await expect(
+        combatDbService.deleteCharacterCombatLogs('char-none')
+      ).resolves.toBeUndefined();
     });
   });
 });

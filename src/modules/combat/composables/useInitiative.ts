@@ -73,6 +73,38 @@ export function useInitiative(
   }
 
   /**
+   * 计算单个单位的当前有效速度（玩家 / 宠物 / 敌人统一入口）
+   *
+   * P2-1：玩家与敌人速度均通过 effectRegistry.reduceSum 应用 getSpeedMod 效果修正，
+   * 使减速/冰冻效果能正确影响先攻顺序。
+   * 单位已不存在于战斗（如死亡后被移除的敌人）时回退为 0，由回合调度按死亡流程清理。
+   *
+   * @param unitId - 单位 ID（'player' / 'pet' / 敌人实例 ID）
+   */
+  function getUnitSpeed(unitId: string): number {
+    if (unitId === 'player') {
+      const playerCtx = log.createPlayerEffectContext();
+      const speedMod = state.effectRegistry.reduceSum(state.playerEffects.value, 'getSpeedMod', playerCtx);
+      // P2-45 修复：统一使用 ?? 操作符，避免 dex=0 时被 || 吞掉
+      // P12-006 修复：叠加形态 speedMultiplier（德鲁伊变形）
+      const baseSpeed = (ctx.character.effectiveStats.dex ?? 0) + speedMod;
+      return Math.floor(baseSpeed * ctx.form.speedMultiplier);
+    }
+    if (unitId === 'pet') {
+      return pet?.petStore.activePet?.speed ?? 0;
+    }
+    const enemy = state.enemies.value.find(e => e.id === unitId);
+    if (!enemy) return 0;
+    const enemyCtx = log.createEnemyEffectContext(enemy);
+    const enemySpeedMod = state.effectRegistry.reduceSum(
+      state.enemyEffects.value[enemy.id] || createEmptyContainer(),
+      'getSpeedMod',
+      enemyCtx
+    );
+    return (enemy.stats?.dex ?? INITIATIVE_DEFAULT_SPEED) + enemySpeedMod;
+  }
+
+  /**
    * 构建先攻顺序（玩家 + 宠物 + 所有敌人，按速度降序排列）
    *
    * 玩家速度与敌人速度均通过 effectRegistry.reduceSum 应用 getSpeedMod 效果修正，
@@ -81,17 +113,13 @@ export function useInitiative(
    * P3-156：若宠物行动层已注入且有激活的召唤物，将 'pet' 插入先攻序列。
    */
   function buildInitiativeOrder(): void {
-    const units: { id: string; speed: number }[] = [];
+    // P15-021 修复：战斗中重建（Boss 召唤小怪 / 召唤/解散宠物）时保留当前行动单位，
+    // 排序后按单位 id 重新定位索引；Boss 回合内的异步召唤完成后仍由 Boss 正常结束回合，
+    // 不再回拨到玩家位导致回合序错乱/跳回合。首次构建（序列为空）时回退玩家位置。
+    const previousUnitId = state.initiativeOrder.value[state.currentInitiativeIndex.value];
 
-    // 玩家速度（含效果修正）
-    const playerCtx = log.createPlayerEffectContext();
-    const speedMod = state.effectRegistry.reduceSum(state.playerEffects.value, 'getSpeedMod', playerCtx);
-    // P2-45 修复：统一使用 ?? 操作符，避免 dex=0 时被 || 吞掉
-    // P12-006 修复：叠加形态 speedMultiplier（德鲁伊变形）
-    const baseSpeed = (ctx.character.effectiveStats.dex ?? 0) + speedMod;
-    const formSpeedMult = ctx.form.speedMultiplier;
-    const playerSpeed = Math.floor(baseSpeed * formSpeedMult);
-    units.push({ id: 'player', speed: playerSpeed });
+    const units: { id: string; speed: number }[] = [];
+    units.push({ id: 'player', speed: getUnitSpeed('player') });
 
     // P3-156：宠物先攻（仅当有激活的召唤物时插入）
     if (pet?.petStore.hasActivePet) {
@@ -103,22 +131,39 @@ export function useInitiative(
 
     // 所有敌人速度（P2-1：与玩家侧一致，应用 getSpeedMod 效果修正，使减速/冰冻影响先攻顺序）
     for (const e of state.enemies.value) {
-      const enemyCtx = log.createEnemyEffectContext(e);
-      const enemySpeedMod = state.effectRegistry.reduceSum(
-        state.enemyEffects.value[e.id] || createEmptyContainer(),
-        'getSpeedMod',
-        enemyCtx
-      );
-      const enemySpeed = (e.stats?.dex ?? INITIATIVE_DEFAULT_SPEED) + enemySpeedMod;
-      units.push({ id: e.id, speed: enemySpeed });
+      units.push({ id: e.id, speed: getUnitSpeed(e.id) });
     }
 
     // 按速度降序排列
     units.sort((a, b) => b.speed - a.speed);
     state.initiativeOrder.value = units.map(u => u.id);
-    // 找到玩家在排序后的实际位置，确保 advanceTurn 能正确推进到下一个单位
-    const playerIndex = state.initiativeOrder.value.indexOf('player');
-    state.currentInitiativeIndex.value = playerIndex >= 0 ? playerIndex : 0;
+
+    // P15-021：优先定位重建前的当前行动单位；单位已消失（如已死亡）时回退玩家位置，
+    // 玩家也不存在时回退 0，确保 advanceTurn 能正确推进到下一个单位
+    let index = previousUnitId ? state.initiativeOrder.value.indexOf(previousUnitId) : -1;
+    if (index < 0) {
+      index = state.initiativeOrder.value.indexOf('player');
+    }
+    state.currentInitiativeIndex.value = index >= 0 ? index : 0;
+  }
+
+  /**
+   * P15-020 修复：按当前有效速度对"本轮尚未行动"的单位重新排序
+   *
+   * 先攻表仅在开战/召唤等事件时整体重建，导致 speed_up/speed_down/freeze 在
+   * 战斗中途几乎不影响行动顺序。回合切换时仅重排当前索引之后的未行动后缀，
+   * 已行动前缀与当前行动单位保持原位（不改变 currentInitiativeIndex），
+   * 既让速度修改在下个待行动顺位生效，又避免每 tick 整体重建引发抖动/死循环。
+   */
+  function resortPendingInitiative(): void {
+    const order = state.initiativeOrder.value;
+    const currentIndex = state.currentInitiativeIndex.value;
+    if (order.length <= 1 || currentIndex >= order.length - 1) return;
+    const pending = order.slice(currentIndex + 1);
+    if (pending.length <= 1) return;
+    // 速度降序（Array.sort 稳定，同速单位保持原有相对顺序）
+    pending.sort((a, b) => getUnitSpeed(b) - getUnitSpeed(a));
+    state.initiativeOrder.value = [...order.slice(0, currentIndex + 1), ...pending];
   }
 
   /**
@@ -154,6 +199,9 @@ export function useInitiative(
    */
   function advanceToNextUnit(): void {
     if (state.state.value !== 'fighting') return;
+    // P15-020 修复：回合切换（上一个单位行动结束）时，按当前有效速度重排未行动单位，
+    // 使战斗中途施加的 speed_up/speed_down/freeze 在剩余顺位上生效
+    resortPendingInitiative();
     const next = advanceTurn();
 
     // P3-186：空先攻数组防御，advanceTurn 返回空 unitId 时直接中止，防止无限递归
@@ -177,6 +225,20 @@ export function useInitiative(
       passive?.onTurnStart();
       // P14-307：套装 on_turn_start 触发效果（如能量/真气/符文/精华/法力百分比恢复）
       setBonusHooks?.onTurnStart();
+      // P15-015 修复：玩家被眩晕/冻结（skipTurn）时自动结束回合，与敌人侧 P15-008 口径一致。
+      // 修复前需玩家主动点击行动才触发 endPlayerTurn，界面停留则先攻循环停摆。
+      // 回合开始钩子（冷却/资源/被动恢复）仍正常执行；'player' 在先攻序列仅出现一次，
+      // endPlayerTurn → advanceToNextUnit 单层递归后即推进到其他单位，无停摆/死循环风险。
+      if (state.effectRegistry.getDisabledActions(state.playerEffects.value).skipTurn) {
+        log.addCombatLog({
+          actorType: 'system', actorId: 'system', actorName: '系统',
+          eventType: 'combat_event', targetType: 'player', targetId: 'player',
+          targetName: ctx.character.name, isCrit: false, isDodge: false,
+          message: `${ctx.character.name} 无法行动！`,
+        });
+        endPlayerTurn();
+        return;
+      }
       eventBus.emit(GameEvents.COMBAT_PLAYER_TURN, null);
     } else if (next.unitId === 'pet') {
       // P3-156：宠物回合
@@ -217,17 +279,10 @@ export function useInitiative(
     }
 
     // ===== 阶段 2：统一应用伤害/恢复 =====
+    // P15-019 修复：同轮内先结算 regen（receiveHeal 内部按 maxHp 钳制），再结算 DOT。
+    // 原顺序先扣血后回血，使致死 DOT 被同轮 regen 救回（毒不死带恢复的单位）。
+    // 调整后 DOT 最后作用，末尾统一死亡判定即可正确判定致死。
     // 玩家
-    if (playerTickResult.dotDamage > 0) {
-      ctx.character.takeDamage(playerTickResult.dotDamage);
-      log.addCombatLog({
-        actorType: 'system', actorId: 'system', actorName: '系统',
-        eventType: 'combat_damage', targetType: 'player', targetId: 'player',
-        targetName: ctx.character.name, damage: playerTickResult.dotDamage,
-        isCrit: false, isDodge: false,
-        message: `持续伤害对 ${ctx.character.name} 造成 ${playerTickResult.dotDamage} 点伤害！`
-      });
-    }
     if (playerTickResult.regenAmount > 0) {
       ctx.character.receiveHeal(playerTickResult.regenAmount);
       log.addCombatLog({
@@ -238,21 +293,18 @@ export function useInitiative(
         message: `生命恢复为 ${ctx.character.name} 恢复了 ${playerTickResult.regenAmount} 点生命值！`
       });
     }
+    if (playerTickResult.dotDamage > 0) {
+      ctx.character.takeDamage(playerTickResult.dotDamage);
+      log.addCombatLog({
+        actorType: 'system', actorId: 'system', actorName: '系统',
+        eventType: 'combat_damage', targetType: 'player', targetId: 'player',
+        targetName: ctx.character.name, damage: playerTickResult.dotDamage,
+        isCrit: false, isDodge: false,
+        message: `持续伤害对 ${ctx.character.name} 造成 ${playerTickResult.dotDamage} 点伤害！`
+      });
+    }
     // 敌人
     for (const [eId, tickRes] of enemyTickResults) {
-      if (tickRes.dotDamage > 0) {
-        ctx.enemy.takeDamage(eId, tickRes.dotDamage);
-        const enemy = ctx.enemy.getEnemyById(eId);
-        if (enemy) {
-          log.addCombatLog({
-            actorType: 'system', actorId: 'system', actorName: '系统',
-            eventType: 'combat_damage', targetType: 'enemy', targetId: eId,
-            targetName: enemy.name, damage: tickRes.dotDamage,
-            isCrit: false, isDodge: false,
-            message: `持续伤害对 ${enemy.name} 造成 ${tickRes.dotDamage} 点伤害！`
-          });
-        }
-      }
       if (tickRes.regenAmount > 0) {
         const enemy = ctx.enemy.getEnemyById(eId);
         if (enemy) {
@@ -264,6 +316,19 @@ export function useInitiative(
             targetName: enemy.name, heal: tickRes.regenAmount,
             isCrit: false, isDodge: false,
             message: `生命恢复为 ${enemy.name} 恢复了 ${tickRes.regenAmount} 点生命值！`
+          });
+        }
+      }
+      if (tickRes.dotDamage > 0) {
+        ctx.enemy.takeDamage(eId, tickRes.dotDamage);
+        const enemy = ctx.enemy.getEnemyById(eId);
+        if (enemy) {
+          log.addCombatLog({
+            actorType: 'system', actorId: 'system', actorName: '系统',
+            eventType: 'combat_damage', targetType: 'enemy', targetId: eId,
+            targetName: enemy.name, damage: tickRes.dotDamage,
+            isCrit: false, isDodge: false,
+            message: `持续伤害对 ${enemy.name} 造成 ${tickRes.dotDamage} 点伤害！`
           });
         }
       }
@@ -504,8 +569,20 @@ export function useInitiative(
       return;
     }
 
+    // P15-008 修复：与玩家侧 playerAction 口径一致，被沉默（types 含 'skill'）的敌人
+    // 本回合不得施放技能。可用技能对其置空后，AI 决策自然回退为普攻/防御
+    const skillsDisabled = disableResult.types.includes('skill');
+    if (skillsDisabled) {
+      log.addCombatLog({
+        actorType: 'system', actorId: 'system', actorName: '系统',
+        eventType: 'combat_event', targetType: 'enemy', targetId: e.id,
+        targetName: e.name, isCrit: false, isDodge: false,
+        message: `${e.name} 被沉默，无法使用技能！`
+      });
+    }
+
     // 执行敌人行动
-    enemyAction.enemyAction(e);
+    enemyAction.enemyAction(e, { skillsDisabled });
 
     // 检查玩家是否死亡
     if (ctx.character.hp <= 0) {

@@ -48,7 +48,9 @@ export class AggressiveStrategy implements IAiStrategy {
   decideAction(_enemy: EnemyInstance, ctx: BattleContext): AiDecision {
     const playerHpPercent = safeHpPercent(ctx.playerHp, ctx.playerMaxHp);
     const attackSkills = ctx.availableSkills.filter(s => !s.isHeal && !s.isBuff);
-    const buffSkills = ctx.availableSkills.filter(s => s.isBuff);
+    // P15-017 修复：增益类技能按目标分流。施加给玩家的减益(isDebuff)不受 enemyHasBuff 门控，
+    // 仅"施加给自身"的增益受"已有增益则不重复"约束，避免敌人有增益后永不再对玩家施加减益。
+    const buffSkills = ctx.availableSkills.filter(s => s.isBuff && (s.isDebuff || !ctx.enemyHasBuff));
 
     // 1. 玩家残血（<25%）→ 70% 概率使用攻击技能终结
     if (playerHpPercent < PLAYER_LOW_HP_THRESHOLD) {
@@ -60,7 +62,7 @@ export class AggressiveStrategy implements IAiStrategy {
     }
 
     // 2. 开场阶段（回合 1-2）且有 buff 技能且无已有增益 → buff 增强
-    if (ctx.turnCount <= 2 && buffSkills.length > 0 && !ctx.enemyHasBuff && this.rng.bool(0.6)) {
+    if (ctx.turnCount <= 2 && buffSkills.length > 0 && this.rng.bool(0.6)) {
       const skill = this.rng.pick(buffSkills);
       return { type: 'buff', skillId: skill.id };
     }
@@ -70,7 +72,7 @@ export class AggressiveStrategy implements IAiStrategy {
       const skill = this.rng.pick(attackSkills);
       return { type: 'skill', skillId: skill.id };
     }
-    if (buffSkills.length > 0 && !ctx.enemyHasBuff && this.rng.bool(AGGRESSIVE_BUFF_CHANCE)) {
+    if (buffSkills.length > 0 && this.rng.bool(AGGRESSIVE_BUFF_CHANCE)) {
       const skill = this.rng.pick(buffSkills);
       return { type: 'buff', skillId: skill.id };
     }
@@ -86,13 +88,15 @@ export class DefensiveStrategy implements IAiStrategy {
     const hpPercent = safeHpPercent(ctx.enemyHp, ctx.enemyMaxHp);
     const playerHpPercent = safeHpPercent(ctx.playerHp, ctx.playerMaxHp);
     const attackSkills = ctx.availableSkills.filter(s => !s.isHeal && !s.isBuff);
-    const buffSkills = ctx.availableSkills.filter(s => s.isBuff);
+    // P15-017：减益(isDebuff)不受 enemyHasBuff 门控，仅自身增益受门控
+    const buffSkills = ctx.availableSkills.filter(s => s.isBuff && (s.isDebuff || !ctx.enemyHasBuff));
     const healSkills = ctx.availableSkills.filter(s => s.isHeal);
 
     // 1. 低血（<40%）→ 治疗保命
     if (hpPercent < DEFENSIVE_HEAL_HP_THRESHOLD) {
       if (healSkills.length > 0) {
-        return { type: 'heal', skillId: healSkills[0].id };
+        // P15-032 修复：多个治疗技能时用 rng.pick 随机选择，不再固定取第一个
+        return { type: 'heal', skillId: this.rng.pick(healSkills).id };
       }
       // 无治疗技能时 → defend 苟活
       if (this.rng.bool(0.5)) {
@@ -106,7 +110,7 @@ export class DefensiveStrategy implements IAiStrategy {
       if (this.rng.bool(DEFENSIVE_DEFEND_CHANCE_LOW_HP)) {
         return { type: 'defend' };
       }
-      if (buffSkills.length > 0 && !ctx.enemyHasBuff && this.rng.bool(0.2)) {
+      if (buffSkills.length > 0 && this.rng.bool(0.2)) {
         const skill = this.rng.pick(buffSkills);
         return { type: 'buff', skillId: skill.id };
       }
@@ -118,7 +122,7 @@ export class DefensiveStrategy implements IAiStrategy {
     }
 
     // 3. 高血（≥60%）→ buff/defend 准备 + 偶尔攻击
-    if (buffSkills.length > 0 && !ctx.enemyHasBuff && this.rng.bool(DEFENSIVE_BUFF_CHANCE)) {
+    if (buffSkills.length > 0 && this.rng.bool(DEFENSIVE_BUFF_CHANCE)) {
       const skill = this.rng.pick(buffSkills);
       return { type: 'buff', skillId: skill.id };
     }
@@ -146,7 +150,8 @@ export class BalancedStrategy implements IAiStrategy {
     const hpPercent = safeHpPercent(ctx.enemyHp, ctx.enemyMaxHp);
     const playerHpPercent = safeHpPercent(ctx.playerHp, ctx.playerMaxHp);
     const attackSkills = ctx.availableSkills.filter(s => !s.isHeal && !s.isBuff);
-    const buffSkills = ctx.availableSkills.filter(s => s.isBuff);
+    // P15-017：减益(isDebuff)不受 enemyHasBuff 门控，仅自身增益受门控
+    const buffSkills = ctx.availableSkills.filter(s => s.isBuff && (s.isDebuff || !ctx.enemyHasBuff));
     const healSkills = ctx.availableSkills.filter(s => s.isHeal);
 
     // 1. 低血（<50%）→ 治疗优先
@@ -171,7 +176,7 @@ export class BalancedStrategy implements IAiStrategy {
     }
 
     // 2b. 开场 buff
-    if (ctx.turnCount <= 2 && buffSkills.length > 0 && !ctx.enemyHasBuff && this.rng.bool(0.4)) {
+    if (ctx.turnCount <= 2 && buffSkills.length > 0 && this.rng.bool(0.4)) {
       const skill = this.rng.pick(buffSkills);
       return { type: 'buff', skillId: skill.id };
     }
@@ -181,7 +186,7 @@ export class BalancedStrategy implements IAiStrategy {
       const skill = this.rng.pick(attackSkills);
       return { type: 'skill', skillId: skill.id };
     }
-    if (buffSkills.length > 0 && !ctx.enemyHasBuff && this.rng.bool(BALANCED_BUFF_CHANCE)) {
+    if (buffSkills.length > 0 && this.rng.bool(BALANCED_BUFF_CHANCE)) {
       const skill = this.rng.pick(buffSkills);
       return { type: 'buff', skillId: skill.id };
     }
@@ -200,7 +205,8 @@ export class BossPhaseStrategy implements IAiStrategy {
     const hpPercent = safeHpPercent(ctx.enemyHp, ctx.enemyMaxHp);
     const playerHpPercent = safeHpPercent(ctx.playerHp, ctx.playerMaxHp);
     const attackSkills = ctx.availableSkills.filter(s => !s.isHeal && !s.isBuff);
-    const buffSkills = ctx.availableSkills.filter(s => s.isBuff);
+    // P15-017：减益(isDebuff)不受 enemyHasBuff 门控，仅自身增益受门控
+    const buffSkills = ctx.availableSkills.filter(s => s.isBuff && (s.isDebuff || !ctx.enemyHasBuff));
     const healSkills = ctx.availableSkills.filter(s => s.isHeal);
 
     // 1. 狂暴（<20%）→ 全力攻击，不 buff/治疗
@@ -226,10 +232,11 @@ export class BossPhaseStrategy implements IAiStrategy {
       }
       // 2b. 治疗
       if (healSkills.length > 0 && this.rng.bool(BOSS_HALF_HEAL_CHANCE)) {
-        return { type: 'heal', skillId: healSkills[0].id };
+        // P15-032 修复：多个治疗技能时用 rng.pick 随机选择，不再固定取第一个
+        return { type: 'heal', skillId: this.rng.pick(healSkills).id };
       }
       // 2c. buff（无已有增益时）
-      if (buffSkills.length > 0 && !ctx.enemyHasBuff && this.rng.bool(BOSS_HALF_BUFF_CHANCE)) {
+      if (buffSkills.length > 0 && this.rng.bool(BOSS_HALF_BUFF_CHANCE)) {
         const skill = this.rng.pick(buffSkills);
         return { type: 'buff', skillId: skill.id };
       }
@@ -243,7 +250,7 @@ export class BossPhaseStrategy implements IAiStrategy {
 
     // 3. 正常（≥50%）→ 偶尔 buff + 攻击
     // 3a. 开场 buff（回合 1-3）
-    if (ctx.turnCount <= 3 && buffSkills.length > 0 && !ctx.enemyHasBuff && this.rng.bool(0.4)) {
+    if (ctx.turnCount <= 3 && buffSkills.length > 0 && this.rng.bool(0.4)) {
       const skill = this.rng.pick(buffSkills);
       return { type: 'buff', skillId: skill.id };
     }
@@ -252,7 +259,7 @@ export class BossPhaseStrategy implements IAiStrategy {
       const skill = this.rng.pick(attackSkills);
       return { type: 'skill', skillId: skill.id };
     }
-    if (buffSkills.length > 0 && !ctx.enemyHasBuff && this.rng.bool(BOSS_BUFF_CHANCE)) {
+    if (buffSkills.length > 0 && this.rng.bool(BOSS_BUFF_CHANCE)) {
       const skill = this.rng.pick(buffSkills);
       return { type: 'buff', skillId: skill.id };
     }

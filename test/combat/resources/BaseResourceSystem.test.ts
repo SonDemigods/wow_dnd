@@ -93,15 +93,27 @@ describe('BaseResourceSystem 通用逻辑', () => {
     expect(r.currentValue).toBe(30);
   });
 
-  // P9-001 修复：reset 同时重置 maxValue 到 baseMaxValue，防止 addMaxBonus 跨战斗累积
-  it('reset 保留 addMaxBonus 的上限加成（P14-023 修复）', () => {
+  // P9-001 / P15-007 修复：reset 以 baseMaxValue 为基准重算上限，
+  // 防止工厂缓存实例跨战斗叠加 addMaxBonus 导致资源上限线性膨胀
+  it('reset 将上限回落到 baseMaxValue（P15-007 修复）', () => {
     const r = new TestResource({ maxValue: 100, initialValue: 0 });
     r.addMaxBonus(50);
     expect(r.maxValue).toBe(150);
     r.reset();
-    // P14-023: reset 不再丢弃 addMaxBonus 加成
-    expect(r.maxValue).toBe(150);
+    expect(r.maxValue).toBe(100);
     expect(r.currentValue).toBe(0);
+  });
+
+  it('模拟 startCombat 顺序时天赋上限加成每场只应用一次（P15-007 修复）', () => {
+    const r = new TestResource({ maxValue: 100, initialValue: 0 });
+    // 工厂缓存实例跨战斗复用，每场 startCombat 为 reset() → addMaxBonus(talent)
+    for (let battle = 1; battle <= 3; battle++) {
+      r.generate(80, 'attack');
+      r.reset();
+      r.addMaxBonus(50);
+      expect(r.maxValue).toBe(150);
+      expect(r.currentValue).toBe(0);
+    }
   });
 
   it('valueRef / maxValueRef 暴露响应式引用', () => {

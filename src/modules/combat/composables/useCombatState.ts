@@ -179,14 +179,20 @@ export function useCombatState(ctx: ICombatContext) {
   // ==================== Action：清理 & 重置 ====================
 
   /**
-   * 清理战斗状态（含删除已死亡敌人）
+   * 清理战斗状态（含删除本场全部敌人实例）
+   *
+   * P15-714 修复：原实现只删 `hp <= 0` 的敌人，逃跑/存活敌人连同其 skillCooldowns
+   * 跨战斗滞留在 enemy store 缓存里，且 enemy store 的批量清理入口零调用，
+   * 缓存随战斗场次无界增长。现按 enemyIds 快照逐个删除本场敌人，
+   * 缓存回收不再依赖敌人是否死亡。
+   *
+   * 前置约束：调用方（combat/store.endCombat）的经验/金币/掉落/任务结算
+   * 均在 cleanup 之前完成，此处删除实例不影响结算。
    */
   function cleanup(): void {
-    // 删除已死亡敌人
-    for (const e of enemies.value) {
-      if (e.hp <= 0) {
-        ctx.enemy.deleteEnemy(e.id);
-      }
+    // 快照 enemyIds：deleteEnemy 会改动 enemy store 状态，遍历 computed 的实时视图不安全
+    for (const enemyId of [...enemyIds.value]) {
+      ctx.enemy.deleteEnemy(enemyId);
     }
     resetState();
   }

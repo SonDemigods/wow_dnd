@@ -52,10 +52,26 @@ export function usePlayerItem(
     let damageResult: { damage: number; isCrit: boolean } | null = null;
     let itemKilledEnemy = false;
 
+    // P15-302 修复：背包索引指向的装备副本一律拒绝使用。
+    // 原实现只按 usable 能力分发，背包内与已装备同 ID 的装备会被 useItem 整槽销毁，伤害却照常结算。
+    // 装备主动技能（持杖施法）由 UI 以 index=-1 的"装备来源"发起，不经背包消耗通道，行为保持不变。
+    if (itemInfo && itemInfo.kind === 'equipment' && index !== undefined && index >= 0) {
+      console.error(
+        `[Combat] 拒绝对背包内装备副本使用物品：${itemId}（槽位 ${index}），` +
+        '装备效果应以装备来源（index=-1）施放。'
+      );
+      return {
+        success: false,
+        type: 'item',
+        message: `${itemInfo.name} 是装备，请通过装备技能施放！`
+      };
+    }
+
     // P3.3：从 effects[] 提取伤害型和恢复型效果（替代旧 item.effect 单效果）
     // C2：按能力查询分发效果提取（替代旧 item.kind 判断，与 describeItem 分发轴保持一致）
     // usable 能力（消耗品）→ effects 必填；equippable 能力（装备）→ effects 可选（被动效果）
     // kind 收窄用于访问 effects 等专有字段，分发轴本身已是能力，不泄漏到调用方
+    const isConsumable = !!itemInfo && hasCapability(itemInfo, 'usable') && itemInfo.kind === 'consumable';
     const itemEffects = (itemInfo && hasCapability(itemInfo, 'usable') && itemInfo.kind === 'consumable') ? itemInfo.effects
                       : (itemInfo && hasCapability(itemInfo, 'equippable') && itemInfo.kind === 'equipment') ? (itemInfo.effects ?? [])
                       : [];
@@ -68,11 +84,31 @@ export function usePlayerItem(
       && ((typeof e.value === 'number' && e.value > 0) || (typeof e.percentValue === 'number' && e.percentValue > 0))
     );
 
+    // P15-001 修复：伤害型效果必须先确认存在可攻击目标再消耗物品，避免无目标时白扣物品
+    if (damageEffect && !currentTarget.value) {
+      return { success: false, type: 'item', message: '没有可攻击的目标！' };
+    }
+
+    // 调用 inventoryStore 使用物品（扣减数量 + 应用恢复/属性效果）
+    // P10-029 修复：有有效索引时按索引使用指定物品组，否则按 itemId 使用（装备来源 index=-1）
+    // P15-001 修复：消耗结果决定后续效果是否施加——消耗品消耗失败时不得造成伤害/恢复，
+    // 与 UI 侧 useItem 行为对齐（原实现先施加伤害再无条件消耗，导致伤害卷轴伤害白落、物品不扣）
+    // P14-002：装备类（法杖主动技能等）useItem 返回 false 是设计意图，不阻塞效果施加
+    let consumed: boolean;
+    if (index !== undefined && index >= 0) {
+      consumed = await ctx.inventory.useItemByIndex(index);
+    } else {
+      consumed = await ctx.inventory.useItem(itemId);
+    }
+    if (isConsumable && !consumed) {
+      return { success: false, type: 'item', message: `无法使用 ${itemInfo?.name || '物品'}！` };
+    }
+
     if (damageEffect) {
       const { type, value } = damageEffect;
 
       if ((type === 'magic_damage' || type === 'physical_damage') && typeof value === 'number' && value > 0) {
-        // 伤害型物品：对当前目标造成伤害
+        // 伤害型物品：对当前目标造成伤害（消耗为异步，此处重新读取当前目标）
         const target = currentTarget.value;
         if (!target) {
           return { success: false, type: 'item', message: '没有可攻击的目标！' };
@@ -113,7 +149,7 @@ export function usePlayerItem(
         }
         itemKilledEnemy = isDead;
 
-                damageResult = { damage: actualItemDamage, isCrit };
+        damageResult = { damage: actualItemDamage, isCrit };
 
         // BIZ-2：应用 BOSS 反击机制（反弹/反击）
         boss.applyBossCounterMechanics(target, actualItemDamage);
@@ -136,16 +172,6 @@ export function usePlayerItem(
           });
         }
       }
-    }
-
-    // 调用 inventoryStore 使用物品（扣减数量 + 应用恢复/属性效果）
-    // P10-029 修复：有有效索引时按索引使用指定物品组，否则按 itemId 使用（装备来源 index=-1）
-    // P14-002 修复：useItem 返回值不阻塞流程（法杖等装备类物品 useItem 返回 false 是设计意图，
-    // 伤害效果仍应施加）。恢复型效果的原子性已在 useItemEffect.ts P14-402 修复中处理。
-    if (index !== undefined && index >= 0) {
-      await ctx.inventory.useItemByIndex(index);
-    } else {
-      await ctx.inventory.useItem(itemId);
     }
 
     // 生命/法力恢复音效事件

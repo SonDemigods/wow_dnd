@@ -22,6 +22,8 @@ import {
 } from '../effects';
 // P9-068 修复：移除直接 import usePetStore，改为通过参数注入 petStore 引用（参照 useEnemyAction 的 DI 风格）
 import { calculatePetSkillDamage, getPetDefinition, getPetResourceCost } from '../pets';
+// P15-091：宠物资源消耗配置异常（resourceType 与消耗字段不一致）时中文上报
+import { errorReporter } from '@/utils/errorReport';
 import type { usePetStore } from '../pets';
 import type { PetInstance, PetType } from '../pets';
 import type { useCombatState } from './useCombatState';
@@ -291,6 +293,19 @@ export function usePetAction(
     }
 
     const cost = getPetResourceCost(petDef);
+
+    // P15-091 防御性校验：宠物定义的 resourceType 与对应消耗字段（soulShardCost / focusCost）
+    // 可能因运行时数据不一致而缺失，使 cost 为 undefined/NaN，进而以非法值调用 consume。
+    // 此类配置异常时直接中止召唤（不消耗、不创建实例，安全侧），并以中文上下文上报。
+    if (!Number.isFinite(cost)) {
+      errorReporter.report(
+        new Error(`宠物资源消耗值非法：cost=${String(cost)}`),
+        'manual',
+        { 场景: '宠物召唤资源消耗校验', petType, resourceType: petDef.resourceType, cost: String(cost) },
+      );
+      return { success: false, message: '宠物资源消耗配置异常，召唤已中止' };
+    }
+
     const currentAmount = resourceSys.currentValue;
 
     // 校验可召唤性（解锁、资源、已有激活）

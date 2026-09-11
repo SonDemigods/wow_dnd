@@ -23,8 +23,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ref } from 'vue';
 import { useEnemyAction } from '@/modules/combat/composables/useEnemyAction';
 import { createEmptyContainer, processDamagePipeline, type EffectContainer } from '@/modules/combat/effects';
-import { rollDodge } from '@/modules/combat/service';
+import { rollCritical, rollDodge } from '@/modules/combat/service';
+import { eventBus, GameEvents } from '@/modules/bus';
 import { wrapAsBossInstance } from '@/modules/boss/service';
+// P15-033 测试：spy errorReporter 单例验证未知效果类型上报
+import { errorReporter } from '@/utils/errorReport';
 import type { EnemyInstance } from '@/modules/enemy/types';
 import type { AiStrategyType } from '@/modules/enemy/types';
 import type { ICombatContext } from '@/modules/combat/combatContext';
@@ -62,12 +65,16 @@ vi.mock('@/modules/bus', () => ({
     COMBAT_DEAL_DAMAGE: 'combat:deal-damage',
     COMBAT_ENEMY_DEATH: 'combat:enemy-death',
     COMBAT_DODGE: 'combat:dodge',
+    // P15-701：敌人暴击同样广播该事件驱动 UI 特效/音效
+    COMBAT_CRITICAL_HIT: 'combat:critical-hit',
   },
 }));
 
-// mock rollDodge（控制闪避判定）
+// mock rollDodge / rollCritical（控制闪避与暴击判定）
 vi.mock('@/modules/combat/service', () => ({
   rollDodge: vi.fn(() => false),
+  // P15-701：默认不暴击，保证既有伤害断言不受新增暴击链路影响
+  rollCritical: vi.fn(() => false),
   generateBattleLogId: vi.fn(() => 'log-id'),
   isBossCombat: vi.fn(() => false),
 }));
@@ -203,6 +210,8 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
     pipeResultMock.absorbed = 0;
     // 显式重置 rollDodge（clearAllMocks 不会重置 mockReturnValue）
     vi.mocked(rollDodge).mockReturnValue(false);
+    // P15-701：显式重置 rollCritical，默认不暴击
+    vi.mocked(rollCritical).mockReturnValue(false);
   });
 
   // -------------------- getStrategy --------------------
@@ -785,7 +794,16 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
 
       const enemy = makeEnemy({ id: 'e1', name: '史莱姆' });
       delete (enemy as { aiStrategy?: string }).aiStrategy;
-      const result = action.enemyAction(enemy);
+      // balanced 策略在无技能可用时仍有 BALANCED_DEFEND_CHANCE 的随机防御分支，
+      // 走该分支不会调用 calculateDamage → 断言会随机失败。
+      // 固定随机源为高值（所有 bool(概率) 判假）使决策稳定落在 basic_attack 分支。
+      const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+      let result!: ReturnType<typeof action.enemyAction>;
+      try {
+        result = action.enemyAction(enemy);
+      } finally {
+        randomSpy.mockRestore();
+      }
 
       expect(result.success).toBe(true);
       expect(ctx.enemy.calculateDamage).toHaveBeenCalled();
@@ -995,7 +1013,7 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
   });
 
   describe('P3-162 defend 决策执行', () => {
-    it('defend → 敌人自身获得 defense_up 效果，且不调用 useSkill', () => {
+    it('defend → 敌人自身获得 defend_stance 效果，且不调用 useSkill', () => {
       const mathSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
       const state = makeStateMock();
       state.effectRegistry = { get: vi.fn(() => undefined) };
@@ -1010,9 +1028,10 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
 
       expect(result.success).toBe(true);
       expect(result.type).toBe('defend');
-      // defense_up 写入 enemyEffects[e1]
+      // P15-018：defend 使用独立效果类型 defend_stance（不再复用 defense_up 单例槽）
       expect(state.enemyEffects.value['e1'].effects.length).toBe(1);
-      expect(state.enemyEffects.value['e1'].effects[0].type).toBe('defense_up');
+      expect(state.enemyEffects.value['e1'].effects[0].type).toBe('defend_stance');
+      expect(state.enemyEffects.value['e1'].effects[0].stackStrategy).toBe('replace');
       // defend 为非技能行为，不应调用 useSkill
       expect(ctx.enemy.useSkill).not.toHaveBeenCalled();
       // 日志包含"进入防御姿态"
@@ -1021,6 +1040,269 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
       );
       expect(defendLog).toBeDefined();
       mathSpy.mockRestore();
+    });
+  });
+
+  // -------------------- P15-033：未知 buff/debuff 效果类型上报并跳过 --------------------
+
+  describe('P15-033 未知 buff/debuff 效果类型上报并跳过', () => {
+    it('未知 debuff 效果类型 → 中文上报且不把错误减益施加到玩家', () => {
+      // Arrange：debuff 技能返回未在 EffectType 注册的效果类型
+      // 修复前：静默降级为 attack_down 错误施加给玩家；修复后：上报并跳过
+      const mathSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const state = makeStateMock();
+      state.effectRegistry = { get: vi.fn(() => undefined) };
+      const log = makeLogMock();
+      const ctx = makeMockCtx();
+      ctx.enemy.getAvailableSkills.mockReturnValue([{ id: 'sk1', name: '诅咒', isBuff: true }]);
+      ctx.enemy.useSkill.mockReturnValue({
+        success: true, damage: 0, isHeal: false,
+        isBuff: true, buffs: [{ type: 'mystery_aura', value: 5, turns: 2 }],
+      });
+      ctx.skill.getSkill.mockReturnValue({ type: 'debuff' } as never);
+      const action = useEnemyAction(state, log, ctx);
+
+      // Act：aggressive 开场回合且无已有增益 → 返回 buff 决策并进入减益施加路径
+      const enemy = makeEnemy({ id: 'e1', name: '咒术师', aiStrategy: 'aggressive' });
+      const result = action.enemyAction(enemy);
+
+      // Assert：技能流程成功，但非法类型被上报且跳过（playerEffects 不产生任何效果）
+      expect(result.success).toBe(true);
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      expect(state.playerEffects.value.effects).toHaveLength(0);
+      reportSpy.mockRestore();
+      mathSpy.mockRestore();
+    });
+
+    it('未知 buff 效果类型 → 中文上报且不给敌人错误增益', () => {
+      // Arrange：增益技能返回未注册的非法效果类型
+      const mathSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const state = makeStateMock();
+      state.effectRegistry = { get: vi.fn(() => undefined) };
+      const log = makeLogMock();
+      const ctx = makeMockCtx();
+      ctx.enemy.getAvailableSkills.mockReturnValue([{ id: 'sk1', name: '迷之咆哮', isBuff: true }]);
+      ctx.enemy.useSkill.mockReturnValue({
+        success: true, damage: 0, isHeal: false,
+        isBuff: true, buffs: [{ type: 'mystery_roar', value: 10, turns: 3 }],
+      });
+      ctx.skill.getSkill.mockReturnValue({ type: 'buff' } as never);
+      const action = useEnemyAction(state, log, ctx);
+
+      // Act
+      const enemy = makeEnemy({ id: 'e1', name: '狂乱恶魔', aiStrategy: 'aggressive' });
+      const result = action.enemyAction(enemy);
+
+      // Assert：非法类型被上报并跳过（修复前会错误地以 attack_up 增益敌人）
+      expect(result.success).toBe(true);
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      expect(state.enemyEffects.value['e1']).toBeDefined();
+      expect(state.enemyEffects.value['e1'].effects).toHaveLength(0);
+      reportSpy.mockRestore();
+      mathSpy.mockRestore();
+    });
+  });
+
+  // -------------------- P15-024：荆棘反伤接线 --------------------
+
+  describe('P15-024 荆棘反伤接线（applyEnemyDamageToPlayer）', () => {
+    it('玩家持有 thorn 效果时受击反伤敌人并记录日志', () => {
+      // Arrange：pipeResult.finalDamage=20，thorn value=30 → 反伤 floor(20*30/100)=6
+      const state = makeStateMock();
+      state.playerEffects.value.effects.push({
+        id: 'thorn-1', type: 'thorn', remainingTurns: 3, value: 30, source: 'skill', sourceName: '荆棘之甲',
+      });
+      const log = makeLogMock();
+      const ctx = makeMockCtx();
+      const action = useEnemyAction(state, log, ctx);
+
+      // Act
+      const result = action.applyEnemyDamageToPlayer(makeEnemy({ id: 'e1', name: '史莱姆' }), 30);
+
+      // Assert：玩家承伤不变，敌人被反弹 6 点
+      expect(result.actualDamage).toBe(20);
+      expect(ctx.enemy.takeDamage).toHaveBeenCalledWith('e1', 6);
+      const thornLog = log.addCombatLog.mock.calls.find(
+        (c: never[]) => (c[0] as { message: string }).message.includes('荆棘反伤')
+      );
+      expect(thornLog).toBeDefined();
+      expect((thornLog as unknown as [{ damage: number }])[0].damage).toBe(6);
+    });
+
+    it('玩家无 thorn 效果时不反伤', () => {
+      // Arrange
+      const state = makeStateMock();
+      const ctx = makeMockCtx();
+      const action = useEnemyAction(state, makeLogMock(), ctx);
+
+      // Act
+      action.applyEnemyDamageToPlayer(makeEnemy({ id: 'e1' }), 30);
+
+      // Assert
+      expect(ctx.enemy.takeDamage).not.toHaveBeenCalled();
+    });
+
+    it('承伤为 0（未击穿）时不触发反伤', () => {
+      // Arrange：finalDamage=0，即使持有 thorn 也无反弹基数
+      pipeResultMock.finalDamage = 0;
+      const state = makeStateMock();
+      state.playerEffects.value.effects.push({
+        id: 'thorn-2', type: 'thorn', remainingTurns: 3, value: 30, source: 'skill', sourceName: '荆棘之甲',
+      });
+      const ctx = makeMockCtx();
+      const action = useEnemyAction(state, makeLogMock(), ctx);
+
+      // Act
+      action.applyEnemyDamageToPlayer(makeEnemy({ id: 'e1' }), 30);
+
+      // Assert
+      expect(ctx.enemy.takeDamage).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------- P15-701：敌人暴击链路 --------------------
+
+  describe('P15-701 敌人暴击判定与结算', () => {
+    it('普攻按百分数口径归一化 critChance 后调用 rollCritical（20 → 0.2）', () => {
+      // P15-701：critChance 配置为百分数（3~20），rollCritical 接收 0~1，口径与玩家侧一致
+      const ctx = makeMockCtx();
+      const action = useEnemyAction(makeStateMock(), makeLogMock(), ctx);
+
+      // Act
+      action.enemyBasicAttack(makeEnemy({ id: 'e1', critChance: 20 }));
+
+      // Assert
+      expect(rollCritical).toHaveBeenCalledWith(0.2, expect.anything());
+    });
+
+    it('未配置 critChance 时按 0 概率判定且不暴击（旧行为保持）', () => {
+      // P15-701：敌人模板未配置 critChance 视为 0，不得凭空产生暴击
+      const log = makeLogMock();
+      const action = useEnemyAction(makeStateMock(), log, makeMockCtx());
+
+      // Act
+      const result = action.enemyBasicAttack(makeEnemy({ id: 'e1', critChance: undefined }));
+
+      // Assert
+      expect(rollCritical).toHaveBeenCalledWith(0, expect.anything());
+      expect(result.isCrit).toBe(false);
+      expect(log.addCombatLog.mock.calls[0][0]).toMatchObject({ isCrit: false, damage: 20 });
+    });
+
+    it('critChance 为非法值（NaN）时按 0 处理', () => {
+      // P15-701：脏数据不得把 NaN 传给 rng.bool
+      const action = useEnemyAction(makeStateMock(), makeLogMock(), makeMockCtx());
+
+      // Act
+      action.enemyBasicAttack(makeEnemy({ id: 'e1', critChance: NaN }));
+
+      // Assert
+      expect(rollCritical).toHaveBeenCalledWith(0, expect.anything());
+    });
+
+    it('普攻暴击：伤害按 CRIT_DAMAGE_MULTIPLIER 结算且日志记录 isCrit=true', () => {
+      // P15-701：暴击倍率在攻防/护盾结算后应用，floor(20 × 1.5) = 30
+      vi.mocked(rollCritical).mockReturnValue(true);
+      const log = makeLogMock();
+      const ctx = makeMockCtx();
+      const action = useEnemyAction(makeStateMock(), log, ctx);
+
+      // Act
+      const result = action.enemyBasicAttack(makeEnemy({ id: 'e1', name: '哥布林', critChance: 20 }));
+
+      // Assert
+      expect(result.damage).toBe(30);
+      expect(result.isCrit).toBe(true);
+      expect(ctx.character.takeDamage).toHaveBeenCalledWith(30);
+      const logCall = log.addCombatLog.mock.calls[0][0] as Record<string, unknown>;
+      expect(logCall.isCrit).toBe(true);
+      expect(logCall.eventType).toBe('combat_critical');
+      expect(logCall.message).toContain('暴击');
+    });
+
+    it('普攻暴击广播 COMBAT_CRITICAL_HIT 事件且 actorType 为 enemy', () => {
+      // P15-701：UI 暴击特效/音效依赖该事件，敌人侧同样需要广播
+      vi.mocked(rollCritical).mockReturnValue(true);
+      const action = useEnemyAction(makeStateMock(), makeLogMock(), makeMockCtx());
+
+      // Act
+      action.enemyBasicAttack(makeEnemy({ id: 'e1', critChance: 20 }));
+
+      // Assert
+      expect(eventBus.emit).toHaveBeenCalledWith(
+        GameEvents.COMBAT_CRITICAL_HIT,
+        expect.objectContaining({ amount: 30, damageType: 'physical', targetName: '英雄', actorType: 'enemy' })
+      );
+    });
+
+    it('技能伤害暴击：日志 eventType 保持 combat_skill_cast 且 isCrit=true', () => {
+      // P15-701：技能暴击仍归属技能施放事件（与玩家侧 usePlayerSkill 口径一致）
+      vi.mocked(rollCritical).mockReturnValue(true);
+      const log = makeLogMock();
+      const action = useEnemyAction(makeStateMock(), log, makeMockCtx());
+
+      // Act
+      const result = action.enemyAttackWithSkill(30, { id: 'sk1', name: '火球术' }, makeEnemy({ id: 'e1', critChance: 10 }));
+
+      // Assert
+      expect(result.damage).toBe(30);
+      expect(result.isCrit).toBe(true);
+      const logCall = log.addCombatLog.mock.calls[0][0] as Record<string, unknown>;
+      expect(logCall.eventType).toBe('combat_skill_cast');
+      expect(logCall.isCrit).toBe(true);
+      expect(logCall.skillId).toBe('sk1');
+    });
+
+    it('applyEnemyDamageToPlayer 传入 isCrit=true 时伤害为非暴击的 1.5 倍', () => {
+      // P15-701：倍率统一在结算函数内应用（先结算后扣血），避免各调用点重复实现
+      const action = useEnemyAction(makeStateMock(), makeLogMock(), makeMockCtx());
+
+      // Act
+      const normal = action.applyEnemyDamageToPlayer(makeEnemy({ id: 'e1' }), 30);
+      const crit = action.applyEnemyDamageToPlayer(makeEnemy({ id: 'e1' }), 30, undefined, 'physical', true);
+
+      // Assert
+      expect(normal.actualDamage).toBe(20);
+      expect(crit.actualDamage).toBe(30);
+    });
+
+    it('玩家闪避时不做暴击判定（rollCritical 不被调用）', () => {
+      // P15-701：闪避优先于暴击，与玩家侧判定顺序一致
+      vi.mocked(rollDodge).mockReturnValue(true);
+      const action = useEnemyAction(makeStateMock(), makeLogMock(), makeMockCtx());
+
+      // Act
+      action.enemyBasicAttack(makeEnemy({ id: 'e1', critChance: 20 }));
+
+      // Assert
+      expect(rollCritical).not.toHaveBeenCalled();
+    });
+
+    it('Boss 范围攻击同样走暴击判定并标记 isCrit', () => {
+      // P15-701：AOE 为普攻变体，暴击链路不得在此断档
+      vi.mocked(rollCritical).mockReturnValue(true);
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const ctx = makeMockCtx();
+      ctx.enemy.calculateDamage.mockReturnValue(10);
+      const action = useEnemyAction(state, log, ctx);
+
+      const enemy = makeEnemy({ id: 'e1', name: '巨龙', critChance: 20 });
+      state.bossInstances.set(enemy.id, wrapAsBossInstance(enemy));
+      state.bossInstances.get(enemy.id)!.runtime.aoeNextAttack = true;
+
+      // Act
+      const result = action.enemyAction(enemy);
+
+      // Assert
+      expect(rollCritical).toHaveBeenCalledWith(0.2, expect.anything());
+      expect(result.damage).toBe(30);
+      expect(result.isCrit).toBe(true);
+      const lastLog = log.addCombatLog.mock.calls[log.addCombatLog.mock.calls.length - 1][0] as Record<string, unknown>;
+      expect(lastLog.message).toContain('范围攻击');
+      expect(lastLog.isCrit).toBe(true);
     });
   });
 });

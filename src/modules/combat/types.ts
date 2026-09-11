@@ -41,6 +41,9 @@ export type CombatResult = 'victory' | 'defeat' | 'fled';
  * - `item`：使用物品（卷轴、药水等）
  * - `flee`：逃跑（基于敏捷属性计算成功率）
  * - `skill`：使用技能（消耗法力，可附带 buff/debuff 效果）
+ * - `defend`：防御姿态。P15-035 复核：玩家行动分支（store.ts playerAction）当前未实现 defend，
+ *   该枚举值由敌方防御消费（useEnemyAction 防御决策回传 `CombatActionResult.type='defend'`，
+ *   UI 依此展示防御样式），故保留不移除；玩家防御若未来实现需在 playerAction 补充分支。
  *
  * @see store.ts playerAction 根据此值分发到不同的处理函数
  * @see CombatActionResult.type 此值在结果中回传，供 UI 层决策展示样式
@@ -224,6 +227,15 @@ export interface CombatLog {
   isCrit?: boolean;
   isDodge?: boolean;
   message: string;
+  /**
+   * P15-114 新增：日志归属角色 ID。
+   *
+   * runtime_combatLogs 既有字段（combatId / actorId）都无法反查归属角色，
+   * 导致删除角色时无法清理其历史战斗日志（actorId 对玩家日志固定为 'player'）。
+   * 由 useCombatLog 从战斗上下文写入；旧日志缺省，删除时按字段等值匹配、缺省即跳过。
+   * 未加 Dexie 索引（需表版本升级），删除走全表 filter，量级由 P15-025 保留策略限制在 5000 条内。
+   */
+  characterId?: string;
 }
 
 // ============================================================================

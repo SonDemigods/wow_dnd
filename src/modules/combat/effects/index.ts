@@ -12,6 +12,8 @@ export type {
   DamagePipelineResult,
   DamageType,
   StackStrategy,
+  EffectApplyResult,
+  EffectApplyOutcome,
 } from './types';
 
 // P4-022：类型守卫
@@ -35,6 +37,7 @@ export {
 export {
   processDamagePipeline,
   applyEffect,
+  computeThornReflect,
 } from './pipeline';
 // P3-146：stat_modifier 接入管线所需的类型
 export type { StatModifierEntry } from './pipeline';

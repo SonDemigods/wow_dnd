@@ -29,6 +29,8 @@ import {
 import { rollPlayerCrit } from './helpers/critCalc';
 // P14-010 修复：使用共享资源检查/消耗辅助函数，消除与 combat/store.ts 的重复实现
 import { hasEnoughSkillResource, consumeSkillResourceBySystems } from '../resources';
+// P15-411 修复：施放前向 skill 层注入资源判定，使 canCastSkill 的资源校验不再是生产死分支
+import { setSkillResourceChecker, type SkillUseResult } from '@/modules/skill';
 import type { useCombatState } from './useCombatState';
 import type { useCombatLog } from './useCombatLog';
 import type { useInitiative } from './useInitiative';
@@ -135,7 +137,19 @@ export function usePlayerSkill(
       consumedAmount = scalingSys.currentValue;
     }
 
-    const result = await ctx.skill.castSkill(skillId, true, consumedAmount);
+    // P15-411 修复：施放前把战斗内资源判定注入 skill 层，使 castSkill 内部 canCastSkill 的
+    // resourceCost / scalingResource 校验真正生效（原为生产死分支）；施放结束后立即清除，
+    // 避免战斗外的施放路径沿用到已销毁的资源系统。
+    setSkillResourceChecker((resourceType, cost) => {
+      const sys = resourceSystems.value.find(s => s.type === resourceType);
+      return sys ? sys.hasEnough(cost) : true;
+    });
+    let result: SkillUseResult;
+    try {
+      result = await ctx.skill.castSkill(skillId, true, consumedAmount);
+    } finally {
+      setSkillResourceChecker(null);
+    }
 
     if (!result.success) {
       return {

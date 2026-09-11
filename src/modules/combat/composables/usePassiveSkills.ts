@@ -28,6 +28,7 @@ import type { ICombatContext } from '../combatContext';
 import type { useCombatState } from './useCombatState';
 import type { useCombatLog } from './useCombatLog';
 import { defaultRng, type Rng } from '@/utils/rng';
+import { errorReporter } from '@/utils/errorReport';
 import { LOW_HP_PASSIVE_THRESHOLD } from '@/config/combat';
 import {
   addEffectToContainer,
@@ -67,10 +68,22 @@ export function usePassiveSkills(
   /**
    * 加载当前职业的被动技能
    * 应在 startCombat 中调用
+   *
+   * P15-414 修复：加载失败时清空被动列表并上报后继续（调用方仅 console.error 就会开局）。
+   * 原实现赋值在 await 之后，rethrow 后 passives 仍是上一场/上一职业残留 —— 宁可不带被动开局，
+   * 也不能沿用错误的被动。
    */
   async function loadPassives(): Promise<void> {
-    await configCache.loadPassives();
-    passives = configCache.getPassivesByClassId(ctx.character.classId);
+    try {
+      await configCache.loadPassives();
+      passives = configCache.getPassivesByClassId(ctx.character.classId);
+    } catch (err) {
+      passives = [];
+      errorReporter.report(err, 'manual', {
+        context: '被动技能加载失败，已清空被动列表继续开局（避免沿用上一场/上一职业被动）',
+        classId: ctx.character.classId,
+      });
+    }
   }
 
   /**

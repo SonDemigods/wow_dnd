@@ -10,13 +10,14 @@ import type { BattleContext, IAiStrategy } from '../ai/types';
 import type { AiStrategyType } from '../../enemy/types';
 import type { ICombatContext } from '../combatContext';
 import { eventBus, GameEvents } from '../../bus';
-import { rollDodge } from '../service';
+import { rollCritical, rollDodge } from '../service';
 import { AggressiveStrategy, DefensiveStrategy, BalancedStrategy, BossPhaseStrategy } from '../ai/strategies';
-import { ENEMY_AOE_DAMAGE_MULTIPLIER, DEFEND_DEFENSE_BONUS, DEFEND_DURATION_TURNS } from '@/config/combat';
-import type { Rng } from '@/utils/rng';
+import { CRIT_DAMAGE_MULTIPLIER, ENEMY_AOE_DAMAGE_MULTIPLIER, DEFEND_DEFENSE_BONUS, DEFEND_DURATION_TURNS } from '@/config/combat';
+import { defaultRng, type Rng } from '@/utils/rng';
 import {
   createEmptyContainer,
-  addEffectToContainer,
+  applyEffect,
+  computeThornReflect,
   generateEffectId,
   processDamagePipeline,
   hasEffect,
@@ -27,6 +28,8 @@ import {
 import type { useCombatState } from './useCombatState';
 import type { useCombatLog } from './useCombatLog';
 import type { usePassiveSkills } from './usePassiveSkills';
+// P15-033：未知 buff/debuff 效果类型中文上报
+import { errorReporter } from '@/utils/errorReport';
 
 /**
  * 根据敌人技能 type 字段映射到伤害类型
@@ -36,6 +39,22 @@ import type { usePassiveSkills } from './usePassiveSkills';
 function mapSkillTypeToDamageType(skillType?: string): DamageType {
   if (skillType === 'magic_damage') return 'magical';
   return 'physical';
+}
+
+/**
+ * 敌人暴击率归一化（P15-701 修复）
+ *
+ * EnemyData.critChance 与玩家侧 attrs.critChance 同为百分数口径（配置数据实际值域 3~20），
+ * 而 rollCritical 接收 0~1 概率值，故此处统一除以 100 并钳制 [0,100]，
+ * 与玩家侧 rollPlayerCrit 的钳制口径一致；未配置或非法值（NaN/Infinity）视为 0。
+ *
+ * @param critChance - 敌人暴击率（百分数，可能未配置）
+ * @returns 0~1 的暴击概率
+ */
+function toCritProbability(critChance?: number): number {
+  const raw = critChance ?? 0;
+  if (!Number.isFinite(raw)) return 0;
+  return Math.max(0, Math.min(100, raw)) / 100;
 }
 
 // P3-85 修复：AI 策略实例无闭包依赖（不引用 state/log/ctx），提取为模块级常量共享，
@@ -49,12 +68,23 @@ const strategyRegistry: Record<AiStrategyType, IAiStrategy> = {
 };
 
 /**
+ * 敌人行动判定 RNG（P15-701 修复）
+ *
+ * 敌人暴击判定使用的随机源，默认 defaultRng，与战斗内其他判定共用同一 Rng 抽象，
+ * 不引入新的随机源。通过 injectAiRng 注入 createSeededRng(seed) 后，
+ * 同一场敌人行动的决策与暴击结果可完整复现（确定性回放）。
+ */
+let enemyRollRng: Rng = defaultRng;
+
+/**
  * P9-107 修复：注入确定性 RNG 到 AI 策略注册表
  *
  * 替换模块级 strategyRegistry 中的策略实例为使用指定 rng 的实例。
+ * P15-701 扩展：同时收口敌人暴击判定所用 rng，保持单一注入通道。
  * 供测试与回放使用，生产环境无需调用（默认使用 defaultRng）。
  */
 export function injectAiRng(rng: Rng): void {
+  enemyRollRng = rng;
   strategyRegistry.aggressive = new AggressiveStrategy(rng);
   strategyRegistry.defensive = new DefensiveStrategy(rng);
   strategyRegistry.balanced = new BalancedStrategy(rng);
@@ -164,16 +194,26 @@ export function useEnemyAction(
       }
       const playerCtx = createPlayerEffectContext();
       for (const b of result.buffs) {
+        // P15-033 修复：未知的 debuff 类型不再静默降级为 attack_down（会错误地给玩家施加减益），
+        // 改为以中文上下文（技能 id + 非法 type）上报并跳过该效果项，该技能按无此 buff 效果处理。
+        if (!isEffectType(b.type)) {
+          errorReporter.report(
+            new Error(`敌人 debuff 技能产生了未在 EffectType 注册的效果类型：${String(b.type)}`),
+            'manual',
+            { 场景: '敌人减益技能效果施加', 技能ID: decisionSkillId, 技能名称: skillName, 非法效果类型: String(b.type) },
+          );
+          continue;
+        }
         const debuffEffect: Effect = {
           id: generateEffectId(),
-          type: isEffectType(b.type) ? b.type : 'attack_down',
+          type: b.type,
           remainingTurns: b.turns,
           value: b.value,
           source: 'enemy',
           sourceName: e.name
         };
-        addEffectToContainer(playerEffects.value, debuffEffect, effectRegistry);
-        effectRegistry.get(debuffEffect.type)?.onApply?.(debuffEffect, playerCtx);
+        // P15-016：改走 applyEffect，仅当效果实际入容器时才触发 onApply（避免幽灵效果副作用）
+        applyEffect(effectRegistry, playerEffects.value, debuffEffect, playerCtx);
       }
 
       addCombatLog({
@@ -198,16 +238,26 @@ export function useEnemyAction(
     const enemyCtx = createEnemyEffectContext(e);
 
     for (const b of result.buffs) {
+      // P15-033 修复：未知的 buff 类型不再静默降级为 attack_up（会错误地给敌人施加增益），
+      // 改为以中文上下文（技能 id + 非法 type）上报并跳过该效果项，该技能按无此 buff 效果处理。
+      if (!isEffectType(b.type)) {
+        errorReporter.report(
+          new Error(`敌人 buff 技能产生了未在 EffectType 注册的效果类型：${String(b.type)}`),
+          'manual',
+          { 场景: '敌人增益技能效果施加', 技能ID: decisionSkillId, 技能名称: skillName, 非法效果类型: String(b.type) },
+        );
+        continue;
+      }
       const effect: Effect = {
         id: generateEffectId(),
-        type: isEffectType(b.type) ? b.type : 'attack_up',
+        type: b.type,
         remainingTurns: b.turns,
         value: b.value,
         source: 'enemy',
         sourceName: e.name
       };
-      addEffectToContainer(container, effect, effectRegistry);
-      effectRegistry.get(effect.type)?.onApply?.(effect, enemyCtx);
+      // P15-016：改走 applyEffect，仅当效果实际入容器时才触发 onApply（避免幽灵效果副作用）
+      applyEffect(effectRegistry, container, effect, enemyCtx);
     }
 
     addCombatLog({
@@ -223,16 +273,18 @@ export function useEnemyAction(
   // P14-009 修复：移除 availableSkillsCache 闭包变量，改为显式传参（消除隐式顺序耦合）
 
   /**
-   * 对玩家造成敌人伤害（公共逻辑：管线计算 → 扣血 → 事件 → 日志）
+   * 对玩家造成敌人伤害（公共逻辑：管线计算 → 暴击 → 扣血 → 事件 → 日志）
    * 使用 processDamagePipeline 统一处理伤害和护盾。
    * @param damageType - 伤害类型（默认 'physical'，魔法技能应传入 'magical'）
+   * @param isCrit - 本次攻击是否暴击（P15-701：由调用方判定后传入，倍率在本函数内统一应用）
    * @returns actualDamage 和 shieldAbsorbed，供调用方补充返回值
    */
   function applyEnemyDamageToPlayer(
     e: EnemyInstance,
     rawDamage: number,
     skill?: { id: string; name: string },
-    damageType: DamageType = 'physical'
+    damageType: DamageType = 'physical',
+    isCrit = false
   ): { actualDamage: number; shieldAbsorbed: number } {
     const attackerCtx = createEnemyEffectContext(e);
     const defenderCtx = createPlayerEffectContext();
@@ -247,7 +299,11 @@ export function useEnemyAction(
       rawDamage
     );
 
-    const actualDamage = pipeResult.finalDamage;
+    // P15-701 修复：暴击倍率在攻防/护盾结算之后、扣血结算之前应用，
+    // 与玩家侧（rollPlayerCrit → floor(结算伤害 × CRIT_DAMAGE_MULTIPLIER)）同一倍率与取整口径
+    const actualDamage = isCrit
+      ? Math.floor(pipeResult.finalDamage * CRIT_DAMAGE_MULTIPLIER)
+      : pipeResult.finalDamage;
     const shieldAbsorbed = pipeResult.absorbed;
 
     // BIZ-5：应用被动减伤效果（如战士钢铁意志：低血减伤 20%）
@@ -282,23 +338,65 @@ export function useEnemyAction(
       actorType: 'enemy'
     });
 
+    // P15-701 修复：敌人暴击同样广播暴击事件，驱动 UI 暴击特效与音效
+    // （onCritHit 已支持 actorType='enemy'：震动玩家方 + "暴击! -N" 浮动文字）
+    if (isCrit) {
+      eventBus.emit(GameEvents.COMBAT_CRITICAL_HIT, {
+        amount: finalDamage,
+        damageType: damageType === 'magical' ? 'magic' : 'physical',
+        targetName: ctx.character.name,
+        actorType: 'enemy'
+      });
+    }
+
     // 战斗日志
+    // P15-701 修复：暴击标记随日志上报（原硬编码 isCrit:false），文案与玩家侧一致标注"暴击！"；
+    // 普攻暴击改用 combat_critical 事件类型（与 playerAttack 口径一致），技能暴击仍保留技能类型
+    const critTag = isCrit ? ' 暴击！' : '';
+    const shieldTag = shieldAbsorbed > 0 ? `（护盾吸收 ${shieldAbsorbed}）` : '';
     addCombatLog({
       actorType: 'enemy',
       actorId: e.id,
       actorName: e.name,
-      eventType: skill ? 'combat_skill_cast' : 'combat_damage',
+      eventType: skill ? 'combat_skill_cast' : (isCrit ? 'combat_critical' : 'combat_damage'),
       targetType: 'player',
       targetId: 'player',
       targetName: ctx.character.name,
       ...(skill ? { skillId: skill.id, skillName: skill.name } : {}),
       damage: finalDamage,
-      isCrit: false,
+      isCrit,
       isDodge: false,
-      message: shieldAbsorbed > 0
-        ? `${e.name}${skill ? ' 使用 ' + skill.name : ''}对 ${ctx.character.name} 造成 ${finalDamage} 点伤害（护盾吸收 ${shieldAbsorbed}）！`
-        : `${e.name}${skill ? ' 使用 ' + skill.name : ''}对 ${ctx.character.name} 造成 ${finalDamage} 点伤害！`
+      message: `${e.name}${skill ? ' 使用 ' + skill.name : ''}${critTag}对 ${ctx.character.name} 造成 ${finalDamage} 点伤害${shieldTag}！`
     });
+
+    // P15-024 修复：受击结算后的反伤（thorn）阶段。
+    // 玩家持有 thorn 效果时，本次承受的实际伤害按 value% 反弹给攻击者（敌人）。
+    // 简化直伤：不暴击、不参与攻防/护盾修正、不触发连锁反伤；可致死则正常死亡判定。
+    if (finalDamage > 0) {
+      const thornDamage = computeThornReflect(playerEffects.value, finalDamage);
+      if (thornDamage > 0) {
+        ctx.enemy.takeDamage(e.id, thornDamage);
+        eventBus.emit(GameEvents.COMBAT_DEAL_DAMAGE, {
+          amount: thornDamage,
+          damageType: 'physical',
+          targetName: e.name,
+          actorType: 'player',
+        });
+        addCombatLog({
+          actorType: 'player',
+          actorId: 'player',
+          actorName: ctx.character.name,
+          eventType: 'combat_damage',
+          targetType: 'enemy',
+          targetId: e.id,
+          targetName: e.name,
+          damage: thornDamage,
+          isCrit: false,
+          isDodge: false,
+          message: `荆棘反伤对 ${e.name} 造成 ${thornDamage} 点伤害！`,
+        });
+      }
+    }
 
     return { actualDamage: finalDamage, shieldAbsorbed };
   }
@@ -348,13 +446,19 @@ export function useEnemyAction(
 
     // P3-169：根据敌人攻击类型传入正确的 damageType
     const damageType: DamageType = e.attackType === 'magical' ? 'magical' : 'physical';
-    const { actualDamage } = applyEnemyDamageToPlayer(e, damage, undefined, damageType);
+    // P15-701 修复：普攻读取敌人 critChance 做暴击判定（闪避未成立才判定，与玩家侧一致），
+    // 命中暴击时由 applyEnemyDamageToPlayer 统一应用倍率并记录 isCrit
+    const isCrit = rollCritical(toCritProbability(e.critChance), enemyRollRng);
+    const { actualDamage } = applyEnemyDamageToPlayer(e, damage, undefined, damageType, isCrit);
 
     return {
       success: true,
       type: 'attack',
       damage: actualDamage,
-      message: `${e.name} 对你造成 ${actualDamage} 点伤害！`
+      isCrit,
+      message: isCrit
+        ? `暴击！${e.name} 对你造成 ${actualDamage} 点伤害！`
+        : `${e.name} 对你造成 ${actualDamage} 点伤害！`
     };
   }
 
@@ -402,21 +506,28 @@ export function useEnemyAction(
     // 通过管线计算实际伤害（管线统一处理攻防修正、护盾）
     // 根据技能类型动态决定伤害类型（魔法技能走魔法防御减免）
     const damageType = mapSkillTypeToDamageType(skill.type);
-    const { actualDamage } = applyEnemyDamageToPlayer(e, damage, skill, damageType);
+    // P15-701 修复：技能伤害同样读取敌人 critChance 判定暴击（普攻与技能共用同一判定口径）
+    const isCrit = rollCritical(toCritProbability(e.critChance), enemyRollRng);
+    const { actualDamage } = applyEnemyDamageToPlayer(e, damage, skill, damageType, isCrit);
 
     return {
       success: true,
       type: 'skill',
       damage: actualDamage,
-      message: `${e.name} 使用 ${skill.name}，对你造成 ${actualDamage} 点伤害！`
+      isCrit,
+      message: isCrit
+        ? `暴击！${e.name} 使用 ${skill.name}，对你造成 ${actualDamage} 点伤害！`
+        : `${e.name} 使用 ${skill.name}，对你造成 ${actualDamage} 点伤害！`
     };
   }
 
   /**
    * 敌人行动（内部方法，使用 AI 策略模式决定行动）
    * @param e - 执行行动的敌人
+   * @param options.skillsDisabled - P15-008：敌人被沉默时不向其提供技能，
+   *   AI 决策只能落到普攻/防御（与玩家侧 skill 禁用口径一致）
    */
-  function enemyAction(e: EnemyInstance): CombatActionResult {
+  function enemyAction(e: EnemyInstance, options?: { skillsDisabled?: boolean }): CombatActionResult {
     if (state.state.value !== 'fighting') {
       return { success: false, type: 'attack', message: '战斗已结束' };
     }
@@ -450,24 +561,36 @@ export function useEnemyAction(
 
       // P3-169：根据敌人攻击类型传入正确的 damageType
       const aoeDamageType: DamageType = e.attackType === 'magical' ? 'magical' : 'physical';
+      // P15-701 修复：范围攻击属于普攻变体，同样走敌人暴击判定，避免暴击链路在此断档
+      const isAoeCrit = rollCritical(toCritProbability(e.critChance), enemyRollRng);
       // 通过管线统一处理伤害（含护盾吸收 + 攻防修正 + 日志）
-      const { actualDamage: actualAoeDamage } = applyEnemyDamageToPlayer(e, aoeDamage, undefined, aoeDamageType);
+      const { actualDamage: actualAoeDamage } = applyEnemyDamageToPlayer(e, aoeDamage, undefined, aoeDamageType, isAoeCrit);
 
       // 补充 AOE 特殊日志
       addCombatLog({
         actorType: 'system', actorId: 'system', actorName: '系统',
-        eventType: 'combat_event', isCrit: false, isDodge: false,
-        message: `${e.name} 发动范围攻击，对 ${ctx.character.name} 造成 ${actualAoeDamage} 点伤害！`
+        eventType: 'combat_event', isCrit: isAoeCrit, isDodge: false,
+        message: `${e.name} 发动范围攻击${isAoeCrit ? '（暴击）' : ''}，对 ${ctx.character.name} 造成 ${actualAoeDamage} 点伤害！`
       });
 
       return {
-        success: true, type: 'attack', damage: actualAoeDamage,
+        success: true, type: 'attack', damage: actualAoeDamage, isCrit: isAoeCrit,
         message: `${e.name} 发动了范围攻击！`
       };
     }
 
     // 获取敌人可用技能
-    const availableSkills = ctx.enemy.getAvailableSkills(e.id);
+    // P15-008 修复：被沉默的敌人不获得技能列表，AI 各策略的技能分支均以"技能非空"为前置，
+    // 因此会自然回退到普攻/防御
+    // P15-017 修复：为每个技能补充 isDebuff 标记（type==='debuff' 即施加给玩家的减益），
+    // 供 AI 策略按目标分流门控——减益不受 enemyHasBuff 约束
+    const availableSkills: BattleContext['availableSkills'] = (options?.skillsDisabled
+      ? []
+      : ctx.enemy.getAvailableSkills(e.id)
+    ).map(s => ({
+      ...s,
+      isDebuff: ctx.skill.getSkill(s.id)?.type === 'debuff',
+    }));
 
     // 构建战斗上下文
     const enemyEffectContainer = enemyEffects.value[e.id] || createEmptyContainer();
@@ -535,16 +658,21 @@ export function useEnemyAction(
         }
         const container = enemyEffects.value[e.id]!;
         const enemyCtx = createEnemyEffectContext(e);
+        // P15-018 修复：改用独立效果类型 defend_stance + replace 策略。
+        // 原实现用 defense_up（max 策略），每轮重挂把 value/duration 各自取 max
+        // 无限续期成永久减伤，且与 buff 技能的 defense_up 抢同一单例槽互污 value。
+        // replace 保证同一时刻只有一个姿态实例，按其自身时长自然过期，不再叠加。
         const effect: Effect = {
-          id: generateEffectId(),
-          type: 'defense_up',
+          id: `defend_stance_${e.id}`,
+          type: 'defend_stance',
           remainingTurns: DEFEND_DURATION_TURNS,
           value: DEFEND_DEFENSE_BONUS,
           source: 'enemy',
           sourceName: e.name,
+          stackStrategy: 'replace',
         };
-        addEffectToContainer(container, effect);
-        effectRegistry.get(effect.type)?.onApply?.(effect, enemyCtx);
+        // P15-031 相关：改走 applyEffect，传入 registry 使旧姿态 onRemove 与新姿态 onApply 正确执行
+        applyEffect(effectRegistry, container, effect, enemyCtx);
 
         addCombatLog({
           actorType: 'enemy', actorId: e.id, actorName: e.name,

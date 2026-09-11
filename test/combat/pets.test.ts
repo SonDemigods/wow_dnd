@@ -676,11 +676,13 @@ describe('selectPetAction AI 行动选择', () => {
     expect(action.priority).toBe(0);
   });
 
-  it('有可用技能时选优先级最高的', () => {
+  it('imp 优先选择可用的特色技能而非普攻（P15-030）', () => {
     const pet = createPetInstance('imp', 1);
-    // imp 技能优先级：firebolt=10, fire_shield=5, blood_pact=3
+    // P15-030：imp 普攻 firebolt（cooldown=0）priority=10 虽最高，
+    // 但初始 fire_shield(5)、blood_pact(3) 均可用，应优先选特色技能中优先级最高的 fire_shield
     const action = selectPetAction(pet);
-    expect(action.id).toBe('firebolt'); // priority=10 最高
+    expect(action.id).toBe('fire_shield');
+    expect(action.cooldown).toBeGreaterThan(0); // 确认选中的是特色技能而非普攻
   });
 
   it('选择优先级最高的技能（doomguard）', () => {
@@ -698,6 +700,16 @@ describe('selectPetAction AI 行动选择', () => {
     const action = selectPetAction(cooled);
     // 剩余：doom_bolt=9, cripple=7 → 选 doom_bolt
     expect(action.id).toBe('doom_bolt');
+  });
+
+  it('特色技能全部冷却时回退普攻（P15-030）', () => {
+    // imp 特色技能 fire_shield、blood_pact 进入冷却后，仅剩普攻 firebolt（cooldown=0）可用
+    const pet = createPetInstance('imp', 1);
+    let cooled = setSkillCooldown(pet, 'fire_shield');
+    cooled = setSkillCooldown(cooled, 'blood_pact');
+    const action = selectPetAction(cooled);
+    // 无可用特色技能 → 回退到普攻 firebolt
+    expect(action.id).toBe('firebolt');
   });
 });
 

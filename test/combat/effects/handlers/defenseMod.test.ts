@@ -12,7 +12,9 @@ import {
   defenseUpHandler,
   defenseDownHandler,
   vulnerableHandler,
+  defendStanceHandler,
 } from '@/modules/combat/effects/handlers/defenseMod';
+import { createDefaultRegistry } from '@/modules/combat/effects/handlers';
 import { createEmptyContainer, addEffectToContainer } from '@/modules/combat/effects/container';
 import type { Effect, EffectContext, EffectType } from '@/modules/combat/effects/types';
 
@@ -419,6 +421,71 @@ describe('vulnerableHandler', () => {
       registry.tickAll(container, ctx);
       expect(container.effects[0].remainingTurns).toBe(2);
       expect(registry.reduceMultiplier(container, 'getDefenderDamageMod', ctx)).toBeCloseTo(1.6);
+    });
+  });
+});
+
+// ============================================================
+// defendStanceHandler — 敌方防御姿态（P15-018）
+// ============================================================
+
+describe('defendStanceHandler — 敌方防御姿态（P15-018）', () => {
+  const ctx = makeCtx();
+
+  describe('直接方法测试 — getDefenderDamageMod', () => {
+    it('type 字段为 defend_stance', () => {
+      expect(defendStanceHandler.type).toBe('defend_stance');
+    });
+
+    it('value=10 → 倍率 0.9（DEFEND_DEFENSE_BONUS 语义）', () => {
+      const eff = makeEffect('defend_stance', 10, 2);
+      expect(defendStanceHandler.getDefenderDamageMod!(eff, ctx)).toBeCloseTo(0.9);
+    });
+
+    it('value=0 → 倍率 1.0（无减免）', () => {
+      const eff = makeEffect('defend_stance', 0, 2);
+      expect(defendStanceHandler.getDefenderDamageMod!(eff, ctx)).toBe(1);
+    });
+
+    it('value=100 → 保底 0.05（不会变负或零）', () => {
+      const eff = makeEffect('defend_stance', 100, 2);
+      expect(defendStanceHandler.getDefenderDamageMod!(eff, ctx)).toBe(0.05);
+    });
+
+    it('value=200 → 保底 0.05（极大值仍受下限保护）', () => {
+      const eff = makeEffect('defend_stance', 200, 2);
+      expect(defendStanceHandler.getDefenderDamageMod!(eff, ctx)).toBe(0.05);
+    });
+  });
+
+  describe('注册与叠加（registry 集成）', () => {
+    let registry: EffectHandlerRegistry;
+
+    beforeEach(() => {
+      registry = new EffectHandlerRegistry();
+      createDefaultRegistry(registry);
+    });
+
+    it('createDefaultRegistry 已注册 defendStanceHandler', () => {
+      expect(registry.get('defend_stance')).toBe(defendStanceHandler);
+    });
+
+    it('defend_stance + defense_up 独立单例槽共存并累乘', () => {
+      const container = createEmptyContainer();
+      addEffectToContainer(container, makeEffect('defense_up', 20, 3));
+      addEffectToContainer(container, makeEffect('defend_stance', 10, 2, { stackStrategy: 'replace' }));
+      // 不再抢占同一单例槽：两条效果共存，0.8 × 0.9 = 0.72
+      expect(container.effects).toHaveLength(2);
+      expect(registry.reduceMultiplier(container, 'getDefenderDamageMod', ctx)).toBeCloseTo(0.72);
+    });
+
+    it('replace 策略：重复挂姿态只保留最新实例（不再 max 无限续期）', () => {
+      const container = createEmptyContainer();
+      addEffectToContainer(container, makeEffect('defend_stance', 10, 2, { stackStrategy: 'replace' }));
+      addEffectToContainer(container, makeEffect('defend_stance', 10, 2, { stackStrategy: 'replace' }));
+      expect(container.effects).toHaveLength(1);
+      // replace 语义：按新效果自身时长重置，而非 max 续期
+      expect(container.effects[0].remainingTurns).toBe(2);
     });
   });
 });

@@ -391,8 +391,13 @@ export function tickSkillCooldowns(pet: PetInstance): PetInstance {
 /**
  * AI 选择行动
  *
- * 根据召唤物的 AI 行为类型，从可用技能中选择优先级最高的技能。
+ * 根据召唤物的 AI 行为类型，从可用技能中选择技能。
  * 如果没有可用技能，则使用默认攻击（damageMultiplier=1.0）。
+ *
+ * P15-030 修复：普攻即 cooldown===0 的技能（恒定可用、优先级通常最高），
+ * 旧逻辑仅按 priority 降序取首个，导致普攻永远优先、特色技能永不被选。
+ * 现改为：优先在"当前可用的非普攻特色技能"（cooldown>0）中按 priority 降序选择，
+ * 无特色技能可用时再回退到含普攻的全部可用技能。不改动 priority 数据语义。
  *
  * @param pet - 召唤物实例
  * @returns 选择的技能
@@ -412,8 +417,12 @@ export function selectPetAction(pet: PetInstance): PetSkill {
     };
   }
 
-  // 按优先级降序排列，选择最高优先级
-  const sorted = [...readySkills].sort((a, b) => b.priority - a.priority);
+  // P15-030：优先使用特色技能（cooldown>0），普攻（cooldown===0）仅作回退
+  const featureSkills = readySkills.filter(skill => skill.cooldown > 0);
+  const pool = featureSkills.length > 0 ? featureSkills : readySkills;
+
+  // 在候选池内按优先级降序排列，选择最高优先级
+  const sorted = [...pool].sort((a, b) => b.priority - a.priority);
   return sorted[0];
 }
 
