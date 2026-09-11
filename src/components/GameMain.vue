@@ -39,7 +39,12 @@
       </div>
 
       <div class="content-view">
-        <template v-if="!loading">
+        <!-- P15-1002 修复：初始化失败时不渲染可交互地图，给出明确出口 -->
+        <div v-if="initError" class="content-error">
+          <p class="content-error-text">游戏初始化失败，界面已停止响应</p>
+          <button class="content-error-btn" @click="handleExit">返回主菜单</button>
+        </div>
+        <template v-else-if="!loading">
           <MapView v-if="currentContentTab === 'map'" key="map-view" @enter-zone="currentContentTab = 'explore'" />
           <ExplorationView v-else key="explore-view" />
         </template>
@@ -111,7 +116,9 @@
       @close="showQuestBoard = false; popupMounted.questBoard = false; onPanelClose('quest_board')"
     />
 
-    <CombatPopup
+    <!-- P15-1001 修复：战斗弹窗组件定义可在加载失败后重建（重试），故用动态组件 -->
+    <component
+      :is="CombatPopup"
       v-if="showCombat"
       @close="handleCombatClose"
     />
@@ -145,7 +152,7 @@
  * @description 游戏的核心枢纽页面，集成地图/探索两个标签页，以及底部导航栏的角色、背包、技能、任务、日志等弹出面板
  */
 
-import { defineAsyncComponent, h, onMounted, onUnmounted } from 'vue';
+import { defineAsyncComponent, h, onMounted, onUnmounted, shallowRef } from 'vue';
 import { useGameActions } from '@/composables/useGameActions';
 import ResourceBar from './common/ResourceBar.vue';
 import ClassResourceBar from './common/ClassResourceBar.vue';
@@ -163,8 +170,8 @@ import { COMMON_ICONS, NAV_ICONS } from '@/config/icons';
 const AsyncPopupLoading = () => h('div', { class: 'popup-async-loading' }, '加载中...');
 const AsyncPopupError = () => h('div', { class: 'popup-async-loading popup-async-error' }, '加载失败');
 // 战斗弹窗全屏遮罩加载占位（与 .combat-overlay 样式一致，避免加载期间主界面裸露）
+// 注：错误占位 AsyncCombatError 见下方 P15-1001 修复（带重试/退出出口），不在此定义
 const AsyncCombatLoading = () => h('div', { class: 'combat-async-loading' }, '加载中...');
-const AsyncCombatError = () => h('div', { class: 'combat-async-loading popup-async-error' }, '加载失败');
 
 const MapView = defineAsyncComponent({
   loader: () => import('./MapView.vue'),
@@ -222,13 +229,6 @@ const CharacterInfoPopup = defineAsyncComponent({
   delay: 200,
   timeout: 10000,
 });
-const CombatPopup = defineAsyncComponent({
-  loader: () => import('./popup/CombatPopup.vue'),
-  loadingComponent: AsyncCombatLoading,
-  errorComponent: AsyncCombatError,
-  delay: 0,
-  timeout: 10000,
-});
 const AudioSettingsPopup = defineAsyncComponent({
   loader: () => import('./popup/AudioSettingsPopup.vue'),
   loadingComponent: AsyncPopupLoading,
@@ -256,7 +256,7 @@ const emit = defineEmits<{
 }>();
 
 const {
-  currentContentTab, loading,
+  currentContentTab, loading, initError,
   showCharacterInfo, showInventory, showBuild, showProgress,
   showShop, showQuestBoard, showCombat, showAudioSettings, showSystem,
   showMultiOptionEvent, currentMultiOptionEvent,
@@ -267,15 +267,67 @@ const {
   characterBadge, inventoryBadge, buildBadge, progressBadge,
   showNotif, handleExit, onClickPanel, onPanelClose,
   openAudioFromSystem, handleMapTabClick, handleExploreTabClick,
-  handleCombatClose, handleShopClose,
+  handleCombatClose, handleCombatLoadFailure, handleShopClose,
   handleEventChoice, handleMultiOptionEventClose,
   init, cleanup,
 } = useGameActions(() => emit('exit'));
+
+/**
+ * 战斗弹窗错误占位（P15-1001 修复）
+ *
+ * 原实现只渲染"加载失败"文本：全屏遮罩无任何出口，showCombat 恒为 true，
+ * 探索侧 pendingBattleCell 常驻，整个界面死锁只能刷新页面。
+ * 现提供两个出口：重试（重建异步组件定义重新拉取 chunk）/ 退出战斗（收口战斗与探索挂起态）。
+ */
+const AsyncCombatError = () =>
+  h('div', { class: 'combat-async-loading popup-async-error' }, [
+    h('p', { class: 'combat-async-error-text' }, '战斗界面加载失败'),
+    h('div', { class: 'combat-async-error-actions' }, [
+      h(
+        'button',
+        { class: 'combat-async-error-btn', onClick: () => retryCombatPopup() },
+        '重试'
+      ),
+      h(
+        'button',
+        { class: 'combat-async-error-btn combat-async-error-btn-exit', onClick: () => void handleCombatLoadFailure() },
+        '退出战斗'
+      ),
+    ]),
+  ]);
+
+/**
+ * 创建战斗弹窗的异步组件定义。
+ *
+ * Vue 的 defineAsyncComponent 会缓存加载结果（含失败），因此"重试"必须换用
+ * 全新的组件定义才能重新发起 chunk 请求 —— 由 CombatPopup 这个 shallowRef 承载。
+ */
+function createCombatPopup() {
+  return defineAsyncComponent({
+    loader: () => import('./popup/CombatPopup.vue'),
+    loadingComponent: AsyncCombatLoading,
+    errorComponent: AsyncCombatError,
+    delay: 0,
+    timeout: 10000,
+  });
+}
+
+/** 当前战斗弹窗组件定义（加载失败后由 retryCombatPopup 重建） */
+const CombatPopup = shallowRef(createCombatPopup());
+
+/** 重试加载战斗弹窗：重建组件定义触发新的 chunk 请求 */
+function retryCombatPopup(): void {
+  CombatPopup.value = createCombatPopup();
+}
 
 /** 角色面板装备段"前往背包"跳转：关闭角色面板，打开背包 */
 function handleOpenInventoryFromCharacter() {
   showCharacterInfo.value = false;
   popupMounted.characterInfo = false;
+  // P15-1023 修复：跳转直接改状态关闭角色面板，未经 @close 回调，
+  // 导致 UI_PANEL_CLOSED('character_info') 缺失——面板开关事件不成对（埋点/统计漏记关闭）。
+  // 与 @close 分支保持一致，补发对应的 onPanelClose 使成对。
+  onPanelClose('character_info');
   popupMounted.inventory = true;
   showInventory.value = true;
 }
@@ -616,5 +668,55 @@ defineExpose({ showNotif });
   color: @accent-color;
   font-size: @font-lg;
   letter-spacing: 1px;
+}
+
+/* P15-1001：加载失败占位的操作出口 */
+.combat-async-error-text {
+  margin-bottom: @spacing-2xl;
+}
+
+.combat-async-error-actions {
+  display: flex;
+  gap: @spacing-2xl;
+}
+
+.combat-async-error-btn {
+  padding: @spacing-md @spacing-3xl;
+  background: @white-10;
+  border: @border-card;
+  border-radius: @radius-md;
+  color: @popup-text-color;
+  font-size: @font-md;
+  cursor: pointer;
+}
+
+.combat-async-error-btn:hover {
+  border-color: @accent-color;
+  color: @accent-color;
+}
+
+/* P15-1002：初始化失败提示区 */
+.content-error {
+  .flex-center();
+  .flex-col();
+  gap: @spacing-2xl;
+  min-height: 200px;
+  color: #ff6b6b;
+  font-size: @font-lg;
+}
+
+.content-error-btn {
+  padding: @spacing-md @spacing-3xl;
+  background: @white-10;
+  border: @border-card;
+  border-radius: @radius-md;
+  color: @popup-text-color;
+  font-size: @font-md;
+  cursor: pointer;
+}
+
+.content-error-btn:hover {
+  border-color: @accent-color;
+  color: @accent-color;
 }
 </style>

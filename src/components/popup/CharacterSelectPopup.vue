@@ -30,10 +30,10 @@
               <Tag type="class" :text="baseStore.getClassName(char.classId)" :color="baseStore.getClassColor(char.classId)" />
             </div>
           </div>
-          <div class="char-delete" @click.stop="deleteCharacter(char.id)"><BaseIcon name="trash-can" :size="18" /></div>
+          <div class="char-delete" :class="{ 'char-delete-disabled': versionMismatch }" @click.stop="deleteCharacter(char.id)"><BaseIcon name="trash-can" :size="18" /></div>
         </div>
 
-        <button v-if="characters.length < 10" class="add-character" @click="onCreateClick">
+        <button v-if="characters.length < 10" class="add-character" :disabled="versionMismatch" @click="onCreateClick">
           <div class="add-icon">+</div>
           <div class="add-text">创建角色</div>
         </button>
@@ -46,7 +46,7 @@
           :disabled="!selectedId || versionMismatch"
           @click="confirmSelect"
         >
-          进入游戏
+          {{ versionMismatch ? '请先完成数据迁移' : '进入游戏' }}
         </button>
       </div>
     </div>
@@ -86,7 +86,7 @@ import { useBaseStore } from '@/modules/base';
 import { useToast } from '@/composables/useToast';
 import { errorHandler } from '@/services/ErrorHandler';
 
-defineProps<{
+const props = defineProps<{
   visible: boolean;
   /** 版本不匹配标志：true 时禁用"进入游戏"按钮 */
   versionMismatch?: boolean;
@@ -132,11 +132,15 @@ const showConfirmModal = ref(false);
 const deletingCharacterId = ref<string | null>(null);
 
 function selectCharacter(id: string) {
+  // P15-1000 修复：迁移门禁未放行时不响应角色选择
+  if (props.versionMismatch) return;
   selectedId.value = id;
   eventBus.emit(GameEvents.UI_CLICK, { source: 'select_character' });
 }
 
 function deleteCharacter(id: string) {
+  // P15-1000 修复：旧存档未完成迁移前禁止删除角色（删除会改写未迁移的数据）
+  if (props.versionMismatch) return;
   eventBus.emit(GameEvents.UI_CLICK, { source: 'delete_char_btn' });
   deletingCharacterId.value = id;
   showConfirmModal.value = true;
@@ -338,6 +342,18 @@ function onCreateClick() {
   border-color: @accent-color;
   background: @gold-bg;
   transform: translateY(-2px);
+}
+
+/* P15-1000 修复：迁移门禁未放行时的禁用态 */
+.add-character:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.char-delete-disabled {
+  pointer-events: none;
+  opacity: 0.25;
 }
 
 .add-icon {

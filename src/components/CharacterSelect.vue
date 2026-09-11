@@ -87,13 +87,14 @@ import { COMMON_ICONS } from '@/config/icons';
 import { useBaseStore } from '@/modules/base';
 import { useGameStore } from '@/modules/game';
 import { errorHandler } from '@/services/ErrorHandler';
+import { useToast } from '@/composables/useToast';
 import CharacterSelectPopup from './popup/CharacterSelectPopup.vue';
 import ArchiveManagerPopup from './popup/ArchiveManagerPopup.vue';
 import SystemPopup from './popup/SystemPopup.vue';
 import AboutPopup from './popup/AboutPopup.vue';
 import AudioSettingsPopup from './popup/AudioSettingsPopup.vue';
 
-defineProps<{
+const props = defineProps<{
   /** 版本不匹配标志：true 时显示警告横幅，并禁用"进入游戏"按钮、显示"数据迁移"按钮 */
   versionMismatch?: boolean;
 }>();
@@ -219,6 +220,14 @@ function handleMigrated() {
 
 /** 从系统菜单打开音量设置：关闭系统弹窗 → 懒挂载并打开音量设置弹窗 */
 function openAudioFromSystem() {
+  // P15-1000 修复：迁移门禁未放行时禁用音频设置入口。
+  // 音量设置确认会经 audioStore → gameStore.persist 写库，
+  // 旧存档在迁移前改写设置虽已不再伪造版本戳（P15-800 根因收口），
+  // 但仍应拦截入口，避免用户在未迁移数据上产生无效改动。
+  if (props.versionMismatch) {
+    useToast().show({ message: '请先完成数据迁移，再调整音频设置', type: 'warning' });
+    return;
+  }
   activeSecondaryPopup.value = null;
   popupMounted.audioSettings = true;
   showAudioSettings.value = true;

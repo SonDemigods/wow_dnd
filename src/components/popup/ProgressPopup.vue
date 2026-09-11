@@ -54,11 +54,15 @@ const logStore = useLogStore();
 const activeTab = ref<'quests' | 'log'>('quests');
 
 // 打开时若日志有未读，默认切到日志段；否则任务段
+// P15-1011 修复：GameMain 对弹窗懒挂载（v-if + visible 同时置 true），组件挂载时
+// props.visible 已为 true，缺 immediate 会导致首开永不触发分段切换（有未读日志
+// 不切日志段、markAllRead 不执行、未读角标永不清零）。回调仅在 val=true 时改
+// activeTab，挂载即 true 场景幂等安全。
 watch(() => props.visible, (val) => {
   if (val) {
     activeTab.value = logStore.unreadCount > 0 ? 'log' : 'quests';
   }
-});
+}, { immediate: true });
 </script>
 
 <style lang="less" scoped>

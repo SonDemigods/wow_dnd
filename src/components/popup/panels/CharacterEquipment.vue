@@ -127,18 +127,33 @@ const armorSlots = computed<SlotInfo[]>(() => [
   { key: 'boots', name: '鞋子', equipment: equipmentStore.equipment.boots?.item || null, locked: false }
 ]);
 
-const selectedSlot = ref<SlotInfo | null>(null);
+// P15-990 修复：原 selectedSlot 直接存 SlotInfo 快照，装备段在父弹窗内为 v-show 常驻，
+// 他处（InventoryPopup）换装后 equipmentStore 已更新，但快照仍指向旧装备 →
+// 详情展示旧数据，而"卸下"却作用于当前槽位装备，二者错位。改为只存槽位 key，
+// 详情用 computed 按 key 从最新的 weaponSlots/armorSlots 派生，始终与当前装备一致。
+const selectedSlotKey = ref<EquipmentSlot | null>(null);
+const selectedSlot = computed<SlotInfo | null>(() => {
+  const key = selectedSlotKey.value;
+  if (!key) return null;
+  return [...weaponSlots.value, ...armorSlots.value].find(s => s.key === key) ?? null;
+});
 
 function selectEquipment(slot: SlotInfo) {
   if (slot.locked) {
     toast.show({ message: '该槽位被双手武器占用，无法操作', type: 'warning', icon: '🔒' });
     return;
   }
-  selectedSlot.value = slot;
+  selectedSlotKey.value = slot.key;
   eventBus.emit(GameEvents.UI_CLICK, { source: 'equip_slot' });
 }
 
+// P15-990 修复：卸下 await 期间连点会重复结算（对齐 InventoryPopup equipInFlight 同款防抖），
+// 入口判 busy 即 return，finally 复位
+let unequipInFlight = false;
+
 async function unequipItem(slotKey: string) {
+  if (unequipInFlight) return;
+  unequipInFlight = true;
   eventBus.emit(GameEvents.UI_CLICK, { source: 'unequip_btn' });
   try {
     const result = await equipmentStore.unequipItem(slotKey as EquipmentSlot);
@@ -150,10 +165,12 @@ async function unequipItem(slotKey: string) {
         pendingAnimCleanup.push({ el: slotElRaw, handler });
         slotElRaw.addEventListener('animationend', handler, { once: true });
       }
-      selectedSlot.value = null;
+      selectedSlotKey.value = null;
     }
   } catch (e) {
     toast.show({ message: e instanceof Error ? e.message : '卸下装备失败', type: 'danger', duration: 3000 });
+  } finally {
+    unequipInFlight = false;
   }
 }
 

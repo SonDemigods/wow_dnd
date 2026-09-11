@@ -113,13 +113,17 @@ watch(logs, () => {
   scrollToBottom();
 });
 
+// P15-1011 修复：ProgressPopup 懒挂载首开（挂载即 visible=true）时其分段 watch
+// 会同步把 activeTab 切到日志段，本面板随父组件以 visible=true 直接挂载，
+// 缺 immediate 则 watch 永不触发 → markAllRead 不执行、未读角标永不清零。
+// markAllRead（未读数归零）与 scrollToBottom 对"挂载即 true"均幂等安全。
 watch(() => props.visible, (val) => {
   if (val) {
     // 打开日志面板时标记已读
     logStore.markAllRead();
     scrollToBottom();
   }
-});
+}, { immediate: true });
 </script>
 
 <style lang="less" scoped>

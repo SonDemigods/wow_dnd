@@ -101,12 +101,33 @@ describe('useToast - Toast 提示组合函数', () => {
       expect(visible.value).toBe(false);
     });
 
-    it('duration=0 立即关闭（下一 tick）', () => {
+    // P15-1010 修复：duration=0 语义由"下一 tick 立即关闭"（旧断言，正是本项
+    // 修复的缺陷本身）改为"常驻不自动消失"，致命提示不再对用户不可见
+    it('P15-1010：duration=0 常驻不自动消失', () => {
+      // Arrange & Act：致命提示场景传 duration:0
       const { show, visible } = useToast();
-      show({ message: '瞬态', duration: 0 });
-      // setTimeout(fn, 0) 仍需 tick 推进
+      show({ message: '游戏初始化失败，请刷新页面重试', type: 'danger', duration: 0 });
+      // Assert：推进远超默认时长的时间也不会自动关闭
       expect(visible.value).toBe(true);
-      vi.advanceTimersByTime(0);
+      vi.advanceTimersByTime(2500);
+      expect(visible.value).toBe(true);
+      vi.advanceTimersByTime(60000);
+      expect(visible.value).toBe(true);
+    });
+
+    // P15-1010：常驻提示仍需支持 close() 主动关闭（新 Toast 覆盖同理）
+    it('P15-1010：duration=0 常驻提示可被 close 关闭', () => {
+      const { show, close, visible } = useToast();
+      show({ message: '致命提示', duration: 0 });
+      close();
+      expect(visible.value).toBe(false);
+    });
+
+    // P15-1010：确认其它调用点默认时长行为不变（未传 duration 仍 2500ms 自动关闭）
+    it('P15-1010：未传 duration 的默认时长行为不变仍自动关闭', () => {
+      const { show, visible } = useToast();
+      show({ message: '普通提示' });
+      vi.advanceTimersByTime(2500);
       expect(visible.value).toBe(false);
     });
   });

@@ -418,6 +418,7 @@ const {
   onEnemyDealDamage,
   onDodge,
   onBossPhase,
+  dispose: disposeCombatAnimations,
 } = useCombatAnimations({
   getCombatSpeed: () => combatSpeed.value,
   setAnimTimer,
@@ -603,6 +604,11 @@ function handlePetSummon(petType: import('@/modules/combat/pets').PetType): void
   const result = combatStore.summonPet(petType);
   if (result.success) {
     showPetSummonModal.value = false;
+  } else {
+    // P15-991 修复：召唤失败原为静默（result.success=false 时不做任何反馈），
+    // 玩家点击召唤后无响应。补 danger toast 透出失败原因并关闭召唤选择窗。
+    useToast().show({ message: result.message || '召唤宠物失败', type: 'danger' });
+    showPetSummonModal.value = false;
   }
 }
 
@@ -619,7 +625,7 @@ const effectLabels: Record<string, string> = {
   poison: '中毒', burn: '灼烧', stun: '眩晕', freeze: '冰冻', silence: '沉默',
   shield: '护盾', attack_up: '攻击↑', attack_down: '攻击↓', defense_up: '防御↑',
   defense_down: '防御↓', speed_up: '速度↑', speed_down: '速度↓', regen: '恢复',
-  thorn: '反伤', vulnerable: '易伤',
+  thorn: '反伤', vulnerable: '易伤', defend_stance: '防御姿态',
 };
 
 const resultText = computed(() => {
@@ -668,7 +674,8 @@ function selectTarget(enemyId: string) {
   if (!canAct.value) return;
   const e = combatStore.enemies.find(en => en.id === enemyId);
   if (e && e.hp > 0) {
-    combatStore.targetEnemyId = enemyId;
+    // P15-991 修复：原直写 combatStore.targetEnemyId 绕过 action，改走公开 action 统一收口
+    combatStore.setTargetEnemy(enemyId);
   }
 }
 
@@ -885,9 +892,19 @@ function handleClose() {
 }
 
 onMounted(async () => {
+  // P15-986 修复：监听注册必须先于 await initialize（首战需读 IndexedDB）。
+  // 原实现在 initialize 之后才 eventBus.on，注册前 emit 的事件全部丢失
+  // （Boss 出场演出延迟 300ms、首批暴击/闪避特效缺失）。
+  // 各 handler 内部均为惰性读取 Store 最新状态，不依赖 initialize 的完成时序
+  // 事件处理函数来自 useCombatAnimations / useBossIntroOverlay
+  eventBus.on(GameEvents.COMBAT_CRITICAL_HIT, onCritHit);
+  eventBus.on(GameEvents.COMBAT_DEAL_DAMAGE, onEnemyDealDamage);
+  eventBus.on(GameEvents.COMBAT_DODGE, onDodge);
+  eventBus.on(GameEvents.COMBAT_BOSS_INTRO, onBossIntro);
+  eventBus.on(GameEvents.COMBAT_BOSS_PHASE, onBossPhase);
   // P9-105 修复：改 async + await skillsStore.initialize + try-catch
   try {
-    // 确保技能 Store 已初始化
+    // 确保技能 Store 已初始化（上方监听已生效，此处的异步加载不阻塞事件接收）
     const id = characterStore.currentCharacterId;
     if (id) {
       await skillsStore.initialize(id);
@@ -895,12 +912,6 @@ onMounted(async () => {
   } catch (err) {
     console.error('[CombatPopup] skillsStore.initialize 失败:', err);
   }
-  // 事件处理函数来自 useCombatAnimations / useBossIntroOverlay
-  eventBus.on(GameEvents.COMBAT_CRITICAL_HIT, onCritHit);
-  eventBus.on(GameEvents.COMBAT_DEAL_DAMAGE, onEnemyDealDamage);
-  eventBus.on(GameEvents.COMBAT_DODGE, onDodge);
-  eventBus.on(GameEvents.COMBAT_BOSS_INTRO, onBossIntro);
-  eventBus.on(GameEvents.COMBAT_BOSS_PHASE, onBossPhase);
 });
 
 onUnmounted(() => {
@@ -916,6 +927,9 @@ onUnmounted(() => {
   clearAllAnimationTimers();
   // P2-60 修复：取消 Boss 出场演出动画控制器（来自 useBossIntroOverlay）
   disposeBossIntro();
+  // P15-967 修复：卸载时统一 cancel 进行中的粒子爆发与阶段转换时间线
+  // （来自 useCombatAnimations，此前 dispose 未被调用导致粒子 DOM 泄漏）
+  disposeCombatAnimations();
 });
 
 </script>

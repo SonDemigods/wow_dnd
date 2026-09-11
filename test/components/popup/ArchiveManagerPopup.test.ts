@@ -281,4 +281,75 @@ describe('ArchiveManagerPopup 存档管理弹窗组件', () => {
       expect(wrapper.emitted('close')).toHaveLength(1);
     });
   });
+
+  // P15-1003：导出/导入/修复/迁移共享单一 in-flight 互斥，避免并发全量写损坏存档
+  describe('P15-1003 存档操作并发互斥', () => {
+    /** 构造一个永不 resolve 的 Promise，用于把操作维持在 in-flight 状态 */
+    function never<T>(): Promise<T> {
+      return new Promise<T>(() => {});
+    }
+
+    it('导出在飞时其余操作按钮禁用且不被触发', async () => {
+      const characterStore = useCharacterStore(pinia);
+      type ExportRet = Awaited<ReturnType<typeof characterStore.exportBackup>>;
+      vi.mocked(characterStore.exportBackup).mockReturnValue(never<ExportRet>());
+
+      const wrapper = mountComp({ visible: true });
+      await wrapper.find('.action-btn-export').trigger('click');
+      await flushPromises();
+      expect(characterStore.exportBackup).toHaveBeenCalledTimes(1);
+
+      // 导出在飞 → 四个操作按钮全部禁用
+      expect(wrapper.find('.action-btn-export').attributes('disabled')).toBeDefined();
+      expect(wrapper.find('.action-btn-import').attributes('disabled')).toBeDefined();
+      expect(wrapper.find('.action-btn-repair').attributes('disabled')).toBeDefined();
+
+      // 在飞期间点击修复：triggerRepair 被 busy 拦截，确认弹窗不出现、repairBaseData 不被调用
+      await wrapper.find('.action-btn-repair').trigger('click');
+      expect(wrapper.find('.confirm-modal-overlay').exists()).toBe(false);
+      expect(characterStore.repairBaseData).not.toHaveBeenCalled();
+    });
+
+    it('迁移在飞时其余操作按钮禁用（迁移已纳入同一 in-flight 互斥）', async () => {
+      const characterStore = useCharacterStore(pinia);
+      type MigrationRet = Awaited<ReturnType<typeof migrationService.runStartupMigration>>;
+      vi.mocked(migrationService.runStartupMigration).mockReturnValue(never<MigrationRet>());
+
+      const wrapper = mountComp({ visible: true, versionMismatch: true });
+      await wrapper.find('.action-btn-migrate').trigger('click');
+      await wrapper.find('.confirm-btn-delete').trigger('click');
+      await flushPromises();
+      expect(migrationService.runStartupMigration).toHaveBeenCalledTimes(1);
+
+      // 迁移在飞 → 导出/导入/修复按钮禁用，杜绝与 importBackup/runStartupMigration 并发写
+      expect(wrapper.find('.action-btn-export').attributes('disabled')).toBeDefined();
+      expect(wrapper.find('.action-btn-import').attributes('disabled')).toBeDefined();
+      expect(wrapper.find('.action-btn-repair').attributes('disabled')).toBeDefined();
+      expect(characterStore.exportBackup).not.toHaveBeenCalled();
+    });
+
+    it('导入在飞时迁移入口不可再次进入', async () => {
+      const characterStore = useCharacterStore(pinia);
+      vi.mocked(characterStore.validateImportBackup).mockResolvedValue({ success: true } as ValidationResult);
+      type ImportRet = Awaited<ReturnType<typeof characterStore.importBackup>>;
+      vi.mocked(characterStore.importBackup).mockReturnValue(never<ImportRet>());
+
+      const wrapper = mountComp({ visible: true, versionMismatch: true });
+      const file = new File(['{}'], 'backup.json', { type: 'application/json' });
+      const input = wrapper.find('input[type="file"]');
+      Object.defineProperty(input.element, 'files', { value: [file], configurable: true });
+      await input.trigger('change');
+      await flushPromises();
+      // 确认导入 → importBackup 在飞
+      await wrapper.find('.confirm-btn-delete').trigger('click');
+      await flushPromises();
+      expect(characterStore.importBackup).toHaveBeenCalledTimes(1);
+
+      // 导入在飞 → 迁移按钮禁用，triggerMigration 再次调用被 busy 拦截
+      await wrapper.find('.action-btn-migrate').trigger('click');
+      expect(wrapper.find('.action-btn-migrate').attributes('disabled')).toBeDefined();
+      // 迁移确认弹窗未因这次点击出现（busy 拦截）
+      expect(wrapper.findAll('.confirm-modal h3').some(h => h.text() === '确认数据迁移')).toBe(false);
+    });
+  });
 });

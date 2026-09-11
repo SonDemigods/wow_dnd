@@ -179,15 +179,19 @@ function selectBarSlot(index: number) {
   }
 }
 
-function activateSkill(skillId: string) {
+async function activateSkill(skillId: string) {
   eventBus.emit(GameEvents.UI_CLICK, { source: 'skill_memorize' });
   // P9-101 修复：包裹 try/catch，避免 equipSkill/unequipSkill 异常导致未处理错误 + toast 提示
+  // P15-984 修复：equipSkill/unequipSkill 均为 async，原实现未 await 导致
+  // try/catch 形同虚设、返回 false 静默、barRenderKey++ 早于状态更新；
+  // 现统一 await 并按返回值给出 toast 反馈，成功后才递增技能栏重渲染 key
   try {
     const targetSlot = selectedSlotIndex.value ?? findEmptySlot();
+    let success = false;
     if (targetSlot === null) {
       const skillAtSlot0 = skillsStore.skillBar.slots[0];
       if (skillAtSlot0) {
-        skillsStore.unequipSkill(skillAtSlot0);
+        await skillsStore.unequipSkill(skillAtSlot0);
         // P14-903 修复：技能槽已满时原实现静默替换 0 号槽技能，现明确提示被替换的技能
         const replacedName = skillsStore.getSkill(skillAtSlot0)?.name || '原技能';
         const newSkillName = skillsStore.getSkill(skillId)?.name || selectedSkill.value?.name || '新技能';
@@ -196,9 +200,14 @@ function activateSkill(skillId: string) {
           type: 'warning'
         });
       }
-      skillsStore.equipSkill(skillId, 0);
+      success = await skillsStore.equipSkill(skillId, 0);
     } else {
-      skillsStore.equipSkill(skillId, targetSlot);
+      success = await skillsStore.equipSkill(skillId, targetSlot);
+    }
+    if (!success) {
+      // P15-984 修复：store 层拒绝（等级不足/查重命中等）不再静默，给出中文失败提示
+      toast.show({ message: '技能记忆失败，请重试', type: 'danger' });
+      return;
     }
     selectedSlotIndex.value = null;
     barRenderKey.value++;
@@ -208,13 +217,18 @@ function activateSkill(skillId: string) {
   }
 }
 
-function deactivateSkill(skillId: string) {
+async function deactivateSkill(skillId: string) {
   eventBus.emit(GameEvents.UI_CLICK, { source: 'skill_forget' });
   // P9-101 修复：包裹 try/catch，避免 unequipSkill 异常导致未处理错误 + toast 提示
+  // P15-984 修复：await unequipSkill 并按返回值反馈，成功后才清空选中与递增 barRenderKey
   try {
     const slotIndex = skillsStore.skillBar.slots.findIndex(id => id === skillId);
     if (slotIndex !== -1) {
-      skillsStore.unequipSkill(skillId);
+      const success = await skillsStore.unequipSkill(skillId);
+      if (!success) {
+        toast.show({ message: '技能遗忘失败，请重试', type: 'danger' });
+        return;
+      }
     }
     if (selectedSkill.value?.id === skillId) {
       selectedSkill.value = null;

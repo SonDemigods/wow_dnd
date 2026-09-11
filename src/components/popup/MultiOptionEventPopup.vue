@@ -9,7 +9,8 @@
             v-for="(choice, idx) in event.choices"
             :key="idx"
             class="event-choice-btn"
-            @click="$emit('select', choice)"
+            :disabled="choiceInFlight"
+            @click="selectChoice(choice)"
           >
             <BaseIcon v-if="choice.icon" :name="choice.icon" :size="16" />
             <span>{{ choice.label }}</span>
@@ -25,19 +26,36 @@
  * @fileoverview 多选项事件弹窗
  * @description 探索中触发多选项事件时弹出，供玩家选择选项后应用对应效果
  */
+import { ref, watch } from 'vue';
 import BasePopup from '@/components/common/BasePopup.vue';
 import BaseIcon from '@/components/common/BaseIcon.vue';
 import type { MultiOptionEventResult, EventChoice } from '@/modules/exploration';
 
-defineProps<{
+const props = defineProps<{
   visible: boolean;
   event: MultiOptionEventResult | null;
 }>();
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'close'): void;
   (e: 'select', choice: EventChoice): void;
 }>();
+
+// P15-982 修复：选项结算 in-flight 标志。父组件在 applyEventChoice 完成后才关弹窗，
+// await 期间弹窗仍可见，连点会重复 emit select 导致奖励/伤害重复结算。
+// 首个点击后禁用全部选项按钮，重复点击直接忽略。
+const choiceInFlight = ref(false);
+
+/** 新事件到达或弹窗关闭（event 置空）时复位禁用态 */
+watch(() => props.event, () => {
+  choiceInFlight.value = false;
+});
+
+function selectChoice(choice: EventChoice): void {
+  if (choiceInFlight.value) return;
+  choiceInFlight.value = true;
+  emit('select', choice);
+}
 </script>
 
 <style lang="less" scoped>

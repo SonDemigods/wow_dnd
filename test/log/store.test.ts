@@ -392,4 +392,95 @@ describe('useLogStore - 冒险日志 Store', () => {
       expect(errorHandler.report).toHaveBeenCalledTimes(1);
     });
   });
+
+  // -------------------- P15-801：未读计数按角色重置 / dispose 收口 --------------------
+  describe('P15-801 未读计数按角色重置', () => {
+    it('addLogEntry 递增 unreadCount', async () => {
+      const store = useLogStore();
+      await store.addLogEntry(makeLogEntry({ id: 'n1', message: 'm' }));
+      await store.addLogEntry(makeLogEntry({ id: 'n2', message: 'm' }));
+      expect(store.unreadCount).toBe(2);
+    });
+
+    it('切换角色 initialize 时重置 unreadCount 为 0（避免跨角色串号）', async () => {
+      const store = useLogStore();
+      // 上一角色会话累积了未读
+      await store.addLogEntry(makeLogEntry({ id: 'n1', message: 'm' }));
+      await store.addLogEntry(makeLogEntry({ id: 'n2', message: 'm' }));
+      expect(store.unreadCount).toBe(2);
+
+      // 切换到新角色：加载其日志（此处返回 2 条），未读应归零
+      vi.mocked(adventureLogDbService.getAdventureLog).mockResolvedValueOnce({
+        characterId: 'c2', entries: makeLogs(2), updatedAt: 1,
+      });
+      mocks.gameStore.currentCharacterId = 'c2';
+      await store.initialize('c2');
+
+      expect(store.logCount).toBe(2);
+      expect(store.unreadCount).toBe(0);
+    });
+
+    it('dispose 清空 logs 与 unreadCount（GameBootstrap 角色切换收口）', async () => {
+      const store = useLogStore();
+      mocks.gameStore.currentCharacterId = 'c1';
+      vi.mocked(adventureLogDbService.getAdventureLog).mockResolvedValueOnce({
+        characterId: 'c1', entries: makeLogs(3), updatedAt: 1,
+      });
+      await store.initialize('c1');
+      await store.addLogEntry(makeLogEntry({ id: 'n1', message: 'm' })); // unread = 1
+      expect(store.logCount).toBe(4);
+      expect(store.unreadCount).toBe(1);
+
+      store.dispose();
+
+      expect(store.logs).toEqual([]);
+      expect(store.logCount).toBe(0);
+      expect(store.unreadCount).toBe(0);
+    });
+  });
+
+  // -------------------- P15-811：日志截断持久化竞态 --------------------
+  describe('P15-811 日志截断持久化竞态', () => {
+    it('读档超量时 initialize 必须等待截断持久化完成才 resolve（消除与追加事务的竞态）', async () => {
+      // Arrange：历史持久化数据超过容量上限，且截断持久化为手动放行的慢 resolve promise
+      const overflow = MAX_LOG_ENTRIES + 50;
+      vi.mocked(adventureLogDbService.getAdventureLog).mockResolvedValueOnce({
+        characterId: 'c1', entries: makeLogs(overflow), updatedAt: 1,
+      });
+      let resolveSave: () => void = () => {};
+      vi.mocked(adventureLogDbService.saveAdventureLog).mockImplementationOnce(
+        () => new Promise<void>((resolve) => { resolveSave = () => resolve(); })
+      );
+
+      const store = useLogStore();
+      mocks.gameStore.currentCharacterId = 'c1';
+
+      // Act：模拟调用方「await initialize() 之后再 addLogEntry」的顺序流程（先挂起不等待）
+      const steps: string[] = [];
+      const bootstrap = store.initialize('c1').then(async () => {
+        steps.push('initialized');
+        await store.addLogEntry(makeLogEntry({ id: 'new', message: '新日志' }));
+        steps.push('appended');
+      });
+
+      // 让已排队的微任务全部执行完：若截断持久化仍是 fire-and-forget，
+      // initialize 会提前 resolve，追加事务将先于截断全量 put 开始（旧快照覆盖新条目）
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(steps).toEqual([]);
+      expect(adventureLogDbService.appendAdventureLogEntry).not.toHaveBeenCalled();
+
+      // 放行截断持久化，等待整个流程完成
+      resolveSave();
+      await bootstrap;
+
+      // Assert：顺序被修正 —— 截断全量写入先完成，随后才是增量追加
+      expect(steps).toEqual(['initialized', 'appended']);
+      expect(adventureLogDbService.saveAdventureLog).toHaveBeenCalledTimes(1);
+      // 持久化的是裁剪至上限的列表（而非读档的超量快照）
+      expect(vi.mocked(adventureLogDbService.saveAdventureLog).mock.calls[0]?.[1])
+        .toHaveLength(MAX_LOG_ENTRIES);
+      // 流程结束后内存状态一致：新追加条目位于头部
+      expect(store.logs[0].id).toBe('new');
+    });
+  });
 });

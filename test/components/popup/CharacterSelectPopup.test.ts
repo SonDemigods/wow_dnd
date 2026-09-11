@@ -223,5 +223,42 @@ describe('CharacterSelectPopup 角色选择弹窗组件', () => {
 
       expect(wrapper.find('.action-btn-primary').attributes('disabled')).toBeUndefined();
     });
+
+    // P15-1000：门禁未放行时禁用创建/删除/选择，防止改写未迁移数据
+    it('versionMismatch=true 时"创建角色"按钮禁用', () => {
+      const wrapper = mountComp({ visible: true, versionMismatch: true });
+      expect(wrapper.find('.add-character').attributes('disabled')).toBeDefined();
+    });
+
+    it('versionMismatch=true 时点击删除图标不弹出确认弹窗', async () => {
+      const characterStore = useCharacterStore(pinia);
+      characterStore.characterList = characterList;
+      const wrapper = mountComp({ visible: true, versionMismatch: true });
+      await wrapper.vm.$nextTick();
+
+      const deleteBtn = wrapper.find('.char-delete');
+      expect(deleteBtn.classes()).toContain('char-delete-disabled');
+      await deleteBtn.trigger('click');
+      await flushPromises();
+
+      expect(wrapper.find('.confirm-modal-overlay').exists()).toBe(false);
+      expect(characterStore.deleteCharacter).not.toHaveBeenCalled();
+    });
+
+    it('versionMismatch=true 时点击角色卡片不改变选中项', async () => {
+      const characterStore = useCharacterStore(pinia);
+      characterStore.characterList = characterList;
+      const wrapper = mountComp({ visible: true, versionMismatch: true });
+      await wrapper.vm.$nextTick();
+
+      const cards = wrapper.findAll('.character-card');
+      // watcher 仍会默认选中第一项
+      expect(cards[0].classes()).toContain('selected');
+      // 门禁期内点击第二项不应切换选中
+      await cards[1].trigger('click');
+      await wrapper.vm.$nextTick();
+      expect(cards[1].classes()).not.toContain('selected');
+      expect(wrapper.findAll('.character-card')[0].classes()).toContain('selected');
+    });
   });
 });

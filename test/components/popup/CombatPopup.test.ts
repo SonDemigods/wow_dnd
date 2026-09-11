@@ -19,13 +19,15 @@
  *  - eventBus 使用真实实现，通过 eventBus.on 注册 spy 监听断言。
  *  - 通过 store.$patch 预设 state / character 测试渲染与交互分支。
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import CombatPopup from '@/components/popup/CombatPopup.vue';
 import { useCombatStore } from '@/modules/combat/store';
 import { useCharacterStore } from '@/modules/character';
 import { useEquipmentStore } from '@/modules/equipment';
 import { useInventoryStore } from '@/modules/inventory';
+import { useSkillStore } from '@/modules/skill';
+import { useGameStore } from '@/modules/game';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { createStubPinia } from '../../utils/setup';
 import type { Character } from '@/modules/character/types';
@@ -79,6 +81,11 @@ vi.mock('@/composables/useSkillDisplay', () => ({
 describe('CombatPopup 战斗弹窗组件', () => {
   beforeEach(() => {
     eventBus.clearAll();
+  });
+
+  afterEach(() => {
+    // 还原 vi.spyOn（如 P15-986 的 eventBus.on 间谍），避免污染其他用例
+    vi.restoreAllMocks();
   });
 
   /** 构造完整 Character 对象，用于 $patch characterStore.character */
@@ -465,5 +472,46 @@ describe('CombatPopup 战斗弹窗组件', () => {
     // 防御性回归：playerAction 已被调用（流程走完），但飘字文本保持为空
     expect(combatStore.playerAction).toHaveBeenCalled();
     expect(wrapper.find('.player-side .floating-damage').text()).toBe('');
+  });
+
+  // P15-986 修复：eventBus.on 注册必须先于 await skillsStore.initialize，
+  // 否则初始化窗口期（首战读 IndexedDB）内 emit 的事件全部丢失
+  it('P15-986：事件监听在 initialize 完成前已注册并对 emit 生效', async () => {
+    // Arrange：currentCharacterId 有值；initialize 返回受控挂起 Promise，
+    // 并在其开始执行的瞬间记录 COMBAT_CRITICAL_HIT 已注册的监听数量
+    const pinia = createStubPinia();
+    setupFightState();
+    useGameStore().$patch((state) => {
+      state.currentCharacterId = 'char1';
+    });
+    const skillsStore = useSkillStore();
+    let resolveInit: ((v: void) => void) | null = null;
+    let critRegistrationsAtInitStart = -1;
+    const onSpy = vi.spyOn(eventBus, 'on');
+    vi.mocked(skillsStore.initialize).mockImplementation(() => {
+      critRegistrationsAtInitStart = onSpy.mock.calls.filter(
+        (call) => call[0] === GameEvents.COMBAT_CRITICAL_HIT
+      ).length;
+      return new Promise<void>((resolve) => { resolveInit = resolve; });
+    });
+
+    // Act：挂载后 initialize 尚未结算，此窗口期 emit 暴击事件（原实现会静默丢失）
+    mount(CombatPopup, { global: { plugins: [pinia] } });
+    const externalSpy = vi.fn();
+    eventBus.on(GameEvents.COMBAT_CRITICAL_HIT, externalSpy);
+    eventBus.emit(GameEvents.COMBAT_CRITICAL_HIT, {
+      amount: 30, damageType: 'physical', targetName: '训练用木桩', actorType: 'player',
+    });
+
+    // Assert：initialize 已开始执行但尚未 resolve；此时组件的暴击监听已注册
+    // （注册数=1 证明 eventBus.on 早于 initialize；旧实现此处应为 0）
+    expect(skillsStore.initialize).toHaveBeenCalledWith('char1');
+    expect(critRegistrationsAtInitStart).toBe(1);
+    // 窗口期事件总线路径畅通，组件内部 handler 与外部 spy 同时收到
+    expect(externalSpy).toHaveBeenCalledTimes(1);
+
+    // 收尾：结算 initialize，保证卸载时成对注销逻辑正常执行
+    resolveInit?.();
+    await flushPromises();
   });
 });

@@ -171,6 +171,24 @@ describe('GameMain 游戏主界面组件', () => {
     });
   });
 
+  describe('P15-1002 初始化失败错误态', () => {
+    it('gameBootstrap.initialize 抛错时渲染错误提示且不渲染可交互地图', async () => {
+      useGameStore(pinia).$patch((state) => {
+        state.currentCharacterId = 'char-1';
+      });
+      vi.mocked(gameBootstrap.initialize).mockRejectedValueOnce(new Error('初始化失败'));
+
+      const wrapper = shallowMount(GameMain, { global: { plugins: [pinia] } });
+      await flushPromises();
+
+      // 初始化失败：渲染 .content-error 出口，不渲染地图（避免"假活"界面）
+      expect(wrapper.find('.content-error').exists()).toBe(true);
+      expect(wrapper.findComponent(MapView).exists()).toBe(false);
+      // 提供返回主菜单入口
+      expect(wrapper.find('.content-error-btn').exists()).toBe(true);
+    });
+  });
+
   describe('onUnmounted 清理', () => {
     it('卸载后调用 gameBootstrap.dispose', async () => {
       const wrapper = shallowMount(GameMain, { global: { plugins: [pinia] } });
@@ -313,6 +331,28 @@ describe('GameMain 游戏主界面组件', () => {
       systemPopup.vm.$emit('exit');
       await wrapper.vm.$nextTick();
       expect(wrapper.emitted('exit')).toHaveLength(1);
+    });
+
+    it('P15-1023：角色面板 emit open-inventory 跳转背包时补发 UI_PANEL_CLOSED(character_info)', async () => {
+      // P15-1023 回归：跳转直接改状态关闭角色面板，需补发面板关闭事件使开关成对
+      const closeSpy = vi.fn();
+      eventBus.on(GameEvents.UI_PANEL_CLOSED, closeSpy);
+      const wrapper = shallowMount(GameMain, { global: { plugins: [pinia] } });
+      await flushPromises();
+      // 先打开角色面板使 CharacterInfoPopup 挂载
+      const charBtn = wrapper.findAll('.footer-btn').find(b => b.text().includes('角色'));
+      await charBtn!.trigger('click');
+      await flushPromises();
+      closeSpy.mockClear();
+      const charPopup = wrapper.findComponent(CharacterInfoPopup);
+      expect(charPopup.exists()).toBe(true);
+      // Act：角色面板装备段点击"前往背包"
+      charPopup.vm.$emit('open-inventory');
+      await flushPromises();
+      // Assert：关闭事件成对补发，且背包面板被打开
+      expect(closeSpy).toHaveBeenCalledWith({ panel: 'character_info' });
+      expect(wrapper.vm.showInventory).toBe(true);
+      expect(wrapper.vm.popupMounted.inventory).toBe(true);
     });
   });
 });

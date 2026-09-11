@@ -324,6 +324,8 @@ async function loadShopItems() {
     if (isUnmounted) return;
     await inventoryStore.loadInventory();
     if (isUnmounted) return;
+    // P15-502：refreshShop 已按刷新周期加载商品 —— 进店只加载，未到周期不会重新生成，
+    // 避免每次进店重置限购计数（purchasedCount）与商品列表
     await shopStore.refreshShop();
     if (isUnmounted) return;
   } catch (err) {

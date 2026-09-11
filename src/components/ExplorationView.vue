@@ -63,6 +63,17 @@
         <span class="exploration-progress">探索进度: {{ explorationProgress }}%</span>
       </div>
     </template>
+
+    <!-- P15-601：切换到其他区域前的进度覆盖确认，避免误丢弃未完成探索 -->
+    <ConfirmPopup
+      :visible="showAreaSwitchConfirm"
+      title="切换区域"
+      message="切换到其他区域将丢弃当前未完成的探索进度，确定继续？"
+      type="danger"
+      action="switch_area"
+      @confirm="confirmAreaSwitch"
+      @cancel="pendingSwitchAreaId = null"
+    />
   </div>
 </template>
 
@@ -79,6 +90,7 @@ import { useCharacterStore } from '@/modules/character';
 import { useMapStore } from '@/modules/map';
 import { useToast } from '@/composables/useToast';
 import BaseIcon from '@/components/common/BaseIcon.vue';
+import ConfirmPopup from '@/components/common/ConfirmPopup.vue';
 import { CELL_ICONS, CELL_ICON_FALLBACK, COMMON_ICONS } from '@/config/icons';
 import { AREA_THEME_MAP, DEFAULT_AREA_THEME, type AreaTheme } from '@/config/exploration';
 import { ISO_TILE_W, ISO_TILE_H } from '@/config/exploration';
@@ -442,6 +454,11 @@ function onTouchEnd() {
   touchStartTarget = null;
 }
 
+/** P15-601：待确认切换的目标区域（非空表示已弹出覆盖确认，等待用户决定） */
+const pendingSwitchAreaId = ref<string | null>(null);
+/** 是否展示区域切换覆盖确认弹窗 */
+const showAreaSwitchConfirm = computed(() => pendingSwitchAreaId.value !== null);
+
 async function initExploration() {
   const currentLocation = mapStore.getCurrentLocation;
   
@@ -455,7 +472,33 @@ async function initExploration() {
   // 只有切换区域时才重新生成探索网格
   const currentAreaId = explorationStore.currentAreaId;
   if (currentAreaId !== targetArea) {
+    // P15-601 修复：char_exploration 每角色单行，enterArea 会直接覆盖旧区域进度；
+    // 有未完成进度时先弹确认，用户放弃则保持原区域进度不被清除
+    if (explorationStore.hasIncompleteExploration) {
+      pendingSwitchAreaId.value = targetArea;
+      return;
+    }
+    // P15-955 修复：enterArea 在区域关键内容查询异常时会抛错并保持未落库，
+    // 此处与 confirmAreaSwitch 同口径捕获，避免未处理的 Promise 拒绝并提示玩家重试
+    try {
+      await explorationStore.enterArea(targetArea);
+    } catch (err) {
+      console.error('[ExplorationView] 进入区域 enterArea 失败:', err);
+      toast.show({ message: '进入区域失败，请重试', type: 'danger' });
+    }
+  }
+}
+
+/** 用户确认放弃未完成进度后执行区域切换（取消则不调用 enterArea） */
+async function confirmAreaSwitch(): Promise<void> {
+  const targetArea = pendingSwitchAreaId.value;
+  pendingSwitchAreaId.value = null;
+  if (!targetArea) return;
+  try {
     await explorationStore.enterArea(targetArea);
+  } catch (err) {
+    console.error('[ExplorationView] 切换区域 enterArea 失败:', err);
+    toast.show({ message: '进入区域失败，请重试', type: 'danger' });
   }
 }
 
@@ -484,7 +527,16 @@ onMounted(async () => {
   try {
     const characterId = characterStore.currentCharacterId;
     if (characterId) {
+      // P15-1022 修复：init 会从 DB 重载并整体覆盖内存网格。若此前 persistState 落库失败
+      // （内存有未写入 DB 的进度），此次重载会把网格回滚成 DB 旧快照且无任何提示。
+      // 择小方案：不改回滚逻辑，仅在检测到失败标记时 toast 告知玩家"进度可能未完全保存"，
+      // 并清除标记，避免同一失败每次切回探索页重复提示。
+      const hadPersistError = explorationStore.persistFailed;
       await explorationStore.init(characterId);
+      if (hadPersistError) {
+        toast.show({ message: '探索进度可能未完全保存', type: 'warning' });
+        explorationStore.clearPersistError();
+      }
     }
     await initExploration();
   } catch (err) {

@@ -164,18 +164,33 @@ function selectBarSlot(index: number) {
   }
 }
 
-function activateSkill(skillId: string) {
+async function activateSkill(skillId: string) {
   eventBus.emit(GameEvents.UI_CLICK, { source: 'skill_memorize' });
+  // P15-984 修复：与 SkillsPopup 对齐——await equipSkill/unequipSkill 并按返回值给出
+  // toast 反馈，成功后才递增 barRenderKey；并补齐 P14-903 的槽满替换提示
+  // （查重逻辑由 skill 模块 equipSkill 内部承担，此处不重复实现）
   try {
     const targetSlot = selectedSlotIndex.value ?? findEmptySlot();
+    let success = false;
     if (targetSlot === null) {
       const skillAtSlot0 = skillsStore.skillBar.slots[0];
       if (skillAtSlot0) {
-        skillsStore.unequipSkill(skillAtSlot0);
+        await skillsStore.unequipSkill(skillAtSlot0);
+        // P14-903 修复（对齐 SkillsPopup）：技能槽已满时明确提示被替换的技能
+        const replacedName = skillsStore.getSkill(skillAtSlot0)?.name || '原技能';
+        const newSkillName = skillsStore.getSkill(skillId)?.name || selectedSkill.value?.name || '新技能';
+        toast.show({
+          message: `技能槽已满，已记忆「${newSkillName}」并替换「${replacedName}」`,
+          type: 'warning'
+        });
       }
-      skillsStore.equipSkill(skillId, 0);
+      success = await skillsStore.equipSkill(skillId, 0);
     } else {
-      skillsStore.equipSkill(skillId, targetSlot);
+      success = await skillsStore.equipSkill(skillId, targetSlot);
+    }
+    if (!success) {
+      toast.show({ message: '技能记忆失败，请重试', type: 'danger' });
+      return;
     }
     selectedSlotIndex.value = null;
     barRenderKey.value++;
@@ -185,12 +200,18 @@ function activateSkill(skillId: string) {
   }
 }
 
-function deactivateSkill(skillId: string) {
+async function deactivateSkill(skillId: string) {
   eventBus.emit(GameEvents.UI_CLICK, { source: 'skill_forget' });
+  // P15-984 修复：与 SkillsPopup 对齐——await unequipSkill 并按返回值反馈，
+  // 成功后才清空选中与递增 barRenderKey
   try {
     const slotIndex = skillsStore.skillBar.slots.findIndex(id => id === skillId);
     if (slotIndex !== -1) {
-      skillsStore.unequipSkill(skillId);
+      const success = await skillsStore.unequipSkill(skillId);
+      if (!success) {
+        toast.show({ message: '技能遗忘失败，请重试', type: 'danger' });
+        return;
+      }
     }
     if (selectedSkill.value?.id === skillId) {
       selectedSkill.value = null;

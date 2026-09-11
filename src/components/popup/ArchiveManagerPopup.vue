@@ -8,18 +8,19 @@
     <div class="archive-body">
       <!-- 操作按钮（垂直排列） -->
       <div class="archive-buttons">
-        <button class="action-btn action-btn-export" @click="handleExport">
+        <button class="action-btn action-btn-export" :disabled="busy" @click="handleExport">
           <BaseIcon name="cloud-upload" :size="18" /> 导出存档
         </button>
-        <button class="action-btn action-btn-import" @click="triggerImport">
+        <button class="action-btn action-btn-import" :disabled="busy" @click="triggerImport">
           <BaseIcon name="cloud-download" :size="18" /> 导入存档
         </button>
-        <button class="action-btn action-btn-repair" @click="triggerRepair">
+        <button class="action-btn action-btn-repair" :disabled="busy" @click="triggerRepair">
           <BaseIcon name="toolbox" :size="18" /> 修复基础数据
         </button>
         <button
           v-if="versionMismatch"
           class="action-btn action-btn-migrate"
+          :disabled="busy"
           @click="triggerMigration"
         >
           <BaseIcon name="upgrade" :size="18" /> 数据迁移
@@ -94,7 +95,7 @@
         <p>将把存档从 v{{ currentDataVersion }} 迁移至 v{{ expectedDataVersion }}。建议迁移前先导出存档备份，避免迁移失败导致数据丢失。确定要继续吗？</p>
         <div class="confirm-buttons">
           <button class="confirm-btn-cancel" @click="cancelMigration">取消</button>
-          <button class="confirm-btn-delete" @click="confirmMigration">迁移</button>
+          <button class="confirm-btn-delete" :disabled="busy" @click="confirmMigration">迁移</button>
         </div>
       </div>
     </div>
@@ -190,27 +191,57 @@ async function refreshData() {
   await characterStore.loadCharacterList();
 }
 
+// ==================== 并发保护（P15-1003 修复） ====================
+
+/**
+ * 导出/导入/修复/迁移四个操作共享的 in-flight 标志。
+ *
+ * 原实现四个按钮均无互斥：确认弹窗在 await 之前就已关闭，用户可在导入进行中
+ * 再点迁移（或连点两次确认），两条链路并发执行 importBackup /
+ * runStartupMigration 全量清表重写，存档数据直接损坏。
+ * 现由 busy 单一标志收口：执行期间四个操作按钮与三个确认按钮全部禁用。
+ */
+const busy = ref(false);
+
+/**
+ * 以互斥方式执行一个存档操作
+ *
+ * @param task - 待执行的操作；已有操作在飞时直接忽略本次调用
+ */
+async function runExclusive(task: () => Promise<void>): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    await task();
+  } finally {
+    busy.value = false;
+  }
+}
+
 // ==================== 导出/导入功能 ====================
 
 /**
  * 导出存档：调用 BackupService 导出 JSON 文件
  */
 async function handleExport() {
-  eventBus.emit(GameEvents.UI_CLICK, { source: 'export_archive' });
-  try {
-    await characterStore.exportBackup();
-    eventBus.emit(GameEvents.DATA_EXPORTED, null);
-    // P9-102 修复：导出存档成功后 toast 提示用户
-    toast.show({ message: '存档导出成功', type: 'success' });
-  } catch (error) {
-    showResult(false, '导出失败', (error as Error).message || '未知错误');
-  }
+  await runExclusive(async () => {
+    eventBus.emit(GameEvents.UI_CLICK, { source: 'export_archive' });
+    try {
+      await characterStore.exportBackup();
+      eventBus.emit(GameEvents.DATA_EXPORTED, null);
+      // P9-102 修复：导出存档成功后 toast 提示用户
+      toast.show({ message: '存档导出成功', type: 'success' });
+    } catch (error) {
+      showResult(false, '导出失败', (error as Error).message || '未知错误');
+    }
+  });
 }
 
 /**
  * 触发导入：打开文件选择对话框
  */
 function triggerImport() {
+  if (busy.value) return;
   eventBus.emit(GameEvents.UI_CLICK, { source: 'import_btn' });
   fileInputRef.value?.click();
 }
@@ -222,6 +253,11 @@ async function handleFileSelected(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
+  // P15-1003 修复：已有存档操作在飞时不再进入导入流程
+  if (busy.value) {
+    input.value = '';
+    return;
+  }
 
   try {
     const validation = await characterStore.validateImportBackup(file);
@@ -254,41 +290,43 @@ function cancelImport() {
  * 确认导入：执行数据导入并刷新角色列表
  */
 async function confirmImport() {
-  eventBus.emit(GameEvents.UI_CLICK, { source: 'confirm_import' });
-  if (!selectedFile.value) return;
-  showImportModal.value = false;
+  await runExclusive(async () => {
+    eventBus.emit(GameEvents.UI_CLICK, { source: 'confirm_import' });
+    if (!selectedFile.value) return;
+    showImportModal.value = false;
 
-  let result: ImportResult;
-  try {
-    result = await characterStore.importBackup(selectedFile.value);
-  } catch (error) {
-    // P14-904 修复：仅导入本身的异常才提示"导入失败"
-    showResult(false, '导入失败', (error as Error).message || '未知错误');
-    selectedFile.value = null;
-    return;
-  }
-
-  if (result.success) {
-    eventBus.emit(GameEvents.DATA_IMPORTED, null);
-    // 刷新数据和角色列表
-    // P14-904 修复：DB 导入已成功，refreshData 失败单独提示刷新异常，
-    // 原实现被外层 catch 吞掉并向用户显示"导入失败"，否定了已完成的导入结果
+    let result: ImportResult;
     try {
-      await refreshData();
-      showResult(true, '导入成功', `已成功导入 ${result.importedStores.length} 张数据表`);
-    } catch (refreshError) {
-      showResult(
-        true,
-        '导入成功（刷新异常）',
-        `数据已导入 ${result.importedStores.length} 张数据表，但界面数据刷新失败：` +
-          `${(refreshError as Error).message || '未知错误'}。重新打开界面后生效。`
-      );
+      result = await characterStore.importBackup(selectedFile.value);
+    } catch (error) {
+      // P14-904 修复：仅导入本身的异常才提示"导入失败"
+      showResult(false, '导入失败', (error as Error).message || '未知错误');
+      selectedFile.value = null;
+      return;
     }
-  } else {
-    showResult(false, '导入失败', result.error || '未知错误');
-  }
 
-  selectedFile.value = null;
+    if (result.success) {
+      eventBus.emit(GameEvents.DATA_IMPORTED, null);
+      // 刷新数据和角色列表
+      // P14-904 修复：DB 导入已成功，refreshData 失败单独提示刷新异常，
+      // 原实现被外层 catch 吞掉并向用户显示"导入失败"，否定了已完成的导入结果
+      try {
+        await refreshData();
+        showResult(true, '导入成功', `已成功导入 ${result.importedStores.length} 张数据表`);
+      } catch (refreshError) {
+        showResult(
+          true,
+          '导入成功（刷新异常）',
+          `数据已导入 ${result.importedStores.length} 张数据表，但界面数据刷新失败：` +
+            `${(refreshError as Error).message || '未知错误'}。重新打开界面后生效。`
+        );
+      }
+    } else {
+      showResult(false, '导入失败', result.error || '未知错误');
+    }
+
+    selectedFile.value = null;
+  });
 }
 
 /**
@@ -313,6 +351,7 @@ function showResult(success: boolean, title: string, message: string) {
 
 /** 触发修复基础数据：弹出确认弹窗 */
 function triggerRepair() {
+  if (busy.value) return;
   eventBus.emit(GameEvents.UI_CLICK, { source: 'repair_base_data_btn' });
   showRepairModal.value = true;
 }
@@ -325,20 +364,22 @@ function cancelRepair() {
 
 /** 确认修复：执行数据修复并刷新 */
 async function confirmRepair() {
-  eventBus.emit(GameEvents.UI_CLICK, { source: 'confirm_repair' });
-  showRepairModal.value = false;
+  await runExclusive(async () => {
+    eventBus.emit(GameEvents.UI_CLICK, { source: 'confirm_repair' });
+    showRepairModal.value = false;
 
-  try {
-    await characterStore.repairBaseData();
-    // 刷新数据和角色列表
-    await refreshData();
-    repairSuccess.value = true;
-    repairMessage.value = '基础数据已成功修复，所有配置表已重置为默认值。';
-  } catch (error) {
-    repairSuccess.value = false;
-    repairMessage.value = (error as Error).message || '修复过程中发生未知错误';
-  }
-  showRepairResultModal.value = true;
+    try {
+      await characterStore.repairBaseData();
+      // 刷新数据和角色列表
+      await refreshData();
+      repairSuccess.value = true;
+      repairMessage.value = '基础数据已成功修复，所有配置表已重置为默认值。';
+    } catch (error) {
+      repairSuccess.value = false;
+      repairMessage.value = (error as Error).message || '修复过程中发生未知错误';
+    }
+    showRepairResultModal.value = true;
+  });
 }
 
 /** 关闭修复结果弹窗 */
@@ -356,6 +397,7 @@ function closeRepairResult() {
  * 迁移流程参照 confirmRepair 模式：确认弹窗 → 执行 → 结果弹窗。
  */
 function triggerMigration() {
+  if (busy.value) return;
   eventBus.emit(GameEvents.UI_CLICK, { source: 'migration_btn' });
   showMigrationModal.value = true;
 }
@@ -377,27 +419,32 @@ function cancelMigration() {
  * 迁移失败：显示错误信息，保留 versionMismatch 状态，用户可重试或导出存档后重装。
  */
 async function confirmMigration() {
-  eventBus.emit(GameEvents.UI_CLICK, { source: 'confirm_migration' });
-  showMigrationModal.value = false;
+  // P15-1003 修复：迁移必须与导出/导入/修复共享同一 in-flight 互斥（runExclusive）。
+  // 仅靠确认按钮的 :disabled="busy" 不足以收口——不设 busy 时迁移在飞期间
+  // 用户仍可点导出/导入/修复，两条全量清表重写链路并发执行导致存档损坏。
+  await runExclusive(async () => {
+    eventBus.emit(GameEvents.UI_CLICK, { source: 'confirm_migration' });
+    showMigrationModal.value = false;
 
-  try {
-    const result = await migrationService.runStartupMigration();
-    if (result.success) {
-      migrationSuccess.value = true;
-      migrationMessage.value = `存档已从 v${result.fromVersion} 迁移至 v${result.toVersion}`;
-      // 通知父组件重新初始化各 Store，刷新 versionMismatch 状态
-      emit('migrated');
-      // 刷新本组件的基础数据与角色列表（迁移可能改写角色数据）
-      await refreshData();
-    } else {
+    try {
+      const result = await migrationService.runStartupMigration();
+      if (result.success) {
+        migrationSuccess.value = true;
+        migrationMessage.value = `存档已从 v${result.fromVersion} 迁移至 v${result.toVersion}`;
+        // 通知父组件重新初始化各 Store，刷新 versionMismatch 状态
+        emit('migrated');
+        // 刷新本组件的基础数据与角色列表（迁移可能改写角色数据）
+        await refreshData();
+      } else {
+        migrationSuccess.value = false;
+        migrationMessage.value = result.error || '迁移失败，请尝试导出存档后重新安装';
+      }
+    } catch (error) {
       migrationSuccess.value = false;
-      migrationMessage.value = result.error || '迁移失败，请尝试导出存档后重新安装';
+      migrationMessage.value = (error as Error).message || '迁移过程中发生未知错误';
     }
-  } catch (error) {
-    migrationSuccess.value = false;
-    migrationMessage.value = (error as Error).message || '迁移过程中发生未知错误';
-  }
-  showMigrationResultModal.value = true;
+    showMigrationResultModal.value = true;
+  });
 }
 
 /** 关闭迁移结果弹窗 */
@@ -500,6 +547,16 @@ function closeMigrationResult() {
   50% {
     box-shadow: 0 0 14px rgba(255, 80, 0, 0.6);
   }
+}
+
+/* P15-1003 修复：存档操作在飞期间四个按钮与确认按钮禁用 */
+.action-btn:disabled,
+.confirm-btn-delete:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+  animation: none;
 }
 
 </style>

@@ -176,6 +176,19 @@ describe('CharacterSelect 主菜单组件（4 按钮重构后）', () => {
       expect(audioPopup.exists()).toBe(true);
       expect(audioPopup.props('visible')).toBe(true);
     });
+
+    // P15-1000：迁移门禁未放行时禁用音频设置入口（其确认会经 persist 写库）
+    it('versionMismatch=true 时 SystemPopup emit open-audio 不挂载 AudioSettingsPopup', async () => {
+      const wrapper = mountComp({ versionMismatch: true });
+      await wrapper.find('.menu-btn-system').trigger('click');
+      expect(wrapper.findComponent(SystemPopup).props('visible')).toBe(true);
+
+      wrapper.findComponent(SystemPopup).vm.$emit('open-audio');
+      await wrapper.vm.$nextTick();
+
+      // 门禁拦截：音量设置弹窗不应被懒挂载
+      expect(wrapper.findComponent(AudioSettingsPopup).exists()).toBe(false);
+    });
   });
 
   describe('SystemPopup 复用配置', () => {

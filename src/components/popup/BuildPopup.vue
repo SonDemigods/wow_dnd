@@ -7,7 +7,10 @@
           @click="activeTab = 'skills'"
         >
           <BaseIcon :name="COMMON_ICONS.swordSpin" gradient="gold" :size="16" /> 技能
-          <MenuBadge v-if="talentStore.availablePoints > 0" :count="0" variant="info" />
+          <!-- P15-1020 修复：原 :count="0" 使 MenuBadge 内 visible=count!==0 恒为 false，
+               即便外层 v-if 成立也永不渲染。改传 -1（MenuBadge 约定的纯点形态），
+               有可分配点数时以蓝点提示玩家前往处理 -->
+          <MenuBadge v-if="talentStore.availablePoints > 0" :count="-1" variant="info" />
         </button>
         <button
           :class="['build-tab', { active: activeTab === 'talents' }]"
@@ -52,13 +55,16 @@ const talentStore = useTalentStore();
 const activeTab = ref<'skills' | 'talents'>('skills');
 
 // 打开时若有未分配天赋点，默认切到天赋段
+// P15-1011 修复：GameMain 对弹窗懒挂载（v-if + visible 同时置 true），组件挂载时
+// props.visible 已为 true，缺 immediate 会导致首开永不切天赋段（有天赋点也被留在
+// 技能段）。回调仅按 val 决定分段，挂载即 true 场景幂等安全。
 watch(() => props.visible, (val) => {
   if (val && talentStore.availablePoints > 0) {
     activeTab.value = 'talents';
   } else if (val) {
     activeTab.value = 'skills';
   }
-});
+}, { immediate: true });
 </script>
 
 <style lang="less" scoped>

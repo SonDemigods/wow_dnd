@@ -110,12 +110,15 @@
               >
                 {{ isEquipped(selectedEntry.item.itemId) ? '卸下' : '装备' }}
               </button>
+              <!-- P15-301 修复：任务物品不提供丢弃入口，仅提示不可丢弃 -->
               <button
+                v-if="selectedEntry.info?.kind !== 'quest'"
                 class="action-btn drop"
                 @click="dropItem(selectedEntry.item.itemId)"
               >
                 丢弃
               </button>
+              <span v-else class="quest-drop-tip">任务物品不可丢弃</span>
             </div>
           </template>
           <EmptyState v-else icon="backpack" text="点击物品查看详情" />
@@ -221,8 +224,16 @@ const pendingAnimCleanup: Array<{ el: HTMLElement; handler: EventListenerOrEvent
 
 /** 注册一次性 animationend 监听器并加入清理队列 */
 function registerAnimCleanup(el: HTMLElement, handler: () => void): void {
-  pendingAnimCleanup.push({ el, handler });
-  el.addEventListener('animationend', handler, { once: true });
+  // P15-991 修复：{ once:true } 只摘除 DOM 监听，不会从 pendingAnimCleanup 出队，
+  // 长时间会话里每次装备/卸下动画都会残留一条条目使队列线性增长。
+  // 用包装 handler：动画结束触发后除执行原逻辑外，把自己从清理队列移除。
+  const wrapped = (): void => {
+    handler();
+    const idx = pendingAnimCleanup.findIndex((entry) => entry.handler === wrapped);
+    if (idx !== -1) pendingAnimCleanup.splice(idx, 1);
+  };
+  pendingAnimCleanup.push({ el, handler: wrapped });
+  el.addEventListener('animationend', wrapped, { once: true });
 }
 
 defineProps<{
@@ -244,11 +255,16 @@ const selectedEntry = ref<ItemEntry | null>(null);
 // 丢弃确认弹窗状态
 const showDropConfirm = ref(false);
 const pendingDropItemId = ref<string | null>(null);
+// P15-980 修复：确认丢弃 in-flight 标志（非响应式，仅用于同步防重入）
+let dropConfirmInFlight = false;
 
 // 装备槽位选择弹窗状态
 const showSlotSelect = ref(false);
 const availableSlots = ref<EquipmentSlot[]>([]);
 const pendingEquipItem = ref<EquipmentItem | null>(null);
+// P15-983 修复：装备 in-flight 标志（非响应式，仅用于同步防重入，
+// 与 P15-980 dropConfirmInFlight 同款姿势，拦截单槽直装路径的连点双扣）
+let equipInFlight = false;
 
 /** 直接从 Store 读取的响应式背包物品列表 */
 const inventoryItems = computed(() => inventoryStore.inventory);
@@ -418,7 +434,12 @@ async function useItem(itemId: string) {
 
   // 使用物品（内部处理HP/MP恢复和堆叠数量递减）
   const success = await inventoryStore.useItemByIndex(index);
-  if (!success) return;
+  if (!success) {
+    // P15-981 修复：失败静默 return 用户无感知，补充 toast 提示
+    // （含连点时 store 层互斥保护拒绝重入的场景）
+    toast.show({ message: '物品使用失败，请重试', type: 'warning' });
+    return;
+  }
 
   // 物品使用弹跳动画
   // P3 TS-13 修复：使用 instanceof 守卫收窄 HTMLElement 类型，替代 as 断言
@@ -484,6 +505,12 @@ function equipItem(itemId: string) {
 }
 
 async function doEquip(item: EquipmentItem, slot: EquipmentSlot) {
+  // P15-983 修复：单可用槽位直装路径不经过槽位选择遮罩，连点两次"装备"按钮时
+  // equipmentStore.equipItem 同步扣 1 件后第二次仍会成功 → 多消耗一件装备。
+  // 与 useItem（store 层互斥 + P15-981 toast）对齐，在弹窗层做同步防重入：
+  // 入口判 busy 即 return，finally 复位；selectEquipSlot 亦经此收口，无需重复守卫
+  if (equipInFlight) return;
+  equipInFlight = true;
   // P11-602 修复：用 try/finally 确保弹窗状态始终被清理
   try {
     const success = await equipmentStore.equipItem(slot, item);
@@ -514,6 +541,8 @@ async function doEquip(item: EquipmentItem, slot: EquipmentSlot) {
   } finally {
     showSlotSelect.value = false;
     pendingEquipItem.value = null;
+    // P15-983 修复：无论成败均复位装备 in-flight 标志
+    equipInFlight = false;
   }
 }
 
@@ -531,33 +560,56 @@ function cancelSlotSelect() {
 }
 
 function dropItem(itemId: string) {
+  // P15-301 修复：任务物品不提供丢弃入口，此处兜底拦截异常入口（如详情数据过期）
+  if (inventoryStore.getItemInfo(itemId)?.kind === 'quest') {
+    toast.show({ message: '任务物品不可丢弃', type: 'warning' });
+    return;
+  }
   eventBus.emit(GameEvents.UI_CLICK, { source: 'inventory_drop_item' });
   pendingDropItemId.value = itemId;
   showDropConfirm.value = true;
 }
 
 async function confirmDrop() {
+  // P15-980 修复：确认按钮连点时，第二次会经 findSelectedOrFirstIndex 重新定位
+  // 到另一堆同 ID 物品再删一次（误删不可恢复）。此处同步拒绝重入，
+  // 并在首个 await 前立即关闭确认弹窗（对齐 QuestPanel "先关弹窗再 await" 的正确姿势）
+  if (dropConfirmInFlight) return;
   const itemId = pendingDropItemId.value;
   if (!itemId) return;
-
-  const info = inventoryStore.getItemInfo(itemId);
-  // 优先丢弃选中的那一组
-  const index = findSelectedOrFirstIndex(itemId);
-  if (index !== -1) {
-    // P11-601 修复：await removeItemByIndex 完成后再 loadInventory，避免竞态条件
-    await inventoryStore.removeItemByIndex(index);
-    eventBus.emit(GameEvents.ITEM_DROPPED, { itemId });
-    toast.show({
-      message: `已丢弃 ${info?.name || '物品'}`,
-      type: 'info',
-      icon: '🗑️'
-    });
-    await loadInventory();
-    selectedEntry.value = null;
-  }
-
+  dropConfirmInFlight = true;
   showDropConfirm.value = false;
-  pendingDropItemId.value = null;
+
+  try {
+    const info = inventoryStore.getItemInfo(itemId);
+    // 优先丢弃选中的那一组
+    const index = findSelectedOrFirstIndex(itemId);
+    if (index !== -1) {
+      // P11-601 修复：await removeItemByIndex 完成后再 loadInventory，避免竞态条件
+      // P15-301 修复：store 层返回 0 表示拒绝移除（任务物品 / 无当前角色），
+      // 此时不报"已丢弃"也不发 ITEM_DROPPED，避免 UI 与存档不一致
+      const removed = await inventoryStore.removeItemByIndex(index);
+      if (removed > 0) {
+        eventBus.emit(GameEvents.ITEM_DROPPED, { itemId });
+        toast.show({
+          message: `已丢弃 ${info?.name || '物品'}`,
+          type: 'info',
+          icon: '🗑️'
+        });
+        await loadInventory();
+        selectedEntry.value = null;
+      } else {
+        toast.show({
+          message: info?.kind === 'quest' ? '任务物品不可丢弃' : '丢弃失败，请重试',
+          type: 'warning'
+        });
+      }
+    }
+  } finally {
+    // P15-980 修复：无论成败失败均复位待丢弃标记与 in-flight 标志
+    pendingDropItemId.value = null;
+    dropConfirmInFlight = false;
+  }
 }
 
 function cancelDrop() {
@@ -854,6 +906,13 @@ onUnmounted(() => {
 .action-btn.drop {
   background: linear-gradient(135deg, #ff4444, #cc0000);
   color: @popup-text-color;
+}
+
+/* P15-301：任务物品无丢弃入口，改为文字提示 */
+.quest-drop-tip {
+  align-self: center;
+  color: @color-dodge;
+  font-size: @font-sm;
 }
 
 .slot-select-content {

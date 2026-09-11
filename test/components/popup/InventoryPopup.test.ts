@@ -27,8 +27,10 @@ import { useInventoryStore } from '@/modules/inventory';
 import { useGameStore } from '@/modules/game';
 import { useEquipmentStore } from '@/modules/equipment';
 import { eventBus, GameEvents } from '@/modules/bus';
+import { useToast } from '@/composables/useToast';
 import { createStubPinia } from '../../utils/setup';
 import type { Item } from '@/modules/inventory';
+import type { EquipmentItem } from '@/modules/equipment';
 
 vi.mock('@iconify/vue', async () => {
   const { defineComponent, h } = await import('vue');
@@ -222,6 +224,48 @@ describe('InventoryPopup 背包弹窗组件', () => {
     expect(inventoryStore.removeItemByIndex).toHaveBeenCalledWith(0);
   });
 
+  // P15-301 修复：quest 任务物品不得提供丢弃入口，避免任务链永久卡死
+  it('选中任务物品时不渲染"丢弃"按钮并提示任务物品不可丢弃', async () => {
+    const pinia = createStubPinia();
+    const inventoryStore = useInventoryStore();
+    const itemMap = new Map<string, Item>([
+      [
+        'quest_01',
+        {
+          id: 'quest_01',
+          name: '狼王的牙齿',
+          kind: 'quest',
+          capabilities: ['describable'],
+          rarity: 'common',
+          icon: 'quest',
+          description: '交给猎人营地的任务物品',
+          value: 0,
+          stackable: false,
+          consumable: false,
+          effects: [],
+        },
+      ],
+    ]);
+    inventoryStore.$patch((state) => {
+      state.inventory = [{ itemId: 'quest_01', count: 1 }];
+    });
+    vi.mocked(inventoryStore.getItemInfo).mockImplementation(
+      (id: string) => itemMap.get(id) || null
+    );
+
+    const wrapper = mount(InventoryPopup, {
+      props: { visible: true },
+      global: { plugins: [pinia] },
+    });
+
+    // 选中任务物品
+    await wrapper.find('.item-slot').trigger('click');
+
+    expect(wrapper.find('.action-btn.drop').exists()).toBe(false);
+    expect(wrapper.find('.quest-drop-tip').text()).toBe('任务物品不可丢弃');
+    expect(inventoryStore.removeItemByIndex).not.toHaveBeenCalled();
+  });
+
   it('BasePopup 关闭按钮触发 close 事件', async () => {
     const pinia = createStubPinia();
     const wrapper = mount(InventoryPopup, {
@@ -347,6 +391,149 @@ describe('InventoryPopup 背包弹窗组件', () => {
       // 扣减的是第二组（索引 1）；其耗尽后 selectedEntry 被清除，详情回退空态
       expect(inventoryStore.useItemByIndex).toHaveBeenCalledWith(1);
       expect(wrapper.find('.item-detail').text()).toContain('点击物品查看详情');
+    });
+  });
+
+  // P15-980 / P15-981 修复：确认丢弃与使用物品的连点并发防护
+  describe('P15-980/981 连点并发防护', () => {
+    /** 预设单堆叠治疗药水并 mock 物品模板查询 */
+    function setupPotion(inventoryStore: ReturnType<typeof useInventoryStore>) {
+      const potion: Item = {
+        id: 'potion_01',
+        name: '治疗药水',
+        kind: 'consumable',
+        capabilities: ['describable', 'usable', 'stackable', 'sellable'],
+        subtype: 'potion',
+        rarity: 'common',
+        icon: 'potion',
+        description: '恢复 50 点生命值',
+        value: 10,
+        stackable: true,
+        consumable: true,
+        effects: [{ type: 'health_restore', value: 50 }],
+        useMode: 'instant',
+      };
+      inventoryStore.$patch((state) => {
+        state.inventory = [{ itemId: 'potion_01', count: 3 }];
+      });
+      vi.mocked(inventoryStore.getItemInfo).mockImplementation(
+        (id: string) => (id === 'potion_01' ? potion : null)
+      );
+    }
+
+    it('P15-980：连点确认丢弃按钮只删除一堆物品', async () => {
+      const pinia = createStubPinia();
+      const inventoryStore = useInventoryStore();
+      setupPotion(inventoryStore);
+      vi.mocked(inventoryStore.removeItemByIndex).mockResolvedValue(1);
+
+      const wrapper = mount(InventoryPopup, {
+        props: { visible: true },
+        global: { plugins: [pinia] },
+      });
+
+      // 选中物品并打开丢弃确认弹窗
+      await wrapper.find('.item-slot').trigger('click');
+      await wrapper.find('.action-btn.drop').trigger('click');
+      const confirmBtn = wrapper.findAll('button').find((b) => b.text() === '确认');
+      expect(confirmBtn).toBeTruthy();
+
+      // 连点两次确认（第二次发生在首次结算完成之前）
+      await confirmBtn!.trigger('click');
+      await confirmBtn!.trigger('click');
+      await flushPromises();
+
+      // 只执行一次移除；第二次点击被 in-flight 守卫忽略
+      expect(inventoryStore.removeItemByIndex).toHaveBeenCalledTimes(1);
+      expect(inventoryStore.removeItemByIndex).toHaveBeenCalledWith(0);
+    });
+
+    it('P15-981：使用物品失败时展示警告 toast 而非静默返回', async () => {
+      const pinia = createStubPinia();
+      const inventoryStore = useInventoryStore();
+      setupPotion(inventoryStore);
+      // store 层互斥保护拒绝重入（或任何其他失败）时返回 false
+      vi.mocked(inventoryStore.useItemByIndex).mockResolvedValue(false);
+      const toast = useToast();
+      toast.close();
+
+      const wrapper = mount(InventoryPopup, {
+        props: { visible: true },
+        global: { plugins: [pinia] },
+      });
+
+      await wrapper.find('.item-slot').trigger('click');
+      await wrapper.find('.action-btn.use').trigger('click');
+      await flushPromises();
+
+      expect(inventoryStore.useItemByIndex).toHaveBeenCalledWith(0);
+      expect(toast.message.value).toContain('物品使用失败');
+      expect(toast.type.value).toBe('warning');
+      toast.close();
+    });
+  });
+
+  // P15-983 修复：单可用槽位直装路径的连点防抖
+  describe('P15-983 单槽直装连点防抖', () => {
+    it('P15-983：连点两次"装备"按钮只触发一次 equipItem（只扣一件）', async () => {
+      // Arrange：胸甲模板（仅 chest 单槽）+ 背包内 2 件同 ID 装备
+      const pinia = createStubPinia();
+      const inventoryStore = useInventoryStore();
+      const equipmentStore = useEquipmentStore();
+      const chestItem: EquipmentItem = {
+        id: 'chest_01',
+        name: '铁甲胸铠',
+        kind: 'equipment',
+        subtype: 'chest',
+        capabilities: ['describable', 'equippable'],
+        rarity: 'common',
+        icon: 'armor',
+        description: '测试用胸甲',
+        value: 20,
+        stackable: false,
+        consumable: false,
+        bonus: {},
+        slots: ['chest'],
+        occupies: ['chest'],
+      };
+      inventoryStore.$patch((state) => {
+        state.inventory = [{ itemId: 'chest_01', count: 2 }];
+      });
+      vi.mocked(inventoryStore.getItemInfo).mockImplementation(
+        (id: string) => (id === 'chest_01' ? chestItem : null)
+      );
+      vi.mocked(equipmentStore.getEquipmentTemplate).mockReturnValue(chestItem);
+      vi.mocked(equipmentStore.isSlotLocked).mockReturnValue(false);
+      // 受控挂起的 equipItem：首次调用未结算前发生第二次点击，用于验证防抖计数
+      let resolveEquip: ((v: boolean) => void) | null = null;
+      vi.mocked(equipmentStore.equipItem).mockImplementation(
+        () => new Promise<boolean>((resolve) => { resolveEquip = resolve; })
+      );
+
+      const wrapper = mount(InventoryPopup, {
+        props: { visible: true },
+        global: { plugins: [pinia] },
+      });
+
+      // Act：选中物品后，在首次装备未结算前连点两次"装备"
+      await wrapper.find('.item-slot').trigger('click');
+      const equipBtn = wrapper.find('.action-btn.equip');
+      expect(equipBtn.text()).toBe('装备');
+      await equipBtn.trigger('click');
+      await equipBtn.trigger('click');
+
+      // Assert：第二次点击被 in-flight 守卫忽略，equipItem 仅执行一次（只扣一件）
+      expect(equipmentStore.equipItem).toHaveBeenCalledTimes(1);
+      expect(equipmentStore.equipItem).toHaveBeenCalledWith('chest', chestItem);
+
+      // 结算首次装备，复位标志后再次点击应可正常发起（守卫不误伤后续操作）
+      resolveEquip?.(true);
+      await flushPromises();
+      await wrapper.find('.item-slot').trigger('click');
+      await wrapper.find('.action-btn.equip').trigger('click');
+      resolveEquip?.(false);
+      await flushPromises();
+      expect(equipmentStore.equipItem).toHaveBeenCalledTimes(2);
     });
   });
 });

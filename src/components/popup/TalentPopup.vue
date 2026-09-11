@@ -273,7 +273,7 @@ async function unlearnSelected(): Promise<void> {
 
 const showResetConfirm = ref(false);
 
-function confirmReset(): void {
+async function confirmReset(): Promise<void> {
   if (!showResetConfirm.value) {
     showResetConfirm.value = true;
     showToast('再次点击「重置天赋」以确认重置');
@@ -282,9 +282,17 @@ function confirmReset(): void {
     resetConfirmTimer = setTimeout(() => { showResetConfirm.value = false; }, 3000);
     return;
   }
-  talentStore.resetAllAllocations();
-  showResetConfirm.value = false;
-  showToast('已重置所有天赋分配');
+  // P15-985 修复：resetAllAllocations 为 async，原实现未 await 即提示"已重置"，
+  // 且无 catch 导致假成功 + unhandled rejection。现对齐 TalentsPanel 的
+  // await 写法并补充 try/catch：真实成功后才关闭确认态并提示，失败给中文错误提示
+  try {
+    await talentStore.resetAllAllocations();
+    showResetConfirm.value = false;
+    showToast('已重置所有天赋分配');
+  } catch (e) {
+    console.error('[TalentPopup] confirmReset 重置天赋失败:', e);
+    showToast('重置天赋失败，请重试');
+  }
 }
 
 // P8-502 修复：组件卸载时清理未完成的 setTimeout 计时器

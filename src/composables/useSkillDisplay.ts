@@ -10,6 +10,30 @@ import type { Skill, SkillType } from '@/modules/skill';
 import type { EffectType } from '@/modules/combat/effects/effect-type';
 import type { Stats } from '@/modules/character';
 import { calculateSkillDamage } from '@/modules/skill';
+import { useCombatStore } from '@/modules/combat/store';
+
+/**
+ * P15-987：取与战斗结算同口径的终结技消耗量（consumedAmount）用于展示。
+ *
+ * 结算侧（usePlayerSkill → castSkill → calculateSkillDamage）对 skill.scalingResource
+ * 终结技按 `base × consumedAmount × scalingMultiplier` 缩放，consumedAmount = 施放时
+ * 战斗内该副资源的 currentValue（施放即全量消耗）。展示侧原实现未传该参数，
+ * 导致战斗按钮/详情按未缩放 base 显示，远低于实际结算值。
+ *
+ * 口径：
+ * - 非终结技返回 undefined，calculateSkillDamage 保持现行未缩放行为；
+ * - 终结技在战斗内从 combatStore.resourceSystems 惰性读取当前值（只读不消耗），
+ *   并取 ≥1 下限（结算侧要求至少 1 点才可施放）；
+ * - 战斗外（资源系统未初始化/无该资源）返回 undefined，维持原 base 展示。
+ */
+function getDisplayConsumedAmount(skill: Skill): number | undefined {
+  if (!skill.scalingResource) return undefined;
+  const scalingSys = useCombatStore().resourceSystems.find(
+    sys => sys.type === skill.scalingResource
+  );
+  if (!scalingSys) return undefined;
+  return scalingSys.currentValue >= 1 ? scalingSys.currentValue : 1;
+}
 
 /**
  * 技能目标类型
@@ -51,7 +75,8 @@ const effectTypeNames: Record<EffectType, string> = {
   poison: '中毒', burn: '灼烧', stun: '眩晕', freeze: '冰冻',
   silence: '沉默', shield: '护盾', attack_up: '加攻', attack_down: '降攻',
   defense_up: '加防', defense_down: '降防', speed_up: '加速', speed_down: '减速',
-  regen: '回复', vulnerable: '易伤', thorn: '反伤'
+  regen: '回复', vulnerable: '易伤', thorn: '反伤',
+  defend_stance: '防御姿态',
 };
 
 export function useSkillDisplay() {
@@ -79,16 +104,17 @@ export function useSkillDisplay() {
   function getSkillEffectText(skill: Skill, stats?: Stats): string {
     if (!skill.effect) return '';
     const { type, value } = skill.effect;
+    // P15-987：三处展示计算补传与结算侧同口径的 consumedAmount（终结技缩放，非终结技为 undefined）
     if (type === 'physical_damage' || type === 'magic_damage') {
-      const estimated = stats ? calculateSkillDamage(skill, stats) : value;
+      const estimated = stats ? calculateSkillDamage(skill, stats, getDisplayConsumedAmount(skill)) : value;
       return `造成 ${estimated} 点伤害`;
     }
     if (type === 'health_restore') {
-      const estimated = stats ? calculateSkillDamage(skill, stats) : value;
+      const estimated = stats ? calculateSkillDamage(skill, stats, getDisplayConsumedAmount(skill)) : value;
       return `恢复 ${estimated} 点生命值`;
     }
     if (type === 'mana_restore') {
-      const estimated = stats ? calculateSkillDamage(skill, stats) : value;
+      const estimated = stats ? calculateSkillDamage(skill, stats, getDisplayConsumedAmount(skill)) : value;
       return `恢复 ${estimated} 点法力值`;
     }
     if (type === 'buff' && skill.buffs) {
@@ -121,7 +147,8 @@ export function useSkillDisplay() {
     const effect = skill.effect;
     if (!effect) return '';
     const value = effect.value ?? 0;
-    const estimated = stats ? calculateSkillDamage(skill, stats) : value;
+    // P15-987：战斗按钮简述同样补传终结技消耗量，与结算口径一致
+    const estimated = stats ? calculateSkillDamage(skill, stats, getDisplayConsumedAmount(skill)) : value;
     switch (effect.type) {
       case 'physical_damage': return `物理伤害${estimated}`;
       case 'magic_damage': return `魔法伤害${estimated}`;

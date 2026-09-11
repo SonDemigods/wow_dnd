@@ -16,7 +16,10 @@
  */
 import { describe, it, expect } from 'vitest';
 import { useSkillDisplay } from '@/composables/useSkillDisplay';
-import type { Skill } from '@/modules/skill';
+import { calculateSkillDamage, type Skill } from '@/modules/skill';
+import { useCombatStore } from '@/modules/combat/store';
+import type { ResourceSystem } from '@/modules/combat/resources/types';
+import { createTestPinia } from '../utils/setup';
 
 /** 构造测试用 Skill 对象，默认为物理伤害技能（value=50） */
 function makeSkill(o: Partial<Skill> = {}): Skill {
@@ -332,6 +335,65 @@ describe('useSkillDisplay - 技能展示工具函数', () => {
     it('未知 effect.type 返回空字符串', () => {
       const skill = { ...makeSkill(), effect: { type: 'unknown', value: 99 } } as Skill;
       expect(getSkillEffectBrief(skill)).toBe('');
+    });
+  });
+
+  // P15-987 修复：终结技展示值必须与结算公式（base × consumedAmount × 倍率）同口径
+  describe('P15-987 终结技展示缩放', () => {
+    /** 终结技：base = 50 + str×coefficient(2)；倍率 3，副资源 combo_point */
+    function makeFinisher(): Skill {
+      return makeSkill({
+        effect: { type: 'physical_damage', value: 50, coefficient: 2 },
+        scalingResource: 'combo_point',
+        scalingMultiplier: 3,
+      });
+    }
+
+    /** 预设战斗资源系统中连击点数量（只构造读取所需的 type/currentValue） */
+    function setupCombatResource(currentValue: number) {
+      createTestPinia();
+      const combatStore = useCombatStore();
+      const fakeSys = { type: 'combo_point', currentValue } as ResourceSystem;
+      combatStore.$patch((s) => {
+        s.resourceSystems = [fakeSys];
+      });
+      return combatStore;
+    }
+
+    const stats = { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 };
+
+    it('P15-987：战斗内展示值=结算公式值（给定 consumedAmount 断言放大）', () => {
+      // Arrange：连击点 5 点
+      setupCombatResource(5);
+      const skill = makeFinisher();
+      const { getSkillEffectText, getSkillEffectBrief } = useSkillDisplay();
+      // 结算口径基准：base=50+10×2=70 → floor(70×5×3)=1050
+      const settled = calculateSkillDamage(skill, stats, 5);
+      expect(settled).toBe(1050);
+
+      // Act & Assert：详情文本与按钮简述均按结算口径放大，而非未缩放的 70
+      expect(getSkillEffectText(skill, stats)).toBe(`造成 ${settled} 点伤害`);
+      expect(getSkillEffectBrief(skill, stats)).toBe(`物理伤害${settled}`);
+    });
+
+    it('P15-987：战斗外（无战斗资源）维持未缩放 base 展示', () => {
+      // Arrange：全新 pinia，resourceSystems 未初始化
+      createTestPinia();
+      const skill = makeFinisher();
+      const { getSkillEffectText } = useSkillDisplay();
+
+      // Act & Assert：与 calculateSkillDamage 未传 consumedAmount 的现行行为一致
+      expect(getSkillEffectText(skill, stats)).toBe('造成 70 点伤害');
+    });
+
+    it('P15-987：非终结技不受影响，仍为未缩放 base', () => {
+      // Arrange：无 scalingResource 的普通技能，即便战斗内有连击点资源
+      setupCombatResource(5);
+      const skill = makeSkill({ effect: { type: 'physical_damage', value: 50, coefficient: 2 } });
+      const { getSkillEffectText } = useSkillDisplay();
+
+      // Act & Assert：base=50+10×2=70，不随副资源缩放
+      expect(getSkillEffectText(skill, stats)).toBe('造成 70 点伤害');
     });
   });
 });

@@ -21,9 +21,11 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { defineComponent, h } from 'vue';
 import { shallowMount, flushPromises } from '@vue/test-utils';
 import ExplorationView from '@/components/ExplorationView.vue';
+import ConfirmPopup from '@/components/common/ConfirmPopup.vue';
 import { useExplorationStore } from '@/modules/exploration';
 import { useGameStore } from '@/modules/game';
 import { useMapStore } from '@/modules/map';
+import { useToast } from '@/composables/useToast';
 import { eventBus } from '@/modules/bus';
 import { createStubPinia } from '../utils/setup';
 
@@ -169,6 +171,52 @@ describe('ExplorationView 探索视图组件', () => {
       shallowMount(ExplorationView, { global: { plugins: [pinia] } });
       await flushPromises();
       expect(explorationStore.enterArea).not.toHaveBeenCalled();
+    });
+  });
+
+  // P15-1022：init 从 DB 重载会回滚未落库的内存进度，标记存在时需提示玩家
+  describe('P15-1022 持久化失败回滚提示', () => {
+    it('persistFailed 标记存在时 init 后提示"探索进度可能未完全保存"并清除标记', async () => {
+      // Arrange：存在当前角色 + 上一次持久化失败标记
+      const toast = useToast();
+      toast.close();
+      useGameStore(pinia).$patch((state) => {
+        state.currentCharacterId = 'char-1';
+      });
+      const explorationStore = useExplorationStore(pinia);
+      explorationStore.$patch((state) => {
+        state.persistFailed = true;
+      });
+
+      // Act
+      shallowMount(ExplorationView, { global: { plugins: [pinia] } });
+      await flushPromises();
+
+      // Assert：init 照常执行，触发警示 toast 并清除标记
+      expect(explorationStore.init).toHaveBeenCalledWith('char-1');
+      expect(toast.message.value).toBe('探索进度可能未完全保存');
+      expect(toast.type.value).toBe('warning');
+      expect(explorationStore.clearPersistError).toHaveBeenCalledTimes(1);
+    });
+
+    it('persistFailed 标记不存在时 init 后不提示、不清除', async () => {
+      // Arrange：存在当前角色，但无失败标记（默认 false）
+      const toast = useToast();
+      toast.close();
+      useGameStore(pinia).$patch((state) => {
+        state.currentCharacterId = 'char-1';
+      });
+      const explorationStore = useExplorationStore(pinia);
+
+      // Act
+      shallowMount(ExplorationView, { global: { plugins: [pinia] } });
+      await flushPromises();
+
+      // Assert
+      expect(explorationStore.init).toHaveBeenCalledWith('char-1');
+      // 未触发新的 toast（Toast 为模块单例，message 会残留上一条，故断言 visible 未翻真）
+      expect(toast.visible.value).toBe(false);
+      expect(explorationStore.clearPersistError).not.toHaveBeenCalled();
     });
   });
 
@@ -397,6 +445,90 @@ describe('ExplorationView 探索视图组件', () => {
       // 阶段二：点击统一走 movePlayer 入口；completed 拒绝逻辑由 movePlayer 内部处理
       expect(explorationStore.movePlayer).toHaveBeenCalledWith(0, 0);
       expect(explorationStore.revealGrid).not.toHaveBeenCalled();
+    });
+
+    // P15-601：进入不同区域前若有未完成进度需先确认，防止 enterArea 直接覆盖
+    describe('区域切换覆盖确认（P15-601）', () => {
+      /** 预设：当前探索停在 zone-7（有未探索格、目标未达成），地图已指向 zone-9 */
+      function setupStaleProgress() {
+        const mapStore = useMapStore(pinia);
+        mapStore.$patch((state) => {
+          state.currentLocation = makeLocation('zone-9', '暴风城') as any;
+        });
+        const explorationStore = useExplorationStore(pinia);
+        explorationStore.$patch((state) => {
+          state.currentAreaId = 'zone-7';
+          state.explorationComplete = false;
+          state.grid = [
+            [
+              makeCell({ x: 0, y: 0, explored: true }),
+              makeCell({ x: 1, y: 0, explored: false }),
+            ],
+          ];
+        });
+        return explorationStore;
+      }
+
+      it('有未完成进度且区域不匹配时弹出确认且不立即 enterArea', async () => {
+        const explorationStore = setupStaleProgress();
+        const wrapper = shallowMount(ExplorationView, { global: { plugins: [pinia] } });
+        await flushPromises();
+
+        // 未确认前不得覆盖旧区域进度
+        expect(explorationStore.enterArea).not.toHaveBeenCalled();
+        const popup = wrapper.findComponent(ConfirmPopup);
+        expect(popup.exists()).toBe(true);
+        expect(popup.props('visible')).toBe(true);
+      });
+
+      it('确认后调用 enterArea 切换到目标区域并关闭弹窗', async () => {
+        const explorationStore = setupStaleProgress();
+        const wrapper = shallowMount(ExplorationView, { global: { plugins: [pinia] } });
+        await flushPromises();
+
+        const popup = wrapper.findComponent(ConfirmPopup);
+        popup.vm.$emit('confirm');
+        await flushPromises();
+
+        expect(explorationStore.enterArea).toHaveBeenCalledTimes(1);
+        expect(explorationStore.enterArea).toHaveBeenCalledWith('zone-9');
+        expect(popup.props('visible')).toBe(false);
+      });
+
+      it('取消后不切换区域，旧区域进度保留', async () => {
+        const explorationStore = setupStaleProgress();
+        const wrapper = shallowMount(ExplorationView, { global: { plugins: [pinia] } });
+        await flushPromises();
+
+        const popup = wrapper.findComponent(ConfirmPopup);
+        popup.vm.$emit('cancel');
+        await flushPromises();
+
+        expect(explorationStore.enterArea).not.toHaveBeenCalled();
+        expect(popup.props('visible')).toBe(false);
+        // 旧区域进度未被清除
+        expect(explorationStore.currentAreaId).toBe('zone-7');
+      });
+
+      it('进度已完成且无未探索格时直接 enterArea 不打扰用户', async () => {
+        const mapStore = useMapStore(pinia);
+        mapStore.$patch((state) => {
+          state.currentLocation = makeLocation('zone-9') as any;
+        });
+        const explorationStore = useExplorationStore(pinia);
+        explorationStore.$patch((state) => {
+          state.currentAreaId = 'zone-7';
+          state.explorationComplete = true;
+          state.grid = [
+            [makeCell({ x: 0, y: 0, explored: true })],
+          ];
+        });
+        const wrapper = shallowMount(ExplorationView, { global: { plugins: [pinia] } });
+        await flushPromises();
+
+        expect(explorationStore.enterArea).toHaveBeenCalledWith('zone-9');
+        expect(wrapper.findComponent(ConfirmPopup).props('visible')).toBe(false);
+      });
     });
 
     it('拖动超过阈值后释放不触发 movePlayer', async () => {

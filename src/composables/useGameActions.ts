@@ -16,7 +16,7 @@ import { useEnemyStore } from '@/modules/enemy';
 import { useCombatStore } from '@/modules/combat';
 import { ResourceSystemFactory } from '@/modules/combat/resources';
 import { useToast } from '@/composables/useToast';
-import { useQuestStore } from '@/modules/quest';
+import { errorReporter } from '@/utils/errorReport';
 import { useLogStore } from '@/modules/log';
 import { INVENTORY_SIZE } from '@/modules/inventory/service';
 import { useInventoryStore } from '@/modules/inventory';
@@ -30,6 +30,13 @@ export function useGameActions(onExit: () => void) {
 
   const currentContentTab = ref('map');
   const loading = ref(true);
+  /**
+   * P15-1002 修复：初始化失败标记。
+   * init 异常时 gameBootstrap 已 dispose（UI 回调与升级监听均已解除），
+   * 若仍把 loading 置 false，界面会呈现"假活"状态：地图可点但所有回调指向空实现。
+   * 保持 true 并置本标记，由 GameMain 渲染错误提示 + 返回主菜单入口。
+   */
+  const initError = ref(false);
   const showCharacterInfo = ref(false);
   const showInventory = ref(false);
   const showBuild = ref(false);
@@ -74,7 +81,6 @@ export function useGameActions(onExit: () => void) {
   const raceIcon = computed(() => characterStore.raceIcon);
 
   // ==================== 菜单徽章 ====================
-  const questStore = useQuestStore();
   const logStore = useLogStore();
   const inventoryStore = useInventoryStore();
 
@@ -87,8 +93,13 @@ export function useGameActions(onExit: () => void) {
   });
   /** 构筑徽章：未分配天赋点 */
   const buildBadge = computed(() => talentStore.availablePoints);
-  /** 进度徽章：任务数 + 日志未读 */
-  const progressBadge = computed(() => questStore.activeCount + logStore.unreadCount);
+  /**
+   * 进度徽章：仅统计日志未读数。
+   * P15-1020 修复：原 `activeCount + unreadCount` 把"进行中任务数"计入角标，
+   * 接任务后 activeCount 常驻 → 底部进度角标永不消失，失去"有新内容待查看"的提示语义。
+   * 任务数展示已由 ProgressPopup 任务分段角标承接，此处只保留"未读"这一可清零事件。
+   */
+  const progressBadge = computed(() => logStore.unreadCount);
 
   function showNotif(message: string, type: 'info' | 'success' | 'warning' | 'danger' = 'info') {
     toast.show({ message, type });
@@ -152,18 +163,53 @@ export function useGameActions(onExit: () => void) {
     }
   }
 
+  /**
+   * P15-600 修复：战斗未实际建立时的探索侧收口（三条失败路径共用）。
+   *
+   * revealGrid 触发战斗前会无条件写入 pendingBattleCell（movePlayer 期间持续拦截移动），
+   * 原实现 createEnemy 返回 null 时静默跳过、startCombat 抛错仅 toast，均不清理挂起格，
+   * 导致本会话探索死锁（只能刷新页面恢复）。
+   * 这里复用 handleCombatLoadFailure（P15-1001）的收口方式：按"逃跑"结算挂起格 ——
+   * exploration.onBattleResult(false) 会揭示格子、回退玩家位置并清空 pendingBattleCell；
+   * 同时 toast 提示用户并通过 errorReporter 上报，保证异常可监测。
+   *
+   * @param reason - 失败原因描述（写入上报 context）
+   * @param err    - 触发失败的异常（若有），无异常场景以 reason 构造 Error 上报
+   */
+  async function abortUnstartedBattle(reason: string, err?: unknown): Promise<void> {
+    errorReporter.report(err ?? new Error(reason), 'manual', {
+      context: `战斗未建立，按失败结算探索挂起格：${reason}`,
+    });
+    showNotif('战斗触发失败，请重试', 'danger');
+    try {
+      await useExplorationStore().onBattleResult(false);
+    } catch (cleanupErr) {
+      console.error('[GameActions] 战斗未建立时探索挂起格收尾异常:', cleanupErr);
+    }
+  }
+
   async function handleBattleTriggered(data: { eventData: { monsterId: string; areaLevel: number; lootPool?: AreaLootPool | null } }) {
     const { monsterId, areaLevel, lootPool } = data.eventData;
     // P7-033 修复：try/catch 防止创建/启动战斗失败时静默无反馈
     try {
       const enemy = await useEnemyStore().createEnemy(monsterId, areaLevel);
-      if (enemy) {
-        await useCombatStore().startCombat([enemy], { lootPool: lootPool ?? null });
-        showCombat.value = true;
+      // P15-600 修复：怪物创建为空 → 战斗不会建立，立即收口挂起格，避免 movePlayer 永久被拦截
+      if (!enemy) {
+        await abortUnstartedBattle(`怪物 "${monsterId}" 创建失败（createEnemy 返回空）`);
+        return;
       }
+      await useCombatStore().startCombat([enemy], { lootPool: lootPool ?? null });
+      // P15-600 修复：startCombat 未抛错但战斗未实际进入回合（非法入参被内部拒绝等）→ 同样收口，
+      // 且只有战斗真正建立后才打开战斗遮罩
+      if (!useCombatStore().isInCombat) {
+        await abortUnstartedBattle(`战斗未进入回合（怪物 "${monsterId}"）`);
+        return;
+      }
+      showCombat.value = true;
     } catch (err) {
       console.error('[GameActions] 战斗触发失败:', err);
-      showNotif('战斗触发失败，请重试', 'danger');
+      // P15-600 修复：异常路径同样收口（原实现仅 toast，挂起格残留导致探索死锁）
+      await abortUnstartedBattle('战斗触发异常', err);
     }
   }
 
@@ -182,7 +228,16 @@ export function useGameActions(onExit: () => void) {
     showMultiOptionEvent.value = true;
   }
 
+  /**
+   * P15-982 修复：事件选项结算 in-flight 标志。
+   * applyEventChoice 先应用效果后标 completed，await 期间弹窗尚未关闭，
+   * 二次点击会使奖励/伤害重复结算。重复点击在此直接忽略。
+   */
+  let eventChoiceInFlight = false;
+
   async function handleEventChoice(choice: EventChoice) {
+    if (eventChoiceInFlight) return;
+    eventChoiceInFlight = true;
     const explorationStore = useExplorationStore();
     // P10-006 修复：try/catch 防止 applyEventChoice 失败时弹窗永久卡死
     try {
@@ -191,6 +246,7 @@ export function useGameActions(onExit: () => void) {
       console.error('[GameActions] 事件选择应用失败:', e);
       showNotif('事件处理失败，请重试', 'danger');
     } finally {
+      eventChoiceInFlight = false;
       showMultiOptionEvent.value = false;
       currentMultiOptionEvent.value = null;
     }
@@ -199,15 +255,51 @@ export function useGameActions(onExit: () => void) {
   function handleMultiOptionEventClose() {
     showMultiOptionEvent.value = false;
     currentMultiOptionEvent.value = null;
-    // P13-004 修复：清除 pendingEventCell，防止事件格永久阻塞
-    const explorationStore = useExplorationStore();
-    explorationStore.clearPendingEventCell();
+    // P15-611 修复：关闭弹窗=事件"未处理"而非"放弃"，不再调用 clearPendingEventCell 清守卫。
+    // 原 P13-004 清守卫会让玩家"关闭弹窗→走回同格重摇新事件"规避负面选项；
+    // 现在事件格保持 pending，再次点击该格会由 exploration store 重投同一事件供玩家选择。
   }
 
   function handleCombatClose(_result?: CombatResult) {
     showCombat.value = false;
     onPanelClose('combat');
   }
+
+  /**
+   * P15-1001 修复：战斗弹窗懒加载失败（chunk 拉取失败 / 10s 超时）时的退出收口。
+   *
+   * CombatPopup 是全屏遮罩，errorComponent 无关闭入口时 showCombat 恒为 true，
+   * 探索侧 pendingBattleCell 也常驻（movePlayer 被永久阻塞），只能刷新页面。
+   * 这里按"逃跑"结算这场未播放的战斗：
+   * - combatStore.endCombat('fled') 内部 emit COMBAT_END，
+   *   exploration 模块的既有监听（setupCombatListener → onBattleResult(false)）
+   *   会揭示格子、回退玩家位置并清空 pendingBattleCell，无需新增跨模块调用；
+   * - 战斗未进入回合（isInCombat 为 false，endCombat 会直接 return 且不发事件）时，
+   *   直接调用 exploration 的既有 action 收尾，避免挂起格残留。
+   */
+  async function handleCombatLoadFailure(): Promise<void> {
+    showCombat.value = false;
+    onPanelClose('combat');
+    showNotif('战斗界面加载失败，已退出战斗', 'danger');
+
+    const combatStore = useCombatStore();
+    const wasFighting = combatStore.isInCombat;
+    if (wasFighting) {
+      try {
+        await combatStore.endCombat('fled');
+      } catch (e) {
+        console.error('[GameActions] 战斗弹窗加载失败后结算逃跑异常:', e);
+      }
+      return;
+    }
+    // 兜底：战斗未进入回合，COMBAT_END 不会发出，显式收尾探索挂起状态
+    try {
+      await useExplorationStore().onBattleResult(false);
+    } catch (e) {
+      console.error('[GameActions] 战斗弹窗加载失败后探索挂起格收尾异常:', e);
+    }
+  }
+
   // P11-701 修复：包裹 try/catch，防止 closeShop 失败导致未捕获 rejection
   async function handleShopClose() {
     showShop.value = false;
@@ -226,7 +318,17 @@ export function useGameActions(onExit: () => void) {
     // P9-024 修复：同步天赋等级到 talentStore，使天赋点立即更新
     talentStore.updateLevel(payload.newLevel);
     // P9-025 修复：升级后自动学习新等级解锁的技能
-    void skillStore.checkLevelUnlocks(true);
+    // P15-988 修复：原 `void checkLevelUnlocks(true)` 无 catch，自动解锁失败静默丢失。
+    // onLevelUp 为事件总线同步回调，此处不改变既有"同步调用 + 通知计时器"混用结构
+    // （levelUpTimerId 仅管理升级横幅展示窗口，与解锁异步链路互不依赖），
+    // 仅补 .catch 兜底：上报监控 + 中文 toast 提示用户手动检查
+    skillStore.checkLevelUnlocks(true).catch((e: unknown) => {
+      console.error('[GameActions] 升级自动解锁技能失败:', e);
+      errorReporter.report(e instanceof Error ? e : new Error(String(e)), 'manual', {
+        context: '升级后自动解锁技能失败，需要玩家手动检查技能面板',
+      });
+      showNotif('自动解锁技能失败，请手动检查', 'danger');
+    });
     if (levelUpTimerId !== null) clearTimeout(levelUpTimerId);
     levelUpTimerId = setTimeout(() => {
       levelUpTimerId = null;
@@ -264,9 +366,13 @@ export function useGameActions(onExit: () => void) {
       eventBus.on(GameEvents.CHARACTER_LEVEL_UP, onLevelUp);
     } catch (err) {
       console.error('[GameMain] 初始化失败:', err);
-      showNotif('游戏初始化失败，请重试', 'danger');
+      // P15-1002 修复：置错误态并保持 loading=true，
+      // 由 GameMain 渲染"初始化失败 + 返回主菜单"提示，不再呈现可交互但无响应的界面
+      initError.value = true;
+      showNotif('游戏初始化失败，请返回主菜单重新进入', 'danger');
     } finally {
-      if (!disposed) loading.value = false;
+      // P15-1002 修复：失败时不解除 loading（保持错误态，不渲染可交互地图）
+      if (!disposed && !initError.value) loading.value = false;
     }
   }
 
@@ -284,7 +390,7 @@ export function useGameActions(onExit: () => void) {
 
   return {
     // 状态
-    currentContentTab, loading,
+    currentContentTab, loading, initError,
     showCharacterInfo, showInventory, showBuild, showProgress,
     showShop, showQuestBoard, showCombat, showAudioSettings, showSystem,
     showMultiOptionEvent, currentMultiOptionEvent,
@@ -298,8 +404,8 @@ export function useGameActions(onExit: () => void) {
     // Actions
     showNotif, handleExit, onClickPanel, onPanelClose,
     openAudioFromSystem, handleMapTabClick, handleExploreTabClick,
-    handleCombatClose, handleShopClose,
-    handleEventChoice, handleMultiOptionEventClose,
+    handleCombatClose, handleCombatLoadFailure, handleShopClose,
+    handleEventChoice, handleMultiOptionEventClose, handleBattleTriggered,
     // 生命周期
     init, cleanup,
   };

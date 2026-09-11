@@ -249,6 +249,10 @@ describe('SkillsPopup 技能面板弹窗组件', () => {
     skillsStore.$patch((state) => {
       state.skillBar = { slots: ['x1', 'x2', 'x3', 'x4'] };
     });
+    // P15-984：改为 await 按返回值反馈后，需预设成功返回值，
+    // 否则 stub 默认 undefined 会触发失败 toast 覆盖槽满 warning
+    vi.mocked(skillsStore.unequipSkill).mockResolvedValue(true);
+    vi.mocked(skillsStore.equipSkill).mockResolvedValue(true);
 
     const wrapper = mount(SkillsPopup, {
       props: { visible: true },
@@ -277,5 +281,77 @@ describe('SkillsPopup 技能面板弹窗组件', () => {
     });
     await wrapper.find('.popup-close-btn').trigger('click');
     expect(wrapper.emitted('close')).toHaveLength(1);
+  });
+
+  // P15-984 修复：装备/卸下 await 化后的失败反馈与 barRenderKey 时序
+  describe('P15-984 技能记忆 await 化与重渲染时序', () => {
+    /** 预设单技能 s1（空技能栏），返回 store 引用 */
+    function setupOneSkill() {
+      const pinia = createStubPinia();
+      const gameStore = useGameStore();
+      const skillsStore = useSkillStore();
+      gameStore.$patch((state) => {
+        state.currentCharacterId = 'char1';
+      });
+      vi.mocked(skillsStore.getSkillTemplatesByClass).mockResolvedValue([
+        {
+          id: 's1', name: '火球术', icon: 'fire', description: '发射火球',
+          mpCost: 5, type: 'magic_damage',
+          effect: { type: 'magic_damage', value: 10 }, unlockLevel: 1,
+        },
+      ]);
+      return { pinia, skillsStore };
+    }
+
+    it('P15-984：equipSkill 返回 false 时给出失败 toast 且不递增 barRenderKey', async () => {
+      // Arrange：store 层拒绝装备（如查重命中/等级不足）
+      const { pinia, skillsStore } = setupOneSkill();
+      vi.mocked(skillsStore.equipSkill).mockResolvedValue(false);
+
+      const wrapper = mount(SkillsPopup, {
+        props: { visible: true },
+        global: { plugins: [pinia] },
+      });
+      await flushPromises();
+
+      // Act：选中技能后点击"记忆"
+      await wrapper.find('.skill-slot').trigger('click');
+      await wrapper.find('.action-btn.memorize').trigger('click');
+      await flushPromises();
+
+      // Assert：失败不再静默，有中文 danger toast；barRenderKey 未递增
+      const toast = useToast();
+      expect(toast.message.value).toContain('技能记忆失败');
+      expect(toast.type.value).toBe('danger');
+      expect(wrapper.vm.barRenderKey).toBe(0);
+    });
+
+    it('P15-984：barRenderKey 仅在 equipSkill 成功 resolve 之后递增（时序）', async () => {
+      // Arrange：受控挂起的 equipSkill，点击后先行断言，再手动 resolve true
+      const { pinia, skillsStore } = setupOneSkill();
+      let resolveEquip: ((v: boolean) => void) | null = null;
+      vi.mocked(skillsStore.equipSkill).mockImplementation(
+        () => new Promise<boolean>((resolve) => { resolveEquip = resolve; })
+      );
+
+      const wrapper = mount(SkillsPopup, {
+        props: { visible: true },
+        global: { plugins: [pinia] },
+      });
+      await flushPromises();
+
+      // Act：点击"记忆"，此时 equipSkill 尚未结算
+      await wrapper.find('.skill-slot').trigger('click');
+      await wrapper.find('.action-btn.memorize').trigger('click');
+
+      // Assert：await 之前 barRenderKey 不变（原实现在调用后立即 ++）
+      expect(skillsStore.equipSkill).toHaveBeenCalledWith('s1', 0);
+      expect(wrapper.vm.barRenderKey).toBe(0);
+
+      // 结算成功后才递增重渲染 key
+      resolveEquip?.(true);
+      await flushPromises();
+      expect(wrapper.vm.barRenderKey).toBe(1);
+    });
   });
 });

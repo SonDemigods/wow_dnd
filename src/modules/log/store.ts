@@ -48,7 +48,11 @@ export const useLogStore = defineStore('log', () => {
    * （历史数据可能在上限保护引入前已超量持久化）
    *
    * P3-112 修复：截断后需持久化，否则下次加载仍会读到超量数据，截断形同虚设。
-   * 使用 fire-and-forget 异步持久化，失败时仅记录错误日志，不阻断初始化流程。
+   * P15-811 修复：持久化改为 await（失败仅上报 errorReporter 不抛出），确保截断
+   * 全量写入完成后 initialize 才 resolve，消除与后续追加事务的竞态。
+   *
+   * P15-801 修复：初始化同时重置 unreadCount，否则切换角色后上一角色的未读数
+   * 会残留在新角色的进度徽章上（跨角色串号）。
    */
   async function initialize(characterId: string): Promise<void> {
     const stored = await adventureLogDbService.getAdventureLog(characterId);
@@ -59,16 +63,24 @@ export const useLogStore = defineStore('log', () => {
       truncated = true;
     }
     logs.value = entries;
+    // P15-801 修复：未读计数按角色重置（日志未读数是本角色会话内的状态）
+    unreadCount.value = 0;
     // 仅在确实发生截断时持久化，避免无意义写入
     if (truncated) {
-      // P3-151：原 console.error 改为 errorReporter 统一上报，便于全局监测
-      // P6-201 修复：传递 initialize 的 characterId 参数而非依赖 GameStore 全局状态
-      saveToDb(characterId).catch(err => {
+      // P15-811 修复：截断持久化改为 await —— 原 fire-and-forget 全量 put 与随后
+      // addLogEntry 的增量追加事务（事务内读改写）无序，旧快照可覆盖刚追加条目
+      // （内存有、DB 无）；await 确保截断全量 put 完成后 initialize 才 resolve，
+      // 调用方后续的追加事务必然排在其后，消除竞态
+      try {
+        await saveToDb(characterId);
+      } catch (err) {
+        // P3-151：原 console.error 改为 errorReporter 统一上报，便于全局监测
+        // P6-201 修复：传递 initialize 的 characterId 参数而非依赖 GameStore 全局状态
         errorReporter.report(err, 'manual', {
           context: '日志截断后持久化失败',
           characterId,
         });
-      });
+      }
     }
   }
 
@@ -137,12 +149,31 @@ export const useLogStore = defineStore('log', () => {
       await saveToDb();
     } catch (e) {
       // 清空持久化失败仅记录错误（日志已在内存清空，不打扰用户）
+      // P15-1021 标注：本方法内部吞掉持久化异常、永不向调用方抛出——
+      // 调用方（如原 AdventureLogPopup.confirmClear，已随死代码删除）的
+      // try/catch 与失败提示对本路径实际失效（P10-030 语义在此不成立），
+      // 失败可观测性完全依赖此处 errorHandler 上报。后续如需调用方感知
+      // 失败，应改为上抛或返回结果标志，并同步调整所有调用点。
       errorHandler.report(e);
     }
   }
 
   /** 标记全部日志已读（打开日志面板时调用），归零未读计数 */
   function markAllRead(): void {
+    unreadCount.value = 0;
+  }
+
+  /**
+   * 释放 Store 持有的状态（P15-801 修复）
+   *
+   * 由 GameBootstrap.dispose 在角色切换 / 退出角色时按初始化逆序调用：
+   * 清空内存日志与未读计数，避免上一角色的日志列表与进度徽章残留到新角色会话。
+   * 不写 DB —— 日志的持久化在 addLogEntry / clearLogs 时已完成，dispose 只做内存收口。
+   *
+   * 方法签名满足 GameBootstrap 的 Disposable 结构化接口（ARCH-8 类型校验）。
+   */
+  function dispose(): void {
+    logs.value = [];
     unreadCount.value = 0;
   }
 
@@ -160,6 +191,12 @@ export const useLogStore = defineStore('log', () => {
     getLogsByType,
     getPaginatedLogs,
     clearLogs,
-    markAllRead
+    markAllRead,
+    // P15-1012 修复：导出既有持久化收口函数，供角色登出流程在清空
+    // currentCharacterId 之前 await 末次日志全量落库
+    saveToDb,
+
+    // 生命周期（Disposable 接口，由 GameBootstrap.dispose 统一调用）
+    dispose
   };
 });
