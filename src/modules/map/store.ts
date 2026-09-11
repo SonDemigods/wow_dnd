@@ -71,6 +71,8 @@ export const useMapStore = defineStore('map', () => {
   const initialized = ref(false);
 
   // ==================== 计算属性 ====================
+  // P15-617 说明：getView 为未接线的 store 级视图读口。生产视图 MapView.vue 使用组件本地
+  // zoomLevel/panX/panY ref 管理视图，不读取本计算属性。当前仅单元测试覆盖，保留作 API 契约。
   const getView = computed(() => state.value.view);
   const getCurrentLocation = computed(() => currentLocation.value);
 
@@ -119,8 +121,16 @@ export const useMapStore = defineStore('map', () => {
     // 加载地图状态
     const savedState = await mapDbService.getMapState(characterId);
     if (savedState?.view) {
+      // P15-617 修复：恢复时对视图做边界 clamp，防止存档被外部工具改动或跨版本迁移
+      // 产生越界 zoomLevel/pan（渲染错乱）。currentContinentId 保留原值。
+      const v = savedState.view;
       state.value = {
-        view: savedState.view,
+        view: {
+          zoomLevel: clamp(v.zoomLevel, ZOOM_MIN, ZOOM_MAX),
+          panX: clamp(v.panX, PAN_MIN, PAN_MAX),
+          panY: clamp(v.panY, PAN_MIN, PAN_MAX),
+          ...(v.currentContinentId !== undefined ? { currentContinentId: v.currentContinentId } : {}),
+        },
         unlockedZones: savedState.unlockedZones ?? [],
         completedZones: savedState.completedZones ?? []
       };
@@ -222,26 +232,64 @@ export const useMapStore = defineStore('map', () => {
     return true;
   }
 
-  /** 缩放到指定级别 */
+  /**
+   * 标记区域为已完成（P15-612 修复：探索完成时由 exploration 模块回写）
+   *
+   * 原 unlockedZones/completedZones 为预留字段（见 service.ts P4-020 说明，无 Action 写入）。
+   * exploration 的 checkCompletion 依据 EXPLORATION_MODULE_DESIGN.md FR-EXP-010
+   * "击败 Boss 或探索全部格子（任一条件）即完成"，完成时回写 completedZones，
+   * 使大地图 getZoneStatus 能反映区域完成态。exploration→map 无循环依赖，
+   * 符合"业务逻辑优先 Store Action 直接调用"规范。
+   *
+   * @param zoneId - 已完成的区域 ID
+   */
+  function markZoneCompleted(zoneId: string): void {
+    const completed = state.value.completedZones ?? [];
+    if (completed.includes(zoneId)) return;
+    state.value.completedZones = [...completed, zoneId];
+    void safeSaveState();
+  }
+
+  /**
+   * 缩放到指定级别
+   *
+   * P15-617 说明：未接线。生产视图 MapView.vue 使用组件内本地 zoomLevel ref 与
+   * container-aware clampPan（边界随画布尺寸/缩放动态计算，见 P5-030/P8-511），
+   * 不消费本方法（固定 ZOOM_MIN/MAX 边界会破坏其动态约束）。
+   * 当前仅单元测试覆盖，保留作为 store 级视图 API 契约。
+   */
   function zoomTo(level: number): void {
     state.value.view.zoomLevel = clamp(level, ZOOM_MIN, ZOOM_MAX);
     safeSaveState();
   }
 
-  /** 平移到指定位置 */
+  /**
+   * 平移到指定位置
+   *
+   * P15-617 说明：未接线。原因同 zoomTo——MapView.vue 使用 container-aware clampPan，
+   * 边界非固定 PAN_MIN/MAX。当前仅单元测试覆盖。
+   */
   function panTo(x: number, y: number): void {
     state.value.view.panX = clamp(x, PAN_MIN, PAN_MAX);
     state.value.view.panY = clamp(y, PAN_MIN, PAN_MAX);
     safeSaveState();
   }
 
-  /** 重置视图 */
+  /**
+   * 重置视图
+   *
+   * P15-617 说明：未接线。MapView.vue 视图状态为组件本地 ref，不消费本方法。当前仅单元测试覆盖。
+   */
   function resetView(): void {
     state.value.view = { ...DEFAULT_MAP_VIEW };
     safeSaveState();
   }
 
-  /** 设置当前大陆 */
+  /**
+   * 设置当前大陆
+   *
+   * P15-617 说明：未接线。当前无生产调用方消费 view.currentContinentId。仅单元测试覆盖。
+   */
   function setCurrentContinent(continentId: string): void {
     state.value.view.currentContinentId = continentId;
     safeSaveState();
@@ -293,6 +341,7 @@ export const useMapStore = defineStore('map', () => {
     getZones,
     isLocationUnlocked,
     enterZone,
+    markZoneCompleted,
     zoomTo,
     panTo,
     resetView,

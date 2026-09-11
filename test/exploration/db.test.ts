@@ -97,6 +97,29 @@ describe('ExplorationDbService - 探索数据层（fake-indexeddb 真实 CRUD）
       expect(result!.updatedAt).toBeTypeOf('number');
     });
 
+    it('P15-615：itemPool 往返保留（落库快照读回一致，避免恢复重跑漂移）', async () => {
+      // Arrange：落库时携带区域物品奖励池快照
+      const itemPool = ['sword_iron', 'potion_large', 'ring_mana'];
+      await explorationDbService.saveExplorationData('char-1', makeState(), 'shop-1', itemPool);
+
+      // Act
+      const result = await explorationDbService.getExplorationData('char-1');
+
+      // Assert：itemPool 原样读回
+      expect(result!.itemPool).toEqual(itemPool);
+    });
+
+    it('P15-615：未落库 itemPool 的旧档读回时字段为 undefined（触发上层重跑兜底）', async () => {
+      // Arrange：不传 itemPool（模拟旧版本存档）
+      await explorationDbService.saveExplorationData('char-old', makeState());
+
+      // Act
+      const result = await explorationDbService.getExplorationData('char-old');
+
+      // Assert：字段缺失，交由 store.init 的 loadAreaConfig 重跑兜底
+      expect(result!.itemPool).toBeUndefined();
+    });
+
     it('playerPosition 越界时 clamp 到原点（P7-017 防御性校验）', async () => {
       // Arrange：3×3 网格，playerPosition {8,9} 明显越界
       const state = makeState({

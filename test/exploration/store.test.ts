@@ -31,6 +31,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { createTestPinia } from '../utils/setup';
 import { eventBus, GameEvents } from '@/modules/bus';
+// P15-955：enterArea 关键内容查询失败时需上报，测试断言上报被调用
+import { errorReporter } from '@/utils/errorReport';
 import type { ExplorationCell } from '@/modules/exploration/types';
 import { BOSS_SEAL_REQUIRED_CELLS } from '@/config/exploration';
 
@@ -50,8 +52,14 @@ const mocks = vi.hoisted(() => ({
     currentCharacterId: null as string | null,
   },
   // P3-149：quest store mock（onCellExplored 被 exploration store 调用）
+  // P15-954：补充 onEnemyKilled（revealAllCells 对未击败 boss 格复用该任务推进入口）
   questStore: {
     onCellExplored: vi.fn().mockResolvedValue(undefined),
+    onEnemyKilled: vi.fn().mockResolvedValue(undefined),
+  },
+  // P15-612：map store mock（探索完成时 checkCompletion 回写 completedZones）
+  mapStore: {
+    markZoneCompleted: vi.fn(),
   },
 }));
 
@@ -149,6 +157,10 @@ vi.mock('@/modules/game', () => ({
 // P3-149：mock quest store（exploration store 调用 onCellExplored）
 vi.mock('@/modules/quest', () => ({
   useQuestStore: () => mocks.questStore,
+}));
+// P15-612：mock map store（探索完成 checkCompletion 调用 markZoneCompleted 回写 completedZones）
+vi.mock('@/modules/map', () => ({
+  useMapStore: () => mocks.mapStore,
 }));
 
 // ==================== 取出 spy 引用 ====================
@@ -255,6 +267,119 @@ describe('useExplorationStore - 探索 Store', () => {
     });
   });
 
+  // -------------------- Getters：hasIncompleteExploration（P15-601） --------------------
+  describe('Getters：hasIncompleteExploration（P15-601）', () => {
+    it('尚未进入任何区域时为 false（无进度可放弃）', () => {
+      const store = useExplorationStore();
+      expect(store.hasIncompleteExploration).toBe(false);
+    });
+
+    it('区域目标未达成时为 true', () => {
+      const store = useExplorationStore();
+      store.$patch({
+        currentAreaId: 'forest',
+        explorationComplete: false,
+        grid: [[makeCell({ x: 0, y: 0, explored: true })]],
+      });
+      expect(store.hasIncompleteExploration).toBe(true);
+    });
+
+    it('目标已达成且网格全部探索完时为 false', () => {
+      const store = useExplorationStore();
+      store.$patch({
+        currentAreaId: 'forest',
+        explorationComplete: true,
+        grid: [
+          [makeCell({ x: 0, y: 0, explored: true }), makeCell({ x: 1, y: 0, explored: true })],
+          [makeCell({ x: 0, y: 1, explored: true }), makeCell({ x: 1, y: 1, explored: true })],
+        ],
+      });
+      expect(store.hasIncompleteExploration).toBe(false);
+    });
+
+    it('目标已达成但仍有未探索格时为 true（覆盖后进度永久丢失）', () => {
+      const store = useExplorationStore();
+      store.$patch({
+        currentAreaId: 'forest',
+        explorationComplete: true,
+        grid: [
+          [makeCell({ x: 0, y: 0, explored: true }), makeCell({ x: 1, y: 0, explored: false })],
+        ],
+      });
+      expect(store.hasIncompleteExploration).toBe(true);
+    });
+  });
+
+  // -------------------- checkCompletion OR 判定（P15-612） --------------------
+  describe('完成判定：checkCompletion 任一条件（P15-612）', () => {
+    // P15-612 条件A：FR-EXP-010"击败 Boss 或探索所有格子"——Boss 击败即完成，不再叠加 visited 门槛
+    it('Boss 击败且 visitedCells 未达阈值时探索完成（OR 条件A）', async () => {
+      // Arrange：visitedCells 远低于 BOSS_SEAL_REQUIRED_CELLS，仅击败 Boss
+      const store = useExplorationStore();
+      const bossCell = makeCell({ x: 0, y: 0, type: 'boss', accessible: true, monsterId: 'dragon' });
+      store.$patch({
+        grid: makeSingleCellGrid(bossCell),
+        currentAreaId: 'forest',
+        visitedCells: 0,
+      });
+      await store.revealGrid(0, 0); // 设置 pendingBattleCell
+
+      // Act：Boss 战胜利触发 checkCompletion
+      await store.onBattleResult(true);
+
+      // Assert：AND 旧逻辑下 visitedCells=0 不会完成；OR 下 Boss 击败即完成
+      expect(store.bossDefeated).toBe(true);
+      expect(store.explorationComplete).toBe(true);
+      // P15-612：完成时回写大地图 completedZones
+      expect(mocks.mapStore.markZoneCompleted).toHaveBeenCalledWith('forest');
+    });
+
+    // P15-612 条件B："探索全部格子即完成"此前未实现，Boss 未击败也应完成
+    it('全部格子已探索但 Boss 未击败时探索完成（OR 条件B）', async () => {
+      // Arrange：单格 treasure 网格，visitedCells 远低于阈值
+      vi.mocked(dispatchCellEvent).mockResolvedValueOnce({ completed: true });
+      const store = useExplorationStore();
+      const treasureCell = makeCell({ x: 0, y: 0, type: 'treasure', accessible: true });
+      store.$patch({
+        grid: makeSingleCellGrid(treasureCell),
+        currentAreaId: 'forest',
+        visitedCells: 1,
+      });
+
+      // Act：揭示唯一格子 → 全格 explored → checkCompletion
+      await store.revealGrid(0, 0);
+
+      // Assert
+      expect(store.bossDefeated).toBe(false);
+      expect(store.explorationComplete).toBe(true);
+      // P15-612：全格探索完成时同样回写 completedZones
+      expect(mocks.mapStore.markZoneCompleted).toHaveBeenCalledWith('forest');
+    });
+
+    // P15-612 边界：两条件均未满足时不得误判完成
+    it('Boss 未击败且仍有未探索格时探索未完成', async () => {
+      // Arrange：两格网格，仅揭示其中一格
+      vi.mocked(dispatchCellEvent).mockResolvedValueOnce({ completed: true });
+      const store = useExplorationStore();
+      store.$patch({
+        grid: [[
+          makeCell({ x: 0, y: 0, type: 'treasure', accessible: true }),
+          makeCell({ x: 1, y: 0, type: 'empty', explored: false }),
+        ]],
+        currentAreaId: 'forest',
+        visitedCells: 1,
+      });
+
+      // Act
+      await store.revealGrid(0, 0);
+
+      // Assert：boss 未死 + 存在 explored=false 的格子 → 未完成
+      expect(store.explorationComplete).toBe(false);
+      // P15-612：未完成时不回写 completedZones
+      expect(mocks.mapStore.markZoneCompleted).not.toHaveBeenCalled();
+    });
+  });
+
   // -------------------- Actions：enterArea --------------------
   describe('Actions：enterArea', () => {
     it('成功：设置 currentAreaId、生成 grid、emit EXPLORATION_START、持久化、记录日志', async () => {
@@ -301,6 +426,68 @@ describe('useExplorationStore - 探索 Store', () => {
       await store.enterArea('unknown');
 
       expect(zoneSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------- Actions：enterArea - 关键内容查询异常（P15-955） --------------------
+  // P15-955 修复：区域关键内容（物品池/战利品池/商店/任务怪池）查询异常时，
+  // 必须中止本次进入且不落库，避免"瞬时 IO 抖动 → 空池落库 → 区域内容永久缺失"
+  describe('Actions：enterArea - 关键内容查询异常（P15-955）', () => {
+    it('P15-955：物品池查询异常时抛错中止，不生成网格、不落库并上报', async () => {
+      // Arrange：currentCharacterId 已设置，确保"未落库"断言有意义（若继续执行必然 persist）
+      mocks.gameStore.currentCharacterId = 'char_1';
+      // 每次 enterArea 只查询一次物品模板，Once 即代表"重试后仍失败"向外抛出的异常，
+      // 同时避免实现泄漏影响后续用例（本文件 beforeEach 仅 clearAllMocks）
+      vi.mocked(crossModuleQuery.getAllItemTemplates).mockRejectedValueOnce(new Error('DB 不可用'));
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const startSpy = vi.fn();
+      eventBus.on(GameEvents.EXPLORATION_START, startSpy);
+      const store = useExplorationStore();
+
+      // Act & Assert：错误向调用方抛出
+      await expect(store.enterArea('forest')).rejects.toThrow('DB 不可用');
+
+      // Assert：状态保持干净现场且未落库、未发射探索开始事件
+      expect(explorationDbService.saveExplorationData).not.toHaveBeenCalled();
+      expect(store.currentAreaId).toBeNull();
+      expect(store.grid).toEqual([]);
+      expect(store.isExploring).toBe(false);
+      expect(startSpy).not.toHaveBeenCalled();
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      reportSpy.mockRestore();
+    });
+
+    it('P15-955：商店配置查询异常时同样中止且不落库', async () => {
+      // Arrange
+      mocks.gameStore.currentCharacterId = 'char_1';
+      vi.mocked(crossModuleQuery.getAllShopConfigs).mockRejectedValueOnce(new Error('商店查询失败'));
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const store = useExplorationStore();
+
+      // Act & Assert
+      await expect(store.enterArea('forest')).rejects.toThrow('商店查询失败');
+
+      // Assert：物品池查询虽已成功，但因商店内容缺失仍整体中止，不落库
+      expect(explorationDbService.saveExplorationData).not.toHaveBeenCalled();
+      expect(store.isExploring).toBe(false);
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      reportSpy.mockRestore();
+    });
+
+    it('P15-955：任务定义查询异常时中止，不生成空任务怪池的网格', async () => {
+      // Arrange
+      mocks.gameStore.currentCharacterId = 'char_1';
+      vi.mocked(crossModuleQuery.getQuestDefinitionsByBoard).mockRejectedValueOnce(new Error('任务查询失败'));
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const store = useExplorationStore();
+
+      // Act & Assert
+      await expect(store.enterArea('forest')).rejects.toThrow('任务查询失败');
+
+      // Assert：generateGrid 未被调用（网格不基于缺失内容生成）
+      expect(generateGrid).not.toHaveBeenCalled();
+      expect(explorationDbService.saveExplorationData).not.toHaveBeenCalled();
+      reportSpy.mockRestore();
     });
   });
 
@@ -597,6 +784,9 @@ describe('useExplorationStore - 探索 Store', () => {
       vi.mocked(dispatchCellEvent).mockResolvedValueOnce({ completed: true, campUsed: false });
       const store = useExplorationStore();
       store.$patch({ campUsed: false, currentAreaId: 'forest' });
+      // P13-007：useCamp 校验玩家所在格为 rest 才会分发事件；
+      // 若不设置网格会提前返回，排队的 mockResolvedValueOnce 不会被消费而泄漏到后续用例
+      store.grid = [[{ x: 0, y: 0, type: 'rest', explored: true, accessible: false, visited: true }]];
 
       await store.useCamp();
 
@@ -638,6 +828,119 @@ describe('useExplorationStore - 探索 Store', () => {
 
       expect(mocks.characterStore.handleDeath).toHaveBeenCalled();
     });
+
+    // P15-982 修复：效果应用完成前二次点击事件选项，不得重复结算
+    it('并发调用 applyEventChoice（连点选项）时效果只应用一次', async () => {
+      // Arrange：首个 applyEventEffect 挂起，模拟效果结算的 await 窗口
+      let resolveEffect!: (v: boolean) => void;
+      vi.mocked(applyEventEffect).mockImplementationOnce(
+        () => new Promise<boolean>((resolve) => { resolveEffect = resolve; })
+      );
+      const store = useExplorationStore();
+      const choice = {
+        label: '触碰祭坛',
+        effect: { type: 'exp' as const, amount: 30 },
+      };
+
+      // Act：不 await 首个调用直接发起第二次（模拟弹窗关闭前的二次点击）
+      const first = store.applyEventChoice(choice);
+      const second = store.applyEventChoice(choice);
+      resolveEffect(false);
+      await Promise.all([first, second]);
+
+      // Assert：效果只应用一次，日志也只记录一次
+      expect(applyEventEffect).toHaveBeenCalledTimes(1);
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // -------------------- Actions：多选项事件 pending 守卫（P15-611） --------------------
+  describe('Actions：revealGrid - 多选项事件 pending 守卫（P15-611）', () => {
+    const MULTI_EVENT_A = {
+      message: '发现一座古老祭坛',
+      icon: 'game-icons:star-altar',
+      choices: [
+        { label: '触碰祭坛', effect: { type: 'damage' as const, amount: 20 } },
+        { label: '安全离开', effect: { type: 'heal' as const, amount: 5 } },
+      ],
+    };
+    const MULTI_EVENT_B = { ...MULTI_EVENT_A, message: '遭遇歧路幽灵' };
+
+    // P15-611：关闭弹窗（未选择）后再次交互同格，只重投原事件，不重摇新事件
+    it('未做出选择的事件格再次点击：重投登记的原事件，不重新分发（不重摇）', async () => {
+      // Arrange：首次揭示返回待选择的多选项事件
+      vi.mocked(dispatchCellEvent).mockResolvedValueOnce({ completed: false, pendingEvent: MULTI_EVENT_A });
+      const onMultiOptionEvent = vi.fn();
+      const store = useExplorationStore();
+      store.registerUICallbacks({ onMultiOptionEvent });
+      const eventCell = makeCell({ x: 0, y: 0, type: 'event', accessible: true });
+      store.$patch({ grid: makeSingleCellGrid(eventCell), currentAreaId: 'forest' });
+
+      // Act：第一次揭示触发事件；随后（模拟关闭弹窗未选择）再次点击同格
+      const first = await store.revealGrid(0, 0);
+      const second = await store.revealGrid(0, 0);
+
+      // Assert：第二次不重新分发事件（不可重摇），而是重投登记的原事件供选择
+      expect(first).toBe(true);
+      expect(second).toBe(false);
+      expect(dispatchCellEvent).toHaveBeenCalledTimes(1);
+      expect(onMultiOptionEvent).toHaveBeenCalledTimes(1);
+      expect(onMultiOptionEvent).toHaveBeenCalledWith(MULTI_EVENT_A);
+      // 格子保持未完成（未结算）
+      expect(store.getGridCell(0, 0)?.completed).toBe(false);
+    });
+
+    // P15-611：pending 登记按格子坐标隔离，触发其他事件格不会让原格退化为可重摇
+    it('原 pending 格不受其他事件格触发影响：仍重投原事件', async () => {
+      // Arrange：两个事件格分别返回不同多选项事件
+      vi.mocked(dispatchCellEvent)
+        .mockResolvedValueOnce({ completed: false, pendingEvent: MULTI_EVENT_A })
+        .mockResolvedValueOnce({ completed: false, pendingEvent: MULTI_EVENT_B });
+      const onMultiOptionEvent = vi.fn();
+      const store = useExplorationStore();
+      store.registerUICallbacks({ onMultiOptionEvent });
+      store.$patch({
+        grid: [[
+          makeCell({ x: 0, y: 0, type: 'event', accessible: true }),
+          makeCell({ x: 1, y: 0, type: 'event', accessible: true }),
+        ]],
+        currentAreaId: 'forest',
+      });
+
+      // Act：触发 A → 触发 B（pendingEventCell 切到 B）→ 再点 A
+      await store.revealGrid(0, 0);
+      await store.revealGrid(1, 0);
+      const result = await store.revealGrid(0, 0);
+
+      // Assert：A 重投登记的原事件 A，未再次分发（分发仅发生在 A、B 首次揭示各一次）
+      expect(result).toBe(false);
+      expect(dispatchCellEvent).toHaveBeenCalledTimes(2);
+      expect(onMultiOptionEvent).toHaveBeenCalledTimes(1);
+      expect(onMultiOptionEvent).toHaveBeenCalledWith(MULTI_EVENT_A);
+    });
+
+    // P15-611：玩家做出选择并结算后，该格标记 completed，pending 解除
+    it('applyEventChoice 结算选择后事件格标记 completed，不再重投', async () => {
+      // Arrange
+      vi.mocked(dispatchCellEvent).mockResolvedValueOnce({ completed: false, pendingEvent: MULTI_EVENT_A });
+      vi.mocked(applyEventEffect).mockResolvedValueOnce(false);
+      const onMultiOptionEvent = vi.fn();
+      const store = useExplorationStore();
+      store.registerUICallbacks({ onMultiOptionEvent });
+      const eventCell = makeCell({ x: 0, y: 0, type: 'event', accessible: true });
+      store.$patch({ grid: makeSingleCellGrid(eventCell), currentAreaId: 'forest' });
+
+      // Act：触发事件 → 做出选择结算 → 再点该格
+      await store.revealGrid(0, 0);
+      await store.applyEventChoice({ label: '安全离开', effect: { type: 'heal', amount: 5 } });
+      const result = await store.revealGrid(0, 0);
+
+      // Assert：completed 格被入口守卫拒绝，既不重投也不再分发
+      expect(store.getGridCell(0, 0)?.completed).toBe(true);
+      expect(result).toBe(false);
+      expect(onMultiOptionEvent).not.toHaveBeenCalled();
+      expect(dispatchCellEvent).toHaveBeenCalledTimes(1);
+    });
   });
 
   // -------------------- Actions：revealAllCells --------------------
@@ -667,6 +970,73 @@ describe('useExplorationStore - 探索 Store', () => {
       // visitedCells = GRID_SIZE(3) * GRID_SIZE(3) = 9
       expect(store.visitedCells).toBe(9);
       expect(explorationDbService.saveExplorationData).toHaveBeenCalled();
+      // P15-954：无 boss 格的网格不涉及击杀上报
+      expect(mocks.questStore.onEnemyKilled).not.toHaveBeenCalled();
+    });
+
+    // P15-954 修复：revealAllCells 不再"静默置 bossDefeated 后按已通关落库"，
+    // 需对未处理的 boss 格复用真实胜利链路的任务推进入口 questStore.onEnemyKilled
+    it('P15-954：含未击败 boss 格时上报 boss 击杀并标记该格 completed', async () => {
+      // Arrange：网格含一个尚未处理的 boss 格，且当前区域未通关
+      mocks.gameStore.currentCharacterId = 'char_1';
+      const store = useExplorationStore();
+      await store.init('char_1');
+      store.$patch({
+        currentAreaId: 'forest',
+        bossDefeated: false,
+        grid: [[
+          makeCell({ x: 0, y: 0, type: 'empty' }),
+          makeCell({ x: 1, y: 0, type: 'boss', monsterId: 'dragon' }),
+        ]],
+      });
+
+      // Act
+      await store.revealAllCells();
+
+      // Assert：Boss 击杀类任务目标随"通关"一起推进，格子上报的击杀 ID 为 boss 格 monsterId
+      expect(mocks.questStore.onEnemyKilled).toHaveBeenCalledTimes(1);
+      expect(mocks.questStore.onEnemyKilled).toHaveBeenCalledWith('dragon');
+      expect(store.grid[0][1].completed).toBe(true);
+      expect(store.bossDefeated).toBe(true);
+      expect(explorationDbService.saveExplorationData).toHaveBeenCalled();
+    });
+
+    it('P15-954：boss 格无 monsterId 时回退区域 Boss 池首个 ID 上报', async () => {
+      // Arrange：boss 格无 monsterId，区域配置 bossPool 由 mock 的地点数据提供（['dragon']）
+      mocks.gameStore.currentCharacterId = 'char_1';
+      const store = useExplorationStore();
+      await store.init('char_1');
+      await store.enterArea('forest');
+      store.$patch({
+        bossDefeated: false,
+        grid: [[makeCell({ x: 0, y: 0, type: 'boss' })]],
+      });
+      mocks.questStore.onEnemyKilled.mockClear();
+
+      // Act
+      await store.revealAllCells();
+
+      // Assert：回退为区域 Boss 池首个 ID，而非硬编码兜底
+      expect(mocks.questStore.onEnemyKilled).toHaveBeenCalledWith('dragon');
+    });
+
+    it('P15-954：bossDefeated 已为 true 时不重复上报击杀（避免任务进度翻倍）', async () => {
+      // Arrange：本场通关前 Boss 已被真实战斗击败过
+      mocks.gameStore.currentCharacterId = 'char_1';
+      const store = useExplorationStore();
+      await store.init('char_1');
+      store.$patch({
+        currentAreaId: 'forest',
+        bossDefeated: true,
+        grid: [[makeCell({ x: 0, y: 0, type: 'boss', monsterId: 'dragon' })]],
+      });
+
+      // Act
+      await store.revealAllCells();
+
+      // Assert
+      expect(mocks.questStore.onEnemyKilled).not.toHaveBeenCalled();
+      expect(store.bossDefeated).toBe(true);
     });
   });
 
@@ -763,7 +1133,8 @@ describe('useExplorationStore - 探索 Store', () => {
       expect(store.bossDefeated).toBe(true);
       expect(store.isExploring).toBe(true);
       // 恢复区域配置时调用 loadAreaConfig → crossModuleQuery.getLocationData
-      expect(crossModuleQuery.getLocationData).toHaveBeenCalledWith('forest');
+      // P15-955：init 恢复路径保持非严格模式（strict: false），查询异常不阻断游戏加载
+      expect(crossModuleQuery.getLocationData).toHaveBeenCalledWith('forest', { strict: false });
     });
 
     it('init 注册的 COMBAT_END 监听器触发 onBattleResult', async () => {
@@ -851,7 +1222,8 @@ describe('useExplorationStore - 探索 Store', () => {
       await store.enterArea('forest');
 
       // getQuestDefinitionsByBoard 被调用
-      expect(crossModuleQuery.getQuestDefinitionsByBoard).toHaveBeenCalledWith('forest');
+      // P15-955：enterArea 关键内容路径使用严格模式（strict: true），查询异常即中止不落库
+      expect(crossModuleQuery.getQuestDefinitionsByBoard).toHaveBeenCalledWith('forest', { strict: true });
       // 网格成功生成（questMonsters 已参与生成流程）
       expect(store.grid.length).toBeGreaterThan(0);
     });
@@ -1181,6 +1553,79 @@ describe('useExplorationStore - 探索 Store', () => {
 
       // Assert：无 previousPosition → 位置不变（不回退到无效值）
       expect(store.playerPosition).toEqual({ x: 0, y: 0 });
+    });
+  });
+
+  // -------------------- Actions：战斗/移动挂起时的持久化时机（P15-613） --------------------
+  describe('Actions：战斗/移动挂起时的持久化时机（P15-613）', () => {
+    it('揭示 boss 格触发战斗后立即持久化（战斗中刷新不回退）', async () => {
+      // Arrange：已登录角色 + 可访问的 boss 格（pendingBattleCell 为运行时态不入库，
+      // explored/挂起状态必须先落库，否则战斗中刷新会回退并可重触发战斗）
+      mocks.gameStore.currentCharacterId = 'char_1';
+      const saveSpy = vi.mocked(explorationDbService.saveExplorationData);
+      const store = useExplorationStore();
+      store.$patch({
+        grid: makeSingleCellGrid(
+          makeCell({ x: 0, y: 0, type: 'boss', accessible: true, monsterId: 'dragon' }),
+        ),
+        currentAreaId: 'forest',
+        playerPosition: { x: 0, y: 0 },
+      });
+
+      // Act：揭示 boss 格 → 挂起战斗
+      const revealed = await store.revealGrid(0, 0);
+
+      // Assert：战斗挂起（返回 true）且探索数据已按当前角色落库
+      expect(revealed).toBe(true);
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(saveSpy.mock.calls[0][0]).toBe('char_1');
+    });
+
+    it('movePlayer 穿过 completed 格后位置推进落库', async () => {
+      // Arrange：已登录角色 + 右侧已击败怪物格（completed 格被 revealGrid 入口拒绝，
+      // 其内部不会 persistState，位置推进需由 movePlayer 单独补落库）
+      mocks.gameStore.currentCharacterId = 'char_1';
+      const saveSpy = vi.mocked(explorationDbService.saveExplorationData);
+      const store = useExplorationStore();
+      store.$patch({
+        grid: [
+          [
+            makeCell({ x: 0, y: 0, type: 'start', explored: true }),
+            makeCell({ x: 1, y: 0, type: 'monster', monsterId: 'goblin', completed: true }),
+          ],
+        ],
+        currentAreaId: 'forest',
+        playerPosition: { x: 0, y: 0 },
+      });
+      vi.mocked(isPassable).mockReturnValue(true);
+
+      // Act：穿过已清理的怪物格
+      const moved = await store.movePlayer(1, 0);
+
+      // Assert：位置推进成功，且落库快照含推进后坐标
+      // （不写死 saveExplorationData 参数个数，仅断言第 2 参 state 内的 playerPosition）
+      expect(moved).toBe(true);
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(saveSpy.mock.calls[0][1].playerPosition).toEqual({ x: 1, y: 0 });
+    });
+  });
+
+  // -------------------- 持久化：itemPool 快照透传（P15-615） --------------------
+  describe('持久化：itemPool 快照透传（P15-615）', () => {
+    it('persistState 落库时透传当前区域 itemPool（saveExplorationData 第 4 参）', async () => {
+      // Arrange：登录并进入区域，loadAreaConfig→buildItemPool 产出可控奖励池
+      mocks.gameStore.currentCharacterId = 'char_1';
+      const store = useExplorationStore();
+      await store.enterArea('forest');
+      const saveSpy = vi.mocked(explorationDbService.saveExplorationData);
+      saveSpy.mockClear();
+
+      // Act
+      await store.persistState();
+
+      // Assert：第 4 参为区域 itemPool 快照（buildItemPool mock 返回 ['small_health_potion']）
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(saveSpy.mock.calls[0][3]).toEqual(['small_health_potion']);
     });
   });
 

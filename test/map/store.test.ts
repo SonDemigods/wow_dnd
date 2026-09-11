@@ -181,6 +181,28 @@ describe('useMapStore - 地图 Store', () => {
       expect(store.state.completedZones).toEqual(['z2']);
     });
 
+    it('P15-617：恢复 savedState.view 越界时 clamp 到合法范围', async () => {
+      // Arrange：存档视图 zoom/pan 明显越界（存档被外部工具改动或跨版本迁移）
+      const saved: MapState = {
+        view: { zoomLevel: 99, panX: -500, panY: 500, currentContinentId: 'ek' },
+        unlockedZones: ['z1'],
+        completedZones: ['z2'],
+      };
+      vi.mocked(mapDbService.getMapState).mockResolvedValueOnce(saved);
+      vi.mocked(mapDbService.getAllLocationData).mockResolvedValueOnce([]);
+      vi.mocked(mapDbService.getCurrentLocationId).mockResolvedValueOnce(null);
+
+      // Act
+      const store = useMapStore();
+      await store.initialize('c1');
+
+      // Assert：zoom clamp 到 [1,5]，pan clamp 到 [-50,50]，currentContinentId 保留原值
+      expect(store.state.view.zoomLevel).toBe(5);
+      expect(store.state.view.panX).toBe(-50);
+      expect(store.state.view.panY).toBe(50);
+      expect(store.state.view.currentContinentId).toBe('ek');
+    });
+
     it('恢复上次选中的 currentLocation', async () => {
       const loc = makeLocation({ id: 'loc-1' });
       vi.mocked(mapDbService.getMapState).mockResolvedValueOnce(null);
@@ -335,6 +357,35 @@ describe('useMapStore - 地图 Store', () => {
       const store = useMapStore();
       store.setCurrentContinent('kalimdor');
       expect(store.state.view.currentContinentId).toBe('kalimdor');
+    });
+  });
+
+  // -------------------- Action: markZoneCompleted（P15-612） --------------------
+  describe('Action: markZoneCompleted（P15-612）', () => {
+    it('首次标记区域完成，写入 completedZones 并触发持久化', async () => {
+      vi.mocked(mapDbService.getMapState).mockResolvedValueOnce(null);
+      vi.mocked(mapDbService.getAllLocationData).mockResolvedValueOnce([]);
+      vi.mocked(mapDbService.getCurrentLocationId).mockResolvedValueOnce(null);
+      const store = useMapStore();
+      mocks.gameStore.currentCharacterId = 'c1';
+      await store.initialize('c1');
+      vi.mocked(mapDbService.saveMapState).mockClear();
+
+      store.markZoneCompleted('zone-a');
+
+      expect(store.state.completedZones).toEqual(['zone-a']);
+      expect(mapDbService.saveMapState).toHaveBeenCalledTimes(1);
+    });
+
+    it('重复标记同一区域不重复追加', () => {
+      const store = useMapStore();
+      store.$patch({
+        state: { view: { zoomLevel: 1, panX: 0, panY: 0 }, completedZones: ['zone-a'] },
+      });
+
+      store.markZoneCompleted('zone-a');
+
+      expect(store.state.completedZones).toEqual(['zone-a']);
     });
   });
 

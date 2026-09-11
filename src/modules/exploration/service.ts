@@ -252,10 +252,11 @@ export function generateCampHeal(_areaLevel: number): { hp: number; mana: number
 /**
  * 从物品池中随机选取一个物品（委托给通用随机选取函数）
  * @param itemPool - 可用的物品 ID 列表
+ * @param rng - 随机数生成器（默认 defaultRng，供确定性回放/测试注入）
  * @returns 选中的物品 ID，池为空时返回空字符串
  */
-export function generateItemForCell(itemPool: string[]): string {
-  return pickRandomFromArray(itemPool) ?? '';
+export function generateItemForCell(itemPool: string[], rng: Rng = defaultRng): string {
+  return pickRandomFromArray(itemPool, rng) ?? '';
 }
 
 /**

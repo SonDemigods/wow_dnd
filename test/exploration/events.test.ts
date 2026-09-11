@@ -30,6 +30,11 @@ const mocks = vi.hoisted(() => ({
     gainExp: vi.fn<(amount: number) => Promise<void>>().mockResolvedValue(undefined),
     gainGold: vi.fn<(amount: number) => Promise<void>>().mockResolvedValue(undefined),
     hp: 100,
+    // P15-610：rest 处理器读取上限判断是否满状态，默认值设为未满（hp<maxHp、mana<maxMana），
+    // 保持既有"恢复路径"测试行为不变，满状态用例在测试内显式覆盖
+    maxHp: 150,
+    mana: 50,
+    maxMana: 150,
   },
   inventoryStore: {
     getItemInfo: vi.fn<(itemId: string) => { id: string; name: string } | null>().mockReturnValue(null),
@@ -152,6 +157,10 @@ describe('exploration/events - 事件处理器注册表', () => {
     eventBus.clearAll();
     // 重置 characterStore hp 为存活状态
     mocks.characterStore.hp = 100;
+    // P15-610：重置生命/法力上限为非满状态，保证用例间隔离
+    mocks.characterStore.maxHp = 150;
+    mocks.characterStore.mana = 50;
+    mocks.characterStore.maxMana = 150;
     // 重置默认 mock 返回值（clearAllMocks 不清除实现，但显式重置确保隔离）
     mocks.characterStore.receiveHeal.mockResolvedValue(undefined);
     mocks.characterStore.takeDamage.mockResolvedValue(undefined);
@@ -366,7 +375,11 @@ describe('exploration/events - 事件处理器注册表', () => {
         const result = await cellEventHandlers.treasure!(ctx);
 
         // Assert
-        expect(generateItemForCell).toHaveBeenCalledWith(ctx.areaConfig.itemPool);
+        // P15-614：generateItemForCell 新增 rng 形参（默认 defaultRng，测试注入 objectContaining 匹配）
+        expect(generateItemForCell).toHaveBeenCalledWith(
+          ctx.areaConfig.itemPool,
+          expect.objectContaining({ next: expect.any(Function) })
+        );
         expect(mocks.inventoryStore.addItem).toHaveBeenCalledWith('potion_1', 1);
         expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
           expect.objectContaining({ type: 'item', message: expect.stringContaining('生命药水') })
@@ -376,6 +389,29 @@ describe('exploration/events - 事件处理器注册表', () => {
         );
         expect(onItemFound).toHaveBeenCalledWith(
           expect.objectContaining({ itemId: 'potion_1', count: 1, itemName: '生命药水' })
+        );
+        expect(result).toEqual({ completed: true });
+      });
+
+      it('P15-614：隐藏房间宝箱（hidden=true）奖励更丰厚——物品数量翻倍', async () => {
+        // Arrange
+        vi.mocked(generateItemForCell).mockReturnValue('rare_gem');
+        mocks.inventoryStore.getItemInfo.mockReturnValue({ id: 'rare_gem', name: '稀有宝石' });
+        // addItem 按请求数量返回实际入包数量，模拟隐藏房间发放 2 件
+        mocks.inventoryStore.addItem.mockImplementation((_id: string, qty: number) => qty);
+        const onItemFound = vi.fn();
+        const ctx = makeCellContext({
+          cell: makeCell({ type: 'treasure', hidden: true }),
+          uiCallbacks: { onItemFound },
+        });
+
+        // Act
+        const result = await cellEventHandlers.treasure!(ctx);
+
+        // Assert
+        expect(mocks.inventoryStore.addItem).toHaveBeenCalledWith('rare_gem', 2);
+        expect(onItemFound).toHaveBeenCalledWith(
+          expect.objectContaining({ itemId: 'rare_gem', count: 2, itemName: '稀有宝石' })
         );
         expect(result).toEqual({ completed: true });
       });
@@ -616,7 +652,18 @@ describe('exploration/events - 事件处理器注册表', () => {
         expect(mocks.characterStore.gainExp).not.toHaveBeenCalled();
         expect(mocks.characterStore.receiveHeal).not.toHaveBeenCalled();
         // P5-013 修复：多选项事件不立即标记 completed，待玩家选择 applyEventChoice 后再标记
-        expect(result).toEqual({ completed: false });
+        // P15-611 修复：结果携带 pendingEvent 供 store 按格子坐标登记，该格在做出选择前保持 pending
+        expect(result).toEqual({
+          completed: false,
+          pendingEvent: {
+            message: '发现一座古老祭坛',
+            icon: 'game-icons:star-altar',
+            choices: [
+              { label: '触碰祭坛', effect: { type: 'exp', amount: 30 } },
+              { label: '安全离开', effect: { type: 'heal', amount: 5 } },
+            ],
+          },
+        });
       });
     });
 
@@ -661,6 +708,48 @@ describe('exploration/events - 事件处理器注册表', () => {
         expect(mocks.characterStore.receiveHeal).not.toHaveBeenCalled();
         expect(mocks.characterStore.changeMp).not.toHaveBeenCalled();
         expect(result).toEqual({ completed: true });
+      });
+
+      // P15-610：满血满蓝踩营地不再烧掉每区域唯一营地
+      it('P15-610 HP/MP 均已满：不结算恢复、不消耗营地（completed:false，可受伤后再来）', async () => {
+        // Arrange：满血满蓝（hp>=maxHp 且 mana>=maxMana）
+        mocks.characterStore.hp = 150;
+        mocks.characterStore.mana = 150;
+        const campSpy = vi.fn();
+        eventBus.on(GameEvents.EXPLORATION_CAMP_USED, campSpy);
+        const ctx = makeCellContext({
+          cell: makeCell({ type: 'rest' }),
+          campUsed: false,
+        });
+
+        // Act
+        const result = await cellEventHandlers.rest!(ctx);
+
+        // Assert：跳过恢复且 campUsed 未被置位，格子保持未完成可再次触发
+        expect(generateCampHeal).not.toHaveBeenCalled();
+        expect(mocks.characterStore.receiveHeal).not.toHaveBeenCalled();
+        expect(mocks.characterStore.changeMp).not.toHaveBeenCalled();
+        expect(campSpy).not.toHaveBeenCalled();
+        expect(result).toEqual({ completed: false });
+      });
+
+      // P15-610：仅缺蓝（未满蓝）时营地仍正常结算一次
+      it('P15-610 满血但缺蓝：正常恢复并消耗营地', async () => {
+        // Arrange：满血但法力未满
+        mocks.characterStore.hp = 150;
+        mocks.characterStore.mana = 60;
+        vi.mocked(generateCampHeal).mockReturnValue({ hp: 9999, mana: 9999 });
+        const ctx = makeCellContext({
+          cell: makeCell({ type: 'rest' }),
+          campUsed: false,
+        });
+
+        // Act
+        const result = await cellEventHandlers.rest!(ctx);
+
+        // Assert
+        expect(mocks.characterStore.receiveHeal).toHaveBeenCalledWith(9999);
+        expect(result).toEqual({ completed: true, campUsed: true });
       });
     });
   });

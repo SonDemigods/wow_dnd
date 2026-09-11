@@ -22,7 +22,8 @@ import type {
   ExplorationCell,
   AreaConfig,
   RandomEventEffectType,
-  ExplorationUICallbacks
+  ExplorationUICallbacks,
+  MultiOptionEventResult
 } from './types';
 import type { useCharacterStore } from '@/modules/character/store';
 import type { useInventoryStore } from '@/modules/inventory/store';
@@ -95,6 +96,8 @@ export interface CellEventResult {
   campUsed?: boolean;
   /** 角色是否已死亡，需调用方触发 handleDeath */
   shouldHandleDeath?: boolean;
+  /** P15-611 修复：多选项事件数据，供 store 按格子坐标登记，在玩家做出选择前该格保持 pending */
+  pendingEvent?: MultiOptionEventResult;
 }
 
 // ============================================================================
@@ -204,15 +207,21 @@ export const cellEventHandlers: Partial<Record<CellType, CellEventHandler>> = {
    * 物品模板不存在时，发放金币和经验作为兜底奖励。
    */
   treasure: async (ctx) => {
-    const randomItemId = generateItemForCell(ctx.areaConfig.itemPool);
+    const rng = ctx.rng ?? defaultRng;
+    // P15-614 修复：透传 rng 以支持确定性回放/测试注入
+    const randomItemId = generateItemForCell(ctx.areaConfig.itemPool, rng);
     if (!randomItemId) {
       return { completed: true };
     }
 
+    // P15-614 修复：隐藏房间宝箱奖励更丰厚——物品数量翻倍
+    //（对齐 types.ts ExplorationCell.hidden "含更丰厚奖励"语义，最小参数化）
+    const quantity = ctx.cell.hidden ? 2 : 1;
+
     const item = ctx.inventoryStore.getItemInfo(randomItemId);
     if (item) {
       // BIZ-10：先入包再记录日志/发射事件，避免背包满时"日志显示发现物品但实际丢失"
-      const actualAmount = ctx.inventoryStore.addItem(randomItemId, 1);
+      const actualAmount = ctx.inventoryStore.addItem(randomItemId, quantity);
       if (actualAmount === 0) {
         // 背包已满，走兜底奖励（转换为金币 + 经验），避免宝箱物品静默丢失
         await grantFallbackReward(ctx, randomItemId, 'inventory_full');
@@ -292,7 +301,9 @@ export const cellEventHandlers: Partial<Record<CellType, CellEventHandler>> = {
         icon: multiEvent.icon
       });
       // P5-013 修复：多选项事件不立即标记 completed，待 applyEventChoice 应用效果后再标记
-      return { completed: false };
+      // P15-611 修复：随结果返回事件数据，store 按格子坐标登记，在玩家做出选择前该格保持 pending，
+      // 再次点击重投同一事件而非重摇新事件
+      return { completed: false, pendingEvent: multiEvent };
     }
 
     // 普通随机事件：生成效果 → 通过注册表分发应用
@@ -338,6 +349,17 @@ export const cellEventHandlers: Partial<Record<CellType, CellEventHandler>> = {
     // 但保留以防其他调用方（如控制台直接 dispatch）绕过上层保护
     if (ctx.campUsed) {
       return { completed: true };
+    }
+
+    // P15-610 修复：HP/MP 均已满时营地无休息价值，不结算也不消耗——
+    // 返回 completed:false 且不置 campUsed，格子保持未完成，玩家受伤后可回到本格再次触发
+    // （revealGrid 路径 3 允许 explored && !completed 的格子重新交互，movePlayer 驻留格分支同理会重新分发），
+    // 修复"踩上即静默烧掉每区域唯一营地（满血也消耗）"，对齐 FR-EXP-005"营地可恢复（每区域限一次）"语义
+    if (
+      ctx.characterStore.hp >= ctx.characterStore.maxHp &&
+      ctx.characterStore.mana >= ctx.characterStore.maxMana
+    ) {
+      return { completed: false };
     }
 
     const heal = generateCampHeal(ctx.areaConfig.level);

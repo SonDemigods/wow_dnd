@@ -7,7 +7,7 @@
  */
 import { defineStore } from 'pinia';
 import { ref, computed, shallowRef } from 'vue';
-import type { ExplorationCell, ExplorationState, AreaConfig, ExplorationUICallbacks, EventChoice } from './types';
+import type { ExplorationCell, ExplorationState, AreaConfig, ExplorationUICallbacks, EventChoice, MultiOptionEventResult } from './types';
 import type { LocationData } from '@/modules/map/types';
 import { explorationDbService } from './db';
 import { crossModuleQuery } from '@/services/CrossModuleQuery';
@@ -19,6 +19,7 @@ import { useGameStore } from '@/modules/game';
 import { useCharacterStore } from '@/modules/character/store';
 import { useInventoryStore } from '@/modules/inventory/store';
 import { useQuestStore } from '@/modules/quest';
+import { useMapStore } from '@/modules/map';
 import {
   generateGrid,
   findStartPosition,
@@ -65,6 +66,12 @@ export const useExplorationStore = defineStore('exploration', () => {
   const bossDefeated = ref(false);
   /** 探索是否完成 */
   const explorationComplete = ref(false);
+  /**
+   * P15-1022：探索状态持久化失败标记。
+   * persistState 落库异常时置真（内部仍上报，不抛出）；成功后复位。
+   * 供 ExplorationView 在重新 init（从 DB 重载会回滚未落库的内存进度）时提示玩家。
+   */
+  const persistFailed = ref(false);
 
   /** 当前选中的角色 ID（只读代理，由 GameStore 统一管理） */
   const currentCharacterId = computed<string | null>(() => gameStore.currentCharacterId);
@@ -89,6 +96,23 @@ export const useExplorationStore = defineStore('exploration', () => {
    * 替代原先搜索整个网格的回退逻辑。
    */
   const pendingEventCell = ref<{ x: number; y: number } | null>(null);
+  /**
+   * P15-611 修复：等待玩家选择的多选项事件数据登记表（key = "x,y" 格子坐标）。
+   *
+   * 多选项事件触发（dispatchCellEvent 返回 pendingEvent）时登记；玩家在做出选择前
+   * 再次交互该格时，直接重投登记的原事件并阻止重摇——关闭弹窗视为"未处理"而非"放弃"，
+   * 修复"离开再走回同格重摇新事件 → 反复重摇规避负面选项"。
+   * 玩家完成选择（settleEventChoice）后删除对应条目。
+   * 运行时态不持久化：刷新后登记表清空，该格回到可重摇状态（与原实现刷新语义一致）。
+   */
+  const pendingEvents = ref<Map<string, MultiOptionEventResult>>(new Map());
+  /**
+   * P15-982 修复：applyEventChoice 结算互斥标志。
+   * 效果应用（含 await）先于完成标记，弹窗关闭前二次进入会把同一事件的
+   * 奖励/伤害重复结算。首个结算进行中的重入调用直接拒绝，
+   * 保证同一事件实例只结算一次。
+   */
+  const eventChoiceApplying = ref(false);
 
   // ==================== UI 回调（替代 EventBus 跨模块数据事件） ====================
 
@@ -120,6 +144,21 @@ export const useExplorationStore = defineStore('exploration', () => {
 
   /** 是否已开始探索 */
   const hasStartedExploration = computed(() => currentAreaId.value !== null);
+
+  /**
+   * 当前区域探索进度是否未完成（P15-601）
+   *
+   * char_exploration 每角色仅一行，enterArea 切换区域会直接覆盖上一区域
+   * 未完成的进度，切换前需据此向玩家确认是否放弃。判定口径：
+   * - 尚未进入任何区域 → 无进度可放弃，返回 false
+   * - 区域目标未达成（explorationComplete=false）→ 未完成
+   * - 目标已达成但网格仍有未探索格 → 覆盖后这些格子将永久丢失，仍视为未完成
+   */
+  const hasIncompleteExploration = computed<boolean>(() => {
+    if (currentAreaId.value === null) return false;
+    if (!explorationComplete.value) return true;
+    return grid.value.some(row => row.some(cell => !cell.explored));
+  });
 
   /**
    * Boss 封印是否已解除（阶段四）
@@ -155,9 +194,15 @@ export const useExplorationStore = defineStore('exploration', () => {
         await explorationDbService.saveExplorationData(
           currentCharacterId.value,
           state.value,
-          assignedShopId.value
+          assignedShopId.value,
+          // P15-615：落库物品奖励池快照，恢复时复用避免重跑 buildItemPool 导致奖励池漂移
+          currentAreaConfig.value?.itemPool
         );
+        // P15-1022：落库成功 → 内存与 DB 一致，清除失败标记
+        persistFailed.value = false;
       } catch (err) {
+        // P15-1022：标记持久化失败，供重新 init 回滚时向玩家提示"进度可能未完全保存"
+        persistFailed.value = true;
         errorReporter.report(err, 'manual', {
           context: '探索数据持久化失败，UI 与 DB 状态可能不一致',
           characterId: currentCharacterId.value,
@@ -166,12 +211,40 @@ export const useExplorationStore = defineStore('exploration', () => {
     }
   }
 
-  /** 检查探索是否完成（Boss 被击败 且 已充分探索网格） */
+  /**
+   * P15-1022：清除持久化失败标记。
+   * ExplorationView 重新 init 从 DB 重载（内存已与 DB 对齐）并提示玩家后调用，
+   * 避免同一失败提示在后续每次切回探索页时重复弹出。
+   */
+  function clearPersistError(): void {
+    persistFailed.value = false;
+  }
+
+  /**
+   * 检查探索是否完成（P15-612 修复：按"任一条件"OR 判定）
+   *
+   * 判定依据：EXPLORATION_MODULE_DESIGN.md FR-EXP-010 明确为
+   * "击败 Boss 或探索所有格子后探索完成"（"或"=任一条件满足即完成），
+   * 原实现为 AND（bossDefeated && visitedCells >= BOSS_SEAL_REQUIRED_CELLS），
+   * 导致"全探索但未杀 Boss"永不完成。
+   * - 条件A：Boss 被击败（原 P7-015"放宽 visited 要求"的意图在 OR 分支下自然成立，
+   *   Boss 击败即完成，无需再叠加 visited 门槛）；
+   * - 条件B：网格全部格子已揭示（explored=true，对应 FR-EXP-010"探索所有格子"）。
+   *
+   * completedZones 回写：首次判定完成时调用 mapStore.markZoneCompleted 回写大地图完成态
+   * （exploration→map 无循环依赖，符合"业务逻辑优先 Store Action 直接调用"规范）。
+   * explorationComplete 亦随探索存档落库供 UI/后续迭代消费。
+   */
   function checkCompletion(): void {
-    // P7-015 修复：放宽 visited 要求——boss 击败后即使有少量未访问格也允许完成，
-    // 防止运行期连通性问题导致探索永远无法完成（网格生成期保证连通，但无运行期兜底）
-    if (bossDefeated.value && visitedCells.value >= BOSS_SEAL_REQUIRED_CELLS) {
+    if (explorationComplete.value) return;
+    const allCellsExplored =
+      grid.value.length > 0 && grid.value.every(row => row.every(cell => cell.explored));
+    if (bossDefeated.value || allCellsExplored) {
       explorationComplete.value = true;
+      // P15-612 修复：探索完成回写大地图 completedZones（FR-EXP-010"任一条件"完成语义）
+      if (currentAreaId.value) {
+        useMapStore().markZoneCompleted(currentAreaId.value);
+      }
     }
   }
 
@@ -195,9 +268,11 @@ export const useExplorationStore = defineStore('exploration', () => {
   /**
    * 根据地点数据构建区域配置（含 DB 查询）
    * @param location - 地点数据
+   * @param strict - P15-955 修复：物品池查询失败时是否抛错（enterArea 传 true，
+   *                 避免"查询异常"被当作"无物品"构建空 itemPool/lootPool 后落库）
    * @returns 区域配置对象
    */
-  async function buildAreaConfig(location: LocationData): Promise<AreaConfig> {
+  async function buildAreaConfig(location: LocationData, strict = false): Promise<AreaConfig> {
     const [minLevel, maxLevel] = location.levelRange;
     const avgLevel = Math.floor((minLevel + maxLevel) / 2);
 
@@ -209,7 +284,7 @@ export const useExplorationStore = defineStore('exploration', () => {
     const bossPool = location.bosses || [];
 
     // 物品池：委托给 service 纯函数筛选
-    const allItems = await crossModuleQuery.getAllItemTemplates();
+    const allItems = await crossModuleQuery.getAllItemTemplates({ strict });
     const itemPool = buildItemPool(allItems, minLevel, maxLevel);
     const lootPool = buildLootPool(allItems, minLevel, maxLevel);
 
@@ -231,11 +306,13 @@ export const useExplorationStore = defineStore('exploration', () => {
   /**
    * 从数据库加载区域配置并缓存
    * @param areaId - 区域 ID
+   * @param strict - P15-955 修复：关键内容查询失败时是否抛错（仅 enterArea 传 true）。
+   *                 注意"地点数据不存在"（返回 null）仍走默认配置回退，两者语义不同
    */
-  async function loadAreaConfig(areaId: string): Promise<void> {
-    const location = await crossModuleQuery.getLocationData(areaId);
+  async function loadAreaConfig(areaId: string, strict = false): Promise<void> {
+    const location = await crossModuleQuery.getLocationData(areaId, { strict });
     if (location) {
-      currentAreaConfig.value = await buildAreaConfig(location);
+      currentAreaConfig.value = await buildAreaConfig(location, strict);
     } else {
       // 回退：使用默认配置
       currentAreaConfig.value = {
@@ -268,9 +345,11 @@ export const useExplorationStore = defineStore('exploration', () => {
   /**
    * 从数据库加载所有商店配置，随机选取一个作为本次探索的商店
    * @param rng - 随机数生成器，默认使用 defaultRng（DB-6 修复：支持注入确定性 RNG 用于测试与回放）
+   * @param strict - P15-955 修复：商店配置查询失败时是否抛错（enterArea 传 true，
+   *                 避免"未分配商店"被当作"无商店配置"落库）
    */
-  async function pickRandomShop(rng: Rng = defaultRng): Promise<void> {
-    const shops = await crossModuleQuery.getAllShopConfigs();
+  async function pickRandomShop(rng: Rng = defaultRng, strict = false): Promise<void> {
+    const shops = await crossModuleQuery.getAllShopConfigs({ strict });
     if (shops && shops.length > 0) {
       assignedShopId.value = rng.pick(shops).id;
     }
@@ -279,15 +358,17 @@ export const useExplorationStore = defineStore('exploration', () => {
   /**
    * 获取当前区域任务所需的非 Boss 怪物 ID 列表（去重后的优先怪物池）
    * @param areaId - 区域 ID
+   * @param strict - P15-955 修复：任务定义查询失败时是否抛错（enterArea 传 true，
+   *                 避免任务怪池缺失被当作"该区域无任务"落库）
    * @returns 任务所需的怪物 ID 数组
    */
-  async function getQuestRequiredMonsters(areaId: string): Promise<string[]> {
+  async function getQuestRequiredMonsters(areaId: string, strict = false): Promise<string[]> {
     const required: string[] = [];
     const seen = new Set<string>();
     // P10-040 说明：areaId 即 location.id，quest 数据中 boardId 与 location.id 取相同值
     // （如 'teldrassil'、'azuremyst'、'elwynn' 等），config_quests 的 boardId 字段是
     // 专门为匹配 location.id 而设计的，因此 areaId 可直接作为 boardId 查询。
-    const quests = await crossModuleQuery.getQuestDefinitionsByBoard(areaId);
+    const quests = await crossModuleQuery.getQuestDefinitionsByBoard(areaId, { strict });
     for (const quest of quests) {
       for (const obj of quest.objectives) {
         if (obj.type === 'kill' && obj.enemyId) {
@@ -339,6 +420,12 @@ export const useExplorationStore = defineStore('exploration', () => {
       // 恢复区域配置
       await loadAreaConfig(stored.currentAreaId);
 
+      // P15-615：优先复用存档中的物品奖励池快照，避免重跑 buildItemPool 导致奖励池漂移；
+      // 旧档缺 itemPool 字段时保留 loadAreaConfig 重跑结果作为兼容兜底
+      if (stored.itemPool && currentAreaConfig.value) {
+        currentAreaConfig.value.itemPool = stored.itemPool;
+      }
+
       // 恢复后基于玩家当前位置刷新视线与可访问性
       // refreshGrid 基于当前 playerPosition 重新计算视线，确保 discovered 状态正确。
       refreshGrid();
@@ -362,22 +449,36 @@ export const useExplorationStore = defineStore('exploration', () => {
   /**
    * 进入指定区域进行探索（兼容旧 API，等同于 startExploration）
    * 加载区域配置 → 生成网格 → 持久化 → 发射探索开始事件
+   *
+   * P15-955 修复：区域关键内容（物品池/战利品池/商店/任务怪池）以 strict 模式查询，
+   * 任一查询异常（CrossModuleQuery 内部已重试一次仍失败）即上报并原样抛出，
+   * 保持"未生成网格、未修改状态、未落库"的干净现场，避免瞬时 IO 抖动导致区域内容永久缺失落库。
+   *
    * @param areaId - 区域 ID
    */
   async function enterArea(areaId: string): Promise<void> {
-    currentAreaId.value = areaId;
+    // 1~3. 关键内容查询（P15-955：失败即中止，下方状态变更与 persistState 不会执行）
+    let areaConfig: AreaConfig;
+    let questNormalMonsters: string[];
+    try {
+      // 1. 加载区域配置（含怪物池、Boss 池、物品池）
+      await loadAreaConfig(areaId, true);
 
-    // 1. 加载区域配置（含怪物池、Boss 池、物品池）
-    await loadAreaConfig(areaId);
+      // 2. 随机选取商店
+      await pickRandomShop(defaultRng, true);
 
-    // 2. 随机选取商店
-    await pickRandomShop();
-
-    // 3. 获取任务所需的怪物列表，并过滤掉 Boss（Boss 由固定事件放置，不应出现在普通怪物格子中）
-    const questMonsters = await getQuestRequiredMonsters(areaId);
-    const areaConfig = getAreaConfig();
-    const bossPool = areaConfig.bossPool;
-    const questNormalMonsters: string[] = questMonsters.filter(id => !bossPool.includes(id));
+      // 3. 获取任务所需的怪物列表，并过滤掉 Boss（Boss 由固定事件放置，不应出现在普通怪物格子中）
+      const questMonsters = await getQuestRequiredMonsters(areaId, true);
+      areaConfig = getAreaConfig();
+      const bossPool = areaConfig.bossPool;
+      questNormalMonsters = questMonsters.filter(id => !bossPool.includes(id));
+    } catch (err) {
+      errorReporter.report(err, 'manual', {
+        context: `进入探索区域失败：区域关键内容查询异常，已中止本次进入且未落库（areaId=${areaId}）`,
+        characterId: currentCharacterId.value ?? undefined,
+      });
+      throw err;
+    }
 
     // 4. 调用纯函数生成网格
     const newGrid = generateGrid({
@@ -388,8 +489,9 @@ export const useExplorationStore = defineStore('exploration', () => {
       questNormalMonsters
     });
 
-    // 5. 找到起点并更新状态
+    // 5. 找到起点并更新状态（P15-955：currentAreaId 延后到关键内容齐备后才赋值，失败路径无需回滚）
     const startPos = findStartPosition(newGrid);
+    currentAreaId.value = areaId;
     grid.value = newGrid;
     playerPosition.value = startPos;
     visitedCells.value = DEFAULT_VISITED_CELLS; // P5-014 修复：统一默认值
@@ -470,6 +572,10 @@ export const useExplorationStore = defineStore('exploration', () => {
       triggerBattle(battleId);
       // 记录待处理的战斗格子，COMBAT_END 事件回调会消费此坐标
       pendingBattleCell.value = { x, y };
+      // P15-613 修复：怪物/Boss 分支挂起战斗后立即持久化（对齐文件内既有 persist 模式）——
+      // movePlayer 已先推进 playerPosition，若不在此落库，战斗中刷新会回退到上一持久格
+      // 并可重触发战斗（pendingBattleCell 为运行时态不入库， explored/位置推进必须先行落库）
+      await persistState();
       return true;
     }
 
@@ -505,12 +611,20 @@ export const useExplorationStore = defineStore('exploration', () => {
 
     // P11-204 修复：未完成的多选项事件格不重新生成事件
     // P14-502 修复：仅阻塞 pendingEventCell 指向的那一格，不阻塞其他事件格
-    if (
-      cell.type === 'event' && cell.explored && !cell.completed &&
-      pendingEventCell.value &&
-      pendingEventCell.value.x === x && pendingEventCell.value.y === y
-    ) {
-      return false;
+    // P15-611 修复：登记表命中的格子优先重投登记的原事件（关闭弹窗=未处理，同格不可重摇新事件）；
+    // 无登记数据时（如分发方未携带事件数据）保留原 pendingEventCell 守卫静默阻塞的兜底行为
+    if (cell.type === 'event' && cell.explored && !cell.completed) {
+      const pendingEvent = pendingEvents.value.get(`${x},${y}`);
+      if (pendingEvent) {
+        uiCallbacks.value?.onMultiOptionEvent?.(pendingEvent);
+        return false;
+      }
+      if (
+        pendingEventCell.value &&
+        pendingEventCell.value.x === x && pendingEventCell.value.y === y
+      ) {
+        return false;
+      }
     }
 
     const isFirstVisit = !cell.explored;
@@ -542,6 +656,10 @@ export const useExplorationStore = defineStore('exploration', () => {
 
     if (cellResult.completed) {
       cell.completed = true;
+    }
+    // P15-611 修复：登记多选项事件数据，该格在玩家做出选择前保持 pending（重投原事件、禁重摇）
+    if (cell.type === 'event' && cellResult.pendingEvent) {
+      pendingEvents.value.set(`${x},${y}`, cellResult.pendingEvent);
     }
     if (cellResult.campUsed) {
       campUsed.value = true;
@@ -633,8 +751,12 @@ export const useExplorationStore = defineStore('exploration', () => {
     cell.accessible = true;
     const revealed = await revealGrid(x, y);
     // P9-034 修复：revealGrid 对 completed 格返回 false，但仍需刷新视线以更新可见区域
+    // P15-613 修复：revealGrid 未接管结算（返回 false）时其内部不会 persistState，
+    // 位置推进需在此单独落库，否则刷新后 playerPosition 回退至上一持久格；
+    // revealed=true 时 revealGrid 各路径已自行持久化，不重复落库
     if (!revealed) {
       refreshGrid();
+      await persistState();
     }
     return true;
   }
@@ -744,6 +866,8 @@ export const useExplorationStore = defineStore('exploration', () => {
     currentAreaConfig.value = null;
     assignedShopId.value = '';
     pendingEventCell.value = null;
+    // P15-611 修复：切换/退出区域时清空多选项事件 pending 登记表
+    pendingEvents.value.clear();
 
     eventBus.emit(GameEvents.EXPLORATION_END, { characterId: currentCharacterId.value });
 
@@ -775,6 +899,20 @@ export const useExplorationStore = defineStore('exploration', () => {
    * @param choice - 玩家选择的事件选项
    */
   async function applyEventChoice(choice: EventChoice): Promise<void> {
+    // P15-982 修复：结算进行中的重入调用直接拒绝，保证同一事件实例只结算一次
+    // （选择守卫方案而非"先标完成再应用效果"：单纯调序只封住格子占位窗口，
+    // 效果重复结算路径仍在；守卫从源头串行化，改动最小且覆盖所有入口）
+    if (eventChoiceApplying.value) return;
+    eventChoiceApplying.value = true;
+    try {
+      await settleEventChoice(choice);
+    } finally {
+      eventChoiceApplying.value = false;
+    }
+  }
+
+  /** applyEventChoice 的无守卫内部实现（P15-982 拆出，仅由守卫包装调用） */
+  async function settleEventChoice(choice: EventChoice): Promise<void> {
     const characterStore = useCharacterStore();
     const { type, amount } = choice.effect;
 
@@ -800,8 +938,10 @@ export const useExplorationStore = defineStore('exploration', () => {
       ? grid.value[coords.y]?.[coords.x]
       : grid.value[pos.y]?.[pos.x];
 
+    // P15-611 修复：玩家已做出选择，事件结算完成后解除该格的 pending 登记
     if (cell && cell.type === 'event' && !cell.completed) {
       cell.completed = true;
+      pendingEvents.value.delete(`${cell.x},${cell.y}`);
       refreshGrid();
       await persistState();
     } else if (!cell || cell.type !== 'event') {
@@ -818,6 +958,7 @@ export const useExplorationStore = defineStore('exploration', () => {
       }
       if (targetCell) {
         targetCell.completed = true;
+        pendingEvents.value.delete(`${targetCell.x},${targetCell.y}`);
         refreshGrid();
         await persistState();
       }
@@ -919,12 +1060,34 @@ export const useExplorationStore = defineStore('exploration', () => {
   /**
    * 揭示当前探索区域的所有格子（调试/控制台命令专用）
    * 构建全新网格对象，将所有格子的 explored/visited 设为 true，accessible 设为 false
+   *
+   * P15-954 修复：不再静默 `bossDefeated = true` 后按"已通关"落库。
+   * 选中方案：保留调试命令"揭示全图 + 视为通关"的语义，但对网格中尚未处理的 boss 格
+   * 复用真实胜利链路的任务推进入口 `questStore.onEnemyKilled`
+   * （与 combat/store.ts endCombat 胜利分支的击杀上报为同一入口），
+   * 使 Boss 击杀类任务目标随"通关"一起推进，并同步把 boss 格标记 completed（与 onBattleResult 胜利一致）。
+   *
+   * 选择理由：
+   * - 备选方案"含未击败 Boss 时拒绝置通关"会让 revealAll 在所有含 Boss 区域失效
+   *   （调试命令的本意就是跳过探索流程），且仍需处理"已揭示但未通关"的半状态落库；
+   * - 本方案只需复用单个已导出的 quest 进度入口，落库状态与任务进度自洽。
+   * - 边界说明：Boss 掉落与普通怪物击杀仍由战斗结算链路（handleLoot / onEnemyKilled）负责，
+   *   调试命令不复制战斗掉落路径，避免与真实战斗重复发奖。
    */
   async function revealAllCells(): Promise<void> {
     if (!currentAreaId.value || grid.value.length === 0) {
       console.warn('[探索] 当前没有激活的探索区域');
       return;
     }
+
+    // P15-954：先记录通关前状态，判断 boss 格是否为"本次才视为被击败"
+    const hadBossDefeated = bossDefeated.value;
+    const areaConfig = getAreaConfig();
+    // 本次才视为被击败的 boss 格（原网格中尚未 completed），其击杀需按真实胜利链路上报任务模块
+    const pendingBossIds = hadBossDefeated ? [] : grid.value
+      .flat()
+      .filter(cell => cell.type === 'boss' && !cell.completed)
+      .map(cell => cell.monsterId ?? areaConfig.bossPool[0] ?? 'boss_dragon_whelp');
 
     // 构建全新网格 — 每个 cell 都是新对象，确保 Vue computed 能追踪到引用变化
     const newGrid: ExplorationCell[][] = grid.value.map(row =>
@@ -933,12 +1096,19 @@ export const useExplorationStore = defineStore('exploration', () => {
         explored: true,
         visited: true,
         accessible: false,
+        // P15-954：本次被视为击败的 boss 格与 onBattleResult 胜利分支一致标记 completed，
+        // 避免之后再次点击 boss 格重复触发战斗并二次推进击杀任务
+        completed: cell.completed || (cell.type === 'boss' && !hadBossDefeated),
       }))
     );
 
     grid.value = newGrid;
     visitedCells.value = GRID_SIZE * GRID_SIZE;
     // P6-100 修复：revealAllCells 同时设置 bossDefeated，使 checkCompletion 能正常触发
+    // P15-954：置位前先把未处理 boss 格的击杀上报给任务模块，保证任务链与"已通关"落库一致
+    for (const bossId of pendingBossIds) {
+      await useQuestStore().onEnemyKilled(bossId);
+    }
     bossDefeated.value = true;
     checkCompletion();
     await persistState();
@@ -964,6 +1134,8 @@ export const useExplorationStore = defineStore('exploration', () => {
     pendingBattleCell.value = null;
     previousPosition.value = null;
     pendingEventCell.value = null;
+    // P15-611 修复：模块回收时同步清空多选项事件 pending 登记表
+    pendingEvents.value.clear();
   }
 
   // ==================== 导出 ====================
@@ -979,10 +1151,12 @@ export const useExplorationStore = defineStore('exploration', () => {
     bossDefeated,
     explorationComplete,
     pendingBattleCell,
-
+    // P15-1022：持久化失败标记，供视图在重新 init 回滚时提示玩家
+    persistFailed,
     // 计算属性
     state,
     hasStartedExploration,
+    hasIncompleteExploration,
     bossSealBroken,
     getGridCell,
 
@@ -1000,6 +1174,11 @@ export const useExplorationStore = defineStore('exploration', () => {
     applyEventChoice,
     // P13-004 修复：清除挂起事件坐标（多选项事件弹窗关闭时调用，防止事件格永久阻塞）
     clearPendingEventCell,
+    // P15-1012 修复：导出既有持久化收口函数，供角色登出流程在清空
+    // currentCharacterId 之前 await 末次探索进度落库
+    persistState,
+    // P15-1022：清除持久化失败标记（视图提示后调用）
+    clearPersistError,
 
     // 生命周期
     dispose,

@@ -414,5 +414,7 @@ export interface ExplorationStorage {
   bossDefeated: boolean;
   explorationComplete: boolean;
   campUsed: boolean;
+  /** P15-615：区域物品奖励池快照，恢复时复用避免重跑 buildItemPool 导致奖励池漂移（旧档缺字段回退重跑） */
+  itemPool?: string[];
   updatedAt?: number;
 }
