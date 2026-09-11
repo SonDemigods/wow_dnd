@@ -123,7 +123,8 @@ export interface SkillBuffEffect {
  * @property {SkillType} type - 技能类型（决定伤害计算公式和 UI 展示）
  * @property {SkillEffect} effect - 技能直接效果（伤害/恢复）
  * @property {number} unlockLevel - 解锁所需等级（角色等级 >= 此值才可使用）
- * @property {number} [cooldown] - 冷却回合数（0 = 无冷却，每回合结束时 tickCooldowns 减 1）
+ * @property {number} [cooldown] - 冷却回合数（0 = 无冷却；N = 施法后完整封锁 N 个自身回合，
+ *   运行时冷却表内部存储 N+1，玩家/敌人自身回合边界各 tick 减 1，归零解冻）
  * @property {'player'|'enemy'|'both'} [usableBy] - 可用角色类型限制（默认仅玩家）
  * @property {'single'|'all_enemies'|'self'|'ally'} [targetType] - 目标选择策略
  * @property {SkillBuffEffect[]} [buffs] - Buff/Debuff 效果列表（仅 buff/debuff 类型技能有意义）
@@ -260,6 +261,18 @@ export interface SkillsData {
   currentClass: string | null;
   updatedAt: number;
 }
+
+/**
+ * 技能专属资源可用性判定回调（P15-411）
+ *
+ * `canCastSkill` 的 `resourceCost` / `scalingResource` 校验依赖调用方提供资源现状，
+ * 由战斗侧在施放前注入（见 `setSkillResourceChecker`）。
+ *
+ * @param resourceType - 资源类型（如 `rage`、`energy`）
+ * @param cost - 需要的资源数量
+ * @returns 资源是否充足
+ */
+export type SkillResourceChecker = (resourceType: string, cost: number) => boolean;
 
 /**
  * 技能模板存储接口

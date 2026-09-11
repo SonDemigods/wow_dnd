@@ -32,6 +32,8 @@ export const useSkillStore = defineStore('skills', () => {
     currentCharacterId: state.currentCharacterId,
     isLoading: state.isLoading,
     cooldowns: state.cooldowns,
+    // P15-401：模板缺失的已学技能 ID（待解析），persist 时原样保留不丢
+    pendingSkillIds: state.pendingSkillIds,
 
     // 计算属性
     unlockedSkills: state.unlockedSkills,

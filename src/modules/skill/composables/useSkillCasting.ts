@@ -11,7 +11,25 @@ import { eventBus, GameEvents } from '@/modules/bus';
 import { canCastSkill } from '../service';
 import { calculateSkillDamage, calculateBuffValue } from '../service';
 import type { SkillState } from './useSkillState';
-import type { SkillUseResult, AppliedEffectInfo } from '../types';
+import type { SkillUseResult, AppliedEffectInfo, SkillResourceChecker } from '../types';
+
+/**
+ * P15-411：战斗侧注入的资源可用性判定回调
+ *
+ * `canCastSkill` 的 resourceCost / scalingResource 两道校验需要资源现状，而资源系统
+ * 只存在于战斗模块（skill 模块不应反向依赖 combat）。施放前由战斗侧注入、施放后清除，
+ * 未注入时（如后台/脚本调用）保持原有语义跳过资源校验。
+ */
+let resourceChecker: SkillResourceChecker | null = null;
+
+/**
+ * 注入/清除技能资源判定回调（P15-411）
+ *
+ * @param checker - 资源判定回调；传 null 清除（战斗侧应在施放结束后清除，避免跨场景残留）
+ */
+export function setSkillResourceChecker(checker: SkillResourceChecker | null): void {
+  resourceChecker = checker;
+}
 
 export function useSkillCasting(state: SkillState) {
   const { skills, skillTemplates, cooldowns, isOnCooldown, getCooldownRemaining } = state;
@@ -34,12 +52,24 @@ export function useSkillCasting(state: SkillState) {
       return { success: false, skillId, type: 'physical_damage', message: '未加载角色，无法施放技能' };
     }
 
+    // P15-423 修复：补 unlockLevel 门禁，判断口径与 canUseSkill 完全一致。
+    // 原实现只在 UI 侧 canUseSkill 校验解锁等级，直接调用 castSkill 的程序路径
+    // （战斗层 / 控制台命令 / 脚本）可越级施放尚未解锁的技能。
+    if (skill.unlockLevel > characterStore.level) {
+      return {
+        success: false, skillId, type: skill.type,
+        message: `角色等级不足，需要 ${skill.unlockLevel} 级才能施放`
+      };
+    }
+
     // P9-023 修复：构造完整 CanCastSkillOptions，传入冷却状态
     // 沉默校验由 combat store 的 playerAction 在调用 castSkill 前完成（defense-in-depth），
     // 此处传入 currentCooldown 使 canCastSkill 校验冷却，避免直接调用时跳过
+    // P15-411 修复：接入注入的资源判定，使 resourceCost / scalingResource 校验在生产路径生效
     const castCheck = canCastSkill(skill, {
       currentMana: charData.mana,
       currentCooldown: getCooldownRemaining(skillId),
+      hasEnoughResource: resourceChecker ?? undefined,
     });
     if (!castCheck.canCast) {
       return { success: false, skillId, type: skill.type, message: castCheck.reason };
@@ -111,8 +141,12 @@ export function useSkillCasting(state: SkillState) {
       });
     }
 
+    // P15-400 修复：cooldown=N 语义为"施法后完整封锁 N 个自身回合"。
+    // tickCooldowns 在玩家自身回合开始时（endPlayerTurn → advanceToNextUnit 到 player）递减，
+    // 施法当回合的回合结束也会先递减一次，故写入 N+1 才能实际封锁 N 个完整自身回合。
+    // 敌人侧（enemy recordCooldown）采用同一 +1 补偿，两侧冷却语义一致。
     if (skill.cooldown && skill.cooldown > 0) {
-      cooldowns.value[skillId] = skill.cooldown;
+      cooldowns.value[skillId] = skill.cooldown + 1;
     }
 
     return { success: true, skillId, type: skill.type, damage, heal, appliedEffects, message: `使用了 ${skill.name}` };
@@ -128,9 +162,11 @@ export function useSkillCasting(state: SkillState) {
     const charData = characterStore.getCharacterData();
     if (!charData) return false;
     // P10-024 修复：传入冷却状态，与 castSkill 中的校验保持一致
+    // P15-411 修复：同步传入资源判定，避免 UI 可用性与实际可施放状态不一致
     if (!canCastSkill(skill, {
       currentMana: charData.mana,
       currentCooldown: getCooldownRemaining(skillId),
+      hasEnoughResource: resourceChecker ?? undefined,
     }).canCast) return false;
 
     return !isOnCooldown(skillId);

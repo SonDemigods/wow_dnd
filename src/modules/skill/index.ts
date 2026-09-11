@@ -28,10 +28,14 @@ export type {
   SkillUseResult,
   SkillBar,
   SkillsData,
+  SkillResourceChecker,
   SkillTemplateStorage
 } from './types';
 
 export { skillsDbService } from './db';
+
+// P15-411：资源判定注入入口（战斗侧在施放前注入、施放后清除）
+export { setSkillResourceChecker } from './composables/useSkillCasting';
 
 export {
   calculateSkillDamage,

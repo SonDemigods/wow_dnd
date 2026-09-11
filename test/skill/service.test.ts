@@ -154,8 +154,9 @@ describe('calculateSkillDamage 技能伤害计算', () => {
         unlockLevel: 1,
       });
       const stats = makeStats({ int: 30 });
-      // 系数 = 0.30（Lv1-2 tier 0 heal），20 + 30 * 0.30 = 29
-      expect(calculateSkillDamage(skill, stats)).toBe(29);
+      // P15-412：mana_restore 归入 damage 系数口径，系数 = 0.50（Lv1-2 tier 0 damage）
+      // 20 + 30 * 0.50 = 35
+      expect(calculateSkillDamage(skill, stats)).toBe(35);
     });
   });
 

@@ -71,6 +71,7 @@ export class SkillsDbService {
    * - 记录不存在 → 返回默认空数据
    * - `skills` 不是数组 → 回退为空数组
    * - `skillBar.slots` 不是数组 → 回退为全空槽位
+   * - `skillBar.slots` 长度异常 → 规范化为固定 4 槽（P15-422）
    *
    * @param characterId - 角色 ID（主键）
    * @returns 经过校验和修复的技能数据
@@ -84,10 +85,8 @@ export class SkillsDbService {
 
       // 防御性校验：`skills` 字段可能因数据损坏而变为非数组
       const skills: string[] = Array.isArray(data.skills) ? data.skills : [];
-      // 防御性校验：`skillBar.slots` 可能因旧版本数据格式不兼容
-      const skillBar: SkillBar = (data.skillBar && Array.isArray(data.skillBar.slots))
-        ? data.skillBar
-        : { slots: [null, null, null, null] };
+      // 防御性校验：`skillBar.slots` 可能因旧版本数据格式不兼容或长度异常
+      const skillBar: SkillBar = this.normalizeSkillBar(data.skillBar);
 
       return {
         characterId: data.characterId,
@@ -97,6 +96,30 @@ export class SkillsDbService {
         updatedAt: data.updatedAt
       };
     });
+  }
+
+  /**
+   * 规范化技能栏槽位为固定 4 个槽位（P15-422 修复）
+   *
+   * 原实现只校验 `Array.isArray(slots)`，长度为 2 或 6 的脏存档会直接进入
+   * `equippedSkills` 并随下一次 persist 原样写回库，把异常长度固化下来
+   * （UI 按 4 槽渲染，越界槽位不可见也无法清理）。
+   *
+   * 规范化规则：不足 4 个用 null 补齐，超过 4 个截断丢弃多余槽位，
+   * 非数组（字段损坏）回退为全空槽位。
+   *
+   * @param raw - 数据库中的原始 skillBar（可能损坏）
+   * @returns 长度恒为 4 的 skillBar
+   */
+  private normalizeSkillBar(raw: SkillBar | undefined): SkillBar {
+    if (!raw || !Array.isArray(raw.slots)) {
+      return { slots: [null, null, null, null] };
+    }
+    // Array.from 把（可能长度异常的）元组声明展开为普通数组，按索引取值后重建 4 槽
+    const slots = Array.from(raw.slots);
+    return {
+      slots: [slots[0] ?? null, slots[1] ?? null, slots[2] ?? null, slots[3] ?? null]
+    };
   }
 
   /**
@@ -139,10 +162,24 @@ export class SkillsDbService {
    * 将运行时 `Skill` 对象转换为 `SkillTemplateStorage` 格式后存入 `config_skills` 表。
    *
    * @param skill - 技能数据（运行时格式）
-   * @param classRestriction - 职业限制（可选，null = 无限制）
+   * @param classRestriction - 职业限制（三态语义，P15-415 修复）：
+   *   - `undefined`（未传）：保留库内原值，不改动职业限制
+   *   - `null`：显式清除职业限制（全职业可用）
+   *   - 字符串：设置为该职业专属
+   *
+   * @remarks 原实现把"未传"等同于"清除"，任何不带职业限制的写入都会静默抹掉既有职业限制。
    */
-  async saveSkillTemplate(skill: Skill, classRestriction?: string): Promise<void> {
+  async saveSkillTemplate(skill: Skill, classRestriction?: string | null): Promise<void> {
     await dbService.withRetry(async () => {
+      // P15-415 修复：未传 classRestriction 时读旧记录合并，避免"编辑一次即清除职业限制"
+      let resolvedClassRestriction: string | null = null;
+      if (classRestriction === undefined) {
+        const existing = await gameDb.config_skills.get(skill.id) as SkillTemplateStorage | undefined;
+        resolvedClassRestriction = existing?.classRestriction ?? null;
+      } else {
+        resolvedClassRestriction = classRestriction;
+      }
+
       await gameDb.config_skills.put({
         id: skill.id,
         name: skill.name,
@@ -152,13 +189,21 @@ export class SkillsDbService {
         type: skill.type,
         effect: skill.effect,
         unlockLevel: skill.unlockLevel,
-        classRestriction: classRestriction ?? null,
+        classRestriction: resolvedClassRestriction,
         targetType: skill.targetType ?? undefined,
         usableBy: skill.usableBy || 'player',
         cooldown: skill.cooldown ?? 0,
         buffs: skill.buffs ?? undefined,
         resourceType: skill.resourceType ?? undefined,
-        resourceCost: skill.resourceCost ?? undefined
+        resourceCost: skill.resourceCost ?? undefined,
+        // P15-420 修复：字段白名单补齐宠物联动与资源缩放字段。
+        // 原白名单漏掉这 5 项，后台（管理端）保存一次即把这些字段静默抹掉，
+        // 而 toSkill 会原样透传它们，导致"保存后字段退化丢失"。
+        requiresActivePet: skill.requiresActivePet ?? undefined,
+        specialAction: skill.specialAction ?? undefined,
+        scalingResource: skill.scalingResource ?? undefined,
+        scalingMultiplier: skill.scalingMultiplier ?? undefined,
+        generatesResource: skill.generatesResource ?? undefined
       });
     });
   }

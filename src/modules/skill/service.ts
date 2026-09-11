@@ -77,7 +77,9 @@ export function calculateSkillDamage(skill: Skill, stats: Stats, consumedAmount?
   if (skill.type === 'buff' || skill.type === 'debuff') return 0;
 
   const statKey = skill.effect.statKey ?? defaultStatForType(skill.type);
-  const isHeal = skill.type === 'health_restore' || skill.type === 'mana_restore';
+  // P15-412 修复：按设计口径 'damage' = 伤害 / 法力恢复，仅生命恢复走 heal 系数。
+  // 原实现把 mana_restore 归入 isHeal，回蓝只取 heal 系数（0.30~0.56），约为设计值 60%。
+  const isHeal = skill.type === 'health_restore';
   const coef = skill.effect.coefficient ?? getSkillCoefficient(skill.unlockLevel, isHeal ? 'heal' : 'damage');
   const base = skill.effect.value + stats[statKey] * coef;
 
