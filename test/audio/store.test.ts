@@ -19,6 +19,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useAudioStore } from '@/modules/audio/store';
 import { DEFAULT_AUDIO_SETTINGS, type AudioSettings } from '@/modules/audio/types';
+import { eventBus, GameEvents } from '@/modules/bus';
 import { createTestPinia } from '../utils/setup';
 
 // ==================== Mock：GameStore（P3-116：音频设置收敛到 GameStore） ====================
@@ -305,6 +306,75 @@ describe('useAudioStore - 音频 Store', () => {
       const external = { ...snapshot, masterVolume: 0.99 };
       expect(store.settings.masterVolume).not.toBe(0.99);
       expect(external.masterVolume).toBe(0.99);
+    });
+  });
+
+  describe('P15-960：设置变更发布 AUDIO_SETTINGS_CHANGED 事件', () => {
+    /** 注册监听收集事件，回调内同步捕获 store 当时状态（验证发布时序） */
+    function collectSettingsEvents(store: ReturnType<typeof useAudioStore>) {
+      const events: Array<{ patch: Partial<AudioSettings>; masterAtEmit: number; mutedAtEmit: boolean }> = [];
+      const listener = (data: { patch: Partial<AudioSettings> }) => {
+        events.push({
+          patch: data.patch,
+          masterAtEmit: store.settings.masterVolume,
+          mutedAtEmit: store.settings.muted,
+        });
+      };
+      eventBus.on(GameEvents.AUDIO_SETTINGS_CHANGED, listener);
+      return { events, stop: () => eventBus.off(GameEvents.AUDIO_SETTINGS_CHANGED, listener) };
+    }
+
+    it('updateSettings 发布事件且 payload 携带变更 patch', async () => {
+      const store = useAudioStore();
+      const { events, stop } = collectSettingsEvents(store);
+      try {
+        await store.updateSettings({ masterVolume: 0.42 });
+        expect(events).toHaveLength(1);
+        expect(events[0].patch).toEqual({ masterVolume: 0.42 });
+      } finally {
+        stop();
+      }
+    });
+
+    it('事件发布时 gameSettings 已写入新值，订阅方可立即应用音量', async () => {
+      const store = useAudioStore();
+      const { events, stop } = collectSettingsEvents(store);
+      try {
+        await store.updateSettings({ masterVolume: 0.42 });
+        // 监听器同步收到事件时 store 已能读到新音量（无需等待持久化完成）
+        expect(events[0].masterAtEmit).toBe(0.42);
+      } finally {
+        stop();
+      }
+    });
+
+    it('setter（toggleMute/setMasterVolume/setSfxVolume）均以正确 patch 驱动事件', async () => {
+      const store = useAudioStore();
+      const { events, stop } = collectSettingsEvents(store);
+      try {
+        await store.toggleMute();
+        await store.setMasterVolume(1.5); // clamp 到 1
+        await store.setSfxVolume(-1); // clamp 到 0
+        expect(events.map(e => e.patch)).toEqual([
+          { muted: true },
+          { masterVolume: 1 },
+          { sfxVolume: 0 },
+        ]);
+        expect(events[0].mutedAtEmit).toBe(true);
+      } finally {
+        stop();
+      }
+    });
+
+    it('事件发布后仍委托 GameStore 完成持久化', async () => {
+      const store = useAudioStore();
+      const { stop } = collectSettingsEvents(store);
+      try {
+        await store.updateSettings({ bgmVolume: 0.3 });
+        expect(gameStoreSpies.updateGameSettings).toHaveBeenCalledWith({ bgmVolume: 0.3 });
+      } finally {
+        stop();
+      }
     });
   });
 });

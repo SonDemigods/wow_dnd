@@ -11,11 +11,14 @@
  *   - 去除去抖定时器：GameStore.updateGameSettings 即时持久化，无需去抖合并
  *   - 移除 loadFromDb/saveToDb：初始化由 GameStore.initialize 负责
  *   - 移除 audioDbService 依赖：持久化层已迁移到 GameStore
+ *   - P15-960：updateSettings 通过 eventBus 发布 AUDIO_SETTINGS_CHANGED 通知
+ *     audioService 立即应用音量（setup 式 store 的 $subscribe 不可依赖，详见 service.ts）
  */
 
 import { defineStore } from 'pinia';
 import { computed } from 'vue';
 import { useGameStore } from '@/modules/game';
+import { eventBus, GameEvents } from '@/modules/bus';
 import type { AudioSettings } from './types';
 
 export const useAudioStore = defineStore('audio', () => {
@@ -61,9 +64,20 @@ export const useAudioStore = defineStore('audio', () => {
    *
    * P3-116 修复：持久化由 GameStore 负责，无需去抖定时器。
    * 方法签名从同步改为 async，调用方需 await 或以 fire-and-forget 方式调用。
+   *
+   * P15-960 修复：本 store 为 setup 式，settings 是派生 computed，$state 近空，
+   * audioService 原先的 store.$subscribe 永远不会因设置变更触发，导致音量/静音
+   * 修改后需刷新页面才生效。改为在此显式发布 AUDIO_SETTINGS_CHANGED 事件，
+   * audioService 监听后立即应用音量（EventBus 用于 UI/音效，符合项目规范；
+   * 不直接 import audioService 是避免 store → service → Tone.js 静态依赖与循环引用）。
    */
   async function updateSettings(patch: Partial<AudioSettings>): Promise<void> {
-    await gameStore.updateGameSettings(patch);
+    // updateGameSettings 的函数体在首个 await 前同步完成 gameSettings 内存赋值，
+    // 拿到返回的 persist Promise 后 store 已能读到新值；先发事件让音量即时生效
+    // （持久化失败也不影响本次会话的音频表现），再等待持久化完成。
+    const persistPromise = gameStore.updateGameSettings(patch);
+    eventBus.emit(GameEvents.AUDIO_SETTINGS_CHANGED, { patch });
+    await persistPromise;
   }
 
   /** 切换静音 */

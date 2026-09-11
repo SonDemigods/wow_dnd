@@ -401,6 +401,21 @@ export function createParticleBurst(
 // ==================== Boss 出场演出 ====================
 
 /**
+ * 动画时间线取消句柄（P15-967 修复）
+ *
+ * animatePhaseTransition / animateResultPopup 等无自动关闭定时器的纯时间线动画
+ * 此前无取消入口，组件卸载后时间线仍可能运行。现统一返回本句柄：
+ * 调用方（如 CombatPopup / useCombatAnimations）可在卸载时调用 cancel 暂停时间线。
+ * 不强求内部中断每帧逻辑，仅提供显式取消入口 + 底层实例引用。
+ */
+export interface AnimationHandle {
+  /** 底层 anime.js 时间线实例 */
+  timeline: Timeline;
+  /** 取消入口：暂停时间线（幂等，重复调用安全） */
+  cancel: () => void;
+}
+
+/**
  * Boss 出场演出动画控制器（P2-60 修复）
  *
  * 提供取消方法，供调用方在组件卸载时清理未完成的自动关闭定时器，
@@ -480,12 +495,17 @@ export function animateBossIntro(
 
 // ==================== Boss 阶段转换 ====================
 
-/** Boss 阶段转换特效 */
+/**
+ * Boss 阶段转换特效
+ *
+ * P15-967 修复：返回 AnimationHandle，向调用方提供 cancel 取消入口，
+ * 供组件卸载时暂停时间线（不强求内部中断每帧逻辑）。
+ */
 export function animatePhaseTransition(
   backdrop: HTMLElement,
   content: HTMLElement,
   speed: number = 1
-): Timeline {
+): AnimationHandle {
   const tl = createTimeline({ defaults: { ease: 'easeOutCubic' } });
 
   // 遮罩闪现
@@ -513,19 +533,34 @@ export function animatePhaseTransition(
     duration: scaleDuration(500, speed),
   });
 
-  return tl;
+  // P15-967：返回带 cancel 的句柄，供调用方卸载时暂停时间线
+  return {
+    timeline: tl,
+    cancel: () => {
+      try {
+        tl.pause();
+      } catch {
+        // 时间线已销毁或不可暂停时忽略
+      }
+    },
+  };
 }
 
 // ==================== 结果弹窗 ====================
 
-/** 战斗结果弹窗入场动画 */
+/**
+ * 战斗结果弹窗入场动画
+ *
+ * P15-967：与 animatePhaseTransition 同口径返回 AnimationHandle
+ * （实现已改为返回带 cancel 的句柄，返回类型注解随之收口，修复 TS2322）
+ */
 export function animateResultPopup(
   popup: HTMLElement,
   icon: HTMLElement,
   resultText: HTMLElement,
   rewards: HTMLElement[],
   speed: number = 1
-): Timeline {
+): AnimationHandle {
   const tl = createTimeline({ defaults: { ease: 'easeOutElastic(1, .5)' } });
 
   // 弹窗弹入
@@ -557,7 +592,17 @@ export function animateResultPopup(
     }, `-=${scaleDuration(i === 0 ? 200 : 100, speed)}`);
   }
 
-  return tl;
+  // P15-967：返回带 cancel 的句柄，供调用方卸载时暂停时间线
+  return {
+    timeline: tl,
+    cancel: () => {
+      try {
+        tl.pause();
+      } catch {
+        // 时间线已销毁或不可暂停时忽略
+      }
+    },
+  };
 }
 
 

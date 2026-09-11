@@ -32,7 +32,7 @@ export type SfxType =
   | 'attack_hit'      // 玩家攻击命中敌人（物理）
   | 'attack_miss'     // 攻击未命中/闪避
   | 'attack_crit'     // 暴击
-  | 'player_hurt'     // 玩家受伤
+  | 'player_hurt'     // 玩家受伤（P15-961 审计：预留音效，暂无事件源；战斗中玩家被敌人物理命中已由 enemy_hurt 覆盖）
   | 'enemy_hurt'      // 敌人攻击命中玩家（物理）
   | 'spell_cast'      // 技能/法术施放
   | 'physical_damage' // 物理伤害（通用，无攻击方区分时）
@@ -54,16 +54,16 @@ export type SfxType =
   // 角色
   | 'level_up'        // 升级
   | 'death'           // 死亡
-  | 'coin'            // 获得金币
-  | 'heal'            // 生命恢复（非战斗场景：营地休息、物品使用等）
+  | 'coin'            // 获得金币（P15-961 审计：预留音效，暂无事件源；金币场景已由 quest_reward/shop_sell/combat_victory 覆盖）
+  | 'heal'            // 生命恢复（非战斗场景：营地休息、物品使用等）（P15-961 审计：预留音效，暂无事件源；营地恢复场景已由 camp_rest 覆盖）
   | 'character_create'// 创建角色
   | 'resurrect'       // 复活
-  | 'gain_exp'        // 获得经验
-  | 'mana_recover'    // 法力恢复（非战斗场景：营地休息、物品使用等）
+  | 'gain_exp'        // 获得经验（P15-961 审计：预留音效，暂无事件源，总线无经验获得事件）
+  | 'mana_recover'    // 法力恢复（非战斗场景：营地休息、物品使用等）（P15-961 审计：预留音效，暂无事件源，总线无非战斗法力恢复事件）
   // 装备 & 物品
-  | 'equip'           // 装备物品
-  | 'unequip'         // 卸下装备
-  | 'item_use'        // 使用消耗品
+  | 'equip'           // 装备物品（P15-961 审计：预留音效，暂无事件源，总线无装备穿戴事件）
+  | 'unequip'         // 卸下装备（P15-961 审计：预留音效，暂无事件源，总线无装备卸下事件）
+  | 'item_use'        // 使用消耗品（P15-961 审计：预留音效，暂无事件源，总线无物品使用事件；战斗内用药由 COMBAT_CAST_HEAL 覆盖）
   | 'item_drop'       // 丢弃物品
   // UI
   | 'ui_click'        // 按钮点击
@@ -74,16 +74,16 @@ export type SfxType =
   // 商店
   | 'shop_open'       // 打开商店
   | 'shop_buy'        // 购买
-  | 'shop_sell'       // 出售
-  | 'shop_refresh'    // 刷新商品
+  | 'shop_sell'       // 出售（P15-961：已由 SHOP_TRANSACTION 出售分支（载荷含 sellPrice）接线）
+  | 'shop_refresh'    // 刷新商品（P15-961 审计：预留音效，暂无事件源，总线无商店刷新事件）
   // 任务
   | 'quest_accept'    // 接取任务
   | 'quest_complete'  // 完成任务
-  | 'quest_abandon'   // 放弃任务
+  | 'quest_abandon'   // 放弃任务（P15-961 审计：预留音效，暂无事件源，abandonQuest 不发总线事件）
   | 'quest_reward'    // 领取任务奖励
   // 技能
-  | 'skill_memorize'  // 记忆技能到技能栏
-  | 'skill_forget'    // 从技能栏遗忘
+  | 'skill_memorize'  // 记忆技能到技能栏（P15-961 审计：预留音效，暂无事件源，记忆操作仅发 UI_CLICK 信号）
+  | 'skill_forget'    // 从技能栏遗忘（P15-961 审计：预留音效，暂无事件源，遗忘操作仅发 UI_CLICK 信号）
   // 存档
   | 'data_export'     // 导出存档
   | 'data_import'     // 导入存档
@@ -120,7 +120,7 @@ export type SfxRoute =
 /**
  * 音效到效果路由的映射表
  *
- * 将 52 种 SfxType 按听感特征分配到 6 条 SfxRoute 中。
+ * 将 51 种 SfxType 按听感特征分配到 6 条 SfxRoute 中。
  * 此表是 AudioService.playSfx 中动态路由决策的唯一数据来源，
  * 新增音效类型时必须在此表中添加对应条目。
  *
@@ -268,6 +268,18 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   bgmEnabled: true,
 };
 
+/**
+ * 主输出音量节点预留的头部余量（dB）
+ *
+ * P15-965 修复：masterVolume 既是用户主音量控制点，又承担"限幅天花板"职责。
+ * effectChains.createAudioNodes 以本值作为 masterVolume 节点初始音量，
+ * AudioService.applyVolume 计算最终 masterVolume 时把用户线性音量 dB 与本余量相加
+ * （dB 相加 = 线性相乘），使主音量拉满（线性 1.0 → 0dB）时仍保留本余量的限幅空间、
+ * 避免削波，同时用户音量调节依旧生效。此前 init 期 applyVolume 直接用用户 dB 覆写，
+ * 使 -6dB 余量在初始化后即丢失。本常量置于 types.ts 作为节点工厂与服务共享的单一来源。
+ */
+export const MASTER_HEADROOM_DB = -6;
+
 // ============================================================================
 // 音频服务接口
 // ============================================================================
@@ -291,7 +303,8 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
  * @property {() => void} stopBgm - 停止 BGM 播放并清理所有资源（Pattern、Loop、振荡器）
  * @property {() => Promise<void>} init - 初始化音频服务（应在用户首次交互前调用）
  * @property {() => boolean} isReady - 检查音频服务是否已完全就绪（AudioContext 运行 + 混响生成 + 效果链连接）
- * @property {() => void} destroy - 销毁音频服务，清理所有资源、取消事件订阅和 Store 订阅
+ * @property {() => void} applyVolume - 从 store 读取最新设置并将音量应用到各通道（P15-960，事件驱动音量同步的应用入口）
+ * @property {() => void} destroy - 销毁音频服务，清理所有资源、取消事件订阅
  *
  * @see AudioService 实现类
  */
@@ -303,5 +316,6 @@ export interface IAudioService {
   stopBgm(): void;
   init(): Promise<void>;
   isReady(): boolean;
+  applyVolume(): void;
   destroy(): void;
 }

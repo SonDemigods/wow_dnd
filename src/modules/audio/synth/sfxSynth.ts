@@ -1,7 +1,7 @@
 /**
  * @fileoverview SFX 音效合成器
  * @description
- *   负责全部 52 种 SfxType 的音效合成，包含：
+ *   负责全部 51 种 SfxType 的音效合成，包含：
  *   - 合成器调度安全保护（scheduleAt）
  *   - 6 种合成器的快捷触发方法（tSynth/tMembrane/tFM/tNoise/tMetal/tOrgan）
  *   - playSfx 巨型 switch 分发（按 SfxType 路由 + 合成）

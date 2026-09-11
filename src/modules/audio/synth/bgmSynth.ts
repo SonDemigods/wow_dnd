@@ -494,7 +494,10 @@ export class BgmSynth {
    * @param bgmDb - BGM 通道音量（dB）
    */
   applyBgmVolume(bgmDb: number): void {
-    const wasMuted = this.lastBgmDb <= -80 || this.lastBgmDb === -Infinity;
+    // P15-965 修复：删除 `=== -Infinity` 死分支 —— AudioService.dbFromLinear 自 P10-022 起
+    // 对 value<=0 固定返回 -80（不再返回 -Infinity），本方法入参恒不为 -Infinity，
+    // 故静音判定仅需 <= -80。
+    const wasMuted = this.lastBgmDb <= -80;
     this.lastBgmDb = bgmDb;
     if (!this.isFading) {
       this.nodes.bgmChannel.volume.value = bgmDb;
@@ -502,7 +505,7 @@ export class BgmSynth {
     // P14-708 修复：进入静音时停止 Pattern/Loop（与 P14-701 静音挂起口径一致），
     // 避免静音期间 Transport/Pattern/Loop 持续调度消耗 CPU；
     // 保留 currentBgmScene 以便取消静音时由下方 P14-701 分支重新启动场景
-    const nowMuted = bgmDb <= -80 || bgmDb === -Infinity;
+    const nowMuted = bgmDb <= -80;
     if (!wasMuted && nowMuted && (this.bgmPattern || this.bgmLoop)) {
       const scene = this.currentBgmScene;
       this.stopBgm();
@@ -520,11 +523,6 @@ export class BgmSynth {
       // 会让 victory/defeat 的"5 秒后切回探索"判定与后续 setBgmScene 去重全部失效
       this.currentBgmScene = scene;
     }
-  }
-
-  /** 重置当前场景（供 AudioService.destroy 调用） */
-  resetScene(): void {
-    this.currentBgmScene = null;
   }
 
   /**
