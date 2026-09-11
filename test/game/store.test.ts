@@ -278,4 +278,65 @@ describe('useGameStore', () => {
       expect(persisted!.dataVersion).toBe(CURRENT_DATA_VERSION);
     });
   });
+
+  describe('P15-800 迁移门禁期 persist 不篡改版本戳', () => {
+    it('旧存档（dataVersion 落后）经业务写入后版本戳保持不变', async () => {
+      // 预置未迁移的旧存档：dataVersion=0（低于 CURRENT_DATA_VERSION），无 appVersion
+      await db.runtime_gameState.put({
+        id: 'gameState',
+        currentCharacterId: 'char_old',
+        lastPlayedAt: '2026-01-01T00:00:00.000Z',
+        dataVersion: 0,
+      });
+
+      const store = useGameStore();
+      await store.initialize();
+
+      // 门禁未放行
+      expect(store.versionMismatch).toBe(true);
+
+      // 模拟门禁期内发生的业务写入：角色切换 + 设置变更（都会触发 persist）
+      await store.setCurrentCharacterId('char_other');
+      await store.updateGameSettings({ muted: true });
+
+      // 版本戳必须仍是 0，绝不能被业务写入伪造成 CURRENT_DATA_VERSION
+      const persisted = await db.runtime_gameState.get('gameState');
+      expect(persisted!.dataVersion).toBe(0);
+      // 业务字段确实已写入
+      expect(persisted!.currentCharacterId).toBe('char_other');
+      expect(persisted!.gameSettings!.muted).toBe(true);
+      // 门禁依旧成立：重启后仍会走迁移链
+      expect(store.versionMismatch).toBe(true);
+    });
+
+    it('无版本戳的旧存档（dataVersion 缺失）经业务写入后仍保持未迁移态', async () => {
+      await db.runtime_gameState.put({
+        id: 'gameState',
+        currentCharacterId: 'char_legacy',
+        lastPlayedAt: '2026-01-01T00:00:00.000Z',
+      });
+
+      const store = useGameStore();
+      await store.initialize();
+      expect(store.versionMismatch).toBe(true);
+      expect(store.getCurrentDataVersion()).toBeNull();
+
+      await store.setCurrentCharacterId('char_legacy2');
+
+      const persisted = await db.runtime_gameState.get('gameState');
+      // 未被盖戳：仍缺失 dataVersion
+      expect(persisted!.dataVersion).toBeUndefined();
+      expect(store.versionMismatch).toBe(true);
+    });
+
+    it('全新空存档 initialize 会显式盖版本戳并放行门禁', async () => {
+      // DB 为空（无任何 gameState 记录）
+      const store = useGameStore();
+      await store.initialize();
+
+      const persisted = await db.runtime_gameState.get('gameState');
+      expect(persisted!.dataVersion).toBe(CURRENT_DATA_VERSION);
+      expect(store.versionMismatch).toBe(false);
+    });
+  });
 });

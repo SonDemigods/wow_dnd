@@ -14,7 +14,7 @@
  */
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
-import { getGameState, saveGameState, db } from '@/modules/data';
+import { getGameState, saveGameState, markDataMigrated, db } from '@/modules/data';
 import type { GameStateStorage } from '@/modules/data';
 import type { GameSettings } from './types';
 import { DEFAULT_GAME_SETTINGS } from './types';
@@ -94,13 +94,15 @@ export const useGameStore = defineStore('game', () => {
   // ==================== 持久化辅助 ====================
 
   /**
-   * 将当前状态持久化到 DB
+   * 将当前业务状态持久化到 DB
    *
    * 使用 saveGameState 的事务性读-改-写，确保原子性。
    *
-   * 版本号基线重构：持久化时同步写入 appVersion / dataVersion 版本戳，
-   * 确保首次 persist（state 不存在时）也带版本字段，避免 dataVersion 缺失
-   * 被 versionMismatch 误判为不匹配。
+   * P15-800 修复：不再写入 appVersion / dataVersion 版本戳。
+   * 版本戳是"存档数据格式已达成的版本"，只能由迁移完成路径（迁移服务）或
+   * 全新空存档首次落库（initialize 调用 markDataMigrated）写入。
+   * 原实现在每次业务写入时无条件盖 CURRENT_DATA_VERSION，导致旧存档在迁移门禁期内
+   * 被一次角色选择/设置变更伪造成最新版本，重启后跳过整条迁移链。
    */
   async function persist(): Promise<void> {
     try {
@@ -110,8 +112,6 @@ export const useGameStore = defineStore('game', () => {
         currentShopId: currentShopId.value,
         lastPlayedAt: lastPlayedAt.value,
         initializedAt: initializedAt.value,
-        appVersion: APP_VERSION,
-        dataVersion: CURRENT_DATA_VERSION,
         gameSettings: toRawData(gameSettings.value),
       });
     } catch (err) {
@@ -195,14 +195,16 @@ export const useGameStore = defineStore('game', () => {
       // 镜像版本戳，驱动 versionMismatch computed
       currentDataVersion.value = state.dataVersion ?? null;
     } else {
-      // 首次初始化
+      // 首次初始化（DB 中无 gameState 记录 = 全新空存档，无历史数据需要迁移）
       const now = new Date().toISOString();
       lastPlayedAt.value = now;
       initializedAt.value = now;
       gameSettings.value = { ...DEFAULT_GAME_SETTINGS };
-      // persist 内部会写入 dataVersion = CURRENT_DATA_VERSION
       await persist();
-      // persist 后存档已是当前版本
+      // P15-800 修复：仅全新存档显式盖版本戳（等价于"该存档已是当前格式"）；
+      // 已存在的旧存档一律不在此处盖戳，版本戳只由迁移服务写入
+      await markDataMigrated(CURRENT_DATA_VERSION, APP_VERSION);
+      // 盖戳后存档已是当前版本
       currentDataVersion.value = CURRENT_DATA_VERSION;
     }
 

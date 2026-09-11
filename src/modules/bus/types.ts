@@ -11,6 +11,7 @@ import type { LocationData } from '../map/types';
 import type { QuestDefinition } from '../quest/types';
 import type { Skill } from '../skill/types';
 import type { AreaLootPool } from '../exploration/types';
+import type { AudioSettings } from '../audio/types';
 
 // ============================================================================
 // 基础类型
@@ -48,6 +49,7 @@ export type EventCallback = (...args: unknown[]) => void;
  * - 技能：技能学习、技能施放
  * - UI：面板开关、点击事件、确认弹窗
  * - 物品：物品掉落
+ * - 音频：音频设置变更通知
  * - 存档：数据导出、数据导入
  *
  * @see GameEventPayloadMap 每个事件的载荷类型定义
@@ -126,6 +128,14 @@ export enum GameEvents {
   COMBAT_BOSS_INTRO = 'combat_boss_intro',
   COMBAT_BOSS_PHASE = 'combat_boss_phase',
 
+  // ==================== 音频 ====================
+  /**
+   * 音频设置变更（P15-960）
+   * 由 audioStore.updateSettings 在 gameSettings 写入后发布，
+   * audioService 监听后立即应用音量，无需刷新页面
+   */
+  AUDIO_SETTINGS_CHANGED = 'audio_settings_changed',
+
   // ==================== 存档 ====================
   DATA_EXPORTED = 'data_exported',
   DATA_IMPORTED = 'data_imported'
@@ -201,6 +211,11 @@ export interface GameEventPayloadMap {
   [GameEvents.COMBAT_SKIP_TURN]: null;
   [GameEvents.COMBAT_BOSS_INTRO]: { enemyId: string; enemyName: string; icon: string; effect: string; lines: string[]; duration: number };
   [GameEvents.COMBAT_BOSS_PHASE]: { enemyId: string; enemyName: string; phaseName: string; effect: string };
+  /**
+   * 音频设置变更（P15-960）
+   * - patch：本次变更的音频设置片段（音量服务以 store 最新值为准，patch 供订阅方参考/断言）
+   */
+  [GameEvents.AUDIO_SETTINGS_CHANGED]: { patch: Partial<AudioSettings> };
   [GameEvents.DATA_EXPORTED]: null;
   [GameEvents.DATA_IMPORTED]: null;
   [GameEvents.UI_CLICK]: { source: string };

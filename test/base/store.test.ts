@@ -685,4 +685,60 @@ describe('useBaseStore - 基础数据 Store', () => {
       expect(store.isLoading).toBe(false);
     });
   });
+
+  // -------------------- P15-810：GAME_DATA_UPDATED 缓存失效通道 --------------------
+  describe('P15-810 GAME_DATA_UPDATED 缓存失效通道', () => {
+    it('响应 repair 的 id="*" 全量广播重新加载数据', async () => {
+      const store = useBaseStore();
+      await store.initialize();
+      vi.mocked(baseDbService.getAllFactions).mockClear();
+
+      // dataInitializer / repairBaseData 发出的全量广播（action:bulk, id:'*'）
+      eventBus.emit(GameEvents.GAME_DATA_UPDATED, { type: 'repair', action: 'bulk', id: '*' });
+
+      // handler 同步调用 loadAllData → getAllFactions 立即被调用
+      expect(baseDbService.getAllFactions).toHaveBeenCalledTimes(1);
+    });
+
+    it('响应 init 的 id="*" 全量广播重新加载数据', async () => {
+      const store = useBaseStore();
+      await store.initialize();
+      vi.mocked(baseDbService.getAllRaces).mockClear();
+
+      eventBus.emit(GameEvents.GAME_DATA_UPDATED, { type: 'init', action: 'bulk', id: '*' });
+
+      expect(baseDbService.getAllRaces).toHaveBeenCalledTimes(1);
+    });
+
+    it('忽略本 store 自身发出的 type=base 就绪信号（避免自激重载）', async () => {
+      const store = useBaseStore();
+      await store.initialize();
+      vi.mocked(baseDbService.getAllClasses).mockClear();
+
+      // 本 store initialize 末尾的 'base' 就绪信号不应触发自身重载
+      eventBus.emit(GameEvents.GAME_DATA_UPDATED, { type: 'base', action: 'bulk', id: '*' });
+
+      expect(baseDbService.getAllClasses).not.toHaveBeenCalled();
+    });
+
+    it('P15-810：命中 faction/race/class 单条 CRUD 事件触发 loadAllData 重载', async () => {
+      // Arrange
+      const store = useBaseStore();
+      await store.initialize();
+      // 清零 initialize 首轮全量加载的计次，单独观测单条事件触发的重载
+      vi.mocked(baseDbService.getAllFactions).mockClear();
+      vi.mocked(baseDbService.getAllRaces).mockClear();
+      vi.mocked(baseDbService.getAllClasses).mockClear();
+
+      // Act：本 store CRUD emit 的三类实体单条 create 事件（携带具体 id，非 '*' 全量广播）
+      eventBus.emit(GameEvents.GAME_DATA_UPDATED, { type: 'faction', action: 'create', id: 'f-new' });
+      eventBus.emit(GameEvents.GAME_DATA_UPDATED, { type: 'race', action: 'create', id: 'r-new' });
+      eventBus.emit(GameEvents.GAME_DATA_UPDATED, { type: 'class', action: 'create', id: 'c-new' });
+
+      // Assert：每条命中事件都同步调用 loadAllData（一次查询全部三张表）→ 3 条事件各计 3 次
+      expect(baseDbService.getAllFactions).toHaveBeenCalledTimes(3);
+      expect(baseDbService.getAllRaces).toHaveBeenCalledTimes(3);
+      expect(baseDbService.getAllClasses).toHaveBeenCalledTimes(3);
+    });
+  });
 });
