@@ -165,6 +165,83 @@ describe('UnifiedItemTemplateCache - 统一物品模板缓存', () => {
     });
   });
 
+  describe('invalidate 作废在途加载（P15-303）', () => {
+    it('失效前发起的在途加载完成后不得回填旧数据', async () => {
+      // 用 deferred 模拟"发起于写库之前的慢查询"，可控其完成时机
+      let resolveItems: ((value: unknown) => void) | undefined;
+      const pending = new Promise<unknown>(resolve => {
+        resolveItems = resolve;
+      });
+      vi.mocked(itemTemplateDbService.getAllItemTemplates).mockReturnValue(pending as never);
+      vi.mocked(itemTemplateDbService.getAllEquipmentTemplates).mockResolvedValue([]);
+
+      const inFlight = unifiedItemTemplateCache.load();
+      // 在途期间数据被改写并使缓存失效
+      unifiedItemTemplateCache.invalidate();
+      resolveItems?.([{ id: 'old_item', name: '旧物品' }]);
+      // 旧数据只返回给当次调用方，不进入缓存
+      expect(await inFlight).toHaveLength(1);
+
+      // 失效后的查询必须读到新数据，而不是被脏缓存（loaded=true）长期覆盖
+      vi.mocked(itemTemplateDbService.getAllItemTemplates).mockResolvedValue([
+        { id: 'new_item', name: '新物品' },
+      ] as never);
+
+      const result = await unifiedItemTemplateCache.getAll();
+      expect(result.map(t => t.id)).toEqual(['new_item']);
+      expect(itemTemplateDbService.getAllItemTemplates).toHaveBeenCalledTimes(2);
+    });
+
+    it('失效后发起的加载不复用失效前遗留的在途 Promise', async () => {
+      let resolveItems: ((value: unknown) => void) | undefined;
+      const pending = new Promise<unknown>(resolve => {
+        resolveItems = resolve;
+      });
+      vi.mocked(itemTemplateDbService.getAllItemTemplates).mockReturnValueOnce(pending as never);
+      vi.mocked(itemTemplateDbService.getAllEquipmentTemplates).mockResolvedValue([]);
+
+      unifiedItemTemplateCache.load();
+      unifiedItemTemplateCache.invalidate();
+      // 失效后重新发起的加载走新的 mock 实现，可正常完成
+      vi.mocked(itemTemplateDbService.getAllItemTemplates).mockResolvedValueOnce([
+        { id: 'new_item', name: '新物品' },
+      ] as never);
+
+      await unifiedItemTemplateCache.load();
+      // 失效丢弃了旧 loadingPromise，新 load 必须重新查库
+      expect(itemTemplateDbService.getAllItemTemplates).toHaveBeenCalledTimes(2);
+
+      // 收尾：让旧查询完成，避免悬挂的 Promise 影响其他用例
+      resolveItems?.([]);
+    });
+
+    it('在途加载完成后不得清除失效后新发起的 loadingPromise', async () => {
+      let resolveOld: ((value: unknown) => void) | undefined;
+      const oldPending = new Promise<unknown>(resolve => {
+        resolveOld = resolve;
+      });
+      vi.mocked(itemTemplateDbService.getAllItemTemplates).mockReturnValueOnce(oldPending as never);
+      vi.mocked(itemTemplateDbService.getAllEquipmentTemplates).mockResolvedValue([]);
+
+      unifiedItemTemplateCache.load();
+      unifiedItemTemplateCache.invalidate();
+
+      // 失效后新发起的加载（走默认 mock 实现：返回 undefined 需显式指定）
+      vi.mocked(itemTemplateDbService.getAllItemTemplates).mockResolvedValueOnce([
+        { id: 'new_item', name: '新物品' },
+      ] as never);
+      const second = await unifiedItemTemplateCache.load();
+      expect(second.map(t => t.id)).toEqual(['new_item']);
+
+      // 旧加载此时才完成：其 finally 不得清掉新发起的 loadingPromise/缓存
+      resolveOld?.([{ id: 'old_item', name: '旧物品' }]);
+      await Promise.resolve();
+
+      expect(await unifiedItemTemplateCache.getById('new_item')).not.toBeNull();
+      expect(await unifiedItemTemplateCache.getById('old_item')).toBeNull();
+    });
+  });
+
   describe('并发去重', () => {
     it('并发调用 load 时复用同一 Promise，只触发一次 DB 查询', async () => {
       vi.mocked(itemTemplateDbService.getAllItemTemplates).mockResolvedValue([]);

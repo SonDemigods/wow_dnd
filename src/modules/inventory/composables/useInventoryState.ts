@@ -36,6 +36,8 @@ export function useInventoryState() {
   const inventory = ref<InventoryItem[]>([]);
   const itemTemplates = shallowRef<Map<string, Item>>(new Map());
   const filters = ref<ItemFilters>({});
+  // 待 UI 接线（P15-314）：写入这两个 ref 的唯一入口是 updateSort，而它在全仓无调用方，
+  // 故 sortBy/sortOrder 恒为默认 kind/asc，organizeInventory 的"按用户偏好整理"（P9-053）实际未生效
   const sortBy = ref<SortField>('kind');
   const sortOrder = ref<SortOrder>('asc');
   const searchKeyword = ref('');
@@ -43,9 +45,17 @@ export function useInventoryState() {
   const currentCharacterId = computed<string | null>(() => gameStore.currentCharacterId);
   const isLoading = ref(false);
   const persistError = ref<string | null>(null);
+  // P15-300 修复：initialize 成功标志。加载失败/未加载时 inventory 只是空占位，
+  // 若照常持久化会用"空背包 + 本次变更"整体覆盖 DB，一次 DB 抖动即可清空存档背包。
+  const isLoaded = ref(false);
   let pendingPersistPromise: Promise<void> | null = null;
 
   // ==================== 计算属性 ====================
+  // P15-314 判定：filteredInventory / emptySlots / isFull / totalValue / itemCountByKind /
+  // allItemKinds / allRarities 在 src 内无 UI 与跨模块消费方（InventoryPopup 自行计算
+  // 空槽位与展示列表，商店/战斗只用 inventory + getItemInfo），仅由 test/inventory/store.test.ts
+  // 覆盖。它们是 Store 对外公共 API 的预留口径，按判定结论保留不删；
+  // 待 UI 接线后再收敛与 UI 自算逻辑的重复，届时 sortBy 才会脱离默认值。
   const filteredInventory = computed(() => {
     return sortAndFilterInventory(inventory.value, itemTemplates.value, filters.value, sortBy.value, sortOrder.value, searchKeyword.value);
   });
@@ -79,6 +89,18 @@ export function useInventoryState() {
   async function persistInventory(): Promise<void> {
     const charId = currentCharacterId.value;
     if (charId) {
+      // P15-300 修复：未成功加载前 inventory 只是空占位，整体 put 会用"空背包 + 本次变更"
+      // 覆盖存档（initialize 失败后 currentCharacterId 仍有效，任意 addItem/drop 即触发），
+      // 此处拒绝写入并上报，内存状态保持待上层重新加载
+      if (!isLoaded.value) {
+        const reason = '背包未完成加载，已拒绝持久化（避免空背包覆盖存档）';
+        persistError.value = reason;
+        errorReporter.report(new Error(reason), 'manual', {
+          context: 'persistInventory 在 initialize 未成功时被调用',
+          characterId: charId, itemCount: inventory.value.length,
+        });
+        return;
+      }
       // P8-204 修复：串行化持久化，链式 .then() 确保顺序写入，避免竞态
       const promise = (pendingPersistPromise ?? Promise.resolve()).then(async () => {
         try {
@@ -115,6 +137,8 @@ export function useInventoryState() {
   // ==================== 初始化 ====================
   async function initialize(characterId: string): Promise<void> {
     isLoading.value = true;
+    // P15-300 修复：重新加载期间关闭门禁，避免用上一次会话的 loaded 状态放行写入
+    isLoaded.value = false;
     try {
       if (characterId) {
         inventory.value = await inventoryDbService.getInventory(characterId);
@@ -122,9 +146,12 @@ export function useInventoryState() {
         inventory.value = [];
       }
       await loadItemTemplates();
+      // P15-300 修复：仅当背包与模板全部加载成功才视为"已加载"，允许后续持久化
+      isLoaded.value = true;
     } catch (err) {
       // P14-404 修复：加载失败时降级为空背包并上报，避免上层拿到半初始化状态却无任何线索；
       // 记录后重新抛出，保持调用方可捕获（与 admin/store P14-801 口径一致）
+      // P15-300：isLoaded 保持 false，此后任何持久化都会被拒绝，空背包不会覆盖存档
       inventory.value = [];
       errorReporter.report(err, 'manual', {
         context: '背包数据加载失败，已降级为空背包',
@@ -226,7 +253,7 @@ export function useInventoryState() {
   return {
     // 状态
     inventory, itemTemplates, filters, sortBy, sortOrder, searchKeyword,
-    currentCharacterId, isLoading, persistError,
+    currentCharacterId, isLoading, persistError, isLoaded,
     // 计算属性
     filteredInventory, emptySlots, isFull, totalValue, itemCountByKind, allItemKinds, allRarities,
     // 持久化

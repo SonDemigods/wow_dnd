@@ -4,12 +4,21 @@
  * @module inventory/composables
  */
 import { useCharacterStore } from '@/modules/character/store';
+import { errorReporter } from '@/utils/errorReport';
 import { findItemIndex, computeStatBonus } from '../service';
 import { hasCapability } from '../../item/capabilityRegistry';
 import type { InventoryState } from './useInventoryState';
 
 export function useItemEffect(state: InventoryState) {
   const { inventory, itemTemplates, currentCharacterId, persistInventory, logItemUsed } = state;
+
+  /**
+   * P15-981 修复：同角色使用物品 in-flight 标志（useItemAt 互斥保护）
+   * useItemByIndex 连点两次均能通过前置校验，receiveHeal/changeMp 结算两次，
+   * 而物品因 P14-403 身份校验只扣一件 → 白拿双倍回复。
+   * 同角色使用物品串行化：结算期间重入直接拒绝（返回 false，由 UI 提示重试）。
+   */
+  let useInFlight = false;
 
   async function useItem(itemId: string): Promise<boolean> {
     if (!currentCharacterId.value) return false;
@@ -26,6 +35,18 @@ export function useItemEffect(state: InventoryState) {
    * 多组同 ID 堆叠时实际扣减与指定索引（用户点击项）错位，现直接按索引定位
    */
   async function useItemAt(index: number): Promise<boolean> {
+    // P15-981 修复：结算进行中的重入调用直接拒绝
+    if (useInFlight) return false;
+    useInFlight = true;
+    try {
+      return await applyItemAt(index);
+    } finally {
+      useInFlight = false;
+    }
+  }
+
+  /** useItemAt 的无守卫内部实现（P15-981 拆出，仅由 useItemAt 守卫包装调用） */
+  async function applyItemAt(index: number): Promise<boolean> {
     if (!currentCharacterId.value) return false;
 
     const invItem = inventory.value[index];
@@ -33,6 +54,18 @@ export function useItemEffect(state: InventoryState) {
 
     const itemTemplate = itemTemplates.value.get(invItem.itemId);
     if (!itemTemplate || !hasCapability(itemTemplate, 'usable')) return false;
+
+    // P15-302 修复：装备类模板即便配置了 usable 能力（法杖主动技能等）也不得走"使用即消耗"通道，
+    // 与 UI 侧仅对 kind==='consumable' 开放使用按钮的门控对齐；否则背包内的装备副本会被整槽销毁。
+    // 装备的主动效果由战斗侧按"装备来源（index=-1）"施加，不经过背包消耗流程。
+    if (itemTemplate.kind === 'equipment') {
+      const reason = `装备类物品不可使用（会销毁物品）：${itemTemplate.id}`;
+      errorReporter.report(new Error(reason), 'manual', {
+        context: 'useItemAt 拒绝对 kind=equipment 的物品执行使用/消耗',
+        itemId: itemTemplate.id, itemName: itemTemplate.name,
+      });
+      return false;
+    }
 
     const characterStore = useCharacterStore();
 
@@ -49,7 +82,11 @@ export function useItemEffect(state: InventoryState) {
         const { type, value, percentValue } = effect;
         const isSupported =
           (type === 'health_restore' && typeof value === 'number' && (value > 0 || (percentValue && percentValue > 0))) ||
-          (type === 'mana_restore' && typeof value === 'number' && (value > 0 || (percentValue && percentValue > 0)));
+          (type === 'mana_restore' && typeof value === 'number' && (value > 0 || (percentValue && percentValue > 0))) ||
+          // P15-001 修复：伤害型效果由调用方（战斗侧 usePlayerItem）结算施加，背包侧只负责消耗，
+          // 预校验需放行，否则 P14-402 后攻击卷轴在任何入口都不可用
+          type === 'physical_damage' ||
+          type === 'magic_damage';
         if (!isSupported) {
           if (import.meta.env.DEV) {
             console.warn(

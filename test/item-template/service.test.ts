@@ -8,7 +8,7 @@
  *    - 装备专有字段（slots/classRestriction/setId）保留（不再丢弃）
  *    - identity 行为：stackable/bonus/levelRequirement 等可选字段原样透传
  * 2. mergeItemTemplates：普通物品 + 装备合并
- *    - 普通物品优先（ID 冲突时保留普通物品）
+ *    - ID 冲突时装备模板优先（P15-312：装备字段是权威来源，普通物品行会丢 bonus/slots/grip）
  *    - 装备模板转换为 Item 格式后插入
  *    - 空输入返回空 Map
  *    - 不修改入参数组
@@ -210,13 +210,25 @@ describe('mergeItemTemplates：合并普通物品与装备模板', () => {
     expect(map.has('w1')).toBe(true);
   });
 
-  it('ID 冲突时普通物品优先（装备模板不覆盖）', () => {
+  // P15-312-1：ID 冲突时改由装备模板优先（原断言"普通物品优先"会遮蔽装备字段）
+  it('ID 冲突时装备模板优先，装备专有字段完整保留', () => {
+    // Arrange：同 ID 的普通物品与装备各一条
     const items = [makeItem({ id: 'shared', name: '普通物品' })];
-    const equipment = [makeEquipment({ id: 'shared', name: '装备物品' })];
+    const equipment = [makeEquipment({ id: 'shared', name: '装备物品', bonus: { str: 7 } })];
+
+    // Act
     const map = mergeItemTemplates(items, equipment);
+
+    // Assert：仅一条且为装备，bonus/slots/grip 未被普通物品遮蔽
     expect(map.size).toBe(1);
-    // 保留普通物品，装备被忽略
-    expect(map.get('shared')?.name).toBe('普通物品');
+    const kept = map.get('shared');
+    expect(kept?.name).toBe('装备物品');
+    expect(kept?.kind).toBe('equipment');
+    if (kept?.kind === 'equipment') {
+      expect(kept.bonus).toEqual({ str: 7 });
+      expect(kept.slots).toEqual(['weapon1']);
+      expect(kept.grip).toBe('one_handed');
+    }
   });
 
   it('不修改入参数组（纯函数）', () => {
@@ -231,7 +243,9 @@ describe('mergeItemTemplates：合并普通物品与装备模板', () => {
     expect(equipment).toEqual(equipmentSnapshot);
   });
 
-  it('多个 ID 冲突时全部保留普通物品', () => {
+  // P15-312-2：多条 ID 冲突时全部由装备模板胜出，无冲突条目不受影响
+  it('多个 ID 冲突时全部保留装备模板', () => {
+    // Arrange
     const items = [
       makeItem({ id: 'shared1', name: '物品1' }),
       makeItem({ id: 'shared2', name: '物品2' }),
@@ -241,10 +255,14 @@ describe('mergeItemTemplates：合并普通物品与装备模板', () => {
       makeEquipment({ id: 'shared2', name: '装备2' }),
       makeEquipment({ id: 'unique', name: '独立装备' }),
     ];
+
+    // Act
     const map = mergeItemTemplates(items, equipment);
+
+    // Assert
     expect(map.size).toBe(3);
-    expect(map.get('shared1')?.name).toBe('物品1');
-    expect(map.get('shared2')?.name).toBe('物品2');
+    expect(map.get('shared1')?.name).toBe('装备1');
+    expect(map.get('shared2')?.name).toBe('装备2');
     expect(map.get('unique')?.name).toBe('独立装备');
   });
 });

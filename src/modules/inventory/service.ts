@@ -61,7 +61,11 @@ export const RARITY_ORDER: Record<ItemRarity, number> = {
  * 三个条件必须同时满足：
  * 1. 物品模板允许堆叠（item.stackable）
  * 2. 槽位中是同种物品（item.id === existingItem.itemId）
- * 3. 槽位尚未达到堆叠上限（existingItem.count < MAX_STACK）
+ * 3. 槽位尚未达到堆叠上限（existingItem.count < item.maxStack ?? MAX_STACK）
+ *
+ * P15-311 口径说明：可堆叠性与上限只来源于物品实例（`item.stackable` /
+ * `item.maxStack`），未指定 maxStack 时统一按 MAX_STACK=10 兜底；
+ * typeRegistry 的 `stackable`/`maxStack` 元数据不参与本计算。
  *
  * @param item - 物品模板
  * @param existingItem - 背包中已有物品

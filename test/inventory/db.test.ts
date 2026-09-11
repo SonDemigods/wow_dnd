@@ -7,6 +7,8 @@
  *    物品模板表 config_items 的 CRUD + mapToItem 字段映射
  *  - toRawData 去响应式包装（避免 DataCloneError）
  *  - 空数据兜底：getInventory 角色不存在时返回 []
+ *  - P15-312：kind='equipment' 行的存读往返（bonus 保留、slots/grip 按 subtype 派生、
+ *    脏 subtype 退回 material）
  *
  * 设计说明（遵循 code_rule 红线）：
  *  - 顶部 `import 'fake-indexeddb/auto'` 注入 IndexedDB shim
@@ -17,7 +19,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { inventoryDbService } from '@/modules/inventory/db';
 import { db } from '@/modules/data/core';
-import type { Item, InventoryItem, ConsumableItem } from '@/modules/inventory/types';
+import type { Item, InventoryItem, ConsumableItem, EquipmentItem } from '@/modules/inventory/types';
 
 // ==================== 测试数据构造 helper ====================
 
@@ -42,6 +44,28 @@ function makeItem(o: Partial<Item> = {}): Item {
 
 function makeInventoryItem(itemId: string, count: number): InventoryItem {
   return { itemId, count };
+}
+
+/** P15-312：装备条目构造器（用于验证 kind='equipment' 的存读往返） */
+function makeEquipmentItem(o: Partial<EquipmentItem> = {}): EquipmentItem {
+  return {
+    id: 'equip-1',
+    name: '铁剑',
+    kind: 'equipment',
+    subtype: 'sword',
+    grip: 'one_handed',
+    rarity: 'rare',
+    icon: 'game-icons:broadsword',
+    description: '一把铁剑',
+    value: 100,
+    stackable: false,
+    consumable: false,
+    bonus: { str: 5 },
+    slots: ['weapon1', 'weapon2'],
+    occupies: ['weapon1'],
+    capabilities: ['describable', 'equippable', 'sellable', 'enchantable'],
+    ...o,
+  } as EquipmentItem;
 }
 
 // ==================== 测试用例 ====================
@@ -109,6 +133,107 @@ describe('InventoryDbService - 背包数据层（fake-indexeddb 真实 CRUD）',
       const result = await inventoryDbService.getItemTemplate('dirty-currency');
       expect(result!.kind).toBe('currency');
       expect((result as { subtype: string }).subtype).toBe('gold');
+    });
+  });
+
+  // -------------------- P15-312：mapToItem 的 equipment 分支 --------------------
+
+  describe('mapToItem：equipment 分支存读往返（P15-312）', () => {
+    /** 以脏数据直接写入 config_items，模拟后台/手改出来的装备行 */
+    async function putRawEquipment(o: Record<string, unknown>): Promise<void> {
+      await db.config_items.put({
+        id: 'raw-equip',
+        name: '脏装备行',
+        type: 'weapon',
+        rarity: 'rare',
+        level: 1,
+        icon: 'icon',
+        description: '',
+        bonus: {},
+        effect: null,
+        value: 0,
+        stackable: false,
+        consumable: false,
+        template: null,
+        levelRequirement: null,
+        capabilities: ['describable', 'equippable'],
+        ...o,
+      });
+    }
+
+    // P15-312-1：写库允许 kind='equipment'，读回不得再兜底成 material
+    it('装备模板保存后读回仍是 equipment，bonus 与派生的 slots/grip 不丢失', async () => {
+      // Arrange
+      const equip = makeEquipmentItem({ id: 'sword-1', subtype: 'sword', bonus: { str: 5, dex: 2 } });
+
+      // Act
+      await inventoryDbService.saveItemTemplate(equip);
+      const result = await inventoryDbService.getItemTemplate('sword-1');
+
+      // Assert：判别字段与装备专有字段完整保留
+      expect(result).not.toBeNull();
+      expect(result!.kind).toBe('equipment');
+      expect(result!.stackable).toBe(false);
+      expect(result!.capabilities).toEqual(['describable', 'equippable', 'sellable', 'enchantable']);
+      if (result?.kind === 'equipment') {
+        expect(result.subtype).toBe('sword');
+        expect(result.grip).toBe('one_handed');
+        expect(result.bonus).toEqual({ str: 5, dex: 2 });
+        expect(result.slots).toEqual(['weapon1', 'weapon2']);
+        // config_items 未持久化 occupies，读回按 subtype 派生（plan.md §3.8 单一来源口径）
+        expect(result.occupies).toEqual(['weapon1', 'weapon2']);
+      }
+    });
+
+    // P15-312-2：双手武器的 grip/occupies 由 subtype 派生，占主+副两槽
+    it('双手武器（staff）读回 grip=two_handed 且 occupies 含 weapon1+weapon2', async () => {
+      // Arrange
+      await inventoryDbService.saveItemTemplate(
+        makeEquipmentItem({ id: 'staff-1', subtype: 'staff', grip: 'two_handed', slots: ['weapon1'], occupies: ['weapon1', 'weapon2'] })
+      );
+
+      // Act
+      const result = await inventoryDbService.getItemTemplate('staff-1');
+
+      // Assert
+      expect(result?.kind).toBe('equipment');
+      if (result?.kind === 'equipment') {
+        expect(result.subtype).toBe('staff');
+        expect(result.grip).toBe('two_handed');
+        expect(result.slots).toEqual(['weapon1']);
+        expect(result.occupies).toEqual(['weapon1', 'weapon2']);
+      }
+    });
+
+    // P15-312-3：装备子类非法时退回原 material 兜底，不伪造可装备条目
+    it('kind=equipment 但 subtype 为脏值时回退为 material', async () => {
+      // Arrange
+      await putRawEquipment({ id: 'dirty-equip', kind: 'equipment', subtype: 'ring' });
+
+      // Act
+      const result = await inventoryDbService.getItemTemplate('dirty-equip');
+
+      // Assert
+      expect(result!.kind).toBe('material');
+      expect((result as { stackable: boolean }).stackable).toBe(true);
+      expect((result as { effects: unknown[] }).effects).toEqual([]);
+    });
+
+    // P15-312-4：后台直改的装备行（bonus 已落库）读回保留属性加成
+    it('后台直改的装备行保留 DB 中的 bonus', async () => {
+      // Arrange
+      await putRawEquipment({ id: 'raw-bonus', kind: 'equipment', subtype: 'chest', bonus: { str: 9 } });
+
+      // Act
+      const result = await inventoryDbService.getItemTemplate('raw-bonus');
+
+      // Assert：护甲子类无 grip，slots 由 subtype 派生为单一部位槽
+      expect(result?.kind).toBe('equipment');
+      if (result?.kind === 'equipment') {
+        expect(result.bonus).toEqual({ str: 9 });
+        expect(result.grip).toBeUndefined();
+        expect(result.slots).toEqual(['chest']);
+      }
     });
   });
 

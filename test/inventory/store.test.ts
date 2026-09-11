@@ -25,6 +25,8 @@ import { ref } from 'vue';
 import { useInventoryStore } from '@/modules/inventory/store';
 import { createTestPinia } from '../utils/setup';
 import { INVENTORY_SIZE, MAX_STACK } from '@/modules/inventory/service';
+// P15-302：上报断言需要 spy errorReporter 单例
+import { errorReporter } from '@/utils/errorReport';
 import type { Item, InventoryItem, ItemFilters } from '@/modules/inventory/types';
 
 /** 跨 store stub + db stub：用 vi.hoisted 保证 mock 工厂可引用 */
@@ -121,6 +123,26 @@ function makeWeaponItem(o: Partial<Item> = {}): Item {
   } as Partial<Item>);
 }
 
+/**
+ * 构造测试用任务物品（P15-301：QuestItem 分支，不可堆叠且无任何效果）
+ */
+function makeQuestItem(o: Partial<Item> = {}): Item {
+  return {
+    id: 'q1',
+    name: '狼王的牙齿',
+    kind: 'quest',
+    rarity: 'common',
+    icon: 'game-icons:animal-footprint',
+    description: '任务物品，交给猎人营地',
+    value: 0,
+    stackable: false,
+    consumable: false,
+    effects: [],
+    capabilities: ['describable'],
+    ...o,
+  } as Item;
+}
+
 function inv(itemId: string, count: number): InventoryItem {
   return { itemId, count };
 }
@@ -135,11 +157,16 @@ function makeInventoryItem(itemId: string, count: number): InventoryItem {
 }
 
 describe('useInventoryStore - 背包 Store', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     createTestPinia();
     vi.clearAllMocks();
     // P3-153 扩展：重置 gameStore.currentCharacterId
     mocks.gameStore.currentCharacterId = null;
+    // P15-300 修复：persistInventory 增加"已成功加载"门禁，
+    // 默认先完成一次加载（加载产生的调用随即清空，不计入各用例断言）；
+    // 需要"未加载"场景的用例自行 createTestPinia 重建 store
+    await useInventoryStore().initialize('char-1');
+    vi.clearAllMocks();
   });
 
   // -------------------- State 初始值 --------------------
@@ -416,6 +443,56 @@ describe('useInventoryStore - 背包 Store', () => {
       expect(await store.useItem('w1')).toBe(false);
     });
 
+    // P15-302 修复：装备模板即便配置了 usable 能力（法杖主动技能等）也不得走"使用即消耗"通道，
+    // 否则背包内的装备副本会被整槽销毁
+    it('P15-302：usable 装备在背包中拒绝使用，槽位不被销毁并上报', async () => {
+      // Arrange
+      const store = useInventoryStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        inventory: [inv('w1', 2)],
+        itemTemplates: mapOf(makeWeaponItem({
+          capabilities: ['describable', 'equippable', 'usable', 'sellable'],
+          effects: [{ type: 'magic_damage', value: 50 }],
+        })),
+      });
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+
+      // Act
+      const result = await store.useItem('w1');
+
+      // Assert：拒绝使用、槽位原样保留、不落库、上报一次
+      expect(result).toBe(false);
+      expect(store.inventory).toEqual([inv('w1', 2)]);
+      expect(mocks.inventoryDb.saveInventory).not.toHaveBeenCalled();
+      expect(mocks.characterStore.receiveHeal).not.toHaveBeenCalled();
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      expect(reportSpy.mock.calls[0][1]).toBe('manual');
+      reportSpy.mockRestore();
+    });
+
+    it('P15-302：按索引使用装备副本同样被拒绝（与 useItem 同一门禁）', async () => {
+      // Arrange
+      const store = useInventoryStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        inventory: [inv('w1', 1)],
+        itemTemplates: mapOf(makeWeaponItem({
+          capabilities: ['describable', 'equippable', 'usable', 'sellable'],
+          effects: [{ type: 'magic_damage', value: 50 }],
+        })),
+      });
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+
+      // Act
+      const result = await store.useItemByIndex(0);
+
+      // Assert
+      expect(result).toBe(false);
+      expect(store.inventory).toEqual([inv('w1', 1)]);
+      reportSpy.mockRestore();
+    });
+
     it('health_restore 效果：调用 receiveHeal，堆叠物品 count-1', async () => {
       const store = useInventoryStore();
       mocks.gameStore.currentCharacterId = 'char-1';
@@ -441,6 +518,47 @@ describe('useInventoryStore - 背包 Store', () => {
       const result = await store.useItem('p1');
       expect(result).toBe(true);
       expect(mocks.characterStore.changeMp).toHaveBeenCalledWith(20);
+      expect(store.inventory).toEqual([]);
+    });
+
+    // P15-001 修复：伤害型效果由调用方（战斗侧）结算施加，背包侧只负责消耗，预校验需放行
+    it('magic_damage 卷轴：预校验放行并正常消耗，背包侧不施加伤害', async () => {
+      const store = useInventoryStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        inventory: [inv('scroll_fireball', 2)],
+        itemTemplates: mapOf(makeItem({
+          id: 'scroll_fireball',
+          name: '火球术卷轴',
+          subtype: 'scroll',
+          effects: [{ type: 'magic_damage', value: 60 }],
+        } as Partial<Item>)),
+      });
+
+      const result = await store.useItem('scroll_fireball');
+
+      expect(result).toBe(true);
+      expect(store.inventory).toEqual([inv('scroll_fireball', 1)]);
+      // 伤害不在背包侧结算，也不应误触发恢复
+      expect(mocks.characterStore.receiveHeal).not.toHaveBeenCalled();
+      expect(mocks.characterStore.changeMp).not.toHaveBeenCalled();
+    });
+
+    it('physical_damage 消耗品：预校验放行并正常消耗', async () => {
+      const store = useInventoryStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        inventory: [inv('run', 1)],
+        itemTemplates: mapOf(makeItem({
+          id: 'run',
+          name: '攻击符文',
+          effects: [{ type: 'physical_damage', value: 30 }],
+        } as Partial<Item>)),
+      });
+
+      const result = await store.useItem('run');
+
+      expect(result).toBe(true);
       expect(store.inventory).toEqual([]);
     });
 
@@ -735,6 +853,32 @@ describe('useInventoryStore - 背包 Store', () => {
       expect(mocks.characterStore.receiveHeal).toHaveBeenCalledWith(30);
       expect(store.inventory).toEqual([inv('p1', 1)]);
     });
+
+    // P15-981 修复：连点使用（两次并发调用）不得白拿双倍回复
+    it('并发调用 useItemByIndex（连点使用）时回复只结算一次且只扣一件', async () => {
+      // Arrange：receiveHeal 挂起，模拟效果结算的 await 窗口
+      const store = useInventoryStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        inventory: [inv('p1', 2)],
+        itemTemplates: mapOf(makeItem({ effects: [{ type: 'health_restore', value: 50 }] } as Partial<Item>)),
+      });
+      let resolveHeal!: () => void;
+      mocks.characterStore.receiveHeal.mockImplementationOnce(
+        () => new Promise<void>((resolve) => { resolveHeal = resolve; })
+      );
+
+      // Act：不 await 首个调用直接发起第二次（模拟 UI 连点）
+      const first = store.useItemByIndex(0);
+      const second = store.useItemByIndex(0);
+      resolveHeal();
+      const results = await Promise.all([first, second]);
+
+      // Assert：首个结算成功，重入被拒绝；回复只发放一次，堆叠只扣一件
+      expect(results).toEqual([true, false]);
+      expect(mocks.characterStore.receiveHeal).toHaveBeenCalledTimes(1);
+      expect(store.inventory).toEqual([inv('p1', 1)]);
+    });
   });
 
   // -------------------- Actions: dropItemByIndex --------------------
@@ -982,6 +1126,70 @@ describe('useInventoryStore - 背包 Store', () => {
     });
   });
 
+  // -------------------- P15-300：未加载禁止持久化 --------------------
+  describe('Actions: 未成功加载时禁止持久化（P15-300）', () => {
+    it('initialize 未执行时 addItem 只改内存，拒绝写库并上报', async () => {
+      // Arrange：currentCharacterId 有效但从未成功加载（isLoaded=false）
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => { /* 吞掉上报输出 */ });
+      // 重建 store，绕过 beforeEach 的默认加载，模拟"启动加载未执行"的场景
+      createTestPinia();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useInventoryStore();
+      store.$patch({ itemTemplates: mapOf(makeItem({ stackable: true })) });
+
+      // Act
+      expect(store.addItem('p1', 1)).toBe(1);
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      // Assert：内存已加 1 件，但 DB 未被"空背包+1 件"覆盖
+      expect(store.isLoaded).toBe(false);
+      expect(store.inventory).toEqual([inv('p1', 1)]);
+      expect(inventoryDbService.saveInventory).not.toHaveBeenCalled();
+      expect(store.persistError).toContain('背包未完成加载');
+      expect(errorSpy).toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
+    it('initialize 成功后门禁放行，按最新背包落库', async () => {
+      // Arrange
+      vi.mocked(inventoryDbService.getInventory).mockResolvedValueOnce([inv('p1', 2)]);
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useInventoryStore();
+      await store.initialize('char-1');
+      store.$patch({ itemTemplates: mapOf(makeItem({ stackable: true })) });
+
+      // Act
+      expect(store.addItem('p1', 1)).toBe(1);
+      await store.flushPersist();
+
+      // Assert
+      expect(store.isLoaded).toBe(true);
+      expect(inventoryDbService.saveInventory).toHaveBeenCalledWith('char-1', [inv('p1', 3)]);
+      expect(store.persistError).toBeNull();
+    });
+
+    it('initialize 失败后仍拒绝持久化，一次 DB 抖动不清空存档背包', async () => {
+      // Arrange：加载抛错并降级为空背包（isLoaded 保持 false）
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => { /* 吞掉上报输出 */ });
+      vi.mocked(inventoryDbService.getInventory).mockRejectedValueOnce(new Error('DB read failed'));
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useInventoryStore();
+      await expect(store.initialize('char-1')).rejects.toThrow('DB read failed');
+      store.$patch({ itemTemplates: mapOf(makeItem({ stackable: true })) });
+
+      // Act：加载失败后丢弃物品（原缺陷会整体覆盖 DB）
+      store.$patch({ inventory: [inv('p1', 1)] });
+      store.dropItemByIndex(0);
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      // Assert
+      expect(store.isLoaded).toBe(false);
+      expect(inventoryDbService.saveInventory).not.toHaveBeenCalled();
+      expect(store.persistError).toContain('背包未完成加载');
+      errorSpy.mockRestore();
+    });
+  });
+
   // -------------------- Actions: 模板管理 - 持久化失败 --------------------
   describe('Actions: 模板管理 - 持久化失败', () => {
     it('addItemTemplate 持久化失败时输出错误日志但不抛出异常', async () => {
@@ -1056,6 +1264,37 @@ describe('useInventoryStore - 背包 Store', () => {
       expect(store.inventory).toEqual([inv('w1', 1)]);
       await Promise.resolve();
       expect(inventoryDbService.saveInventory).toHaveBeenCalled();
+    });
+
+    // P15-301 修复：UI"丢弃"走 removeItemByIndex，原实现无 kind/角色校验，
+    // quest 物品可被直接丢弃导致任务链永久卡死
+    it('任务物品（quest）拒绝移除，返回 0 且背包与 DB 均不变', async () => {
+      // Arrange
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useInventoryStore();
+      store.$patch({
+        inventory: [inv('q1', 1)],
+        itemTemplates: mapOf(makeQuestItem()),
+      });
+
+      // Act
+      const removed = store.removeItemByIndex(0);
+      await Promise.resolve();
+
+      // Assert
+      expect(removed).toBe(0);
+      expect(store.inventory).toEqual([inv('q1', 1)]);
+      expect(inventoryDbService.saveInventory).not.toHaveBeenCalled();
+    });
+
+    it('无角色 ID 时返回 0 且不改背包', () => {
+      // Arrange：currentCharacterId 默认 null
+      const store = useInventoryStore();
+      store.$patch({ inventory: [inv('p1', 2)] });
+
+      // Act & Assert
+      expect(store.removeItemByIndex(0)).toBe(0);
+      expect(store.inventory).toEqual([inv('p1', 2)]);
     });
   });
 

@@ -37,6 +37,7 @@ export const useInventoryStore = defineStore('inventory', () => {
     currentCharacterId: state.currentCharacterId,
     isLoading: state.isLoading,
     persistError: state.persistError,
+    isLoaded: state.isLoaded,
 
     // 计算属性
     filteredInventory: state.filteredInventory,
@@ -50,6 +51,8 @@ export const useInventoryStore = defineStore('inventory', () => {
     // 初始化
     initialize: state.initialize,
     loadInventory,
+    // P15-304：模板缓存失效后重新拉取物品模板（后台改物品后刷新运行时视图）
+    loadItemTemplates: state.loadItemTemplates,
 
     // 物品操作
     addItem: items.addItem,

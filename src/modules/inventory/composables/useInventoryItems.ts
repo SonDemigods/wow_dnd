@@ -70,8 +70,14 @@ export function useInventoryItems(state: InventoryState) {
   }
 
   function removeItemByIndex(index: number): number {
+    // P15-301 修复：与 dropItemByIndex 对齐，补齐角色身份校验与任务物品拦截。
+    // UI"丢弃"走的正是本方法，缺失校验会让 quest 物品被直接丢弃导致任务链永久卡死。
+    if (!currentCharacterId.value) return 0;
     if (index < 0 || index >= inventory.value.length) return 0;
     const invItem = inventory.value[index];
+    const itemTemplate = itemTemplates.value.get(invItem.itemId);
+    if (itemTemplate?.kind === 'quest') return 0;
+
     const newInventory = [...inventory.value];
     newInventory.splice(index, 1);
     inventory.value = newInventory;
