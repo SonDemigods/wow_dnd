@@ -17,7 +17,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { reactive } from 'vue';
 import { adminDbService } from '@/modules/admin/db';
-import { db } from '@/modules/data/core';
+import { db, dbService } from '@/modules/data/core';
 
 // ==================== 测试数据类型与 helper ====================
 
@@ -141,6 +141,61 @@ describe('AdminDbService - 后台管理数据层（fake-indexeddb 真实 CRUD）
     });
   });
 
+  // -------------------- put：覆盖写入（P15-932） --------------------
+
+  describe('put：覆盖同主键旧值（P15-932）', () => {
+    it('主键已存在时覆盖更新而非抛 ConstraintError', async () => {
+      // 1. Arrange：预置同主键记录
+      await adminDbService.add('config_mobs', makeMob({ id: 'p1', name: '旧名', hp: 100 }), 'p1');
+
+      // 2. Act：put 同主键新值
+      const key = await adminDbService.put('config_mobs', makeMob({ id: 'p1', name: '新名', hp: 200 }), 'p1');
+
+      // 3. Assert：覆盖成功、表内仍仅 1 条
+      expect(key).toBe('p1');
+      expect(await adminDbService.count('config_mobs')).toBe(1);
+      const stored = await adminDbService.getById<MobRecord>('config_mobs', 'p1');
+      expect(stored!.name).toBe('新名');
+      expect(stored!.hp).toBe(200);
+    });
+
+    it('主键不存在时插入新记录', async () => {
+      // 1. Act
+      const key = await adminDbService.put('config_mobs', makeMob({ id: 'p2', name: '新怪' }), 'p2');
+
+      // 2. Assert
+      expect(key).toBe('p2');
+      expect(await adminDbService.getById<MobRecord>('config_mobs', 'p2')).toBeDefined();
+    });
+  });
+
+  // -------------------- runInTransaction：事务外壳（P15-932） --------------------
+
+  describe('runInTransaction：单事务整体回滚（P15-932）', () => {
+    it('事务内已写入的记录随中止一并回滚，不落库', async () => {
+      // 1. Act：事务内先 put 一条再抛错中止
+      await expect(
+        adminDbService.runInTransaction(['config_mobs'], async () => {
+          await adminDbService.put('config_mobs', makeMob({ id: 'tx1', name: '事务内写入' }), 'tx1');
+          throw new Error('模拟中止');
+        }),
+      ).rejects.toThrow('模拟中止');
+
+      // 2. Assert：事务回滚，tx1 未持久化（外层事务内的 put 不再是独立提交）
+      expect(await adminDbService.getById('config_mobs', 'tx1')).toBeUndefined();
+    });
+
+    it('事务正常提交时写入生效', async () => {
+      // 1. Act
+      await adminDbService.runInTransaction(['config_mobs'], async () => {
+        await adminDbService.put('config_mobs', makeMob({ id: 'tx2', name: '提交写入' }), 'tx2');
+      });
+
+      // 2. Assert
+      expect(await adminDbService.getById<MobRecord>('config_mobs', 'tx2')).toBeDefined();
+    });
+  });
+
   // -------------------- update --------------------
 
   describe('update：更新记录', () => {
@@ -232,6 +287,59 @@ describe('AdminDbService - 后台管理数据层（fake-indexeddb 真实 CRUD）
 
       expect(await adminDbService.count('config_mobs')).toBe(0);
       expect(await adminDbService.getAll<MobRecord>('config_mobs')).toEqual([]);
+    });
+  });
+
+  // -------------------- resetTable（P15-931 原子重置） --------------------
+
+  describe('resetTable：同一事务内清空+写入（P15-931）', () => {
+    it('成功：清空旧数据并整体写入新数据', async () => {
+      await adminDbService.add('config_mobs', makeMob({ id: 'old1', name: '旧1' }), 'old1');
+      await adminDbService.add('config_mobs', makeMob({ id: 'old2', name: '旧2' }), 'old2');
+
+      await adminDbService.resetTable('config_mobs', [
+        makeMob({ id: 'new1', name: '新1' }),
+        makeMob({ id: 'new2', name: '新2' }),
+        makeMob({ id: 'new3', name: '新3' }),
+      ]);
+
+      const rows = await adminDbService.getAll<MobRecord>('config_mobs');
+      expect(rows).toHaveLength(3);
+      expect(rows.map(r => r.id).sort()).toEqual(['new1', 'new2', 'new3']);
+      expect(await adminDbService.getById('config_mobs', 'old1')).toBeUndefined();
+    });
+
+    it('空数据入参：清空表且不写入任何记录', async () => {
+      await adminDbService.add('config_mobs', makeMob({ id: 'old1', name: '旧1' }), 'old1');
+
+      await adminDbService.resetTable('config_mobs', []);
+
+      expect(await adminDbService.count('config_mobs')).toBe(0);
+    });
+
+    it('原子回滚：写入阶段失败时 clear 一并回滚，原数据不被清空', async () => {
+      await adminDbService.add('config_mobs', makeMob({ id: 'keep1', name: '保留1' }), 'keep1');
+      await adminDbService.add('config_mobs', makeMob({ id: 'keep2', name: '保留2' }), 'keep2');
+
+      // 降低重试次数：withRetry 首次失败即抛出，避免退避等待拖慢测试
+      dbService.setOptions({ maxRetries: 1 });
+      // mock 事务内 bulkPut 持续失败，触发整个事务回滚
+      const table = db.table('config_mobs');
+      const spy = vi.spyOn(table, 'bulkPut').mockRejectedValue(new Error('模拟写入失败'));
+
+      try {
+        await expect(
+          adminDbService.resetTable('config_mobs', [makeMob({ id: 'new1', name: '新1' })]),
+        ).rejects.toThrow('模拟写入失败');
+
+        // 关键断言：clear 已回滚，原数据完整保留（修复前会残留空表）
+        expect(await adminDbService.count('config_mobs')).toBe(2);
+        expect(await adminDbService.getById('config_mobs', 'keep1')).toBeDefined();
+        expect(await adminDbService.getById('config_mobs', 'keep2')).toBeDefined();
+      } finally {
+        spy.mockRestore();
+        dbService.setOptions({ maxRetries: 3, delay: 1000, backoff: 'exponential' });
+      }
     });
   });
 

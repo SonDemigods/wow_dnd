@@ -12,8 +12,11 @@
  *    - openCreateForm / openEditForm / closeForm（表单状态切换）
  *    - saveRecord（创建成功 / 编辑成功 / 失败）
  *    - deleteRecord（成功 / 失败）
+ *    - importRecords（主键透传 / 主键缺失拒绝 / 写入失败原因回传）
  *    - doSearch（设置关键词并重新加载）
  *    - loadReferenceData（4 表并行加载 + 大陆筛选）
+ *    - P15-304：saveRecord/deleteRecord/importRecords/resetTable 改动物品/装备模板时，
+ *      失效 unifiedItemTemplateCache 并刷新背包模板（非物品表不触发）
  *
  * Mock 策略（遵循 code_rule 隔离原则）：
  *  - adminService 全量 mock，断言调用与参数，不触碰真实 IndexedDB。
@@ -35,10 +38,31 @@ vi.mock('@/modules/admin/service', () => ({
     clear: vi.fn().mockResolvedValue({ success: true }),
     count: vi.fn().mockResolvedValue(0),
     searchTable: vi.fn().mockResolvedValue([]),
+    // P15-932：批量导入下沉 service.bulkAdd（单事务 + 覆盖写），默认实现回显成功条数
+    bulkAdd: vi.fn(async (_table: string, records: Record<string, unknown>[]) => ({
+      success: true,
+      data: { successCount: records.length },
+      errors: [],
+    })),
     getDashboardStats: vi.fn().mockResolvedValue({ tableCounts: {} }),
     getPagedData: vi.fn().mockResolvedValue({ data: [], total: 0 }),
     resetToDefaults: vi.fn().mockResolvedValue({ success: true }),
   },
+}));
+
+/** P15-304：admin store 新增依赖统一物品模板缓存与背包 store，stub 隔离避免触碰真实 IndexedDB */
+const runtimeMocks = vi.hoisted(() => ({
+  templateCacheInvalidate: vi.fn(),
+  loadItemTemplates: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock('@/modules/item-template', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/modules/item-template')>()),
+  unifiedItemTemplateCache: { invalidate: runtimeMocks.templateCacheInvalidate },
+}));
+vi.mock('@/modules/inventory', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/modules/inventory')>()),
+  useInventoryStore: () => ({ loadItemTemplates: runtimeMocks.loadItemTemplates }),
 }));
 
 /** 从 mock 中取出 spy 引用，便于断言 */
@@ -324,6 +348,25 @@ describe('useAdminStore - 后台管理 Store', () => {
       expect(store.formConfig.visible).toBe(false);
     });
 
+    // P15-1032 修复：编辑态忽略表单提交的主键字段，以 editingRecord.id 为准，
+    // 杜绝"改 ID 提交假成功、仍写回旧 ID"。
+    it('edit 模式：提交数据携带被篡改的主键时，update 仍用 editingRecord.id 且剥离主键字段', async () => {
+      vi.mocked(adminService.update).mockResolvedValueOnce({ success: true });
+      vi.mocked(adminService.getPagedData).mockResolvedValueOnce({ data: [], total: 0 });
+
+      const store = useAdminStore();
+      store.openEditForm({ id: 'r1', name: '旧' }, '编辑');
+
+      // 表单里主键被改成 ATTACKER，应被忽略
+      const result = await store.saveRecord('config_mobs', { id: 'ATTACKER', name: '新' });
+
+      expect(result).toBe(true);
+      // 目标 id 仍是 editingRecord 的 r1，且 payload 中不含 id
+      expect(adminService.update).toHaveBeenCalledWith('config_mobs', 'r1', { name: '新' });
+      const updatePayload = vi.mocked(adminService.update).mock.calls[0][2] as Record<string, unknown>;
+      expect(updatePayload).not.toHaveProperty('id');
+    });
+
     it('create 模式失败：返回 false 且不关闭表单', async () => {
       vi.mocked(adminService.add).mockResolvedValueOnce({ success: false, error: '重复' });
 
@@ -359,7 +402,8 @@ describe('useAdminStore - 后台管理 Store', () => {
       const result = await store.deleteRecord('config_mobs', 'm1');
 
       expect(result).toBe(true);
-      expect(adminService.delete).toHaveBeenCalledWith('config_mobs', 'm1');
+      // P15-934：store.deleteRecord 增加可选 options（非 UI 默认 undefined，交由 service 门禁阻断）
+      expect(adminService.delete).toHaveBeenCalledWith('config_mobs', 'm1', undefined);
       expect(adminService.getPagedData).toHaveBeenCalled();
     });
 
@@ -370,6 +414,179 @@ describe('useAdminStore - 后台管理 Store', () => {
       const result = await store.deleteRecord('config_mobs', 'm1');
 
       expect(result).toBe(false);
+    });
+  });
+
+  // -------------------- Actions: importRecords --------------------
+  /**
+   * P15-932 修复后口径：主键校验、数值转换与整批事务写入已下沉 adminService.bulkAdd
+   * （行级校验/事务语义在 test/admin/service.test.ts 覆盖），
+   * store 仅负责委派调用与 { success, fail, errors } 结果映射。
+   */
+  describe('Actions: importRecords', () => {
+    it('整批委派 service.bulkAdd 并回传成功条数（P15-932）', async () => {
+      // Arrange
+      const records = [
+        { id: 'm1', name: '哥布林' },
+        { id: 'm2', name: '骷髅' },
+      ];
+      const store = useAdminStore();
+
+      // Act
+      const result = await store.importRecords('config_mobs', records);
+
+      // Assert
+      expect(result).toEqual({ success: 2, fail: 0, errors: [] });
+      expect(adminService.bulkAdd).toHaveBeenCalledTimes(1);
+      expect(adminService.bulkAdd).toHaveBeenCalledWith('config_mobs', records);
+    });
+
+    it('事务前行级校验错误映射为行号错误，整批计失败（P15-951/P15-932）', async () => {
+      // Arrange：第 2 行缺主键，service 整批拒绝并回传行级原因
+      vi.mocked(adminService.bulkAdd).mockResolvedValueOnce({
+        success: false,
+        errors: [{ row: 2, reason: '缺少主键字段「id」' }],
+        error: '校验失败 1 条，整批未导入',
+      });
+      const store = useAdminStore();
+
+      // Act
+      const result = await store.importRecords('config_mobs', [
+        { id: 'm1', name: '哥布林' },
+        { name: '无名怪物' },
+        { id: 'm3', name: '骷髅' },
+      ]);
+
+      // Assert：整批回滚语义下 fail = 提交条数
+      expect(result.success).toBe(0);
+      expect(result.fail).toBe(3);
+      expect(result.errors).toEqual([{ row: 2, reason: '缺少主键字段「id」' }]);
+    });
+
+    it('事务整体失败时回传整体回滚原因（P15-932）', async () => {
+      // Arrange：无行级错误，写入阶段事务失败（已回滚）
+      vi.mocked(adminService.bulkAdd).mockResolvedValueOnce({
+        success: false,
+        errors: [],
+        error: '整批写入失败，已回滚：模拟写入失败',
+      });
+      const store = useAdminStore();
+
+      // Act
+      const result = await store.importRecords('config_mobs', [{ id: 'm1', name: '哥布林' }]);
+
+      // Assert
+      expect(result.success).toBe(0);
+      expect(result.fail).toBe(1);
+      expect(result.errors[0].reason).toContain('已回滚');
+    });
+
+    it('整批失败时不失效运行时缓存，但仍刷新列表数据（P15-932）', async () => {
+      // Arrange：物品表导入失败
+      vi.mocked(adminService.bulkAdd).mockResolvedValueOnce({
+        success: false,
+        errors: [{ row: 1, reason: '字段「value」需要数值，收到「abc」' }],
+        error: '校验失败 1 条，整批未导入',
+      });
+      const store = useAdminStore();
+
+      // Act
+      const result = await store.importRecords('config_items', [{ id: 'i1', name: '药水', value: 'abc' }]);
+
+      // Assert：数据未变更 → 不触发模板缓存失效；列表仍重新加载
+      expect(result.fail).toBe(1);
+      expect(runtimeMocks.templateCacheInvalidate).not.toHaveBeenCalled();
+      expect(runtimeMocks.loadItemTemplates).not.toHaveBeenCalled();
+      expect(adminService.getPagedData).toHaveBeenCalled();
+    });
+  });
+
+  // -------------------- Actions: P15-304 物品/装备模板变更的运行时缓存联动 --------------------
+  describe('Actions: P15-304 物品/装备模板变更联动统一模板缓存与背包模板', () => {
+    it('saveRecord 保存 config_items：失效统一模板缓存并刷新背包模板', async () => {
+      // Arrange
+      vi.mocked(adminService.add).mockResolvedValueOnce({ success: true, data: 'i1' });
+      const store = useAdminStore();
+      store.openCreateForm('新建物品');
+
+      // Act
+      const result = await store.saveRecord('config_items', { id: 'i1', name: '生命药水' });
+
+      // Assert
+      expect(result).toBe(true);
+      expect(runtimeMocks.templateCacheInvalidate).toHaveBeenCalledTimes(1);
+      expect(runtimeMocks.loadItemTemplates).toHaveBeenCalledTimes(1);
+    });
+
+    it('saveRecord 保存 config_equipment_items：同样触发两处失效', async () => {
+      // Arrange
+      vi.mocked(adminService.update).mockResolvedValueOnce({ success: true });
+      const store = useAdminStore();
+      store.openEditForm({ id: 'e1', name: '铁剑' }, '编辑装备');
+
+      // Act
+      await store.saveRecord('config_equipment_items', { name: '精钢剑' });
+
+      // Assert
+      expect(runtimeMocks.templateCacheInvalidate).toHaveBeenCalledTimes(1);
+      expect(runtimeMocks.loadItemTemplates).toHaveBeenCalledTimes(1);
+    });
+
+    it('deleteRecord 删除 config_items：失效口径与保存一致', async () => {
+      // Arrange
+      vi.mocked(adminService.delete).mockResolvedValueOnce({ success: true });
+
+      // Act
+      const store = useAdminStore();
+      const result = await store.deleteRecord('config_items', 'i1');
+
+      // Assert
+      expect(result).toBe(true);
+      expect(runtimeMocks.templateCacheInvalidate).toHaveBeenCalledTimes(1);
+      expect(runtimeMocks.loadItemTemplates).toHaveBeenCalledTimes(1);
+    });
+
+    it('resetTable 重置 items 表：按 dbTable（config_items）触发失效', async () => {
+      // Arrange
+      vi.mocked(adminService.resetToDefaults).mockResolvedValueOnce({ success: true });
+
+      // Act
+      const store = useAdminStore();
+      const result = await store.resetTable('items');
+
+      // Assert
+      expect(result).toBe(true);
+      expect(adminService.resetToDefaults).toHaveBeenCalledWith('config_items');
+      expect(runtimeMocks.templateCacheInvalidate).toHaveBeenCalledTimes(1);
+      expect(runtimeMocks.loadItemTemplates).toHaveBeenCalledTimes(1);
+    });
+
+    it('importRecords 批量导入物品：导入完成后触发失效', async () => {
+      // Arrange
+      const records = [{ id: 'i1', name: '生命药水' }, { id: 'i2', name: ' mana 药水' }];
+
+      // Act
+      const store = useAdminStore();
+      const result = await store.importRecords('config_items', records);
+
+      // Assert
+      expect(result.success).toBe(2);
+      expect(runtimeMocks.templateCacheInvalidate).toHaveBeenCalledTimes(1);
+      expect(runtimeMocks.loadItemTemplates).toHaveBeenCalledTimes(1);
+    });
+
+    it('非物品表（config_mobs）：两处模板失效均不触发', async () => {
+      // Arrange
+      vi.mocked(adminService.add).mockResolvedValueOnce({ success: true, data: 'm1' });
+
+      // Act
+      const store = useAdminStore();
+      store.openCreateForm('新建怪物');
+      await store.saveRecord('config_mobs', { id: 'm1', name: '哥布林' });
+
+      // Assert
+      expect(runtimeMocks.templateCacheInvalidate).not.toHaveBeenCalled();
+      expect(runtimeMocks.loadItemTemplates).not.toHaveBeenCalled();
     });
   });
 

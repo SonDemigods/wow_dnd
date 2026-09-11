@@ -2,8 +2,14 @@
   <div class="dashboard-panel">
     <h2 class="page-title">仪表盘</h2>
 
+    <!-- P15-1051 修复：统计加载失败时显示错误横幅与重试入口，不再以 0 冒充空表 -->
+    <div v-if="statsError" class="stats-error">
+      <span class="stats-error-text">统计加载失败，请重试或检查数据库状态</span>
+      <button class="btn btn-secondary btn-retry-stats" @click="refreshStats">重试</button>
+    </div>
+
     <!-- 统计卡片网格 -->
-    <div class="stats-grid">
+    <div v-else class="stats-grid">
       <div
         v-for="table in configTables"
         :key="table.key"
@@ -21,36 +27,41 @@
     <div class="overview-section">
       <h3 class="section-title">数据概览</h3>
       <div class="overview-grid">
-        <div class="overview-card">
-          <div class="overview-label">总记录数</div>
-          <div class="overview-value">{{ totalRecords }}</div>
-        </div>
-        <div class="overview-card">
-          <div class="overview-label">最活跃的表</div>
-          <div class="overview-value-small">
-            <div v-for="item in topTables" :key="item.key" class="top-table-item">
-              <span class="top-table-name">{{ item.label }}</span>
-              <span class="top-table-count">{{ item.count }}</span>
+        <!-- P15-1051 修复：统计加载失败时，总记录数/Top3/空表均无可信数据，
+             整组隐藏（原实现全部按 0 渲染并把 15 张表全列入"空表"告警）；
+             版本卡片与统计无关，保持常驻可见 -->
+        <template v-if="!statsError">
+          <div class="overview-card">
+            <div class="overview-label">总记录数</div>
+            <div class="overview-value">{{ totalRecords }}</div>
+          </div>
+          <div class="overview-card">
+            <div class="overview-label">最活跃的表</div>
+            <div class="overview-value-small">
+              <div v-for="item in topTables" :key="item.key" class="top-table-item">
+                <span class="top-table-name">{{ item.label }}</span>
+                <span class="top-table-count">{{ item.count }}</span>
+              </div>
             </div>
           </div>
-        </div>
-        <div class="overview-card" :class="{ 'overview-card-warning': emptyTables.length > 0 }">
-          <div class="overview-label">空表</div>
-          <div class="overview-value-small">
-            <span v-if="emptyTables.length === 0" class="empty-text">无空表</span>
-            <span v-for="item in emptyTables" :key="item.key" class="empty-table-item">
-              {{ item.label }}
-            </span>
+          <div class="overview-card" :class="{ 'overview-card-warning': emptyTables.length > 0 }">
+            <div class="overview-label">空表</div>
+            <div class="overview-value-small">
+              <span v-if="emptyTables.length === 0" class="empty-text">无空表</span>
+              <span v-for="item in emptyTables" :key="item.key" class="empty-table-item">
+                {{ item.label }}
+              </span>
+            </div>
           </div>
-        </div>
+        </template>
         <div class="overview-card version-card">
           <div class="version-row">
             <span class="overview-label">游戏版本</span>
             <span class="version-value">{{ appVersion }}</span>
           </div>
           <div class="version-row">
-            <span class="overview-label">数据库版本</span>
-            <span class="version-value">{{ dbVersion }}</span>
+            <span class="overview-label">数据版本</span>
+            <span class="version-value">{{ dataVersion }}</span>
           </div>
         </div>
       </div>
@@ -82,6 +93,10 @@
         <div class="confirm-body">
           <p>此操作将清空并重置所有 15 张配置表为默认值。<strong>当前所有配置数据将丢失！</strong></p>
           <p class="warning-text">建议先执行"全局备份"。</p>
+          <p class="reference-warning">
+            重置会清空并回写全部配置表，自定义记录中被其他表引用的主键将随之消失，
+            可能造成跨表引用悬空（如任务区域、职业技能限制、套装归属等）。
+          </p>
         </div>
         <div class="confirm-footer">
           <button class="btn btn-secondary" @click="showResetAllConfirm = false">取消</button>
@@ -98,22 +113,31 @@
  *
  * 展示：
  * - 各表统计卡片
- * - 数据概览（总记录数 / Top3 / 空表 / 游戏版本 / 数据库版本）
+ * - 数据概览（总记录数 / Top3 / 空表 / 游戏版本 / 数据版本）
  * - 快捷操作（全局备份 / 恢复 / 重置全部配置）
+ *
+ * P15-1051：仪表盘统计的加载职责由本组件承担（AdminLayout 不再重复加载），
+ * 加载失败时中文上报 errorReporter 并渲染错误态，避免以 0 冒充空表。
  */
-import { computed, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useAdminStore } from '@/modules/admin';
 import { CONFIG_TABLES } from '@/modules/admin';
 import type { ConfigTableName } from '@/modules/admin';
 import { backupService, importService } from '@/modules/data';
-import { APP_VERSION } from '@/config/version';
-import { BACKUP_CONFIG } from '@/config/database';
+import { APP_VERSION, CURRENT_DATA_VERSION } from '@/config/version';
 import { useToast } from '@/composables/useToast';
+import { errorReporter } from '@/utils/errorReport';
 
 const store = useAdminStore();
 const configTables = CONFIG_TABLES;
 const appVersion = APP_VERSION;
-const dbVersion = BACKUP_CONFIG.backupVersion;
+/**
+ * P15-1051 修复：原展示 BACKUP_CONFIG.backupVersion 并标为"数据库版本"。
+ * backupVersion 是备份文件结构代际（升 v1.5 时与数据字段、Dexie 表结构均无关），
+ * 用它充当数据库版本会误导运营判断迁移状态。改为展示当前代码期望的数据版本
+ * CURRENT_DATA_VERSION（迁移门禁与导入比较都用这个口径），并按语义把标签改为"数据版本"。
+ */
+const dataVersion = `v${CURRENT_DATA_VERSION}`;
 
 defineEmits<{
   navigate: [table: ConfigTableName];
@@ -122,6 +146,36 @@ defineEmits<{
 const showResetAllConfirm = ref(false);
 
 // ==================== 统计数据 ====================
+
+/**
+ * 统计加载失败标记（P15-1051）
+ *
+ * 失败时 dashboardStats 仍是初始空对象，所有表计数会被算成 0 并整列进"空表"告警，
+ * 用户看到的是一个"看起来很正常但全空"的仪表盘。用该标记切到错误态渲染。
+ */
+const statsError = ref(false);
+
+/**
+ * 加载仪表盘统计（P15-1051）
+ *
+ * 失败时中文上报 errorReporter（原实现只有 AdminLayout 的一句 console.error，
+ * 用户侧无任何提示），并置错误态；成功后清除错误态。
+ */
+async function refreshStats(): Promise<void> {
+  try {
+    await store.loadDashboardStats();
+    statsError.value = false;
+  } catch (e) {
+    statsError.value = true;
+    errorReporter.report(
+      new Error('后台仪表盘统计加载失败'),
+      'manual',
+      { 场景: '后台管理仪表盘', 原因: e instanceof Error ? e.message : String(e) },
+    );
+  }
+}
+
+onMounted(refreshStats);
 
 /** 总记录数 */
 const totalRecords = computed(() => {
@@ -170,7 +224,8 @@ async function handleImportBackup(e: Event): Promise<void> {
     const result = await importService.importBackup(file);
     if (result.success) {
       useToast().show({ message: '恢复成功，正在刷新数据...', type: 'success', duration: 2000 });
-      await store.loadDashboardStats();
+      // P15-1051：走带错误态的 refreshStats，刷新失败不再抛成未处理的 Promise 异常
+      await refreshStats();
     } else {
       useToast().show({ message: result.error || '恢复失败', type: 'danger', duration: 3000 });
     }
@@ -210,7 +265,7 @@ async function confirmResetAll(): Promise<void> {
     });
   }
 
-  await store.loadDashboardStats();
+  await refreshStats();
 }
 </script>
 
@@ -226,6 +281,24 @@ async function confirmResetAll(): Promise<void> {
   color: @accent-color;
   font-size: @font-4xl;
   margin: 0 0 24px;
+}
+
+// ==================== 统计加载失败态（P15-1051） ====================
+.stats-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: @spacing-lg;
+  margin-bottom: 32px;
+  padding: @spacing-3xl @spacing-4xl;
+  background: rgba(255, 68, 68, 0.08);
+  border: 1px solid @danger-color;
+  border-radius: @radius-lg;
+
+  .stats-error-text {
+    color: @danger-color;
+    font-size: @font-base;
+  }
 }
 
 // ==================== 统计卡片 ====================
@@ -433,6 +506,12 @@ async function confirmResetAll(): Promise<void> {
 
   .warning-text {
     color: @warning-color;
+    font-size: @font-sm;
+    margin-top: @spacing-lg;
+  }
+
+  .reference-warning {
+    color: @danger-color;
     font-size: @font-sm;
     margin-top: @spacing-lg;
   }

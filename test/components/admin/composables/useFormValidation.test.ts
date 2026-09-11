@@ -12,7 +12,7 @@
  * 8. clearErrors 清空错误
  */
 import { describe, it, expect, beforeEach } from 'vitest';
-import { reactive } from 'vue';
+import { reactive, ref } from 'vue';
 import { useFormValidation } from '@/components/admin/composables/useFormValidation';
 import type { FormField } from '@/components/admin/fields/types';
 
@@ -255,6 +255,70 @@ describe('useFormValidation 表单校验引擎', () => {
 
       clearErrors();
       expect(Object.keys(errors)).toHaveLength(0);
+    });
+  });
+
+  // P15-1030 修复：validate/validateField 必须读取实时字段集，
+  // 切表时 AdminForm 不重建，静态数组会被一次性捕获停留在首挂载表。
+  describe('实时字段集（getter 来源，P15-1030）', () => {
+    it('validate 使用切换后的实时字段集，而非首挂载时捕获的旧字段', () => {
+      const tableA: FormField[] = [
+        { key: 'name', label: '名称', type: 'text', required: true },
+      ];
+      const tableB: FormField[] = [
+        { key: 'title', label: '标题', type: 'text', required: true },
+      ];
+      const fieldsRef = ref(tableA);
+      // tableA 必填字段 name 为空
+      formData.name = '';
+      const { validate, errors, clearErrors } = useFormValidation(() => fieldsRef.value, formData);
+
+      // 初始：用 tableA 校验，name 必填失败
+      expect(validate()).toBe(false);
+      expect(errors.name).toBe('此字段为必填');
+
+      // 模拟切表：AdminForm 不重建，仅字段来源变为 tableB；
+      // tableB 的必填字段是 title（此时为空），tableA 的 name 已不属于新表。
+      // 切表时 AdminForm 会先清空旧错误（watch 中 clearErrors）。
+      fieldsRef.value = tableB;
+      formData.title = '';
+      clearErrors();
+      const ok = validate();
+
+      // 用新表字段校验：title 必填失败；新字段集不含 name，不再产生该错误
+      expect(ok).toBe(false);
+      expect(errors.title).toBe('此字段为必填');
+      expect(errors.name).toBeUndefined();
+    });
+
+    it('validateField 读取实时字段集：切换后按新表字段校验', () => {
+      const tableA: FormField[] = [
+        { key: 'name', label: '名称', type: 'text', required: true },
+      ];
+      const tableB: FormField[] = [
+        { key: 'title', label: '标题', type: 'text', required: true },
+      ];
+      const fieldsRef = ref(tableA);
+      formData.title = '';
+      const { validateField, errors } = useFormValidation(() => fieldsRef.value, formData);
+
+      // 初始字段集里没有 title，validateField('title') 应静默跳过（不误报）
+      validateField('title');
+      expect(errors.title).toBeUndefined();
+
+      // 切到 tableB 后，title 属于新表，validateField('title') 生效
+      fieldsRef.value = tableB;
+      validateField('title');
+      expect(errors.title).toBe('此字段为必填');
+    });
+
+    it('向后兼容：传入静态数组仍按该数组校验', () => {
+      const staticFields: FormField[] = [
+        { key: 'code', label: '代码', type: 'text', required: true },
+      ];
+      formData.code = '';
+      const { validate } = useFormValidation(staticFields, formData);
+      expect(validate()).toBe(false);
     });
   });
 });

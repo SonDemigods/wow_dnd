@@ -8,6 +8,7 @@
  * 4. watch initialData（immediate）初始化表单数据与默认值
  * 5. emit cancel（取消按钮 / 关闭按钮 / overlay click.self）
  * 6. emit submit：点击保存触发，number 字段转数字，json 字段解析
+ * 7. json 字段单字段失焦校验（P15-1052）：JsonField 真实 emit blur 后错误即时展示
  *
  * 遵循 code_rule：
  *  - 不依赖 Pinia（无 store），使用 mount 真实渲染。
@@ -256,6 +257,116 @@ describe('AdminForm 通用表单弹窗组件', () => {
       await wrapper.find('.form-footer .btn-primary').trigger('click');
       const submitted = wrapper.emitted('submit')![0][0] as Record<string, unknown>;
       expect(submitted.bonus).toEqual({ str: 3, con: 1 });
+    });
+
+    // P15-1042 修复：json 字段留空白（纯空格/空串）提交时应归一为 null，
+    // 不再把 '' 当有效数据入库（回读时既非合法 JSON 值也非 null）
+    it('json 字段为空白时 submit 归一为 null（不以空串入库）', async () => {
+      const fields: FormField[] = [
+        { key: 'bonus', label: '加成', type: 'json' },
+      ];
+      // Arrange：json 字段填入纯空格
+      const wrapper = mount(AdminForm, {
+        props: {
+          visible: true, title: 't', fields,
+          initialData: { bonus: '   ' },
+        },
+      });
+
+      // Act：点击保存
+      await wrapper.find('.form-footer .btn-primary').trigger('click');
+
+      // Assert：提交 payload 中该字段为 null 而非 ''
+      expect(wrapper.emitted('submit')).toHaveLength(1);
+      const submitted = wrapper.emitted('submit')![0][0] as Record<string, unknown>;
+      expect(submitted.bonus).toBeNull();
+    });
+  });
+
+  // P15-1032 修复：编辑态把主键列入 readOnlyKeys → 渲染为禁用输入框并附说明文案，
+  // 避免"改 ID 提交假成功、实际仍写回旧 ID"。
+  describe('编辑态主键只读（readOnlyKeys，P15-1032）', () => {
+    const editFields: FormField[] = [
+      { key: 'id', label: 'ID', type: 'text', required: true },
+      { key: 'name', label: '名称', type: 'text', required: true },
+    ];
+
+    it('readOnlyKeys 命中的字段渲染为禁用输入框', () => {
+      const wrapper = mount(AdminForm, {
+        props: {
+          visible: true, title: '编辑', fields: editFields,
+          initialData: { id: 'warrior', name: '战士' },
+          readOnlyKeys: ['id'],
+        },
+      });
+      const idInput = wrapper.find('#field-id').element as HTMLInputElement;
+      expect(idInput.disabled).toBe(true);
+      // 非只读字段仍可编辑
+      const nameInput = wrapper.find('#field-name').element as HTMLInputElement;
+      expect(nameInput.disabled).toBe(false);
+    });
+
+    it('只读字段展示"主键不可修改"说明文案', () => {
+      const wrapper = mount(AdminForm, {
+        props: {
+          visible: true, title: '编辑', fields: editFields,
+          initialData: { id: 'warrior', name: '战士' },
+          readOnlyKeys: ['id'],
+        },
+      });
+      expect(wrapper.find('.field-hint').text()).toBe('主键不可修改');
+    });
+
+    it('未传 readOnlyKeys 时主键字段不禁用、不显示说明（创建态）', () => {
+      const wrapper = mount(AdminForm, {
+        props: { visible: true, title: '新建', fields: editFields },
+      });
+      const idInput = wrapper.find('#field-id').element as HTMLInputElement;
+      expect(idInput.disabled).toBe(false);
+      expect(wrapper.find('.field-hint').exists()).toBe(false);
+    });
+  });
+
+  /**
+   * P15-1052：AdminForm 用 @blur 做单字段失焦校验，但 json 字段组件只声明 blur
+   * 却从不 emit，导致失焦后错误提示始终不出现。JsonField 修复后应即时报错。
+   */
+  describe('json 字段失焦校验（P15-1052）', () => {
+    const jsonFields: FormField[] = [
+      { key: 'bonus', label: '加成', type: 'json' },
+    ];
+
+    it('json 内容非法时失焦立即展示字段错误', async () => {
+      // Arrange
+      const wrapper = mount(AdminForm, {
+        props: {
+          visible: true, title: '编辑', fields: jsonFields,
+          initialData: { bonus: '{ 非法 JSON' },
+        },
+      });
+      expect(wrapper.find('.field-error').exists()).toBe(false);
+
+      // Act
+      await wrapper.find('textarea').trigger('blur');
+
+      // Assert
+      expect(wrapper.find('.field-error').text()).toBe('JSON 格式不正确');
+    });
+
+    it('json 内容合法时失焦不报错', async () => {
+      // Arrange
+      const wrapper = mount(AdminForm, {
+        props: {
+          visible: true, title: '编辑', fields: jsonFields,
+          initialData: { bonus: '{"a": 1}' },
+        },
+      });
+
+      // Act
+      await wrapper.find('textarea').trigger('blur');
+
+      // Assert
+      expect(wrapper.find('.field-error').exists()).toBe(false);
     });
   });
 });

@@ -2,9 +2,10 @@
  * @fileoverview referenceGraph 关联完整性检查单元测试
  */
 import 'fake-indexeddb/auto';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { adminDbService } from '@/modules/admin/db';
 import { db } from '@/modules/data/core';
+import { errorReporter } from '@/utils/errorReport';
 import { checkReferences, formatReferenceWarning } from '@/modules/admin/referenceGraph';
 
 describe('referenceGraph 关联完整性检查', () => {
@@ -14,13 +15,20 @@ describe('referenceGraph 关联完整性检查', () => {
       db.config_races.clear(),
       db.config_classes.clear(),
       db.config_skills.clear(),
+      // P15-933：新增引用关系涉及的表，一并清理避免用例间污染
+      db.config_quests.clear(),
+      db.config_locations.clear(),
+      db.config_mobs.clear(),
+      db.config_bosses.clear(),
+      db.config_items.clear(),
+      db.config_equipment_items.clear(),
     ]);
   });
 
   describe('checkReferences', () => {
     it('无引用关系的表返回 hasReferences=false', async () => {
-      // config_items 没有被其他表引用
-      const result = await checkReferences('config_items', 'item_1');
+      // P15-933 后 config_items 已纳入引用图，改用图中确无入边的 config_shops 验证"无条目"分支
+      const result = await checkReferences('config_shops', 'shop_1');
       expect(result.hasReferences).toBe(false);
       expect(result.details).toEqual([]);
     });
@@ -80,6 +88,159 @@ describe('referenceGraph 关联完整性检查', () => {
     });
   });
 
+  // -------------------- P15-933：补全的引用关系 --------------------
+  describe('checkReferences：P15-933 补全条目（mobs/bosses/items/equipment）', () => {
+    it('被任务击杀目标（objectives.enemyId 嵌套路径）引用的怪物删除时报引用', async () => {
+      // 1. Arrange：插入被 mob_poison_spider 引用的任务（与 data/config_quests.ts 同构）
+      await adminDbService.add('config_quests', {
+        id: 'q_kill',
+        title: '讨伐毒蛛',
+        type: 'kill',
+        objectives: [{ key: 'kill_spider', type: 'kill', target: 5, enemyId: 'mob_poison_spider' }],
+        levelRequirement: 1,
+        xpReward: 80,
+        goldReward: 40,
+        boardId: 'teldrassil',
+      }, 'q_kill');
+
+      // 2. Act
+      const result = await checkReferences('config_mobs', 'mob_poison_spider');
+
+      // 3. Assert
+      expect(result.hasReferences).toBe(true);
+      expect(result.details).toHaveLength(1);
+      expect(result.details[0].table).toBe('config_quests');
+      expect(result.details[0].field).toBe('objectives.enemyId');
+      expect(result.details[0].count).toBe(1);
+    });
+
+    it('未被任务引用的怪物删除时不报引用（嵌套路径不误报）', async () => {
+      // 1. Arrange
+      await adminDbService.add('config_quests', {
+        id: 'q_kill',
+        title: '讨伐毒蛛',
+        type: 'kill',
+        objectives: [{ key: 'kill_spider', type: 'kill', target: 5, enemyId: 'mob_poison_spider' }],
+        boardId: 'teldrassil',
+      }, 'q_kill');
+
+      // 2. Act
+      const result = await checkReferences('config_mobs', 'mob_gnoll');
+
+      // 3. Assert
+      expect(result.hasReferences).toBe(false);
+    });
+
+    it('被地点 Boss 分布（bosses 数组）引用的首领删除时报引用', async () => {
+      // 1. Arrange：config_locations.bosses 为 string[]（与 data/config_locations.ts 同构）
+      await adminDbService.add('config_locations', {
+        id: 'the_barrens',
+        name: '荒羽之地',
+        type: 'location',
+        bosses: ['boss_hogger', 'boss_murloc_chieftain'],
+      }, 'the_barrens');
+
+      // 2. Act
+      const result = await checkReferences('config_bosses', 'boss_hogger');
+
+      // 3. Assert
+      expect(result.hasReferences).toBe(true);
+      const locRefs = result.details.find(d => d.table === 'config_locations');
+      expect(locRefs).toBeDefined();
+      expect(locRefs!.field).toBe('bosses');
+      expect(locRefs!.count).toBe(1);
+    });
+
+    it('被任务收集目标与物品奖励引用的物品删除时报引用', async () => {
+      // 1. Arrange：objectives[].itemId（收集目标）+ itemRewards[].itemId（奖励）双引用
+      await adminDbService.add('config_quests', {
+        id: 'q_collect',
+        title: '收集魔法粉尘',
+        type: 'collect',
+        objectives: [{ key: 'collect_dust', type: 'collect', target: 5, itemId: 'magic_dust' }],
+        boardId: 'teldrassil',
+      }, 'q_collect');
+      await adminDbService.add('config_quests', {
+        id: 'q_reward',
+        title: '奖励发放',
+        type: 'kill',
+        objectives: [{ key: 'kill', type: 'kill', target: 1, enemyId: 'mob_gnoll' }],
+        itemRewards: [{ itemId: 'magic_dust', count: 2 }],
+        boardId: 'teldrassil',
+      }, 'q_reward');
+
+      // 2. Act
+      const result = await checkReferences('config_items', 'magic_dust');
+
+      // 3. Assert：同一引用表的不同字段分别计数
+      expect(result.hasReferences).toBe(true);
+      expect(result.details.some(d => d.table === 'config_quests' && d.field === 'objectives.itemId')).toBe(true);
+      expect(result.details.some(d => d.table === 'config_quests' && d.field === 'itemRewards.itemId')).toBe(true);
+    });
+
+    it('被首领掉落（drops.itemId 嵌套路径）引用的装备模板删除时报引用', async () => {
+      // 1. Arrange：与 data/config_bosses.ts 同构（boss 掉装备 mithril_sword）
+      await adminDbService.add('config_bosses', {
+        id: 'boss_dragon_whelp',
+        name: '龙崽',
+        drops: [{ itemId: 'mithril_sword', minAmount: 1, maxAmount: 2, dropRate: 1.0 }],
+      }, 'boss_dragon_whelp');
+
+      // 2. Act：删除被掉落的装备模板
+      const result = await checkReferences('config_equipment_items', 'mithril_sword');
+
+      // 3. Assert
+      expect(result.hasReferences).toBe(true);
+      const dropRefs = result.details.find(d => d.table === 'config_bosses');
+      expect(dropRefs).toBeDefined();
+      expect(dropRefs!.field).toBe('drops.itemId');
+      expect(dropRefs!.count).toBe(1);
+    });
+
+    it('被怪物掉落引用的普通物品删除时报引用', async () => {
+      // 1. Arrange
+      await adminDbService.add('config_mobs', {
+        id: 'mob_gnoll',
+        name: '豺狼人',
+        drops: [{ itemId: 'magic_dust', minAmount: 1, maxAmount: 1, dropRate: 0.3 }],
+      }, 'mob_gnoll');
+
+      // 2. Act
+      const result = await checkReferences('config_items', 'magic_dust');
+
+      // 3. Assert
+      expect(result.hasReferences).toBe(true);
+      expect(result.details.some(d => d.table === 'config_mobs' && d.field === 'drops.itemId')).toBe(true);
+    });
+  });
+
+  // -------------------- P15-935：引用查询失败不再静默跳过 --------------------
+  describe('checkReferences：P15-935 查询失败路径', () => {
+    it('引用方表查询失败时上报 errorReporter 并计入 queryFailedTables', async () => {
+      // 1. Arrange：静音 errorReporter（同时用于断言上报），模拟引用方表 config_quests 查询失败
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const getAllSpy = vi
+        .spyOn(adminDbService, 'getAll')
+        .mockRejectedValue(new Error('模拟查询失败'));
+
+      // 2. Act：删除怪物前检查引用
+      const result = await checkReferences('config_mobs', 'mob_1');
+
+      // 3. Assert：不静默跳过——失败表计入"引用未知"，且中文上报含表名
+      expect(result.hasReferences).toBe(false);
+      expect(result.queryFailedTables).toEqual(['config_quests']);
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      const reported = reportSpy.mock.calls[0][0];
+      expect(reported).toBeInstanceOf(Error);
+      expect((reported as Error).message).toContain('引用检查查询失败');
+      expect((reported as Error).message).toContain('config_quests');
+
+      // Cleanup
+      getAllSpy.mockRestore();
+      reportSpy.mockRestore();
+    });
+  });
+
   describe('formatReferenceWarning', () => {
     it('无引用时返回空字符串', () => {
       expect(formatReferenceWarning({ hasReferences: false, details: [] })).toBe('');
@@ -97,6 +258,22 @@ describe('referenceGraph 关联完整性检查', () => {
       expect(text).toContain('职业');
       expect(text).toContain('2');
       expect(text).toContain('1');
+    });
+
+    it('P15-935：仅存在查询失败表时也输出保守拒绝文案', () => {
+      // Arrange：未发现显式引用，但引用方表查询失败（引用状态未知）
+      const result = {
+        hasReferences: false,
+        details: [],
+        queryFailedTables: ['config_quests'],
+      };
+
+      // Act
+      const text = formatReferenceWarning(result);
+
+      // Assert：文案提示按保守拒绝，且包含失败表名供定位
+      expect(text).toContain('引用查询失败按保守拒绝');
+      expect(text).toContain('config_quests');
     });
   });
 });

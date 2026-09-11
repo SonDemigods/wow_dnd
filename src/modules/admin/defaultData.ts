@@ -12,7 +12,7 @@
 import { FACTIONS } from '@/data/config_factions';
 import { RACES } from '@/data/config_races';
 import { CLASSES } from '@/data/config_classes';
-import { CONTINENTS } from '@/data/config_locations';
+import { CONTINENTS, LOCATIONS } from '@/data/config_locations';
 import { LOOT_ITEMS } from '@/data/config_items';
 import { EQUIPMENT_ITEMS } from '@/data/config_equipment_items';
 import { MOBS } from '@/data/config_mobs';
@@ -52,7 +52,13 @@ export const DEFAULT_DATA_MAP: Record<string, () => Record<string, unknown>[]> =
   config_factions: () => FACTIONS as unknown as Record<string, unknown>[],
   config_races: () => RACES as unknown as Record<string, unknown>[],
   config_classes: () => CLASSES as unknown as Record<string, unknown>[],
-  config_locations: () => CONTINENTS as unknown as Record<string, unknown>[],
+  // P15-930 修复：config_locations 表由 initializer 以 LOCATIONS + CONTINENTS 双源补种
+  // （initLocations 写 type='location'，initContinents 写 type='continent'）。
+  // 原实现仅返回 CONTINENTS，导致侧栏"重置"clear 后只回写大陆，
+  // 全部 type='location' 行丢失、quests.boardId 悬空。
+  // 现与 initializer 补种口径完全一致，返回两类数据的合并。
+  config_locations: () =>
+    [...LOCATIONS, ...CONTINENTS] as unknown as Record<string, unknown>[],
   config_items: () => LOOT_ITEMS as unknown as Record<string, unknown>[],
   config_equipment_items: () => EQUIPMENT_ITEMS as unknown as Record<string, unknown>[],
   config_mobs: () => MOBS as unknown as Record<string, unknown>[],

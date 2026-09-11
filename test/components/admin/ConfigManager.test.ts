@@ -14,13 +14,15 @@
  *  - 不断言计算后 CSS 样式值。
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { shallowMount, flushPromises } from '@vue/test-utils';
+import { defineComponent } from 'vue';
+import { shallowMount, mount, flushPromises } from '@vue/test-utils';
 import ConfigManager from '@/components/admin/ConfigManager.vue';
 import AdminTable from '@/components/admin/AdminTable.vue';
 import AdminForm from '@/components/admin/AdminForm.vue';
 import ImportDialog from '@/components/admin/ImportDialog.vue';
 import { useAdminStore } from '@/modules/admin';
 import { createStubPinia } from '../../utils/setup';
+import { checkReferences, formatReferenceWarning } from '@/modules/admin/referenceGraph';
 
 // Mock checkReferences 避免 DB 查询
 vi.mock('@/modules/admin/referenceGraph', () => ({
@@ -32,6 +34,13 @@ vi.mock('@/modules/admin/referenceGraph', () => ({
 vi.mock('@/utils/exportData', () => ({
   exportJSON: vi.fn(),
   exportCSV: vi.fn(),
+}));
+
+// Mock useToast（批量删除/导入/导出完成后的提示）避免依赖应用级 provide
+// P15-1040：show 提升为 hoisted spy，便于断言导入失败明细文案
+const toastShow = vi.hoisted(() => vi.fn());
+vi.mock('@/composables/useToast', () => ({
+  useToast: () => ({ show: toastShow }),
 }));
 
 describe('ConfigManager 配置表管理组件', () => {
@@ -154,7 +163,8 @@ describe('ConfigManager 配置表管理组件', () => {
       await flushPromises();
       await wrapper.find('.btn-danger').trigger('click');
       expect(store.deleteRecord).toHaveBeenCalledTimes(1);
-      expect(store.deleteRecord).toHaveBeenCalledWith('config_factions', 'del1');
+      // P15-934：UI 删除确认弹窗已先行展示引用告警并经用户确认，确认后以 force=true 放行
+      expect(store.deleteRecord).toHaveBeenCalledWith('config_factions', 'del1', { force: true });
       expect(wrapper.find('.confirm-overlay').exists()).toBe(false);
     });
 
@@ -184,6 +194,151 @@ describe('ConfigManager 配置表管理组件', () => {
       const wrapper = shallowMount(ConfigManager, { global: { plugins: [pinia] } });
       await wrapper.findComponent(AdminForm).vm.$emit('cancel');
       expect(store.closeForm).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // P15-1034 修复：批量删除前逐条 checkReferences 汇总跨表引用告警，确认后放行
+  describe('批量删除（P15-1034）', () => {
+    /** 自定义 AdminTable 桩：固定注入 batch-actions 插槽（含 selectedIds/clearSelection） */
+    const AdminTableStub = defineComponent({
+      name: 'AdminTableStub',
+      setup() {
+        const ids = new Set(['a', 'b']);
+        const clearSelection = vi.fn();
+        return { ids, clearSelection };
+      },
+      // 同时提供 kebab/camel 两种 slot prop 名，规避 Vue 对插槽 props 的命名规范化差异
+      template: `<div class="admin-table-stub"><slot name="batch-actions" :selected-ids="ids" :selectedIds="ids" :clear-selection="clearSelection" :clearSelection="clearSelection" /></div>`,
+    });
+
+    function mountWithBatch() {
+      return mount(ConfigManager, {
+        global: {
+          plugins: [pinia],
+          stubs: { AdminForm: true, ImportDialog: true, AdminTable: AdminTableStub },
+        },
+      });
+    }
+
+    beforeEach(() => {
+      // checkReferences 为文件级共享 mock，清空历史调用数（前面单条删除测试也会触发）
+      vi.mocked(checkReferences).mockClear();
+      vi.mocked(checkReferences).mockResolvedValue({
+        hasReferences: true,
+        details: [{ table: 'config_quests', field: 'boardId', count: 2 }],
+      });
+      vi.mocked(formatReferenceWarning).mockReturnValue('该记录被任务引用');
+    });
+
+    it('点击批量删除按钮：逐条 checkReferences 并汇总告警后再弹确认', async () => {
+      const wrapper = mountWithBatch();
+      await wrapper.find('.btn-batch-delete').trigger('click');
+      await flushPromises();
+
+      // 每个选中 id 都做一次引用检查
+      expect(checkReferences).toHaveBeenCalledTimes(2);
+      // 确认弹窗展示聚合后的跨表引用告警
+      expect(wrapper.find('.confirm-overlay').exists()).toBe(true);
+      expect(wrapper.find('.reference-warning').text()).toBe('该记录被任务引用');
+      // 确认前不删除
+      expect(store0().deleteRecord).not.toHaveBeenCalled();
+    });
+
+    it('确认后对每个 id 调用 deleteRecord', async () => {
+      const store = useAdminStore(pinia);
+      const wrapper = mountWithBatch();
+      await wrapper.find('.btn-batch-delete').trigger('click');
+      await flushPromises();
+
+      await wrapper.find('.confirm-overlay .btn-danger').trigger('click');
+      await flushPromises();
+
+      expect(store.deleteRecord).toHaveBeenCalledTimes(2);
+      // P15-934：批量删除确认弹窗已聚合展示引用告警并经用户确认，确认后以 force=true 放行
+      expect(store.deleteRecord).toHaveBeenCalledWith(expect.any(String), 'a', { force: true });
+      expect(store.deleteRecord).toHaveBeenCalledWith(expect.any(String), 'b', { force: true });
+    });
+
+    /** 仅用于取回当前测试作用域内的 store（避免在首个 it 内重复声明） */
+    function store0() {
+      return useAdminStore(pinia);
+    }
+  });
+
+  // P15-1040 修复：导入失败时 toast 需附"第N行：原因"明细，便于定位问题行
+  describe('导入失败明细展示（P15-1040）', () => {
+    beforeEach(() => {
+      toastShow.mockClear();
+    });
+
+    it('importRecords 返回行级 errors → toast 携带"第N行：原因"明细', async () => {
+      const store = useAdminStore(pinia);
+      vi.mocked(store.importRecords).mockResolvedValue({
+        success: 0,
+        fail: 2,
+        errors: [
+          { row: 2, reason: '缺少主键字段「id」' },
+          { row: 5, reason: 'name 为必填' },
+        ],
+      });
+      const wrapper = shallowMount(ConfigManager, { global: { plugins: [pinia] } });
+
+      await wrapper.findComponent(ImportDialog).vm.$emit('import', [{ id: 'a' }]);
+      await flushPromises();
+
+      expect(toastShow).toHaveBeenCalledTimes(1);
+      const { message } = toastShow.mock.calls[0][0] as { message: string };
+      expect(message).toContain('导入完成：成功 0 条，失败 2 条');
+      expect(message).toContain('第2行：缺少主键字段「id」');
+      expect(message).toContain('第5行：name 为必填');
+    });
+
+    it('errors 超过 3 条时仅展示前 3 条并附总数', async () => {
+      const store = useAdminStore(pinia);
+      vi.mocked(store.importRecords).mockResolvedValue({
+        success: 0,
+        fail: 5,
+        errors: Array.from({ length: 5 }, (_, i) => ({ row: i + 1, reason: `原因${i + 1}` })),
+      });
+      const wrapper = shallowMount(ConfigManager, { global: { plugins: [pinia] } });
+
+      await wrapper.findComponent(ImportDialog).vm.$emit('import', []);
+      await flushPromises();
+
+      const { message } = toastShow.mock.calls[0][0] as { message: string };
+      expect(message).toContain('第1行：原因1；第2行：原因2；第3行：原因3');
+      expect(message).not.toContain('第4行');
+      expect(message).toContain('等共 5 条');
+    });
+
+    it('整批级失败（row 0）直接展示整体原因不带行号前缀', async () => {
+      const store = useAdminStore(pinia);
+      vi.mocked(store.importRecords).mockResolvedValue({
+        success: 0,
+        fail: 3,
+        errors: [{ row: 0, reason: '校验失败 1 条，整批未导入' }],
+      });
+      const wrapper = shallowMount(ConfigManager, { global: { plugins: [pinia] } });
+
+      await wrapper.findComponent(ImportDialog).vm.$emit('import', []);
+      await flushPromises();
+
+      const { message } = toastShow.mock.calls[0][0] as { message: string };
+      expect(message).toContain('校验失败 1 条，整批未导入');
+      expect(message).not.toContain('第0行');
+    });
+
+    it('全部导入成功时 toast 维持原成功文案不受影响', async () => {
+      const store = useAdminStore(pinia);
+      vi.mocked(store.importRecords).mockResolvedValue({ success: 5, fail: 0, errors: [] });
+      const wrapper = shallowMount(ConfigManager, { global: { plugins: [pinia] } });
+
+      await wrapper.findComponent(ImportDialog).vm.$emit('import', []);
+      await flushPromises();
+
+      expect(toastShow).toHaveBeenCalledWith(
+        expect.objectContaining({ message: '成功导入 5 条记录' }),
+      );
     });
   });
 });

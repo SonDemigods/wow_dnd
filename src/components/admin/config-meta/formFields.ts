@@ -3,6 +3,8 @@
  * @description 定义 15 张配置表在 AdminForm 中编辑时的字段列表。
  * @module admin/config-meta
  */
+// 纯类型导入（编译期擦除）：schema.ts（admin 公共层）在运行时引用本模块的
+// formFieldsMap，保留运行时导入会形成 admin ↔ components 循环，此处显式 type-only。
 import type { ConfigTableName } from '@/modules/admin';
 import type { FormField } from '@/components/admin/fields/types';
 
@@ -157,6 +159,8 @@ export const formFieldsMap: Record<ConfigTableName, FormField[]> = {
     ] },
     { key: 'effect', label: '效果', type: 'json', placeholder: '{"type":"damage","value":20}' },
     { key: 'unlockLevel', label: '解锁等级', type: 'number' },
+    // P15-1031 口径：skills.classRestriction 下游为单值比较（skill/db.ts `=== classId`），
+    // 存储为单职业字符串或 null，故用单选（useConfigTableMeta 注入 classOptions 后渲染 select）。
     { key: 'classRestriction', label: '职业限制', type: 'text', placeholder: 'warrior/mage 等，空为无限制' },
     { key: 'cooldown', label: '冷却回合', type: 'number', placeholder: '冷却回合数，0=无冷却' },
     { key: 'targetType', label: '目标类型', type: 'select', options: [
@@ -215,6 +219,8 @@ export const formFieldsMap: Record<ConfigTableName, FormField[]> = {
     { key: 'template', label: '模板', type: 'text', placeholder: '装备模板标识' },
     { key: 'subtype', label: '子类型', type: 'text', placeholder: 'sword/bow/helm/chest 等' },
     { key: 'grip', label: '握持方式', type: 'text', placeholder: 'one_hand/two_hand 等（武器专用）' },
+    // P15-1031 口径：classEquipment.classRestriction 下游为数组（equipment checkClassRestriction
+    // 的 `.includes` 与 config 数据 ['warrior']），故统一用 multiselect，避免降级为单字符串写回。
     { key: 'classRestriction', label: '职业限制', type: 'multiselect' },
     { key: 'setId', label: '所属套装 ID', type: 'text', placeholder: '所属套装 ID，可空' },
   ],
@@ -244,6 +250,8 @@ export const formFieldsMap: Record<ConfigTableName, FormField[]> = {
       { value: 'mixed_set', label: '混合套 (mixed_set)' },
       { value: 'accessory_set', label: '饰品套 (accessory_set)' },
     ] },
+    // P15-1031 口径：setDefinitions.classRestriction 下游为单职业字符串（ItemSet.classRestriction?: string，
+    // config 数据均为 'warrior' 等单值），故用单选 select；勿改为 multiselect 否则写回数组破坏下游。
     { key: 'classRestriction', label: '职业限制', type: 'select' },
     { key: 'parts', label: '部件清单', type: 'json', placeholder: '[{"slot":"helm","subtype":"cloth_helm"}]' },
     { key: 'bonusTiers', label: '奖励档位', type: 'json', placeholder: '[{"requiredPieces":2,"bonuses":[...]}]' },

@@ -21,18 +21,30 @@ import type { FormField, FormFieldValue } from '@/components/admin/fields/types'
 export type FieldErrors = Record<string, string>;
 
 /**
+ * 表单字段来源：静态数组，或返回当前字段的 getter/Ref 取值函数。
+ *
+ * P15-1030 修复：切换配置表时 AdminForm 不重建，setup 一次性捕获的数组引用会停留在首挂载表；
+ * 传入 getter 让 validate 每次读取实时 fields，避免用旧表字段集校验新表 formData。
+ */
+export type FormFieldsSource = FormField[] | (() => FormField[]);
+
+/**
  * 表单校验 composable
  *
- * @param fields - 表单字段定义列表
+ * @param fields - 表单字段定义列表，或返回当前字段列表的 getter
  * @param formData - 表单数据（reactive 对象）
  * @returns errors 响应式错误映射 + validate 全量校验 + validateField 单字段校验
  */
 export function useFormValidation(
-  fields: FormField[],
+  fields: FormFieldsSource,
   formData: Record<string, FormFieldValue>,
 ) {
   /** 响应式错误信息 */
   const errors = reactive<FieldErrors>({});
+
+  /** 解析实时字段列表：getter 每次调用取当前值，静态数组直接返回（向后兼容） */
+  const resolveFields = (): FormField[] =>
+    typeof fields === 'function' ? fields() : fields;
 
   /**
    * 校验单个字段
@@ -106,7 +118,7 @@ export function useFormValidation(
    * @param fieldKey - 字段 key
    */
   function validateFieldAndUpdate(fieldKey: string): void {
-    const field = fields.find(f => f.key === fieldKey);
+    const field = resolveFields().find(f => f.key === fieldKey);
     if (!field) return;
     const error = validateField(field);
     if (error) {
@@ -122,7 +134,7 @@ export function useFormValidation(
    */
   function validate(): boolean {
     let hasError = false;
-    for (const field of fields) {
+    for (const field of resolveFields()) {
       const error = validateField(field);
       if (error) {
         errors[field.key] = error;

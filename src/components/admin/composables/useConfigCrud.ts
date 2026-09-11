@@ -93,7 +93,9 @@ export function useConfigCrud(deps: UseConfigCrudDeps): UseConfigCrudReturn {
       return;
     }
     try {
-      const success = await store.deleteRecord(deps.currentDbTable.value, String(id));
+      // P15-934：引用门禁已收口 store/service；UI 侧 handleDelete 已先行展示
+      // 引用告警并由用户点击确认，故以 force=true 保持"告警 + 确认放行"的既有交互
+      const success = await store.deleteRecord(deps.currentDbTable.value, String(id), { force: true });
       if (!success) {
         useToast().show({ message: '删除失败，请查看控制台', type: 'danger', duration: 3000 });
       }

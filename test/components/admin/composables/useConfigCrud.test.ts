@@ -93,7 +93,8 @@ describe('useConfigCrud 配置表 CRUD composable', () => {
       await confirmDelete();
 
       expect(store.deleteRecord).toHaveBeenCalledTimes(1);
-      expect(store.deleteRecord).toHaveBeenCalledWith('config_factions', 'del1');
+      // P15-934：UI 确认弹窗已先行告警并经用户确认，composable 传 force=true 保持既有交互
+      expect(store.deleteRecord).toHaveBeenCalledWith('config_factions', 'del1', { force: true });
     });
 
     it('pendingDeleteRecord 为空时直接返回不调用 deleteRecord', async () => {
@@ -130,7 +131,8 @@ describe('useConfigCrud 配置表 CRUD composable', () => {
 
       await confirmDelete();
 
-      expect(store.deleteRecord).toHaveBeenCalledWith('char_data', 'char_99');
+      // P15-934：UI 删除确认后统一携带 force=true（引用告警已在弹窗环节展示并经确认）
+      expect(store.deleteRecord).toHaveBeenCalledWith('char_data', 'char_99', { force: true });
     });
   });
 

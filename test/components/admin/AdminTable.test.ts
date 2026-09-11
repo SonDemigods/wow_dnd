@@ -235,38 +235,89 @@ describe('AdminTable 通用数据表格组件', () => {
       expect(trs[0].findAll('td')[0].text()).toBe('A');
     });
 
-    // P14-924 修复：无主键行的 key 含行索引，选择状态不再互相坍缩
-    it('无主键行勾选第 1 行时仅该行选中，其余行不受影响', async () => {
+    // 原 P14-924 用例断言"无主键行可通过 row-N 回退键入选"。
+    // P15-1041 行为变更：row-${index} 仅保留为 v-for key / 行展开标识，
+    // 无主键行不再参与选择（复选框禁用），按新语义改写以下两个旧用例。
+    it('无主键行的复选框禁用且勾选不会入选', async () => {
       const cols: TableColumn[] = [{ key: 'name', label: '名称' }];
+      // Arrange
       const wrapper = mount(AdminTable, {
         props: { columns: cols, data: [{ name: 'A' }, { name: 'B' }], selectable: true },
       });
-      // Act：勾选第一行的 checkbox
-      await wrapper.findAll('tbody .checkbox-col input[type="checkbox"]')[0].trigger('change');
-      // Assert：仅第一行处于选中态，第二行未被连带选中
+      const checkboxes = wrapper.findAll('tbody .checkbox-col input[type="checkbox"]');
+      // Assert：复选框均禁用
+      expect((checkboxes[0].element as HTMLInputElement).disabled).toBe(true);
+      expect((checkboxes[1].element as HTMLInputElement).disabled).toBe(true);
+
+      // Act：程序化触发 change 模拟勾选
+      await checkboxes[0].trigger('change');
+
+      // Assert：行不入选，选择集不被 row-N 键污染（无任何 selection-change）
+      expect(wrapper.findAll('tbody tr')[0].classes()).not.toContain('row-selected');
+      expect(wrapper.emitted('selection-change')).toBeFalsy();
+    });
+
+    it('全选不作用于无主键行：选择集保持为空', async () => {
+      const cols: TableColumn[] = [{ key: 'name', label: '名称' }];
+      // Arrange
+      const wrapper = mount(AdminTable, {
+        props: { columns: cols, data: [{ name: 'A' }, { name: 'B' }], selectable: true },
+      });
+
+      // Act：表头全选（setValue 同步 checked 并触发 change）
+      await wrapper.find('thead .checkbox-col input[type="checkbox"]').setValue(true);
+
+      // Assert：无任何行入选，selection-change 为空集，全选态回落 false
+      for (const tr of wrapper.findAll('tbody tr')) {
+        expect(tr.classes()).not.toContain('row-selected');
+      }
+      expect(wrapper.emitted('selection-change')?.at(-1)?.[0]).toEqual([]);
+      expect(
+        (wrapper.find('thead .checkbox-col input[type="checkbox"]').element as HTMLInputElement).checked,
+      ).toBe(false);
+    });
+
+    // P15-1041 修复：选择集只含真实主键，全选时排除无主键行
+    it('全选仅选中带主键的行，无主键行被排除', async () => {
+      const cols: TableColumn[] = [{ key: 'id', label: 'ID' }, { key: 'name', label: '名称' }];
+      // Arrange：第 2 行无主键
+      const wrapper = mount(AdminTable, {
+        props: {
+          columns: cols,
+          data: [{ id: 'x1', name: 'A' }, { name: 'B' }, { id: 'x2', name: 'C' }],
+          selectable: true,
+        },
+      });
+
+      // Act
+      await wrapper.find('thead .checkbox-col input[type="checkbox"]').setValue(true);
+
+      // Assert：有主键的两行入选、无主键行不入选；选中集只含真实主键
       const bodyRows = wrapper.findAll('tbody tr');
       expect(bodyRows[0].classes()).toContain('row-selected');
       expect(bodyRows[1].classes()).not.toContain('row-selected');
-      const checkboxes = wrapper.findAll('tbody .checkbox-col input[type="checkbox"]');
-      expect((checkboxes[0].element as HTMLInputElement).checked).toBe(true);
-      expect((checkboxes[1].element as HTMLInputElement).checked).toBe(false);
-      // 选中集仅含第一行的唯一 key
-      expect(wrapper.emitted('selection-change')?.at(-1)?.[0]).toEqual(['row-0']);
+      expect(bodyRows[2].classes()).toContain('row-selected');
+      expect(wrapper.emitted('selection-change')?.at(-1)?.[0]).toEqual(['x1', 'x2']);
     });
 
-    it('无主键行可全选：全选后两行均选中且选中集含两个不同 key', async () => {
-      const cols: TableColumn[] = [{ key: 'name', label: '名称' }];
+    // P15-1041 修复：数据源整体替换（翻页/排序/搜索）时清空选择集，
+    // 防止上一页的选中主键在新数据集中隐形残留导致批量误操作
+    it('data 整体替换后清空选择并通知空集', async () => {
+      // Arrange：在第 1 页勾选 r1
       const wrapper = mount(AdminTable, {
-        props: { columns: cols, data: [{ name: 'A' }, { name: 'B' }], selectable: true },
+        props: { columns, data: rows, selectable: true },
       });
-      // Act：勾选表头全选 checkbox（setValue 会同步 checked 并触发 change）
-      await wrapper.find('thead .checkbox-col input[type="checkbox"]').setValue(true);
-      // Assert：两行均选中
-      const bodyRows = wrapper.findAll('tbody tr');
-      expect(bodyRows[0].classes()).toContain('row-selected');
-      expect(bodyRows[1].classes()).toContain('row-selected');
-      // 全选状态为 true（两行 key 各自唯一且均在选中集内）
-      expect((wrapper.find('thead .checkbox-col input[type="checkbox"]').element as HTMLInputElement).checked).toBe(true);
+      await wrapper.findAll('tbody .checkbox-col input[type="checkbox"]')[0].trigger('change');
+      expect(wrapper.emitted('selection-change')?.at(-1)?.[0]).toEqual(['r1']);
+      expect(wrapper.find('.selected-info').exists()).toBe(true);
+
+      // Act：模拟翻页后数据整体替换
+      await wrapper.setProps({ data: [{ id: 'r3', name: '德鲁伊', age: 30 }] });
+
+      // Assert：选择集清空并 emit 空集，"已选 N 项"提示消失
+      expect(wrapper.emitted('selection-change')?.at(-1)?.[0]).toEqual([]);
+      expect(wrapper.find('.selected-info').exists()).toBe(false);
+      expect(wrapper.findAll('tbody tr')[0].classes()).not.toContain('row-selected');
     });
   });
 });

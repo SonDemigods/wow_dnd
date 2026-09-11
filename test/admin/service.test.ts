@@ -17,9 +17,10 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { adminService } from '@/modules/admin/service';
 import { adminDbService } from '@/modules/admin/db';
-import { db } from '@/modules/data/core';
+import { db, dbService } from '@/modules/data/core';
 import { CONFIG_TABLES } from '@/modules/admin/types';
 import type { GameDatabaseSchema } from '@/modules/data/core';
+import { errorReporter } from '@/utils/errorReport';
 
 // ==================== 测试数据类型与 helper ====================
 
@@ -302,6 +303,287 @@ describe('AdminService - 后台管理服务层（fake-indexeddb 真实 CRUD）',
 
       // Cleanup
       spy.mockRestore();
+    });
+  });
+
+  // -------------------- resetToDefaults --------------------
+
+  describe('resetToDefaults（P15-930 / P15-931）', () => {
+    it('config_locations 重置后同时回写大陆与地点（修复仅回写大陆导致的地点丢失）', async () => {
+      // Act
+      const result = await adminService.resetToDefaults('config_locations');
+
+      // Assert
+      expect(result.success).toBe(true);
+      const rows = await adminService.getAll<Record<string, unknown>>('config_locations');
+      const types = new Set(rows.map(r => r.type));
+      expect(types.has('continent')).toBe(true);
+      expect(types.has('location')).toBe(true);
+      // 存在具体地点行（原缺陷中全部丢失、导致 quests.boardId 悬空）
+      const locationIds = rows.filter(r => r.type === 'location').map(r => r.id);
+      expect(locationIds.length).toBeGreaterThan(0);
+    });
+
+    it('重置委托给原子 resetTable；其失败时返回 success=false 且不清空原数据', async () => {
+      // Arrange：写入自定义数据，模拟 resetTable 整体失败
+      await adminService.add('config_mobs', makeMob({ id: 'keep1', name: '保留1' }), 'keep1');
+      const resetSpy = vi
+        .spyOn(adminDbService, 'resetTable')
+        .mockRejectedValueOnce(new Error('事务失败'));
+
+      // Act
+      const result = await adminService.resetToDefaults('config_mobs');
+
+      // Assert
+      expect(result.success).toBe(false);
+      expect(resetSpy).toHaveBeenCalledTimes(1);
+      expect(await adminService.count('config_mobs')).toBe(1);
+
+      // Cleanup
+      resetSpy.mockRestore();
+    });
+
+    it('非白名单表：resetToDefaults 返回 success=false（可写白名单守卫先于默认映射检查）', async () => {
+      const result = await adminService.resetToDefaults('char_data');
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('不在可写白名单');
+    });
+  });
+
+  // -------------------- bulkAdd：批量事务导入（P15-932） --------------------
+
+  describe('bulkAdd：单事务 + 覆盖更新（P15-932）', () => {
+    it('含已存在 ID 的记录成功覆盖更新既有配置', async () => {
+      // 1. Arrange：库中已有 m1（旧名）
+      await adminService.add('config_mobs', makeMob({ id: 'm1', name: '旧名' }), 'm1');
+
+      // 2. Act：导入含同 ID m1（新名）+ 新记录 m2
+      const result = await adminService.bulkAdd('config_mobs', [
+        { id: 'm1', name: '新名', dangerLevel: '低' },
+        { id: 'm2', name: '骷髅', dangerLevel: '中' },
+      ]);
+
+      // 3. Assert：覆盖成功且未新增重复行（修复前 ConstraintError 计 fail）
+      expect(result.success).toBe(true);
+      expect(result.data!.successCount).toBe(2);
+      expect(await adminService.count('config_mobs')).toBe(2);
+      const stored = await adminService.getById<{ name: string }>('config_mobs', 'm1');
+      expect(stored!.name).toBe('新名');
+    });
+
+    it('批量中一条坏记录时整批回滚不落库，原数据完整保留', async () => {
+      // 1. Arrange：预置原始数据；mock Dexie 表 put，m2 写入持续失败触发事务中止
+      await adminService.add('config_mobs', makeMob({ id: 'keep', name: '保留' }), 'keep');
+      dbService.setOptions({ maxRetries: 1 });
+      const table = db.table<Record<string, unknown>, string>('config_mobs');
+      const originalPut = table.put.bind(table);
+      const spy = vi.spyOn(table, 'put').mockImplementation((obj, key) => {
+        if (obj.id === 'm2') {
+          return Promise.reject(new Error('模拟写入失败'));
+        }
+        // m1 走真实写入，用于证明"已写入的批次记录随事务一并回滚"
+        return originalPut(obj, key);
+      });
+
+      try {
+        // 2. Act
+        const result = await adminService.bulkAdd('config_mobs', [
+          { id: 'm1', name: '哥布林', dangerLevel: '低' },
+          { id: 'm2', name: '写入失败怪', dangerLevel: '低' },
+        ]);
+
+        // 3. Assert：整批失败回滚——m1 未残留、原数据未丢失（修复前 m1 已提交成脏数据）
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('已回滚');
+        expect(await adminService.getById('config_mobs', 'm1')).toBeUndefined();
+        expect(await adminService.getById('config_mobs', 'm2')).toBeUndefined();
+        expect(await adminService.getById('config_mobs', 'keep')).toBeDefined();
+      } finally {
+        spy.mockRestore();
+        dbService.setOptions({ maxRetries: 3, delay: 1000, backoff: 'exponential' });
+      }
+    });
+
+    it('主键缺失的行级校验失败时事务前整批拒绝，不落库', async () => {
+      // 1. Act：第 2 行缺主键（P15-951 原口径：拒绝而非自动生成）
+      const result = await adminService.bulkAdd('config_mobs', [
+        { id: 'm1', name: '哥布林', dangerLevel: '低' },
+        { name: '无名怪物', dangerLevel: '低' },
+      ]);
+
+      // 2. Assert：整批拒绝，m1 也未写入
+      expect(result.success).toBe(false);
+      expect(result.errors).toEqual([{ row: 2, reason: '缺少主键字段「id」' }]);
+      expect(await adminService.count('config_mobs')).toBe(0);
+    });
+
+    it('number 字段非法的行在事务前拒绝，整批不落库（P15-934 联动）', async () => {
+      // 1. Act：第 2 行 maxHp 为 'abc'，无法通过数值门禁
+      const result = await adminService.bulkAdd('config_mobs', [
+        { id: 'm1', name: '哥布林', dangerLevel: '低', maxHp: '25' },
+        { id: 'm2', name: '坏数据', dangerLevel: '低', maxHp: 'abc' },
+      ]);
+
+      // 2. Assert
+      expect(result.success).toBe(false);
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors![0].row).toBe(2);
+      expect(result.errors![0].reason).toContain('maxHp');
+      expect(await adminService.count('config_mobs')).toBe(0);
+    });
+
+    it('非白名单表拒绝批量导入', async () => {
+      const result = await adminService.bulkAdd('char_data', [{ id: 'x' }]);
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('不在可写白名单');
+    });
+  });
+
+  // -------------------- delete：引用完整性门禁（P15-934） --------------------
+
+  describe('delete：引用完整性门禁收口（P15-934）', () => {
+    /** 准备一条被任务击杀目标引用的怪物 */
+    async function seedReferencedMob(): Promise<void> {
+      await adminService.add('config_mobs', makeMob({ id: 'mob_ref', name: '被引用怪物' }), 'mob_ref');
+      await adminService.add('config_quests', {
+        id: 'q_ref',
+        title: '讨伐任务',
+        type: 'kill',
+        objectives: [{ key: 'kill', type: 'kill', target: 1, enemyId: 'mob_ref' }],
+        levelRequirement: 1,
+        xpReward: 0,
+        goldReward: 0,
+        boardId: 'teldrassil',
+      }, 'q_ref');
+    }
+
+    it('非 UI 默认路径：存在引用时删除被阻断并回传引用详情', async () => {
+      // 1. Arrange
+      await seedReferencedMob();
+
+      // 2. Act：直接调用 service（脚本/控制台等非 UI 路径）
+      const result = await adminService.delete('config_mobs', 'mob_ref');
+
+      // 3. Assert：删除被阻断，记录仍在
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('任务');
+      expect(await adminService.getById('config_mobs', 'mob_ref')).toBeDefined();
+    });
+
+    it('UI 确认后 force=true 可强制删除', async () => {
+      // 1. Arrange
+      await seedReferencedMob();
+
+      // 2. Act：UI 删除确认弹窗（已展示引用告警）确认后传 force
+      const result = await adminService.delete('config_mobs', 'mob_ref', { force: true });
+
+      // 3. Assert
+      expect(result.success).toBe(true);
+      expect(await adminService.getById('config_mobs', 'mob_ref')).toBeUndefined();
+    });
+
+    it('引用检查不误伤：无引用记录可正常删除', async () => {
+      // 1. Arrange：无 quest 引用该怪物
+      await adminService.add('config_mobs', makeMob({ id: 'mob_free', name: '自由怪物' }), 'mob_free');
+
+      // 2. Act
+      const result = await adminService.delete('config_mobs', 'mob_free');
+
+      // 3. Assert
+      expect(result.success).toBe(true);
+      expect(await adminService.getById('config_mobs', 'mob_free')).toBeUndefined();
+    });
+
+    it('P15-935：引用方表查询失败时默认不放行删除（保守拒绝），force 可删', async () => {
+      // 1. Arrange：怪物存在，但其引用方表（config_quests）查询失败、引用状态未知；
+      //    静音 errorReporter 避免上报噪音（上报行为本身由 referenceGraph 测试锁定）
+      await adminService.add('config_mobs', makeMob({ id: 'mob_qf', name: '查询失败怪' }), 'mob_qf');
+      const getAllSpy = vi
+        .spyOn(adminDbService, 'getAll')
+        .mockRejectedValue(new Error('模拟引用表查询失败'));
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+
+      try {
+        // 2. Act：默认路径删除
+        const blocked = await adminService.delete('config_mobs', 'mob_qf');
+
+        // 3. Assert：查询失败按保守拒绝阻断，记录仍在
+        expect(blocked.success).toBe(false);
+        expect(blocked.error).toContain('引用查询失败按保守拒绝');
+        expect(await adminService.getById('config_mobs', 'mob_qf')).toBeDefined();
+
+        // 4. Act：UI 确认放行路径（force=true 跳过引用检查）
+        const forced = await adminService.delete('config_mobs', 'mob_qf', { force: true });
+
+        // 5. Assert：force 可删
+        expect(forced.success).toBe(true);
+        expect(await adminService.getById('config_mobs', 'mob_qf')).toBeUndefined();
+      } finally {
+        getAllSpy.mockRestore();
+        reportSpy.mockRestore();
+      }
+    });
+  });
+
+  // -------------------- number 字段转换门禁（P15-934） --------------------
+
+  describe('number 字段转换与 NaN 门禁（P15-934）', () => {
+    it('add：number 字段传字符串 "12" 入库为数值 12', async () => {
+      // 1. Act
+      const result = await adminService.add('config_mobs', { id: 'm-num', name: '数字怪', dangerLevel: '低', maxHp: '12' }, 'm-num');
+
+      // 2. Assert：类型被转换为 number
+      expect(result.success).toBe(true);
+      const stored = await adminService.getById<{ maxHp: unknown }>('config_mobs', 'm-num');
+      expect(stored!.maxHp).toBe(12);
+      expect(typeof stored!.maxHp).toBe('number');
+    });
+
+    it('add：number 字段传 "abc" 被拒且不落库', async () => {
+      // 1. Act
+      const result = await adminService.add('config_mobs', { id: 'm-bad', name: '坏数据', dangerLevel: '低', maxHp: 'abc' }, 'm-bad');
+
+      // 2. Assert：校验错误回传且未写入
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('maxHp');
+      expect(await adminService.getById('config_mobs', 'm-bad')).toBeUndefined();
+    });
+
+    it('update：number 字段字符串 "88" 转换入库', async () => {
+      // 1. Arrange
+      await adminService.add('config_mobs', makeMob({ id: 'm-upd', name: '待更新' }), 'm-upd');
+
+      // 2. Act
+      const result = await adminService.update('config_mobs', 'm-upd', { xp: '88' });
+
+      // 3. Assert
+      expect(result.success).toBe(true);
+      const stored = await adminService.getById<{ xp: unknown }>('config_mobs', 'm-upd');
+      expect(stored!.xp).toBe(88);
+    });
+
+    it('update：number 字段 NaN 值被拒且原值保持不变', async () => {
+      // 1. Arrange：xp 原值为数值 55
+      await adminService.add('config_mobs', { id: 'm-keep', name: '保留值', dangerLevel: '低', xp: 55 }, 'm-keep');
+
+      // 2. Act
+      const result = await adminService.update('config_mobs', 'm-keep', { xp: 'not_a_number' });
+
+      // 3. Assert：拒绝更新，库中 xp 仍为 55
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('xp');
+      const stored = await adminService.getById<{ xp: unknown }>('config_mobs', 'm-keep');
+      expect(stored!.xp).toBe(55);
+    });
+
+    it('非 number 声明字段不受转换影响（字符串原样保留）', async () => {
+      // 1. Act：name 为 text 字段，值 "12" 不应被转成数值
+      const result = await adminService.add('config_mobs', { id: 'm-text', name: '12', dangerLevel: '低' }, 'm-text');
+
+      // 2. Assert
+      expect(result.success).toBe(true);
+      const stored = await adminService.getById<{ name: unknown }>('config_mobs', 'm-text');
+      expect(stored!.name).toBe('12');
     });
   });
 });
