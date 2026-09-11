@@ -1,10 +1,12 @@
 # 当前待修复问题
 
-> 最近检查：2026-09-09（第十三轮 P14 系列收尾完成 — 44 项已修复归档，P14 系列清零）
-> tsc / eslint：零错误 | vitest：5990 通过 / 0 失败（218 个测试文件全绿）
+> 最近批次：2026-09-10 第十四轮 P15 系列**全部修复完成并归档**（194 项：P0×3、P1×36、P2×68、P3×85、待复核×2；处理明细与判定记录见归档文件）
+> 修复后基线：tsc / eslint 零错误 | vitest：234 文件 / 6484 用例全绿
+> 当前待办仅剩：下表所列往轮"暂不修复"P3、验证后排除项、设计保留项
 > 归档目录：[doc/fixed/](./)
 
 ---
+
 
 ## 待修复 P3（影响低，暂不修复）
 
@@ -82,6 +84,7 @@
 
 | 轮次 | 归档 | 项数 |
 |------|------|------|
+| 2026-09-10（第十四轮 P15 系列全量修复：Combat/Boss、Character、Equipment、Inventory/Item、Skill、Shop/Quest、Exploration/Map、Enemy、Log/Bus/Game/Base、Data、Admin 核心与 UI、Console/Services/Utils、Audio/Animation/坐骑、弹窗、视图、Admin UI） | [fixed_20260910173134.md](./fixed_20260910173134.md) | 194 |
 | 2026-09-09（第十三轮 P14 系列收尾：Combat / Character / Equipment / Inventory / Exploration / Enemy / Shop / Boss / Audio / Data / Log / Config / Utils / Components） | [fixed_20260909104045.md](./fixed_20260909104045.md) | 44 |
 | 2026-08 全月（怪物 ID 规范化 / 宠物 / 商店 / 战斗系统五阶段 / 架构重构 / 第一至十二轮全量审查） | [archive_2026_08.md](./archive_2026_08.md) | 约 524 |
 | 2026-07 及更早 | [archive_2026_07.md](./archive_2026_07.md) | — |

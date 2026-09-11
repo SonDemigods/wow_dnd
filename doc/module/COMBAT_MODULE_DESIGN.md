@@ -442,7 +442,7 @@ export function isBossCombat(enemy: EnemyInstance): boolean;
 | 事件名称 | 触发时机 | 事件数据 |
 |----------|----------|----------|
 | `COMBAT_START` | 战斗开始时 | `{ enemy: EnemyInstance }` |
-| `COMBAT_END` | 战斗结束时 | `{ result: string; enemy: EnemyInstance \| null; enemyCount: number; enemyNames: string[]; expGained: number; goldGained: number }` |
+| `COMBAT_END` | 战斗结束时 | `{ result: string }`（P15-034：按实际代码与 EventBus 最小信号规范回写，仅携带战斗结果，胜负摘要由订阅方从自身状态获取） |
 | `COMBAT_PLAYER_TURN` | 玩家回合开始时 | `null` |
 | `COMBAT_ENEMY_TURN` | 敌人回合开始时 | `null` |
 | `COMBAT_DEAL_DAMAGE` | 造成伤害时 | `{ amount: number; damageType: 'physical' \| 'magic'; targetName: string; actorType?: 'player' \| 'enemy' }` |
@@ -453,7 +453,7 @@ export function isBossCombat(enemy: EnemyInstance): boolean;
 | `COMBAT_BOSS_INTRO` | Boss 出场演出时（延迟 `BOSS_INTRO_DELAY`=300ms） | `{ enemyId: string; enemyName: string; icon: string; effect: string; lines: string[]; duration: number }` |
 | `COMBAT_BOSS_PHASE` | Boss 阶段转换时 | `{ enemyId: string; enemyName: string; phaseName: string; effect: string }` |
 
-> 说明：`COMBAT_END` 载荷在保留首敌引用 `enemy`（向后兼容）的基础上，补充了 `enemyCount`/`enemyNames` 敌人摘要字段。
+> 说明（P15-034 回写）：`COMBAT_END` 实际载荷仅含最小信号 `result`（`'victory' | 'defeat' | 'fled'`），遵循 EventBus 载荷最小化规范；经验/金币等结算数据由战斗 Store 状态（`expGained`/`goldGained`/`combatResult`）供 UI 直接读取，不经事件广播。
 
 ---
 
@@ -594,7 +594,7 @@ export function isBossCombat(enemy: EnemyInstance): boolean;
    - **defeat**：记录战斗日志和冒险日志 → 调用 `handleDeath`（不 await，与状态清理无竞态，见 P3 BIZ-13 审计决策）
    - **fled**：记录战斗日志和冒险日志
 4. 持久化战斗日志（`await log.saveLogs()`，防重入 savingPromise）
-5. 触发 `COMBAT_END` 事件（载荷含 enemy/enemyCount/enemyNames/expGained/goldGained）
+5. 触发 `COMBAT_END` 事件（P15-034：实际载荷仅含最小信号 `{ result }`，胜负详情由订阅方读取 Store 状态）
 6. 调用 `state.cleanup()` 清理战斗状态（含删除已死亡敌人数据、清理定时器）
 7. 重设 `combatResult/expGained/goldGained` 供 UI 结果弹窗展示
 
