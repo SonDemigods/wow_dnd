@@ -25,6 +25,44 @@ import type {
 } from './types';
 
 /**
+ * 按任务定义归一化实例进度（P15-520 从 checkQuestProgress 中抽出）
+ *
+ * 两步归一化：
+ * 1. 过滤掉不在 `definition.objectives` 中的过期条目（P10-005）—— 定义被精简后，
+ *    残留条目因 current<target 且永远无法累加，会让任务永不自动完成；
+ * 2. 补建定义新增但实例缺失的条目（P7-019）—— 否则 `every` 会跳过缺失条目，
+ *    把"新增目标从未推进"的任务直接判为完成。
+ *
+ * 引用语义：无需改动时**原样返回入参数组**，调用方可用引用比较判断"是否发生变化"，
+ * 从而只在真的需要归一化时才落库（P15-520 的落库门禁依赖此语义）。
+ *
+ * @param quest      - 任务实例（读取 progress）
+ * @param definition - 任务定义（读取 objectives 作为唯一权威目标清单）
+ * @returns 归一化后的进度数组（无变化时为入参原数组）
+ */
+export function normalizeQuestProgress(
+  quest: QuestInstance,
+  definition: QuestDefinition
+): QuestObjectiveProgress[] {
+  const validKeys = new Set(definition.objectives.map(o => o.key));
+  const hasStaleEntry = quest.progress.some(p => !validKeys.has(p.objectiveKey));
+  const missingObjectives = definition.objectives.filter(
+    obj => !quest.progress.some(p => p.objectiveKey === obj.key)
+  );
+
+  // 已完全一致 → 返回原数组引用，调用方可据此跳过写库
+  if (!hasStaleEntry && missingObjectives.length === 0) return quest.progress;
+
+  const normalized = quest.progress
+    .filter(p => validKeys.has(p.objectiveKey))
+    .map(p => ({ ...p }));
+  for (const obj of missingObjectives) {
+    normalized.push({ objectiveKey: obj.key, current: 0, target: obj.target });
+  }
+  return normalized;
+}
+
+/**
  * 检查任务进度
  *
  * 根据外部事件（击杀敌人或收集物品）判断哪些任务目标需要更新，计算新进度。
@@ -37,9 +75,14 @@ import type {
  * - 上述可同时传入，分别匹配各自类型的目标
  *
  * **边界情况**：
- * - 没有任何目标匹配 → 返回 null（调用方应忽略此次事件）
+ * - 没有任何目标匹配 → 返回 null（调用方应忽略此次事件的进度变化）
  * - 进度已满 → current 不会超过 target（由 Math.min 保证）
  * - 所有目标 current >= target → isComplete = true
+ *
+ * P15-520 语义说明：返回 null 仅代表"本次事件未命中任何目标、进度无变化"，
+ * **不代表实例进度已归一化**。进度条目的补建/过滤规则已抽到 `normalizeQuestProgress`，
+ * 调用方（Store）在无匹配事件时也要执行归一化并落库，否则定义新增目标后
+ * 旧实例的缺失条目永不补建，`every` 会跳过缺失条目误判完成。
  *
  * @param quest       - 任务实例（用于读取当前进度）
  * @param definition  - 任务定义（用于读取目标列表）
@@ -59,23 +102,11 @@ export function checkQuestProgress(
   // 未显式提供数量时，每次击杀/收集计 1
   const amount = relevantData.amount ?? 1;
 
-  // 深拷贝进度数组，确保纯函数不修改入参
-  let newProgress: QuestObjectiveProgress[] = quest.progress.map(p => ({ ...p }));
-
-  // P10-005 修复：过滤掉不在 definition.objectives 中的过期 progress 条目
-  // 任务定义可能被精简（移除某 objective），残留的过期条目会因 current<target 且无法累加
-  // 导致 isComplete 永远 false，任务无法自动完成
-  const validKeys = new Set(definition.objectives.map(o => o.key));
-  newProgress = newProgress.filter(p => validKeys.has(p.objectiveKey));
-
-  // P7-019 修复：校验 progress 条目与 definition.objectives 的一致性
-  // 若定义被修改新增目标但实例未更新，补建缺失的初始条目，避免 every 跳过缺失条目误判完成
-  for (const obj of definition.objectives) {
-    const exists = newProgress.some(p => p.objectiveKey === obj.key);
-    if (!exists) {
-      newProgress.push({ objectiveKey: obj.key, current: 0, target: obj.target });
-    }
-  }
+  // P15-520 修复：过滤过期条目（P10-005）+ 补建缺失条目（P7-019）已抽为
+  // normalizeQuestProgress，与本 Store 的完成判定共用同一份归一化规则。
+  // 归一化后再深拷贝，保持"纯函数不修改入参"的约定（归一化无变化时会返回入参原数组）。
+  const newProgress: QuestObjectiveProgress[] = normalizeQuestProgress(quest, definition)
+    .map(p => ({ ...p }));
 
   let matched = false;
 

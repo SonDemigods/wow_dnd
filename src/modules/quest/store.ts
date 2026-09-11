@@ -66,6 +66,7 @@ import { useToast } from '@/composables/useToast';
 import { useGameStore } from '@/modules/game';
 import {
   checkQuestProgress,
+  normalizeQuestProgress,
   calculateQuestRewards,
   canAcceptQuest,
   generateQuestInstance,
@@ -81,6 +82,8 @@ import {
  */
 type GetInventoryItemCountCallback = (itemId: string) => number;
 type AddItemToInventoryCallback = (itemId: string, quantity: number) => number;
+/** P15-504：任务交付扣除 collect 目标物品的回调（走 inventory.removeItem，不受 quest kind 禁丢门禁影响） */
+type RemoveItemFromInventoryCallback = (itemId: string, quantity: number) => number;
 
 /**
  * 背包操作回调引用（模块级单例）
@@ -94,18 +97,23 @@ type AddItemToInventoryCallback = (itemId: string, quantity: number) => number;
  */
 let getInventoryItemCountCallback: GetInventoryItemCountCallback | null = null;
 let addItemToInventoryCallback: AddItemToInventoryCallback | null = null;
+let removeItemFromInventoryCallback: RemoveItemFromInventoryCallback | null = null;
 
 /**
  * 设置 quest 模块的外部回调（供 GameBootstrap 在初始化时调用）
  *
  * @param callbacks - 外部回调集合，传 null 表示清除
+ *   P15-504：`removeItemFromInventory` 为可选回调，供任务交付扣除 collect 目标物品；
+ *   未注入时跳过扣除并通过 errorReporter 上报（兼容旧调用方）
  */
 export function setQuestExternalCallbacks(callbacks: {
   getInventoryItemCount: GetInventoryItemCountCallback;
   addItemToInventory: AddItemToInventoryCallback;
+  removeItemFromInventory?: RemoveItemFromInventoryCallback;
 } | null): void {
   getInventoryItemCountCallback = callbacks?.getInventoryItemCount ?? null;
   addItemToInventoryCallback = callbacks?.addItemToInventory ?? null;
+  removeItemFromInventoryCallback = callbacks?.removeItemFromInventory ?? null;
 }
 
 /**
@@ -115,6 +123,23 @@ export function setQuestExternalCallbacks(callbacks: {
 export function clearQuestExternalCallbacks(): void {
   getInventoryItemCountCallback = null;
   addItemToInventoryCallback = null;
+  removeItemFromInventoryCallback = null;
+}
+
+/**
+ * 任务奖励发放结果摘要（P15-510）
+ *
+ * 用于向上层反馈哪些奖励项因异常未能发放，便于日志与后续补偿。
+ */
+export interface QuestRewardGrantResult {
+  /** 经验是否成功发放（未配置经验奖励时视为 true） */
+  expGranted: boolean;
+  /** 金币是否成功发放（未配置金币奖励时视为 true） */
+  goldGranted: boolean;
+  /** 未完整发放的物品奖励清单（背包未满但发放异常，或回调未注入） */
+  failedItems: Array<{ itemId: string; expected: number; added: number }>;
+  /** 是否所有已配置的奖励项均成功发放 */
+  allSucceeded: boolean;
 }
 
 /**
@@ -237,28 +262,96 @@ export const useQuestStore = defineStore('quest', () => {
   }
 
   /**
+   * P15-501：按角色ID 串行化进度更新的互斥链
+   *
+   * combat 侧用 `Promise.all` 并发上报多个击杀，多条进度链各自基于旧快照
+   * （current=0）计算进度且不复核状态，导致单目标任务奖励双发、多目标丢进度。
+   * 所有进度事件与完成操作都排入所属角色的 Promise 链，前一个 settle 后才执行下一个，
+   * 链内一律重新从 questInstances 读取最新实例并复核 status。
+   *
+   * key: 角色ID（无角色时退化为固定 key，保证同一会话内仍串行）
+   */
+  const progressChains = new Map<string, Promise<unknown>>();
+
+  /** 无角色ID 时的排队 key（保证无登录态下进度事件仍串行） */
+  const ANONYMOUS_QUEUE_KEY = '__anonymous__';
+
+  /**
+   * 把任务排入指定角色的互斥链执行
+   *
+   * @param characterId - 角色ID（决定串行队列）
+   * @param task - 链内执行的任务
+   * @returns task 的结果（异常原样抛给调用方）
+   */
+  function _runExclusive<T>(characterId: string, task: () => Promise<T>): Promise<T> {
+    const prev = progressChains.get(characterId) ?? Promise.resolve();
+    const run = prev.then(() => task());
+    // 链尾吞掉异常：仅用于排队；前序失败不应阻断后续任务，真实错误由 run 抛给调用方
+    const tail = run.then(() => undefined, () => undefined);
+    progressChains.set(characterId, tail);
+    tail.then(() => {
+      // 链已排空时清理，避免 Map 随角色切换无限增长
+      if (progressChains.get(characterId) === tail) progressChains.delete(characterId);
+    });
+    return run;
+  }
+
+  /**
+   * 获取当前角色对应的串行队列 key
+   *
+   * 仅用 gameStore 代理的 currentCharacterId（P3-153：当前角色的唯一权威来源），
+   * 无登录态时统一退化为固定 key —— 仍在同一链上串行，不影响正确性。
+   */
+  function _queueKey(): string {
+    return currentCharacterId.value || ANONYMOUS_QUEUE_KEY;
+  }
+
+  /**
+   * P15-521：无当前角色的上报去重标记
+   *
+   * _persistInstance 由进度更新/完成/提交等高频路径调用，无角色属于会持续存在的异常，
+   * 不去重会每次操作都刷一条上报。Store 实例重建（切换角色 / 测试重建 pinia）即重置。
+   */
+  let noCharacterReported = false;
+
+  /**
    * 持久化单个任务实例到数据库
    *
    * 从 currentCharacterId 或 characterStore 获取角色ID，
    * 调用 questDbService.saveQuestInstance() 写入 char_quests 表。
    *
    * P3-151：补齐 try-catch + errorReporter 上报，参考 inventory/store.ts 的最佳实践。
-   * persist 失败时 UI 与 DB 状态可能不一致，需通过 errorReporter 记录便于监测。
+   * P15-500：返回持久化成败供调用方做发奖门禁 —— 原实现吞掉写库异常永不抛错，
+   * "先持久化失败则不发奖"的设计形同虚设（DB 仍 in_progress 而奖励已发 → 重载后再次发奖）。
+   * P15-521：无角色ID 时补 errorReporter 上报（原先静默跳过）。
    *
    * @param instance - 需要持久化的任务实例
+   * @returns 是否成功写入 DB（无角色ID 视为未持久化）
    */
-  async function _persistInstance(instance: QuestInstance): Promise<void> {
+  async function _persistInstance(instance: QuestInstance): Promise<boolean> {
     const cid = currentCharacterId.value || _getCharacterId();
-    if (cid) {
-      try {
-        await questDbService.saveQuestInstance(instance, cid);
-      } catch (err) {
-        errorReporter.report(err, 'manual', {
-          context: '任务实例持久化失败，UI 与 DB 状态可能不一致',
-          characterId: cid,
+    if (!cid) {
+      // P15-521 修复：原先静默返回 false，任务状态只在内存里前进、DB 始终停在旧值，
+      // 重载后进度回退且无人知晓。补中文上报（同一 Store 实例内去重一次）。
+      if (!noCharacterReported) {
+        noCharacterReported = true;
+        errorReporter.report(new Error('任务状态未持久化：无当前角色'), 'manual', {
+          context: '_persistInstance 无当前角色，已跳过写入（内存与 DB 状态可能不一致）',
           questId: instance.questId,
         });
       }
+      return false;
+    }
+    try {
+      await questDbService.saveQuestInstance(instance, cid);
+      return true;
+    } catch (err) {
+      errorReporter.report(err, 'manual', {
+        context: '任务实例持久化失败，UI 与 DB 状态可能不一致',
+        characterId: cid,
+        questId: instance.questId,
+      });
+      return false;
     }
   }
 
@@ -270,13 +363,56 @@ export const useQuestStore = defineStore('quest', () => {
    *
    * @param questId  - 任务ID
    * @param instance - 更新后的任务实例
+   * @returns 是否成功持久化（P15-500：发奖前需确认此结果为 true）
    */
-  async function _updateAndPersistInstance(questId: string, instance: QuestInstance): Promise<void> {
+  async function _updateAndPersistInstance(questId: string, instance: QuestInstance): Promise<boolean> {
     // 创建新 Map 实例触发 ref 的响应式替换
     const newInstances = new Map(questInstances.value);
     newInstances.set(questId, instance);
     questInstances.value = newInstances;
-    await _persistInstance(instance);
+    return await _persistInstance(instance);
+  }
+
+  /**
+   * 回滚内存中的任务实例（不写库）
+   *
+   * P15-500：完成状态落库失败时，把内存态恢复到完成前，避免"内存已 completed + 奖励已发，
+   * 但 DB 仍 in_progress"导致重载后再次发奖。
+   *
+   * @param questId  - 任务ID
+   * @param instance - 需要恢复的实例（完成前状态）
+   */
+  function _restoreInstance(questId: string, instance: QuestInstance): void {
+    const newInstances = new Map(questInstances.value);
+    newInstances.set(questId, instance);
+    questInstances.value = newInstances;
+  }
+
+  /**
+   * 按当前任务定义归一化实例进度，有变化时同步内存并落库（P15-520）
+   *
+   * 归一化 = 过滤定义已删除的过期条目 + 补建定义新增的缺失条目（P7-019 / P10-005）。
+   * 原实现只在 checkQuestProgress 内部补建，而事件不匹配时该函数返回 null、
+   * 补建结果被整体丢弃，归一化永不落库；于是"定义新增 objective 后旧实例缺条目"
+   * 会让 `every` 跳过缺失条目，把任务直接判为完成。
+   *
+   * 依赖 normalizeQuestProgress 的引用语义：无变化时返回入参原数组 → 不写库。
+   *
+   * @param instance   - 待归一化的任务实例
+   * @param definition - 当前任务定义（目标清单的唯一权威来源）
+   * @returns 归一化后的实例（无变化时为入参本身）
+   */
+  async function _normalizeAndPersistInstance(
+    instance: QuestInstance,
+    definition: QuestDefinition
+  ): Promise<QuestInstance> {
+    const normalized = normalizeQuestProgress(instance, definition);
+    if (normalized === instance.progress) return instance;
+
+    const normalizedInstance: QuestInstance = { ...instance, progress: normalized };
+    // 写库失败不回滚内存：归一化只是条目结构对齐，不回写 DB 也不会产生错误完成判定
+    await _updateAndPersistInstance(instance.questId, normalizedInstance);
+    return normalizedInstance;
   }
 
   /**
@@ -309,35 +445,56 @@ export const useQuestStore = defineStore('quest', () => {
    * 处理任务完成后的公共逻辑
    *
    * 执行以下步骤（按顺序）：
-   * 1. 构建 updatedInstance（status → completed, completedAt → 当前时间）
-   * 2. 更新内存 + 持久化（_updateAndPersistInstance）
-   * 3. 发放奖励（_grantQuestRewards）
-   * 4. 触发 QUEST_COMPLETED 事件
-   * 5. 记录冒险日志
+   * 1. 以最新实例复核状态（P15-501：并发进度链不得重复完成同一任务）
+   * 2. 构建 updatedInstance（status → completed, completedAt → 当前时间）
+   * 3. 更新内存 + 持久化（_updateAndPersistInstance），落库失败则回滚内存态并直接返回 null
+   * 4. 扣除 collect 目标物品（P15-504）
+   * 5. 发放奖励（_grantQuestRewards）
+   * 6. 触发 QUEST_COMPLETED 事件
+   * 7. 记录冒险日志
    *
-   * 被 _processQuestProgress（自动完成）和 completeQuest（手动完成）共用。
+   * 被 _processQuestProgress（自动完成）、completeQuest（手动完成）与
+   * acceptQuest（接取即满）共用。
    *
-   * 注意：先持久化再发奖，防止持久化失败时玩家已获得奖励但任务状态未更新，
-   * 导致同一任务可被重复刷取的漏洞。
+   * P15-500：先持久化再发奖，且以 _persistInstance 的真实成败作为发奖门禁；
+   * 落库失败时回滚内存态、不发放奖励并上报 errorReporter，
+   * 杜绝"DB 仍 in_progress 而奖励已发 → 重载后再次发奖刷任务奖励"。
    *
    * @param questId    - 任务ID
    * @param instance   - 当前任务实例（进度已更新至完成状态）
    * @param definition - 任务定义（用于奖励计算和日志文本）
-   * @returns 更新后的任务实例（status = completed）
+   * @returns 完成后的任务实例（status = completed）；持久化失败时返回 null
    */
   async function _handleQuestCompletion(
     questId: string,
     instance: QuestInstance,
     definition: QuestDefinition
-  ): Promise<QuestInstance> {
+  ): Promise<QuestInstance | null> {
+    // P15-501：以 Map 中的最新实例复核状态，非 in_progress 说明已被其他进度链完成
+    const latest = questInstances.value.get(questId);
+    if (latest && latest.status !== 'in_progress') return latest;
+
     const updatedInstance: QuestInstance = {
       ...instance,
       status: 'completed',
       completedAt: Date.now()
     };
 
-    // 先持久化再发奖：持久化失败则上抛异常不发放奖励，避免玩家可重复刷取（Bug 2 修复）
-    await _updateAndPersistInstance(questId, updatedInstance);
+    // P15-500：先持久化再发奖，落库失败回滚内存态并跳过发奖，避免玩家可重复刷取
+    const persisted = await _updateAndPersistInstance(questId, updatedInstance);
+    if (!persisted) {
+      errorReporter.report(new Error('任务完成状态持久化失败，已回滚内存态并跳过发奖'), 'manual', {
+        context: '任务完成落库失败，未发放奖励',
+        questId,
+        characterId: currentCharacterId.value || _getCharacterId(),
+      });
+      _restoreInstance(questId, latest ?? instance);
+      return null;
+    }
+
+    // P15-504：交付扣除 collect 目标物品，防止"买 1 件触发完成 → 放弃 → 重接 → 再买"无限刷
+    _consumeCollectObjectives(definition);
+
     await _grantQuestRewards(definition);
 
     // 通知 UI 刷新（如任务面板、进度条）
@@ -379,19 +536,24 @@ export const useQuestStore = defineStore('quest', () => {
     definition: QuestDefinition,
     relevantData: { enemyId?: string; itemId?: string; explored?: boolean; locationId?: string; amount?: number }
   ): Promise<boolean> {
-    const result = checkQuestProgress(instance, definition, relevantData);
-    // 无匹配目标，事件与任务无关
+    // P15-520 修复：先按当前定义归一化并落库，再计算本次事件的进度。
+    // 原实现的补建只在 checkQuestProgress 内做，事件不匹配时结果随 null 一起被丢弃，
+    // 缺失条目永不补建 → 后续 every 跳过缺失条目误判完成。
+    const normalizedInstance = await _normalizeAndPersistInstance(instance, definition);
+
+    const result = checkQuestProgress(normalizedInstance, definition, relevantData);
+    // 无匹配目标：本次事件与任务无关，忽略进度变化（归一化结果已在上一步落库）
     if (!result) return false;
 
     const updatedInstance: QuestInstance = {
-      ...instance,
+      ...normalizedInstance,
       progress: result.progress
     };
 
     // 所有目标全部达成 → 完成
     if (result.isComplete) {
-      await _handleQuestCompletion(questId, updatedInstance, definition);
-      return true;
+      const completed = await _handleQuestCompletion(questId, updatedInstance, definition);
+      return completed !== null;
     }
 
     // 仅更新进度，任务未完成
@@ -505,10 +667,45 @@ export const useQuestStore = defineStore('quest', () => {
       icon: 'game-icons:notebook'
     });
 
+    // P15-503：回填 collect 初始进度后目标已全部达成 → 直接走统一完成流程（置 completed + 发奖）。
+    // 原实现接取即满的任务停留在 in_progress，而 UI 提交只认 status==='completed'，
+    // completeQuest 又无生产调用方，任务永久无法完成。
+    const allCompleteOnAccept = instance.progress.length > 0
+      && instance.progress.every(p => p.current >= p.target);
+    if (allCompleteOnAccept) {
+      await completeQuest(questId);
+    }
+
     return true;
   }
 
   // ==================== Action：进度事件处理 ====================
+
+  /**
+   * P15-501：把一次进度事件排入当前角色的互斥链执行
+   *
+   * 链内按 questId 重新读取 questInstances 中的最新实例（不使用调用方传入的快照），
+   * 逐个进行中任务处理，保证并发事件（如 combat 用 Promise.all 并发上报多个击杀）
+   * 不会各自基于旧进度重复计算与重复发奖。
+   *
+   * @param handler - 单个任务的进度处理函数，返回是否触发了任务完成
+   */
+  async function _queueProgressEvent(
+    handler: (questId: string, instance: QuestInstance, definition: QuestDefinition) => Promise<boolean>
+  ): Promise<void> {
+    await _runExclusive(_queueKey(), async () => {
+      for (const questId of Array.from(questInstances.value.keys())) {
+        // 链内读取最新实例，仅处理进行中的任务（前序事件可能已完成它）
+        const instance = questInstances.value.get(questId);
+        if (!instance || instance.status !== 'in_progress') continue;
+
+        const definition = questDefinitions.value.get(questId);
+        if (!definition) continue;
+
+        await handler(questId, instance, definition);
+      }
+    });
+  }
 
   /**
    * 处理敌人击杀事件
@@ -522,16 +719,9 @@ export const useQuestStore = defineStore('quest', () => {
    * @param enemyId - 被击杀的敌人ID
    */
   async function onEnemyKilled(enemyId: string): Promise<void> {
-    for (const [questId, instance] of questInstances.value) {
-      // 仅检查进行中的任务
-      if (instance.status !== 'in_progress') continue;
-
-      const definition = questDefinitions.value.get(questId);
-      if (!definition) continue;
-
-      // 委托给公共进度处理函数
-      await _processQuestProgress(questId, instance, definition, { enemyId });
-    }
+    await _queueProgressEvent((questId, instance, definition) =>
+      _processQuestProgress(questId, instance, definition, { enemyId })
+    );
   }
 
   /**
@@ -543,14 +733,9 @@ export const useQuestStore = defineStore('quest', () => {
    * @param amount - 收集数量（默认 1，批量收集时可传入具体数量）
    */
   async function onItemCollected(itemId: string, amount: number = 1): Promise<void> {
-    for (const [questId, instance] of questInstances.value) {
-      if (instance.status !== 'in_progress') continue;
-
-      const definition = questDefinitions.value.get(questId);
-      if (!definition) continue;
-
-      await _processQuestProgress(questId, instance, definition, { itemId, amount });
-    }
+    await _queueProgressEvent((questId, instance, definition) =>
+      _processQuestProgress(questId, instance, definition, { itemId, amount })
+    );
   }
 
   /**
@@ -562,14 +747,9 @@ export const useQuestStore = defineStore('quest', () => {
    * @param locationId - 当前探索区域ID（可选，explore 目标可用 locationId 限定区域）
    */
   async function onCellExplored(locationId?: string): Promise<void> {
-    for (const [questId, instance] of questInstances.value) {
-      if (instance.status !== 'in_progress') continue;
-
-      const definition = questDefinitions.value.get(questId);
-      if (!definition) continue;
-
-      await _processQuestProgress(questId, instance, definition, { explored: true, locationId });
-    }
+    await _queueProgressEvent((questId, instance, definition) =>
+      _processQuestProgress(questId, instance, definition, { explored: true, locationId })
+    );
   }
 
   // ==================== Action：完成任务（手动触发） ====================
@@ -586,18 +766,27 @@ export const useQuestStore = defineStore('quest', () => {
    * @returns 是否成功完成（false = 实例不存在 / 状态非 in_progress / 目标未全部达成）
    */
   async function completeQuest(questId: string): Promise<boolean> {
-    const instance = questInstances.value.get(questId);
-    if (!instance || instance.status !== 'in_progress') return false;
+    // P15-501：与进度事件共用同一条互斥链，避免与并发进度事件同时完成同一任务
+    return await _runExclusive(_queueKey(), async () => {
+      const instance = questInstances.value.get(questId);
+      if (!instance || instance.status !== 'in_progress') return false;
 
-    const definition = questDefinitions.value.get(questId);
-    if (!definition) return false;
+      const definition = questDefinitions.value.get(questId);
+      if (!definition) return false;
 
-    // 手动确认所有目标均已达成
-    const allComplete = instance.progress.every(p => p.current >= p.target);
-    if (!allComplete) return false;
+      // P15-520 修复：完成判定前先归一化（复用 checkQuestProgress 的补建/过滤规则）。
+      // 定义新增 objective 而旧实例缺条目时，every 会跳过缺失条目把任务判为完成，
+      // 归一化后缺失条目以 current=0 参与判定，未完成即拒绝。
+      const normalizedInstance = await _normalizeAndPersistInstance(instance, definition);
 
-    await _handleQuestCompletion(questId, instance, definition);
-    return true;
+      // 手动确认所有目标均已达成
+      const allComplete = normalizedInstance.progress.every(p => p.current >= p.target);
+      if (!allComplete) return false;
+
+      // P15-500：持久化失败时不发奖（返回 null），此处对外返回 false
+      const completed = await _handleQuestCompletion(questId, normalizedInstance, definition);
+      return completed !== null;
+    });
   }
 
   // ==================== Action：领取奖励（提交任务） ====================
@@ -679,6 +868,45 @@ export const useQuestStore = defineStore('quest', () => {
     return true;
   }
 
+  // ==================== 私有：任务交付扣除物品 ====================
+
+  /**
+   * 扣除任务 collect 目标所需的物品（P15-504）
+   *
+   * 原实现在完成发奖时不扣除目标物品，当 collect 目标为商店商品（如面包、小治疗药水）时，
+   * 玩家可以"买 1 件触发完成 → 放弃 → 重接 → 再买"反复刷经验与金币。
+   *
+   * 扣除走 inventoryStore.removeItem（经回调注入），该路径不带 quest kind 禁丢门禁
+   * （门禁只在 removeItemByIndex / dropItemByIndex / dropItemsByIndices 的丢弃入口），
+   * 因此任务物品作为交付目标时同样能被正常扣除，不会被误拦。
+   *
+   * @param definition - 任务定义（读取 collect 类型目标）
+   */
+  function _consumeCollectObjectives(definition: QuestDefinition): void {
+    for (const objective of definition.objectives) {
+      if (objective.type !== 'collect' || !objective.itemId) continue;
+      const itemId = objective.itemId;
+      if (!removeItemFromInventoryCallback) {
+        errorReporter.report(new Error('removeItemFromInventoryCallback 未注入'), 'manual', {
+          context: '任务交付物品无法扣除，请检查 GameBootstrap 初始化流程',
+          questId: definition.id,
+          itemId,
+        });
+        continue;
+      }
+      const removed = removeItemFromInventoryCallback(itemId, objective.target);
+      if (removed < objective.target) {
+        errorReporter.report(new Error('任务交付物品扣除不足'), 'manual', {
+          context: '背包中目标物品数量不足，已按实际数量扣除',
+          questId: definition.id,
+          itemId,
+          need: objective.target,
+          removed,
+        });
+      }
+    }
+  }
+
   // ==================== 私有：发放任务奖励 ====================
 
   /**
@@ -698,18 +926,41 @@ export const useQuestStore = defineStore('quest', () => {
    *   但跨模块事务实现成本较高，建议保留现状但增强日志记录丢失的奖励
    *
    * @param definition - 任务定义（含奖励字段）
+   * @returns 发放结果摘要（P15-510：单项失败不中断其余奖励发放）
    */
-  async function _grantQuestRewards(definition: QuestDefinition): Promise<void> {
+  async function _grantQuestRewards(definition: QuestDefinition): Promise<QuestRewardGrantResult> {
     const rewards = calculateQuestRewards(definition);
+    const result: QuestRewardGrantResult = {
+      expGranted: true,
+      goldGranted: true,
+      failedItems: [],
+      allSucceeded: true,
+    };
 
-    // 经验奖励 → characterStore
+    // 经验奖励 → characterStore（P15-510：单项异常不中断其余奖励）
     if (rewards.exp > 0) {
-      await useCharacterStore().gainExp(rewards.exp);
+      try {
+        await useCharacterStore().gainExp(rewards.exp);
+      } catch (error) {
+        result.expGranted = false;
+        result.allSucceeded = false;
+        errorReporter.report(error as Error, 'manual', {
+          context: `任务奖励经验发放失败（exp=${rewards.exp}）`,
+        });
+      }
     }
 
-    // 金币奖励 → characterStore
+    // 金币奖励 → characterStore（P15-510：单项异常不中断其余奖励）
     if (rewards.gold > 0) {
-      await useCharacterStore().gainGold(rewards.gold);
+      try {
+        await useCharacterStore().gainGold(rewards.gold);
+      } catch (error) {
+        result.goldGranted = false;
+        result.allSucceeded = false;
+        errorReporter.report(error as Error, 'manual', {
+          context: `任务奖励金币发放失败（gold=${rewards.gold}）`,
+        });
+      }
     }
 
     // 物品奖励 → inventoryStore（ARCH-2 修复：通过回调注入替代 useInventoryStore() 直接调用）
@@ -717,12 +968,28 @@ export const useQuestStore = defineStore('quest', () => {
       // P2-2：检查 addItem 返回值，背包满时提示玩家
       // P4-013 修复：回调未注入时用 errorReporter 上报（P7-020：统一为 errorReporter 模式）
       if (!addItemToInventoryCallback) {
+        result.allSucceeded = false;
+        result.failedItems.push({ itemId: item.itemId, expected: item.count, added: 0 });
         errorReporter.report(new Error('addItemToInventoryCallback 未注入'), 'manual', {
           context: '任务奖励物品无法发放，请检查 GameBootstrap 初始化流程',
         });
+        continue;
       }
-      const added = addItemToInventoryCallback ? addItemToInventoryCallback(item.itemId, item.count) : 0;
+      // P15-510：单项物品发放异常（抛错）不中断其余物品与奖励发放，记录失败清单并上报
+      let added = 0;
+      try {
+        added = addItemToInventoryCallback(item.itemId, item.count);
+      } catch (error) {
+        result.allSucceeded = false;
+        result.failedItems.push({ itemId: item.itemId, expected: item.count, added: 0 });
+        errorReporter.report(error as Error, 'manual', {
+          context: `任务奖励物品发放失败（itemId=${item.itemId}，count=${item.count}）`,
+        });
+        continue;
+      }
       if (added < item.count) {
+        result.allSucceeded = false;
+        result.failedItems.push({ itemId: item.itemId, expected: item.count, added });
         useToast().show({
           message: `背包已满，任务奖励物品仅获得 ${added}/${item.count}`,
           type: 'warning',
@@ -730,6 +997,8 @@ export const useQuestStore = defineStore('quest', () => {
         });
       }
     }
+
+    return result;
   }
 
   // ==================== Action：查询 ====================
@@ -830,12 +1099,19 @@ export const useQuestStore = defineStore('quest', () => {
   /**
    * 重置任务数据
    *
-   * 清空内存中的任务实例 + 清除数据库中所有 char_quests 行。
+   * 清空内存中的任务实例 + 删除当前角色在数据库中的 char_quests 行。
    * 注意：任务定义（config_quests）不受影响。
+   *
+   * P15-522：改为按 characterId 删除（deleteCharacterQuests）。
+   * 原实现调用 clearAllQuestInstances 清空整张表，会把其他角色的任务进度一并抹掉。
+   * 无当前角色时只清内存，不动数据库（避免误删任何角色的数据）。
    */
   async function reset(): Promise<void> {
     questInstances.value = new Map();
-    await questDbService.clearAllQuestInstances();
+    const cid = currentCharacterId.value || _getCharacterId();
+    if (cid) {
+      await questDbService.deleteCharacterQuests(cid);
+    }
   }
 
   // ==================== 导出 ====================

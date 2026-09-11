@@ -35,6 +35,7 @@ export { QuestDbService, questDbService } from './db';
 
 export {
   checkQuestProgress,
+  normalizeQuestProgress,
   calculateQuestRewards,
   checkPrerequisiteQuests,
   canAcceptQuest,

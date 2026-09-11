@@ -8,12 +8,14 @@
  * 4. calculateQuestRewards —— 奖励计算
  * 5. generateQuestInstance —— 任务实例生成
  * 6. getDefaultQuests —— 默认任务模板
+ * 7. normalizeQuestProgress —— 进度条目归一化（过滤过期条目 + 补建新增条目，P15-520）
  */
 import { describe, it, expect } from 'vitest';
 import {
   canAcceptQuest,
   checkPrerequisiteQuests,
   checkQuestProgress,
+  normalizeQuestProgress,
   calculateQuestRewards,
   generateQuestInstance,
   getDefaultQuests,
@@ -346,6 +348,78 @@ describe('checkQuestProgress 进度更新', () => {
     const result = checkQuestProgress(inst, def, { enemyId: 'goblin', itemId: 'herb' });
     expect(result!.progress[0].current).toBe(1);
     expect(result!.progress[1].current).toBe(1);
+  });
+});
+
+// P15-520：从 checkQuestProgress 中抽出的归一化纯函数，供 Store 在"事件不匹配"
+// 与"手动完成"两条路径上复用补建/过滤规则
+describe('normalizeQuestProgress 进度条目归一化（P15-520）', () => {
+  it('定义新增 objective 时补建 current=0 条目', () => {
+    // Arrange：定义有两个目标，旧实例只有第一个的条目
+    const def = makeDefinition({
+      objectives: [
+        { key: 'kill_goblin', type: 'kill', target: 5, enemyId: 'goblin' },
+        { key: 'kill_wolf', type: 'kill', target: 3, enemyId: 'wolf' },
+      ],
+    });
+    const inst = makeInstance({
+      progress: [{ objectiveKey: 'kill_goblin', current: 5, target: 5 }],
+    });
+    // Act
+    const normalized = normalizeQuestProgress(inst, def);
+    // Assert：缺失条目以 current=0 补建，已有进度保留
+    expect(normalized).toEqual([
+      { objectiveKey: 'kill_goblin', current: 5, target: 5 },
+      { objectiveKey: 'kill_wolf', current: 0, target: 3 },
+    ]);
+  });
+
+  it('定义删除 objective 时过滤过期条目', () => {
+    // Arrange：定义只剩 collect，实例里还留着旧的 kill 条目
+    const def = makeDefinition({
+      type: 'collect',
+      objectives: [{ key: 'collect_herb', type: 'collect', target: 3, itemId: 'herb' }],
+    });
+    const inst = makeInstance({
+      progress: [
+        { objectiveKey: 'kill_goblin', current: 5, target: 5 },
+        { objectiveKey: 'collect_herb', current: 1, target: 3 },
+      ],
+    });
+    // Act
+    const normalized = normalizeQuestProgress(inst, def);
+    // Assert
+    expect(normalized).toEqual([{ objectiveKey: 'collect_herb', current: 1, target: 3 }]);
+  });
+
+  it('与定义完全一致时返回入参原数组引用（调用方可据此跳过写库）', () => {
+    // Arrange
+    const def = makeDefinition();
+    const inst = makeInstance({
+      progress: [{ objectiveKey: 'kill_goblin', current: 2, target: 5 }],
+    });
+    // Act
+    const normalized = normalizeQuestProgress(inst, def);
+    // Assert：同一引用 → Store 不会为此产生冗余写库
+    expect(normalized).toBe(inst.progress);
+  });
+
+  it('不修改入参进度数组（纯函数）', () => {
+    // Arrange
+    const def = makeDefinition({
+      objectives: [
+        { key: 'kill_goblin', type: 'kill', target: 5, enemyId: 'goblin' },
+        { key: 'kill_wolf', type: 'kill', target: 3, enemyId: 'wolf' },
+      ],
+    });
+    const inst = makeInstance({
+      progress: [{ objectiveKey: 'stale_key', current: 5, target: 5 }],
+    });
+    // Act
+    const normalized = normalizeQuestProgress(inst, def);
+    // Assert：入参原样保留，返回的是新数组
+    expect(inst.progress).toEqual([{ objectiveKey: 'stale_key', current: 5, target: 5 }]);
+    expect(normalized).not.toBe(inst.progress);
   });
 });
 

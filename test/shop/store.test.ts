@@ -124,6 +124,7 @@ vi.mock('@/modules/shop/service', () => ({
   ]),
   canAffordItem: vi.fn(() => true),
   computeSellPrice: vi.fn(() => 25),
+  shopBuysCategory: vi.fn(() => true),
 }));
 
 // ==================== Mock：useToast ====================
@@ -164,10 +165,12 @@ vi.mock('@/modules/log/store', () => ({
 
 // ==================== 取出 spy 引用 ====================
 import { shopDbService } from '@/modules/shop/db';
-import { generateShopItems, canAffordItem, computeSellPrice } from '@/modules/shop/service';
+import { generateShopItems, canAffordItem, computeSellPrice, shopBuysCategory } from '@/modules/shop/service';
 import { SHOPS } from '@/data/config_shops';
 import { useShopStore } from '@/modules/shop/store';
 import { useGameStore } from '@/modules/game';
+import { errorReporter } from '@/utils/errorReport';
+import { SHOP_SOLD_ITEMS_MAX_ENTRIES, SHOP_SOLD_ITEM_MAX_QUANTITY } from '@/config/inventory';
 
 // ==================== 测试数据构造 helper ====================
 
@@ -231,6 +234,7 @@ describe('useShopStore - 商店 Store', () => {
     vi.mocked(shopDbService.getShopItems).mockResolvedValue(null);
     vi.mocked(canAffordItem).mockReturnValue(true);
     vi.mocked(computeSellPrice).mockReturnValue(25);
+    vi.mocked(shopBuysCategory).mockReturnValue(true);
     vi.mocked(generateShopItems).mockReturnValue([
       makeShopItem({ itemId: 'potion_1', price: 50, quantity: 3 }),
       makeShopItem({ itemId: 'sword_1', price: 200, quantity: 1 }),
@@ -437,8 +441,8 @@ describe('useShopStore - 商店 Store', () => {
       const store = useShopStore();
       await store.openShop('general_goods');
 
-      // 验证 getShopItemsStorage 被调用
-      expect(shopDbService.getShopItemsStorage).toHaveBeenCalledWith('general_goods');
+      // 验证 getShopItemsStorage 被调用（P15-513：携带当前角色做隔离过滤）
+      expect(shopDbService.getShopItemsStorage).toHaveBeenCalledWith('general_goods', 'char_1');
       // 不应调用 generateShopItems（DB 有商品时无需重新生成）
       expect(generateShopItems).not.toHaveBeenCalled();
       // currentItems 包含 DB 中的商品
@@ -555,9 +559,34 @@ describe('useShopStore - 商店 Store', () => {
       const result = await store.buyItem('ore_1', 1);
 
       expect(result).toBe(true);
-      expect(shopDbService.saveSoldItems).toHaveBeenCalledWith('general_goods', expect.any(Array));
+      expect(shopDbService.saveSoldItems).toHaveBeenCalledWith('general_goods', expect.any(Array), 'char_1');
       // 回购物品不调用 saveShopItems
       expect(shopDbService.saveShopItems).not.toHaveBeenCalled();
+    });
+
+    it('P15-523：回购扣减不污染替换前的旧快照条目（深拷贝切断跨快照共享）', async () => {
+      // P15-523：_replaceSoldItems 修复前仅新建内层 Map，SoldItemEntry 对象跨快照共享，
+      // mutator 原地 entry.quantity -= quantity 会同时改写旧快照引用的条目对象。
+      const store = useShopStore();
+      const soldEntry: SoldItemEntry = { itemId: 'ore_1', price: 25, quantity: 2 };
+      const oldInnerMap = new Map([['ore_1', soldEntry]]);
+      const oldSnapshot = new Map([['general_goods', oldInnerMap]]);
+      useGameStore().setCurrentShopId('general_goods');
+      store.$patch({
+        currentItems: [{ itemId: 'ore_1', price: 25, quantity: 2 }],
+        soldItems: oldSnapshot,
+      });
+      mocks.inventoryStore.getItemInfo.mockReturnValue(makeItem({ id: 'ore_1', name: '铁矿石' }));
+      vi.mocked(shopDbService.getShopItems).mockResolvedValue([]);
+
+      // Assert：购买回购 1 件后，新快照条目 quantity 应为 1
+      const result = await store.buyItem('ore_1', 1);
+      expect(result).toBe(true);
+      const newEntry = store.soldItems.get('general_goods')?.get('ore_1');
+      expect(newEntry?.quantity).toBe(1);
+      // Assert：替换前的旧快照条目对象不被原地污染，且新旧条目非同一对象引用
+      expect(soldEntry.quantity).toBe(2);
+      expect(newEntry).not.toBe(soldEntry);
     });
   });
 
@@ -600,8 +629,8 @@ describe('useShopStore - 商店 Store', () => {
       expect(store.soldItems.size).toBe(1);
       const soldMap = store.soldItems.get('general_goods');
       expect(soldMap?.get('potion_1')?.quantity).toBe(2);
-      // 持久化回购列表
-      expect(shopDbService.saveSoldItems).toHaveBeenCalledWith('general_goods', expect.any(Array));
+      // 持久化回购列表（P15-513：携带当前角色做隔离归属）
+      expect(shopDbService.saveSoldItems).toHaveBeenCalledWith('general_goods', expect.any(Array), 'char_1');
       expect(txSpy).toHaveBeenCalledWith(expect.objectContaining({ shopId: 'general_goods', itemId: 'potion_1', sellPrice: 100 }));
       expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'shop', message: expect.stringContaining('治疗药水') })
@@ -625,6 +654,63 @@ describe('useShopStore - 商店 Store', () => {
 
       const soldMap = store.soldItems.get('general_goods');
       expect(soldMap?.get('potion_1')?.quantity).toBe(3); // 1 + 2
+    });
+
+    it('越类出售被拒：商店不收购该类别时返回 false 且不改状态（P15-511）', async () => {
+      const store = useShopStore();
+      useGameStore().setCurrentShopId('general_goods');
+      // 提供 general 商店配置，使收购类别校验生效
+      store.$patch({ shops: [makeShopConfig({ id: 'general_goods', type: 'general' })] });
+      mocks.inventoryStore.getItemInfo.mockReturnValue(makeItem({ id: 'sword_1', name: '长剑' }));
+      vi.mocked(computeSellPrice).mockReturnValue(80);
+      vi.mocked(shopBuysCategory).mockReturnValueOnce(false);
+
+      const result = await store.sellItem('sword_1', 1);
+
+      expect(result).toBe(false);
+      // 拦截发生在移除背包之前：不减背包、不加金币、不写回购
+      expect(mocks.inventoryStore.removeItem).not.toHaveBeenCalled();
+      expect(mocks.characterStore.gainGold).not.toHaveBeenCalled();
+      expect(shopDbService.saveSoldItems).not.toHaveBeenCalled();
+    });
+
+    it('回购条目数达上限时拒绝新种类物品出售（P15-511）', async () => {
+      const store = useShopStore();
+      useGameStore().setCurrentShopId('general_goods');
+      // 预填满回购栏：SHOP_SOLD_ITEMS_MAX_ENTRIES 个不同 itemId 条目
+      const fullMap = new Map<string, SoldItemEntry>();
+      for (let i = 0; i < SHOP_SOLD_ITEMS_MAX_ENTRIES; i++) {
+        fullMap.set(`item_${i}`, { itemId: `item_${i}`, price: 10, quantity: 1 });
+      }
+      store.$patch({ soldItems: new Map([['general_goods', fullMap]]) });
+      mocks.inventoryStore.getItemInfo.mockReturnValue(makeItem({ id: 'brand_new_item', name: '新物品' }));
+      vi.mocked(computeSellPrice).mockReturnValue(10);
+
+      const result = await store.sellItem('brand_new_item', 1);
+
+      expect(result).toBe(false);
+      expect(mocks.inventoryStore.removeItem).not.toHaveBeenCalled();
+    });
+
+    it('单物品回购数量达上限时拒绝继续出售（P15-511）', async () => {
+      const store = useShopStore();
+      useGameStore().setCurrentShopId('general_goods');
+      const existingEntry: SoldItemEntry = {
+        itemId: 'potion_1',
+        price: 50,
+        quantity: SHOP_SOLD_ITEM_MAX_QUANTITY - 1,
+      };
+      store.$patch({
+        soldItems: new Map([['general_goods', new Map([['potion_1', existingEntry]])]]),
+      });
+      mocks.inventoryStore.getItemInfo.mockReturnValue(makeItem({ id: 'potion_1', name: '治疗药水' }));
+      vi.mocked(computeSellPrice).mockReturnValue(50);
+
+      // 请求数量使累计超过上限
+      const result = await store.sellItem('potion_1', 2);
+
+      expect(result).toBe(false);
+      expect(mocks.inventoryStore.removeItem).not.toHaveBeenCalled();
     });
   });
 
@@ -685,6 +771,75 @@ describe('useShopStore - 商店 Store', () => {
       expect(generateShopItems).toHaveBeenCalled();
       expect(store.currentItems.some(i => i.itemId === 'fresh_1')).toBe(true);
       expect(shopDbService.saveShopItems).toHaveBeenCalled();
+    });
+  });
+
+  // -------------------- P15-502：进店与刷新受刷新周期约束 --------------------
+  describe('P15-502：进店与手动刷新受刷新周期约束', () => {
+    /** DB 中已有携带限购计数的商品，lastRefresh 由入参控制 */
+    function mockStoredItems(lastRefresh: number): void {
+      vi.mocked(shopDbService.getAllShopConfigs).mockResolvedValue(SHOPS);
+      vi.mocked(shopDbService.getShopItemsStorage).mockResolvedValue({
+        shopId: 'general_goods',
+        items: [makeShopItem({ itemId: 'bread', price: 10, quantity: 1, maxPurchaseCount: 2, purchasedCount: 2 })],
+        lastRefresh,
+      });
+    }
+
+    it('openShop：未到刷新周期不重新生成商品，保留限购计数', async () => {
+      // Arrange
+      mockStoredItems(Date.now() - 1000);
+      const store = useShopStore();
+      // Act
+      await store.openShop('general_goods');
+      // Assert
+      expect(generateShopItems).not.toHaveBeenCalled();
+      expect(shopDbService.saveShopItems).not.toHaveBeenCalled();
+      expect(store.currentItems.find(i => i.itemId === 'bread')?.purchasedCount).toBe(2);
+    });
+
+    it('refreshShop：未到刷新周期只加载 DB 商品，不重置 purchasedCount 与库存', async () => {
+      // Arrange
+      mockStoredItems(Date.now() - 1000);
+      const store = useShopStore();
+      // refreshShop 针对已打开的商店，需 shops 中存在该配置才能判定刷新周期
+      store.$patch({ shops: [makeShopConfig()] });
+      useGameStore().setCurrentShopId('general_goods');
+      // Act
+      await store.refreshShop();
+      // Assert
+      expect(generateShopItems).not.toHaveBeenCalled();
+      expect(shopDbService.saveShopItems).not.toHaveBeenCalled();
+      const bread = store.currentItems.find(i => i.itemId === 'bread');
+      expect(bread?.purchasedCount).toBe(2);
+      expect(bread?.quantity).toBe(1);
+    });
+
+    it('refreshShop：超过刷新周期才重新生成商品', async () => {
+      // Arrange：lastRefresh 超过 refreshInterval(300000)
+      mockStoredItems(Date.now() - 400000);
+      vi.mocked(generateShopItems).mockReturnValueOnce([makeShopItem({ itemId: 'fresh_1', price: 30, quantity: 2 })]);
+      const store = useShopStore();
+      // refreshShop 针对已打开的商店，需 shops 中存在该配置才能判定刷新周期
+      store.$patch({ shops: [makeShopConfig()] });
+      useGameStore().setCurrentShopId('general_goods');
+      // Act
+      await store.refreshShop();
+      // Assert
+      expect(generateShopItems).toHaveBeenCalledTimes(1);
+      expect(store.currentItems.some(i => i.itemId === 'fresh_1')).toBe(true);
+    });
+
+    it('连续进店（openShop + refreshShop，模拟 ShopPopup 加载链）不重置限购计数', async () => {
+      // Arrange
+      mockStoredItems(Date.now() - 1000);
+      const store = useShopStore();
+      // Act
+      await store.openShop('general_goods');
+      await store.refreshShop();
+      // Assert
+      expect(generateShopItems).not.toHaveBeenCalled();
+      expect(store.currentItems.find(i => i.itemId === 'bread')?.purchasedCount).toBe(2);
     });
   });
 
@@ -1005,11 +1160,12 @@ describe('useShopStore - 商店 Store', () => {
       // Assert：购买成功，回购列表清空（物品及商店条目均被删除）
       expect(result).toBe(true);
       expect(store.soldItems.has('general_goods')).toBe(false);
-      // saveSoldItems 以空数组持久化（updatedSoldMap 为 undefined）
-      expect(shopDbService.saveSoldItems).toHaveBeenCalledWith('general_goods', []);
+      // saveSoldItems 以空数组持久化（updatedSoldMap 为 undefined，P15-513：携带角色归属）
+      expect(shopDbService.saveSoldItems).toHaveBeenCalledWith('general_goods', [], 'char_1');
     });
 
-    it('生成商品无 storage → generated 为 null，跳过库存更新', async () => {
+    it('生成商品无 storage → generated 为 null，跳过库存更新并上报', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
       const store = useShopStore();
       const item = makeShopItem({ itemId: 'potion_1', price: 50, quantity: 3 });
       // P3-116：currentShopId 收敛到 GameStore
@@ -1020,12 +1176,18 @@ describe('useShopStore - 商店 Store', () => {
 
       const result = await store.buyItem('potion_1', 1);
 
-      // Assert：购买成功，但未调用 saveShopItems（generated 为 null）
+      // Assert：购买成功（不回滚），但未调用 saveShopItems（generated 为 null），且已上报（P15-512）
       expect(result).toBe(true);
       expect(shopDbService.saveShopItems).not.toHaveBeenCalled();
+      expect(reportSpy).toHaveBeenCalledWith(
+        expect.any(Error),
+        'manual',
+        expect.objectContaining({ shopId: 'general_goods', itemId: 'potion_1' })
+      );
     });
 
-    it('生成商品不在 storage items 中 → idx === -1 跳过更新', async () => {
+    it('生成商品不在 storage items 中 → idx === -1 跳过更新并上报（P15-512）', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
       const store = useShopStore();
       const item = makeShopItem({ itemId: 'potion_1', price: 50, quantity: 3 });
       // P3-116：currentShopId 收敛到 GameStore
@@ -1041,9 +1203,14 @@ describe('useShopStore - 商店 Store', () => {
 
       const result = await store.buyItem('potion_1', 1);
 
-      // Assert：购买成功，但未调用 saveShopItems（idx === -1）
+      // Assert：购买成功（不回滚），但未调用 saveShopItems（idx === -1），且已上报（P15-512）
       expect(result).toBe(true);
       expect(shopDbService.saveShopItems).not.toHaveBeenCalled();
+      expect(reportSpy).toHaveBeenCalledWith(
+        expect.any(Error),
+        'manual',
+        expect.objectContaining({ shopId: 'general_goods', itemId: 'potion_1' })
+      );
     });
 
     it('生成商品携带 maxPurchaseCount → 累计 purchasedCount', async () => {
@@ -1063,12 +1230,13 @@ describe('useShopStore - 商店 Store', () => {
 
       const result = await store.buyItem('rare_1', 1);
 
-      // Assert：购买成功，purchasedCount 累计为 2 并持久化
+      // Assert：购买成功，purchasedCount 累计为 2 并持久化（P15-513：携带角色归属）
       expect(result).toBe(true);
       expect(shopDbService.saveShopItems).toHaveBeenCalledWith(
         'general_goods',
         expect.arrayContaining([expect.objectContaining({ itemId: 'rare_1', purchasedCount: 2 })]),
-        expect.any(Number)
+        expect.any(Number),
+        'char_1'
       );
     });
 
@@ -1087,9 +1255,9 @@ describe('useShopStore - 商店 Store', () => {
 
       const result = await store.buyItem('potion_1', 1);
 
-      // Assert：购买成功，saveShopItems 以空列表持久化（物品被 splice）
+      // Assert：购买成功，saveShopItems 以空列表持久化（物品被 splice，P15-513：携带角色归属）
       expect(result).toBe(true);
-      expect(shopDbService.saveShopItems).toHaveBeenCalledWith('general_goods', [], expect.any(Number));
+      expect(shopDbService.saveShopItems).toHaveBeenCalledWith('general_goods', [], expect.any(Number), 'char_1');
     });
   });
 
@@ -1227,11 +1395,12 @@ describe('useShopStore - 商店 Store', () => {
 
       const result = await store.buyItem('rare_1', 1);
       expect(result).toBe(true);
-      // purchasedCount = (undefined ?? 0) + 1 = 1
+      // purchasedCount = (undefined ?? 0) + 1 = 1（P15-513：携带角色归属）
       expect(shopDbService.saveShopItems).toHaveBeenCalledWith(
         'general_goods',
         expect.arrayContaining([expect.objectContaining({ itemId: 'rare_1', purchasedCount: 1 })]),
-        expect.any(Number)
+        expect.any(Number),
+        'char_1'
       );
     });
 
@@ -1279,7 +1448,7 @@ describe('useShopStore - 商店 Store', () => {
 
       expect(result).toBe(true);
       // 防御守卫触发后仍调用 saveSoldItems（updatedSoldMap 为 undefined 走 [] 回退）
-      expect(shopDbService.saveSoldItems).toHaveBeenCalledWith('general_goods', []);
+      expect(shopDbService.saveSoldItems).toHaveBeenCalledWith('general_goods', [], 'char_1');
     });
 
     it('buyItem 回购路径：await 期间 entry 被删除 → 防御守卫 return（line 434）', async () => {
@@ -1314,7 +1483,7 @@ describe('useShopStore - 商店 Store', () => {
 
       expect(result).toBe(true);
       // 防御守卫触发后 innerMap 仍存在（但为空），saveSoldItems 以空数组持久化
-      expect(shopDbService.saveSoldItems).toHaveBeenCalledWith('general_goods', []);
+      expect(shopDbService.saveSoldItems).toHaveBeenCalledWith('general_goods', [], 'char_1');
     });
   });
 });

@@ -9,6 +9,7 @@ import {
   computeSellPrice,
   canAffordItem,
   generateShopItems,
+  shopBuysCategory,
 } from '@/modules/shop/service';
 import type { ShopConfig, ShopType } from '@/modules/shop/types';
 import type { Item, ItemKind, ItemRarity } from '@/modules/inventory/types';
@@ -132,6 +133,21 @@ describe('SHOP_CATEGORIES', () => {
       expect(typeof cat.name).toBe('string');
       expect(typeof cat.match).toBe('function');
     }
+  });
+});
+
+describe('shopBuysCategory（P15-511）', () => {
+  it('general 商店收购药水/材料，不收购武器', () => {
+    const shop = makeShopConfig({ type: 'general' });
+    expect(shopBuysCategory(shop, makeItem({ type: 'potion' }))).toBe(true);
+    expect(shopBuysCategory(shop, makeItem({ type: 'material' }))).toBe(true);
+    expect(shopBuysCategory(shop, makeItem({ type: 'weapon' }))).toBe(false);
+  });
+
+  it('equipment 商店收购武器，不收购药水', () => {
+    const shop = makeShopConfig({ type: 'equipment' });
+    expect(shopBuysCategory(shop, makeItem({ type: 'weapon' }))).toBe(true);
+    expect(shopBuysCategory(shop, makeItem({ type: 'potion' }))).toBe(false);
   });
 });
 

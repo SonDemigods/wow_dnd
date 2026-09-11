@@ -133,6 +133,7 @@ vi.mock('@/modules/shop/service', () => ({
   ]),
   canAffordItem: vi.fn(() => true),
   computeSellPrice: vi.fn(() => 25),
+  shopBuysCategory: vi.fn(() => true),
 }));
 
 // ==================== Mock：useToast（持有 spy 便于断言） ====================

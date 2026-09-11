@@ -358,6 +358,77 @@ describe('ShopDbService - 商店数据层（fake-indexeddb 真实 CRUD）', () =
     });
   });
 
+  // -------------------- P15-513：运行时表多角色隔离（字段 + 过滤） --------------------
+
+  describe('P15-513：runtime_shopItems 多角色隔离', () => {
+    it('A 角色写入的商品行，B 角色按角色读取不到，A 角色与未指定角色可读', async () => {
+      // Arrange：以角色 A 身份写入商品
+      const items = [makeShopItem('potion', 10, 5)];
+      await shopDbService.saveShopItems('shop-1', items, 1000, 'charA');
+
+      // Act & Assert：B 角色读取视为不存在
+      expect(await shopDbService.getShopItems('shop-1', 'charB')).toBeNull();
+      expect(await shopDbService.getShopItemsStorage('shop-1', 'charB')).toBeNull();
+      // A 角色与未指定角色（全可见）可读取
+      expect(await shopDbService.getShopItems('shop-1', 'charA')).toEqual(items);
+      expect(await shopDbService.getShopItems('shop-1')).toEqual(items);
+    });
+
+    it('旧行无 characterId 视为公共可读，任何角色均可见', async () => {
+      // Arrange：绕过 save 直接写入无归属的旧格式行（模拟升级前存量数据）
+      const legacyItems = [makeShopItem('old_sword', 80, 1)];
+      await db.runtime_shopItems.put({ shopId: 'shop-legacy', items: legacyItems, lastRefresh: 500 });
+
+      // Act & Assert：任意角色查询均可见（迁移兼容）
+      expect(await shopDbService.getShopItems('shop-legacy', 'charA')).toEqual(legacyItems);
+      expect(await shopDbService.getShopItems('shop-legacy', 'charB')).toEqual(legacyItems);
+    });
+
+    it('getAllShopItemsStorage 按角色过滤：仅返回本角色与公共旧行', async () => {
+      // Arrange：A 行 / B 行 / 无归属旧行 各一
+      await shopDbService.saveShopItems('shop-a', [makeShopItem('a', 1, 1)], 1000, 'charA');
+      await shopDbService.saveShopItems('shop-b', [makeShopItem('b', 1, 1)], 2000, 'charB');
+      await db.runtime_shopItems.put({ shopId: 'shop-legacy', items: [], lastRefresh: 1 });
+
+      // Act
+      const forA = await shopDbService.getAllShopItemsStorage('charA');
+      const all = await shopDbService.getAllShopItemsStorage();
+
+      // Assert：charA 只见自己的行 + 公共旧行；不传角色时全部返回
+      expect(forA.map(s => s.shopId).sort()).toEqual(['shop-a', 'shop-legacy']);
+      expect(all).toHaveLength(3);
+    });
+  });
+
+  describe('P15-513：runtime_shopSoldItems 多角色隔离', () => {
+    it('A 角色写入的回购行，B 角色读不到，A 角色与未指定角色可读', async () => {
+      // Arrange
+      const soldItems = [makeSoldItem('sword', 50, 1)];
+      await shopDbService.saveSoldItems('shop-1', soldItems, 'charA');
+
+      // Act & Assert：B 角色读取为空数组
+      expect(await shopDbService.getSoldItems('shop-1', 'charB')).toEqual([]);
+      // A 角色与未指定角色可读取
+      expect(await shopDbService.getSoldItems('shop-1', 'charA')).toEqual(soldItems);
+      expect(await shopDbService.getSoldItems('shop-1')).toEqual(soldItems);
+    });
+
+    it('旧行无 characterId 视为公共可读；getAllSoldItems 按角色过滤', async () => {
+      // Arrange：A 行 / B 行 / 无归属旧行
+      await shopDbService.saveSoldItems('shop-a', [makeSoldItem('a', 1, 1)], 'charA');
+      await shopDbService.saveSoldItems('shop-b', [makeSoldItem('b', 1, 1)], 'charB');
+      await db.runtime_shopSoldItems.put({ shopId: 'shop-legacy', soldItems: [makeSoldItem('old', 1, 1)] });
+
+      // Act
+      const forA = await shopDbService.getAllSoldItems('charA');
+      const legacyDirect = await shopDbService.getSoldItems('shop-legacy', 'charB');
+
+      // Assert：charA 仅见本角色行 + 公共旧行；旧行对任意角色直接可读
+      expect(forA.map(s => s.shopId).sort()).toEqual(['shop-a', 'shop-legacy']);
+      expect(legacyDirect).toEqual([makeSoldItem('old', 1, 1)]);
+    });
+  });
+
   // P3-116：saveCurrentShopId / getCurrentShopId 已迁移到 GameStore，本模块不再持有这两个方法
   // 相关测试用例已删除（GameState 读写测试见 test/game/store.test.ts）
 });

@@ -40,6 +40,24 @@ function cloneShopConfig(config: ShopConfig): ShopConfig {
 }
 
 /**
+ * 判断运行时表行记录是否对指定角色可见（P15-513 多角色隔离）
+ *
+ * 过滤规则（字段 + 过滤方案，不改动表主键结构）：
+ * - 查询未指定角色（characterId 为空）→ 全部可见（兼容启动早期等无角色上下文读写）；
+ * - 旧行无 characterId → 视为公共可读（迁移兼容，存量数据对所有人可见）；
+ * - 其余情况要求行归属角色与查询角色一致。
+ *
+ * @param row         - 行记录（可能携带 characterId 归属字段）
+ * @param characterId - 查询角色 ID，未指定时不做过滤
+ * @returns 该行是否对查询方可见
+ */
+function isRowOwnedBy(row: { characterId?: string }, characterId?: string): boolean {
+  if (!characterId) return true;
+  if (!row.characterId) return true;
+  return row.characterId === characterId;
+}
+
+/**
  * 商店数据层服务
  *
  * 所有异步方法均通过 {@link dbService.withRetry} 包裹，IndexedDB 事务
@@ -112,18 +130,21 @@ export class ShopDbService {
    *
    * BIZ-20：新增可选 `lastRefresh` 参数，调用方可传入与内存中一致的时间戳，
    * 确保刷新计时器在内存与 DB 间保持一致；未传入时回退到 `Date.now()`。
+   * P15-513：新增可选 `characterId` 参数，写入行记录的归属角色，供读取时按角色过滤。
    *
    * @param shopId      - 商店ID
    * @param items       - 商品列表
    * @param lastRefresh - 上次刷新时间戳（可选），未传入则使用当前时间
+   * @param characterId - 归属角色ID（可选，P15-513），未传入时行记录不带归属
    */
-  async saveShopItems(shopId: string, items: ShopItem[], lastRefresh?: number): Promise<void> {
+  async saveShopItems(shopId: string, items: ShopItem[], lastRefresh?: number, characterId?: string): Promise<void> {
     await dbService.withRetry(async () => {
       // JSON 序列化去除 Vue/Proxy 包装，避免 IndexedDB DataCloneError
       const cleanData = toRawData({
         shopId,
         items,
-        lastRefresh: lastRefresh ?? Date.now()
+        lastRefresh: lastRefresh ?? Date.now(),
+        characterId
       });
       await gameDb.runtime_shopItems.put(cleanData);
     });
@@ -132,13 +153,16 @@ export class ShopDbService {
   /**
    * 获取商店当前商品列表
    *
-   * @param shopId - 商店ID
-   * @returns 商品列表，不存在时返回 null
+   * P15-513：传入 characterId 时按角色过滤，非本角色的行视为不存在（返回 null）。
+   *
+   * @param shopId      - 商店ID
+   * @param characterId - 查询角色ID（可选，不传则不做角色过滤）
+   * @returns 商品列表，不存在或不属于该角色时返回 null
    */
-  async getShopItems(shopId: string): Promise<ShopItem[] | null> {
+  async getShopItems(shopId: string, characterId?: string): Promise<ShopItem[] | null> {
     return dbService.withRetry(async () => {
       const result = await gameDb.runtime_shopItems.get(shopId) as ShopItemsStorage | undefined;
-      if (!result) return null;
+      if (!result || !isRowOwnedBy(result, characterId)) return null;
       return result.items;
     });
   }
@@ -147,14 +171,17 @@ export class ShopDbService {
    * 获取商店商品完整存储记录（包含 lastRefresh 元数据）
    *
    * BIZ-20：用于在加载商品时同步恢复刷新时间戳，避免页面刷新后刷新检查被跳过。
+   * P15-513：传入 characterId 时按角色过滤，非本角色的行视为不存在（返回 null）。
    *
-   * @param shopId - 商店ID
-   * @returns 存储记录，不存在时返回 null
+   * @param shopId      - 商店ID
+   * @param characterId - 查询角色ID（可选，不传则不做角色过滤）
+   * @returns 存储记录，不存在或不属于该角色时返回 null
    */
-  async getShopItemsStorage(shopId: string): Promise<ShopItemsStorage | null> {
+  async getShopItemsStorage(shopId: string, characterId?: string): Promise<ShopItemsStorage | null> {
     return dbService.withRetry(async () => {
       const result = await gameDb.runtime_shopItems.get(shopId) as ShopItemsStorage | undefined;
-      return result ?? null;
+      if (!result || !isRowOwnedBy(result, characterId)) return null;
+      return result;
     });
   }
 
@@ -162,12 +189,15 @@ export class ShopDbService {
    * 获取全部商店商品存储记录（init 恢复用）
    *
    * BIZ-20：在应用启动时一次性恢复所有商店的 lastRefresh 时间戳。
+   * P15-513：传入 characterId 时仅返回本角色与公共（旧数据）行。
    *
+   * @param characterId - 查询角色ID（可选，不传则不做角色过滤）
    * @returns 存储记录列表
    */
-  async getAllShopItemsStorage(): Promise<ShopItemsStorage[]> {
+  async getAllShopItemsStorage(characterId?: string): Promise<ShopItemsStorage[]> {
     return dbService.withRetry(async () => {
-      return await gameDb.runtime_shopItems.toArray() as ShopItemsStorage[];
+      const rows = await gameDb.runtime_shopItems.toArray() as ShopItemsStorage[];
+      return rows.filter(row => isRowOwnedBy(row, characterId));
     });
   }
 
@@ -198,13 +228,15 @@ export class ShopDbService {
    *
    * BIZ-16：将玩家出售给商店的物品持久化到 IndexedDB `runtime_shopSoldItems` 表，
    * 页面刷新后可通过 {@link getSoldItems} / {@link getAllSoldItems} 恢复到内存 Map。
+   * P15-513：新增可选 `characterId` 参数，写入行记录的归属角色，供读取时按角色过滤。
    *
-   * @param shopId    - 商店ID
-   * @param soldItems - 回购物品列表（可为空数组，表示清空该商店的回购列表）
+   * @param shopId      - 商店ID
+   * @param soldItems   - 回购物品列表（可为空数组，表示清空该商店的回购列表）
+   * @param characterId - 归属角色ID（可选，P15-513），未传入时行记录不带归属
    */
-  async saveSoldItems(shopId: string, soldItems: SoldItemEntry[]): Promise<void> {
+  async saveSoldItems(shopId: string, soldItems: SoldItemEntry[], characterId?: string): Promise<void> {
     await dbService.withRetry(async () => {
-      const cleanData = toRawData({ shopId, soldItems });
+      const cleanData = toRawData({ shopId, soldItems, characterId });
       await gameDb.runtime_shopSoldItems.put(cleanData);
     });
   }
@@ -212,13 +244,17 @@ export class ShopDbService {
   /**
    * 获取指定商店的回购列表
    *
-   * @param shopId - 商店ID
-   * @returns 回购物品列表，不存在时返回空数组
+   * P15-513：传入 characterId 时按角色过滤，非本角色的行视为不存在（返回空数组）。
+   *
+   * @param shopId      - 商店ID
+   * @param characterId - 查询角色ID（可选，不传则不做角色过滤）
+   * @returns 回购物品列表，不存在或不属于该角色时返回空数组
    */
-  async getSoldItems(shopId: string): Promise<SoldItemEntry[]> {
+  async getSoldItems(shopId: string, characterId?: string): Promise<SoldItemEntry[]> {
     return dbService.withRetry(async () => {
       const result = await gameDb.runtime_shopSoldItems.get(shopId) as ShopSoldItemsStorage | undefined;
-      return result?.soldItems ?? [];
+      if (!result || !isRowOwnedBy(result, characterId)) return [];
+      return result.soldItems;
     });
   }
 
@@ -226,12 +262,15 @@ export class ShopDbService {
    * 获取全部商店的回购列表（init 恢复用）
    *
    * BIZ-16：在应用启动时一次性恢复所有商店的回购列表到内存 Map。
+   * P15-513：传入 characterId 时仅返回本角色与公共（旧数据）行。
    *
+   * @param characterId - 查询角色ID（可选，不传则不做角色过滤）
    * @returns 回购列表存储记录数组
    */
-  async getAllSoldItems(): Promise<ShopSoldItemsStorage[]> {
+  async getAllSoldItems(characterId?: string): Promise<ShopSoldItemsStorage[]> {
     return dbService.withRetry(async () => {
-      return await gameDb.runtime_shopSoldItems.toArray() as ShopSoldItemsStorage[];
+      const rows = await gameDb.runtime_shopSoldItems.toArray() as ShopSoldItemsStorage[];
+      return rows.filter(row => isRowOwnedBy(row, characterId));
     });
   }
 

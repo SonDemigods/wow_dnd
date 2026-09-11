@@ -15,7 +15,9 @@
  *    - abandonQuest（status → abandoned + log / 非 in_progress 拒绝）
  *    - 查询（getQuestDefinition / getQuestInstance / isQuestAvailable / getQuestsFromBoard / getQuestsToTurnIn）
  *    - 任务板操作（acceptQuestFromBoard / turnInQuestToBoard 的 boardId 校验）
- *    - reset（清空 questInstances + clearAllQuestInstances）
+ *    - reset（清空 questInstances + 按 characterId 删除当前角色实例，P15-522）
+ * 4. P15-520 / P15-521：进度归一化落库（定义新增 objective 先补建再判完成）、
+ *    无当前角色时持久化补上报
  *
  * Mock 策略（遵循 code_rule 隔离原则）：
  *  - questDbService 全量 mock，断言调用与参数，不触碰真实 IndexedDB。
@@ -28,6 +30,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { useQuestStore, setQuestExternalCallbacks, clearQuestExternalCallbacks } from '@/modules/quest/store';
+import { errorReporter } from '@/utils/errorReport';
 import { createTestPinia } from '../utils/setup';
 import { eventBus, GameEvents } from '@/modules/bus';
 import type { QuestDefinition, QuestInstance, QuestObjective } from '@/modules/quest/types';
@@ -42,6 +45,8 @@ const mocks = vi.hoisted(() => ({
   },
   inventoryStore: {
     addItem: vi.fn(),
+    /** P15-504：任务交付扣除目标物品；默认返回请求数量（视为扣除成功） */
+    removeItem: vi.fn((_itemId: string, quantity: number): number => quantity),
     /** inventory 数组：acceptQuest 的 collect 初始进度扫描会读取此字段 */
     inventory: [] as Array<{ itemId: string; count: number }>,
   },
@@ -141,6 +146,9 @@ describe('useQuestStore - 任务 Store', () => {
     mocks.characterStore.level = 5;
     // 重置 inventoryStore.inventory（collect 初始进度扫描测试会修改）
     mocks.inventoryStore.inventory = [];
+    // P15-521：恢复 getCharacterId 默认返回值（clearAllMocks 不清实现，
+    // 无角色用例注入的 mockReturnValue(null) 会泄漏到后续用例）
+    mocks.characterStore.getCharacterId.mockReturnValue('char-1');
     // P3-153：重置 gameStore.currentCharacterId（默认未登录状态）
     mocks.gameStore.currentCharacterId = null;
 
@@ -153,6 +161,8 @@ describe('useQuestStore - 任务 Store', () => {
           .reduce((sum, slot) => sum + slot.count, 0);
       },
       addItemToInventory: (itemId, quantity) => mocks.inventoryStore.addItem(itemId, quantity),
+      // P15-504：任务交付扣除 collect 目标物品的回调
+      removeItemFromInventory: (itemId, quantity) => mocks.inventoryStore.removeItem(itemId, quantity),
     });
   });
 
@@ -1059,17 +1069,42 @@ describe('useQuestStore - 任务 Store', () => {
 
   // -------------------- Actions: reset --------------------
   describe('Actions: reset', () => {
-    it('reset 清空 questInstances 并调用 clearAllQuestInstances', async () => {
+    // P15-522 行为变更：reset 原先调用 clearAllQuestInstances 清空整张 char_quests 表，
+    // 会把其他角色的任务进度一并抹掉；现改为按 characterId 精确删除当前角色的实例，
+    // 因此断言从"清全表"改为"只删当前角色 + 不得触碰全表清空"。
+    it('reset 清空 questInstances 并只删除当前角色的任务数据', async () => {
+      // Arrange
       const store = useQuestStore();
       store.$patch({
         questInstances: instMap(makeInstance({ questId: 'q1' })),
       });
       expect(store.questInstances.size).toBe(1);
 
+      // Act
       await store.reset();
 
+      // Assert：内存清空，DB 侧按 characterId 删除，全表清空不被调用
       expect(store.questInstances.size).toBe(0);
-      expect(questDbService.clearAllQuestInstances).toHaveBeenCalledTimes(1);
+      expect(questDbService.deleteCharacterQuests).toHaveBeenCalledTimes(1);
+      expect(questDbService.deleteCharacterQuests).toHaveBeenCalledWith('char-1');
+      expect(questDbService.clearAllQuestInstances).not.toHaveBeenCalled();
+    });
+
+    it('reset 无当前角色时只清内存，不删任何角色的任务数据', async () => {
+      // Arrange：gameStore 未登录且 characterStore 也取不到角色ID
+      const store = useQuestStore();
+      store.$patch({
+        questInstances: instMap(makeInstance({ questId: 'q1' })),
+      });
+      mocks.characterStore.getCharacterId.mockReturnValue(null);
+
+      // Act
+      await store.reset();
+
+      // Assert
+      expect(store.questInstances.size).toBe(0);
+      expect(questDbService.deleteCharacterQuests).not.toHaveBeenCalled();
+      expect(questDbService.clearAllQuestInstances).not.toHaveBeenCalled();
     });
   });
 
@@ -1283,6 +1318,79 @@ describe('useQuestStore - 任务 Store', () => {
     });
   });
 
+  // -------------------- Actions: 奖励发放 - 单项失败不中断（P15-510） --------------------
+  describe('Actions: 奖励发放 - 单项失败不中断（P15-510）', () => {
+    it('经验发放抛错时金币与物品仍照常发放并上报', async () => {
+      // Arrange：gainExp 抛错，金币与物品应不受影响继续发放
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      mocks.characterStore.gainExp.mockRejectedValueOnce(new Error('exp 持久化失败'));
+      mocks.inventoryStore.addItem.mockReturnValueOnce(2);
+      const def = makeDefinition({
+        id: 'q-p510',
+        xpReward: 100,
+        goldReward: 50,
+        itemRewards: [{ itemId: 'item_potion', count: 2 }],
+        objectives: [makeKillObjective({ target: 1, enemyId: 'goblin' })],
+      });
+      const store = useQuestStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        questDefinitions: defMap(def),
+        questInstances: instMap(makeInstance({
+          questId: 'q-p510',
+          progress: [{ objectiveKey: 'kill_goblin', current: 0, target: 1 }],
+        })),
+      });
+
+      // Act
+      await store.onEnemyKilled('goblin');
+
+      // Assert：金币与物品发放未被中断，且异常已上报，任务仍置 completed
+      expect(mocks.characterStore.gainExp).toHaveBeenCalledWith(100);
+      expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(50);
+      expect(mocks.inventoryStore.addItem).toHaveBeenCalledWith('item_potion', 2);
+      expect(reportSpy).toHaveBeenCalled();
+      expect(store.getQuestInstance('q-p510')!.status).toBe('completed');
+    });
+
+    it('单个物品发放抛错时其余物品仍照常发放并上报', async () => {
+      // Arrange：第一个物品 addItem 抛错，第二个应继续发放
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      mocks.inventoryStore.addItem
+        .mockImplementationOnce(() => {
+          throw new Error('背包写入失败');
+        })
+        .mockReturnValueOnce(3);
+      const def = makeDefinition({
+        id: 'q-p510-item',
+        xpReward: 0,
+        goldReward: 0,
+        itemRewards: [
+          { itemId: 'item_a', count: 1 },
+          { itemId: 'item_b', count: 3 },
+        ],
+        objectives: [makeKillObjective({ target: 1, enemyId: 'goblin' })],
+      });
+      const store = useQuestStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        questDefinitions: defMap(def),
+        questInstances: instMap(makeInstance({
+          questId: 'q-p510-item',
+          progress: [{ objectiveKey: 'kill_goblin', current: 0, target: 1 }],
+        })),
+      });
+
+      // Act
+      await store.onEnemyKilled('goblin');
+
+      // Assert：两项物品均尝试发放，异常项已上报
+      expect(mocks.inventoryStore.addItem).toHaveBeenCalledWith('item_a', 1);
+      expect(mocks.inventoryStore.addItem).toHaveBeenCalledWith('item_b', 3);
+      expect(reportSpy).toHaveBeenCalled();
+    });
+  });
+
   // -------------------- Actions: 边界分支补充 --------------------
   describe('Actions: 边界分支补充', () => {
     it('completeQuest：任务定义不存在时返回 false', async () => {
@@ -1348,6 +1456,306 @@ describe('useQuestStore - 任务 Store', () => {
       expect(result).toBe(true);
       expect(store.getQuestInstance('q1')!.status).toBe('abandoned');
       expect(mocks.logStore.addLogEntry).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------- P15 缺陷回归：500 / 501 / 503 / 504 --------------------
+  describe('P15 缺陷回归', () => {
+    it('P15-500 完成状态落库失败：不发奖、不发完成事件并回滚内存态', async () => {
+      // Arrange：完成时的持久化写入抛错
+      const completedSpy = vi.fn();
+      eventBus.on(GameEvents.QUEST_COMPLETED, completedSpy);
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      vi.mocked(questDbService.saveQuestInstance).mockRejectedValueOnce(new Error('DB 写入失败'));
+      const store = useQuestStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        questDefinitions: defMap(makeDefinition({
+          id: 'q1',
+          objectives: [makeKillObjective({ key: 'kill_goblin', target: 1, enemyId: 'goblin' })],
+        })),
+        questInstances: instMap(makeInstance({
+          questId: 'q1',
+          progress: [{ objectiveKey: 'kill_goblin', current: 0, target: 1 }],
+        })),
+      });
+
+      // Act
+      await store.onEnemyKilled('goblin');
+
+      // Assert：内存态回滚为完成前，奖励与完成事件均未发生
+      const inst = store.getQuestInstance('q1')!;
+      expect(inst.status).toBe('in_progress');
+      expect(inst.progress[0].current).toBe(0);
+      expect(mocks.characterStore.gainExp).not.toHaveBeenCalled();
+      expect(mocks.characterStore.gainGold).not.toHaveBeenCalled();
+      expect(completedSpy).not.toHaveBeenCalled();
+      expect(reportSpy).toHaveBeenCalled();
+      reportSpy.mockRestore();
+    });
+
+    it('P15-501 并发击杀同一目标：任务只完成一次且奖励只发一次', async () => {
+      // Arrange：单目标任务，两个并发击杀事件同时上报同一敌人
+      const completedSpy = vi.fn();
+      eventBus.on(GameEvents.QUEST_COMPLETED, completedSpy);
+      const store = useQuestStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        questDefinitions: defMap(makeDefinition({
+          id: 'q1',
+          objectives: [makeKillObjective({ key: 'kill_goblin', target: 1, enemyId: 'goblin' })],
+        })),
+        questInstances: instMap(makeInstance({
+          questId: 'q1',
+          progress: [{ objectiveKey: 'kill_goblin', current: 0, target: 1 }],
+        })),
+      });
+
+      // Act
+      await Promise.all([store.onEnemyKilled('goblin'), store.onEnemyKilled('goblin')]);
+
+      // Assert
+      expect(store.getQuestInstance('q1')!.status).toBe('completed');
+      expect(store.getQuestInstance('q1')!.progress[0].current).toBe(1);
+      expect(completedSpy).toHaveBeenCalledTimes(1);
+      expect(mocks.characterStore.gainExp).toHaveBeenCalledTimes(1);
+      expect(mocks.characterStore.gainGold).toHaveBeenCalledTimes(1);
+    });
+
+    it('P15-501 并发击杀不同目标：两条进度均累加且只发一次奖', async () => {
+      // Arrange：双目标任务，两个并发击杀分别命中不同目标
+      const completedSpy = vi.fn();
+      eventBus.on(GameEvents.QUEST_COMPLETED, completedSpy);
+      const store = useQuestStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        questDefinitions: defMap(makeDefinition({
+          id: 'q1',
+          objectives: [
+            makeKillObjective({ key: 'kill_goblin', target: 1, enemyId: 'goblin' }),
+            makeKillObjective({ key: 'kill_wolf', target: 1, enemyId: 'wolf' }),
+          ],
+        })),
+        questInstances: instMap(makeInstance({
+          questId: 'q1',
+          progress: [
+            { objectiveKey: 'kill_goblin', current: 0, target: 1 },
+            { objectiveKey: 'kill_wolf', current: 0, target: 1 },
+          ],
+        })),
+      });
+
+      // Act
+      await Promise.all([store.onEnemyKilled('goblin'), store.onEnemyKilled('wolf')]);
+
+      // Assert：进度不丢失（旧实现各自基于旧快照写入，后写覆盖前写）
+      const inst = store.getQuestInstance('q1')!;
+      expect(inst.progress).toEqual([
+        { objectiveKey: 'kill_goblin', current: 1, target: 1 },
+        { objectiveKey: 'kill_wolf', current: 1, target: 1 },
+      ]);
+      expect(inst.status).toBe('completed');
+      expect(completedSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('P15-503 接取即满的 collect 任务：接取后直接进入 completed 并发奖', async () => {
+      // Arrange：背包已有 5 株草药，任务目标 5 株
+      const acceptedSpy = vi.fn();
+      const completedSpy = vi.fn();
+      eventBus.on(GameEvents.QUEST_ACCEPTED, acceptedSpy);
+      eventBus.on(GameEvents.QUEST_COMPLETED, completedSpy);
+      mocks.inventoryStore.inventory = [{ itemId: 'item_herb', count: 5 }];
+      const store = useQuestStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        questDefinitions: defMap(makeDefinition({
+          id: 'q-full',
+          type: 'collect',
+          xpReward: 80,
+          goldReward: 30,
+          objectives: [makeCollectObjective({ key: 'collect_herb', target: 5, itemId: 'item_herb' })],
+        })),
+      });
+
+      // Act
+      const result = await store.acceptQuest('q-full');
+
+      // Assert：无需再等待事件或手动 completeQuest
+      expect(result).toBe(true);
+      expect(store.getQuestInstance('q-full')!.status).toBe('completed');
+      expect(acceptedSpy).toHaveBeenCalledTimes(1);
+      expect(completedSpy).toHaveBeenCalledTimes(1);
+      expect(mocks.characterStore.gainExp).toHaveBeenCalledWith(80);
+      expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(30);
+    });
+
+    it('P15-504 collect 任务完成时扣除目标物品，重接后不再白拿奖励', async () => {
+      // Arrange：背包刚好满足目标；扣除时同步清空背包（模拟 removeItem 真实效果）
+      mocks.inventoryStore.inventory = [{ itemId: 'item_herb', count: 5 }];
+      mocks.inventoryStore.removeItem.mockImplementationOnce(() => {
+        mocks.inventoryStore.inventory = [];
+        return 5;
+      });
+      const store = useQuestStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        questDefinitions: defMap(makeDefinition({
+          id: 'q-consume',
+          type: 'collect',
+          xpReward: 80,
+          goldReward: 30,
+          objectives: [makeCollectObjective({ key: 'collect_herb', target: 5, itemId: 'item_herb' })],
+        })),
+      });
+
+      // Act：接取即满 → 自动完成并发奖（同时交付扣除 5 株草药）
+      await store.acceptQuest('q-consume');
+
+      // Assert：目标物品被扣除，奖励发放一次
+      expect(mocks.inventoryStore.removeItem).toHaveBeenCalledWith('item_herb', 5);
+      expect(store.getQuestInstance('q-consume')!.status).toBe('completed');
+      expect(mocks.characterStore.gainExp).toHaveBeenCalledTimes(1);
+
+      // Act：模拟"放弃 → 重接"的刷取路径（此时背包已无目标物品）
+      store.$patch({
+        questInstances: instMap(makeInstance({
+          questId: 'q-consume',
+          status: 'abandoned',
+          progress: [{ objectiveKey: 'collect_herb', current: 5, target: 5 }],
+        })),
+      });
+      await store.acceptQuest('q-consume');
+
+      // Assert：重接进度归零、任务停留在 in_progress，不会再白拿一次奖励
+      const again = store.getQuestInstance('q-consume')!;
+      expect(again.status).toBe('in_progress');
+      expect(again.progress[0].current).toBe(0);
+      expect(mocks.characterStore.gainExp).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // -------------------- P15-520：任务定义变更后的进度归一化 --------------------
+  describe('P15-520：进度条目归一化落库', () => {
+    it('completeQuest：定义新增 objective 时先补建条目再判完成，未完成即拒绝且补建落库', async () => {
+      // Arrange：定义含两个目标，旧实例只有已达成那一条的进度条目
+      //（原实现里 every 会跳过缺失条目，把任务直接判为完成并发奖）
+      const def = makeDefinition({
+        id: 'q1',
+        objectives: [
+          makeKillObjective({ key: 'kill_goblin', target: 1, enemyId: 'goblin' }),
+          makeCollectObjective({ key: 'collect_herb', target: 2, itemId: 'item_herb' }),
+        ],
+      });
+      const store = useQuestStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        questDefinitions: defMap(def),
+        questInstances: instMap(makeInstance({
+          questId: 'q1',
+          progress: [{ objectiveKey: 'kill_goblin', current: 1, target: 1 }],
+        })),
+      });
+
+      // Act
+      const result = await store.completeQuest('q1');
+
+      // Assert：缺失条目以 current=0 补建后参与判定 → 拒绝完成、不发奖
+      expect(result).toBe(false);
+      const inst = store.getQuestInstance('q1')!;
+      expect(inst.status).toBe('in_progress');
+      expect(inst.progress).toEqual([
+        { objectiveKey: 'kill_goblin', current: 1, target: 1 },
+        { objectiveKey: 'collect_herb', current: 0, target: 2 },
+      ]);
+      expect(mocks.characterStore.gainExp).not.toHaveBeenCalled();
+      // Assert：归一化结果已落库，而非只改内存
+      const savedInstances = vi.mocked(questDbService.saveQuestInstance).mock.calls.map(c => c[0]);
+      expect(savedInstances.some(i => i.progress.length === 2)).toBe(true);
+    });
+
+    it('事件不匹配时补建结果不再随 null 丢弃：仍归一化并落库', async () => {
+      // Arrange：击杀 + 探索双目标任务，旧实例缺 explore_area 条目
+      const def = makeDefinition({
+        id: 'q1',
+        objectives: [
+          makeKillObjective({ key: 'kill_goblin', target: 1, enemyId: 'goblin' }),
+          makeExploreObjective({ key: 'explore_area', target: 5 }),
+        ],
+      });
+      const store = useQuestStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        questDefinitions: defMap(def),
+        questInstances: instMap(makeInstance({
+          questId: 'q1',
+          progress: [{ objectiveKey: 'kill_goblin', current: 1, target: 1 }],
+        })),
+      });
+
+      // Act：采集事件与本任务无关（checkQuestProgress 返回 null）
+      await store.onItemCollected('item_other', 1);
+
+      // Assert：无进度变化也要把缺失条目补建并写库
+      expect(store.getQuestInstance('q1')!.progress).toEqual([
+        { objectiveKey: 'kill_goblin', current: 1, target: 1 },
+        { objectiveKey: 'explore_area', current: 0, target: 5 },
+      ]);
+      expect(questDbService.saveQuestInstance).toHaveBeenCalledWith(
+        expect.objectContaining({ questId: 'q1' }),
+        'char-1',
+      );
+    });
+
+    it('进度条目与定义一致时不产生冗余写入', async () => {
+      // Arrange：实例进度与定义完全一致
+      const def = makeDefinition({ id: 'q1' });
+      const store = useQuestStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        questDefinitions: defMap(def),
+        questInstances: instMap(makeInstance({ questId: 'q1' })),
+      });
+
+      // Act：无关事件
+      await store.onItemCollected('item_other', 1);
+
+      // Assert：归一化无变化 → 不写库（normalizeQuestProgress 返回原数组引用）
+      expect(questDbService.saveQuestInstance).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------- P15-521：无角色时的持久化上报 --------------------
+  describe('P15-521：_persistInstance 无当前角色补上报', () => {
+    it('无当前角色：进度只在内存前进但落库被跳过，并上报（同一 Store 内去重一次）', async () => {
+      // Arrange：gameStore 未登录且 characterStore 取不到角色ID
+      const store = useQuestStore();
+      mocks.gameStore.currentCharacterId = null;
+      mocks.characterStore.getCharacterId.mockReturnValue(null);
+      //（target 取 5：两次击杀只推进进度、不触发完成链，聚焦持久化上报本身）
+      store.$patch({
+        questDefinitions: defMap(makeDefinition({
+          id: 'q1',
+          objectives: [makeKillObjective({ key: 'kill_goblin', target: 5, enemyId: 'goblin' })],
+        })),
+        questInstances: instMap(makeInstance({
+          questId: 'q1',
+          progress: [{ objectiveKey: 'kill_goblin', current: 0, target: 5 }],
+        })),
+      });
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+
+      // Act：两次击杀各触发一次持久化
+      await store.onEnemyKilled('goblin');
+      await store.onEnemyKilled('goblin');
+
+      // Assert：内存进度前进但完全不落库，且高频路径只上报一次
+      expect(store.getQuestInstance('q1')!.progress[0].current).toBe(2);
+      expect(questDbService.saveQuestInstance).not.toHaveBeenCalled();
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      expect((reportSpy.mock.calls[0][0] as Error).message).toBe('任务状态未持久化：无当前角色');
+      expect(reportSpy.mock.calls[0][1]).toBe('manual');
+      expect((reportSpy.mock.calls[0][2] as Record<string, unknown>).questId).toBe('q1');
+      reportSpy.mockRestore();
     });
   });
 });

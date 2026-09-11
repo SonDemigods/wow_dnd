@@ -136,6 +136,7 @@ export interface ShopDisplayItem {
  * @property {string} shopId - 商店ID，作为主键
  * @property {ShopItem[]} items - 商品列表
  * @property {number} lastRefresh - 上次生成时间戳（Date.now()）
+ * @property {string} [characterId] - 归属角色ID（P15-513），用于多角色读写隔离；旧行缺省视为公共
  *
  * @see shopDbService.saveShopItems 写入此格式到 DB
  * @see shopDbService.getShopItems 从 DB 读取此格式
@@ -144,6 +145,8 @@ export interface ShopItemsStorage {
   shopId: string;
   items: ShopItem[];
   lastRefresh: number;
+  /** P15-513：记录该商品记录归属的角色，读取时按角色过滤，避免多角色串用库存/限购计数 */
+  characterId?: string;
 }
 
 /**
@@ -155,6 +158,7 @@ export interface ShopItemsStorage {
  *
  * @property {string} shopId - 商店ID，作为主键
  * @property {SoldItemEntry[]} soldItems - 回购物品列表
+ * @property {string} [characterId] - 归属角色ID（P15-513），用于多角色读写隔离；旧行缺省视为公共
  *
  * @see shopDbService.saveSoldItems 写入此格式到 DB
  * @see shopDbService.getSoldItems 从 DB 读取此格式
@@ -162,6 +166,8 @@ export interface ShopItemsStorage {
 export interface ShopSoldItemsStorage {
   shopId: string;
   soldItems: SoldItemEntry[];
+  /** P15-513：记录该回购记录归属的角色，读取时按角色过滤，避免多角色串用回购物品 */
+  characterId?: string;
 }
 
 /**

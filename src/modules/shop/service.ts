@@ -82,6 +82,23 @@ export const SHOP_CATEGORIES: Record<ShopType, ShopCategory[]> = {
 };
 
 /**
+ * 判断商店是否收购某类物品（P15-511）
+ *
+ * 复用 {@link SHOP_CATEGORIES} 的 `match` 谓词，作为收购范围的单一事实来源：
+ * 商店只收购其类型分类列表覆盖的物品，UI 筛选与 store 校验共用同一份规则，
+ * 避免仅前端过滤导致直接调用 store 时越类出售。
+ *
+ * @param shopConfig   - 商店配置（提供 `type`）
+ * @param itemTemplate - 待出售的物品模板
+ * @returns 商店是否收购该物品
+ */
+export function shopBuysCategory(shopConfig: ShopConfig, itemTemplate: Item): boolean {
+  const categories = SHOP_CATEGORIES[shopConfig.type];
+  if (!categories) return false;
+  return categories.some(cat => cat.match(itemTemplate));
+}
+
+/**
  * 计算物品在商店中的标准价格
  *
  * 公式：
