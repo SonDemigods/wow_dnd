@@ -13,9 +13,10 @@
  *  - 不 mock db service，确保 put/get/delete/toArray 真实执行
  */
 import 'fake-indexeddb/auto';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { enemyDbService, fromStorageBase } from '@/modules/enemy/db';
 import { db } from '@/modules/data/core';
+import { errorReporter } from '@/utils/errorReport';
 import type { EnemyData, EnemyStorage } from '@/modules/enemy/types';
 
 // ==================== 测试数据构造 helper ====================
@@ -32,6 +33,26 @@ function makeEnemy(o: Partial<EnemyData> = {}): EnemyData {
     dangerLevel: '普通',
     ...o,
   } as EnemyData;
+}
+
+/**
+ * 构造存储格式记录（P15-711/715 脏值用例专用）
+ *
+ * 必填字段给出合法基线，脏值通过 `o` 精确覆盖单个字段，
+ * 避免一个用例里混入多处脏值导致上报断言难以定位。
+ */
+function makeStorage(id: string, o: Partial<EnemyStorage> = {}): EnemyStorage {
+  return {
+    id,
+    name: '脏数据怪物',
+    icon: 'icon',
+    maxHp: 50,
+    damage: [1, 3],
+    xp: 10,
+    gold: 5,
+    dangerLevel: '普通',
+    ...o,
+  } as EnemyStorage;
 }
 
 // ==================== 测试用例 ====================
@@ -337,5 +358,108 @@ describe('EnemyDbService - 普通怪物数据层（fake-indexeddb 真实 CRUD）
       expect(result.skillPool).toEqual(['slash', 'taunt']);
       expect(result.aiStrategy).toBe('balanced');
     });
+  });
+});
+
+// ==================== P15-711 / P15-715：数值解析口径 ====================
+
+describe('fromStorageBase - 数值字段脏值解析（P15-711 / P15-715）', () => {
+  let reportSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    // 脏值上报走 errorReporter，拦截后仅断言调用次数与文案，避免污染测试输出
+    reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    reportSpy.mockRestore();
+  });
+
+  it('P15-711：必填数值字段脏值一律回退默认值，不产出 NaN', () => {
+    // Arrange：xp/gold 填非数字字符串，maxHp 填空串（Number('') === 0 会被当成合法值）
+    const storage = makeStorage('p15-711-required', {
+      maxHp: '' as unknown as number,
+      xp: 'abc' as unknown as number,
+      gold: Number.NaN as unknown as number,
+    });
+
+    // Act
+    const result = fromStorageBase(storage);
+
+    // Assert：全部回退默认值且都不是 NaN
+    expect(result.maxHp).toBe(10);
+    expect(result.xp).toBe(0);
+    expect(result.gold).toBe(0);
+    for (const value of [result.maxHp, result.xp, result.gold]) {
+      expect(Number.isNaN(value)).toBe(false);
+    }
+  });
+
+  it('P15-711：可选数值字段脏值按未配置处理，不产出 NaN', () => {
+    // Arrange
+    const storage = makeStorage('p15-711-optional', {
+      physicalAttack: '12px' as unknown as number | null,
+      magicDefense: Number.POSITIVE_INFINITY as unknown as number | null,
+    });
+
+    // Act
+    const result = fromStorageBase(storage);
+
+    // Assert：脏值不写成 NaN，而是回退为"未配置"，下游按缺省规则计算
+    expect(result.physicalAttack).toBeUndefined();
+    expect(result.magicDefense).toBeUndefined();
+    expect(result.physicalDefense).toBeUndefined();
+  });
+
+  it('P15-711：脏值回退会去重上报 errorReporter', () => {
+    // Arrange：同一条脏数据被连续解析两次（模拟 getAllEnemyTemplates 批量重复读取）
+    const storage = makeStorage('p15-711-report', { xp: 'abc' as unknown as number });
+
+    // Act
+    fromStorageBase(storage);
+    fromStorageBase(storage);
+
+    // Assert：同一记录同一字段只上报一次
+    expect(reportSpy).toHaveBeenCalledTimes(1);
+    const message = (reportSpy.mock.calls[0][0] as Error).message;
+    expect(message).toContain('xp');
+  });
+
+  it('P15-715：maxHp 配置为 0 时回退默认值 10 并上报', () => {
+    // Arrange
+    const storage = makeStorage('p15-715-zerohp', { maxHp: 0 });
+
+    // Act
+    const result = fromStorageBase(storage);
+
+    // Assert：0 血是配置错误而非合法值，回退 10 且留下上报
+    expect(result.maxHp).toBe(10);
+    expect(reportSpy).toHaveBeenCalledTimes(1);
+    expect((reportSpy.mock.calls[0][0] as Error).message).toContain('非正数');
+  });
+
+  it('P15-715：damage 上下限颠倒时自动交换并上报', () => {
+    // Arrange：[5, 0] 在原 `Number(x) || 默认值` 口径下会变成 [5, 3]（min > max）
+    const storage = makeStorage('p15-715-damage', { damage: [5, 0] as [number, number] });
+
+    // Act
+    const result = fromStorageBase(storage);
+
+    // Assert：交换为合法区间，且上报说明发生了交换
+    expect(result.damage).toEqual([0, 5]);
+    const messages = reportSpy.mock.calls.map(call => (call[0] as Error).message);
+    expect(messages.some(m => m.includes('颠倒'))).toBe(true);
+  });
+
+  it('P15-715：damage 合法区间与 0 下限保持不变（不误报）', () => {
+    // Arrange
+    const storage = makeStorage('p15-715-ok', { damage: [0, 5] as [number, number] });
+
+    // Act
+    const result = fromStorageBase(storage);
+
+    // Assert：合法区间原样透传，不产生任何上报
+    expect(result.damage).toEqual([0, 5]);
+    expect(reportSpy).not.toHaveBeenCalled();
   });
 });

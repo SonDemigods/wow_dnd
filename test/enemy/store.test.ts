@@ -8,7 +8,8 @@
  *    - takeDamage（扣血 / 致死 / 不存在敌人 / hp 下限 clamp 0）
  *    - getEnemyById（命中 / 未命中）
  *    - tickCooldowns（指定敌人递减 / 全量递减 / 归零移除）
- *    - getCooldownRemaining / getAvailableSkills / useSkill / calculateDamage / deleteEnemy / clearAll
+ *    - getCooldownRemaining / getAvailableSkills / useSkill / calculateDamage / deleteEnemy
+ *      （P15-714：clearAll 因全库零调用方已删除，批量清理由逐个 deleteEnemy 承载）
  *
  * Mock 策略（遵循 code_rule 隔离原则）：
  *  - enemyDbService 全量 mock，避免触碰真实 IndexedDB。
@@ -20,6 +21,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createTestPinia } from '../utils/setup';
+import { errorHandler } from '@/services/ErrorHandler';
 import type { EnemyInstance, EnemyData } from '@/modules/enemy/types';
 import type { Skill } from '@/modules/skill/types';
 import type { Stats } from '@/modules/character/types';
@@ -267,7 +269,7 @@ describe('useEnemyStore - 敌人 Store', () => {
       expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(0);
     });
 
-    it('通过 useSkill 写入冷却后递减，归零后移除', () => {
+    it('通过 useSkill 写入冷却后递减，归零后移除（P15-400：cooldown=2 → 存 3）', () => {
       const store = useEnemyStore();
       store.$patch({
         enemiesCache: { e1: makeEnemyInstance({ id: 'e1', skillPool: ['sk-1'] }) },
@@ -275,6 +277,9 @@ describe('useEnemyStore - 敌人 Store', () => {
       skillStoreMocks.getSkill.mockReturnValue(makeSkill({ id: 'sk-1', cooldown: 2 }));
 
       store.useSkill('e1', 'sk-1');
+      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(3);
+
+      store.tickCooldowns('e1');
       expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(2);
 
       store.tickCooldowns('e1');
@@ -284,7 +289,7 @@ describe('useEnemyStore - 敌人 Store', () => {
       expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(0);
     });
 
-    it('不传 enemyId 时推进所有敌人冷却', () => {
+    it('不传 enemyId 时推进所有敌人冷却（P15-400：cooldown=1 → 存 2，一次 tick 后仍封锁）', () => {
       const store = useEnemyStore();
       store.$patch({
         enemiesCache: {
@@ -296,12 +301,43 @@ describe('useEnemyStore - 敌人 Store', () => {
 
       store.useSkill('e1', 'sk-1');
       store.useSkill('e2', 'sk-2');
+      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(2);
+      expect(store.getCooldownRemaining('e2', 'sk-2')).toBe(2);
+
+      // 第一次 tick：2→1，仍封锁（被完整封锁的那 1 个自身回合）
+      store.tickCooldowns();
       expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(1);
       expect(store.getCooldownRemaining('e2', 'sk-2')).toBe(1);
 
+      // 第二次 tick：1→0 移除，解冻
       store.tickCooldowns();
       expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(0);
       expect(store.getCooldownRemaining('e2', 'sk-2')).toBe(0);
+    });
+
+    it('P15-702：cooldown=2 施放后连续 2 个自身回合不可选，第 3 个自身回合恢复可选', () => {
+      // P15-702：敌人冷却与玩家侧（P15-400）同口径——cooldown=N 完整封锁 N 个自身回合。
+      // 自身回合口径与 useInitiative 一致：回合内先 tickCooldowns 再由 AI 读取 getAvailableSkills 决策。
+      const store = useEnemyStore();
+      store.$patch({
+        enemiesCache: { e1: makeEnemyInstance({ id: 'e1', skillPool: ['sk-1'] }) },
+      });
+      skillStoreMocks.getSkill.mockReturnValue(makeSkill({ id: 'sk-1', cooldown: 2 }));
+      /** 模拟一个敌人自身回合：先推进冷却，再取可选技能 */
+      const ownTurnSkillIds = (): string[] => {
+        store.tickCooldowns('e1');
+        return store.getAvailableSkills('e1').map(s => s.id);
+      };
+
+      // Act：施放当回合（T0）技能可选且成功施放
+      expect(store.getAvailableSkills('e1').map(s => s.id)).toContain('sk-1');
+      expect(store.useSkill('e1', 'sk-1').success).toBe(true);
+
+      // Assert：随后 2 个自身回合均不可再选该技能
+      expect(ownTurnSkillIds()).not.toContain('sk-1');
+      expect(ownTurnSkillIds()).not.toContain('sk-1');
+      // 第 3 个自身回合冷却归零，恢复可选
+      expect(ownTurnSkillIds()).toContain('sk-1');
     });
 
     it('tickCooldowns 对无冷却记录的敌人直接返回（行 222 true 分支）', () => {
@@ -346,7 +382,8 @@ describe('useEnemyStore - 敌人 Store', () => {
       expect(result.isHeal).toBe(false);
       // baseDamage = round(20 * 1 + 5) = 25
       expect(result.damage).toBe(25);
-      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(2);
+      // P15-400：cooldown=2 → 内部记录 N+1=3
+      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(3);
     });
 
     it('治疗技能：恢复 hp，damage 为负值', () => {
@@ -382,18 +419,62 @@ describe('useEnemyStore - 敌人 Store', () => {
       expect(result.buffs).toEqual([{ type: 'attack_up', value: 10, turns: 3 }]);
     });
 
-    it('buff 技能：无 buffs 数组时返回空 buffs 列表（行 187 分支）', () => {
+    it('P15-716：buff 技能无 buffs 数组时判为施法失败，不扣冷却', () => {
+      // Arrange：buffs 字段未设置（undefined），技能无任何可施加效果
       const store = useEnemyStore();
       store.$patch({ enemiesCache: { e1: makeEnemyInstance({ id: 'e1', skillPool: ['sk-1'] }) } });
-      // buffs 字段未设置（undefined），覆盖 `if (skill.buffs && skill.buffs.length > 0)` 的 falsy 分支
       skillStoreMocks.getSkill.mockReturnValue(
         makeSkill({ id: 'sk-1', type: 'buff', cooldown: 1 })
       );
 
+      // Act
       const result = store.useSkill('e1', 'sk-1');
-      expect(result.success).toBe(true);
-      expect(result.isBuff).toBe(true);
-      expect(result.buffs).toEqual([]);
+
+      // Assert：施法失败且无 buffs 回传（调用方据此回退普攻、不记"获得增益"日志）
+      expect(result.success).toBe(false);
+      expect(result.isBuff).toBeUndefined();
+      expect(result.buffs).toBeUndefined();
+      // 冷却未记录（原实现会白扣 1 回合冷却）
+      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(0);
+    });
+
+    it('P15-716：buffs 为空数组同样判为施法失败，不扣冷却', () => {
+      // Arrange：后台把 buffs 配成空数组（原实现空数组亦 truthy → 记冷却 + 记日志）
+      const store = useEnemyStore();
+      store.$patch({ enemiesCache: { e1: makeEnemyInstance({ id: 'e1', skillPool: ['sk-1'] }) } });
+      skillStoreMocks.getSkill.mockReturnValue(
+        makeSkill({ id: 'sk-1', type: 'debuff', cooldown: 2, buffs: [] })
+      );
+
+      // Act
+      const result = store.useSkill('e1', 'sk-1');
+
+      // Assert
+      expect(result.success).toBe(false);
+      expect(result.isBuff).toBeUndefined();
+      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(0);
+    });
+
+    it('P15-710：mana_restore 技能按空操作处理，返回失败并上报（不扣冷却）', () => {
+      // Arrange：敌人无 MP/资源体系，mana_restore 无可恢复目标
+      const store = useEnemyStore();
+      store.$patch({
+        enemiesCache: { e1: makeEnemyInstance({ id: 'e1', hp: 50, skillPool: ['sk-1'] }) },
+      });
+      skillStoreMocks.getSkill.mockReturnValue(
+        makeSkill({ id: 'sk-1', type: 'mana_restore', cooldown: 1, effect: { type: 'mana_restore', value: 20, coefficient: 1 } })
+      );
+      const reportSpy = vi.spyOn(errorHandler, 'report').mockImplementation(() => {});
+
+      // Act
+      const result = store.useSkill('e1', 'sk-1');
+
+      // Assert：不治疗、不产出正数伤害、不扣冷却，且留下可观测上报
+      expect(result).toEqual({ success: false, damage: 0, isHeal: false });
+      expect(store.getEnemyById('e1')!.hp).toBe(50);
+      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(0);
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      reportSpy.mockRestore();
     });
 
     it('魔法伤害技能：使用 magicAttack 计算伤害（行 191 magic_damage 分支）', () => {
@@ -484,15 +565,17 @@ describe('useEnemyStore - 敌人 Store', () => {
         makeSkill({ id: 'sk-1', type: 'physical_damage', cooldown: 2, effect: { type: 'physical_damage', value: 5, coefficient: 1 } })
       );
       store.useSkill('e1', 'sk-1');
-      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(2);
+      // P15-400：cooldown=2 → 内部记录 N+1=3
+      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(3);
 
       // 第二次使用 sk-2（cooldown=3），skillCooldowns.value['e1'] 已存在，走 false 分支
       skillStoreMocks.getSkill.mockReturnValueOnce(
         makeSkill({ id: 'sk-2', type: 'physical_damage', cooldown: 3, effect: { type: 'physical_damage', value: 5, coefficient: 1 } })
       );
       store.useSkill('e1', 'sk-2');
-      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(2);
-      expect(store.getCooldownRemaining('e1', 'sk-2')).toBe(3);
+      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(3);
+      // P15-400：cooldown=3 → 内部记录 N+1=4
+      expect(store.getCooldownRemaining('e1', 'sk-2')).toBe(4);
     });
   });
 
@@ -574,7 +657,8 @@ describe('useEnemyStore - 敌人 Store', () => {
       skillStoreMocks.getSkill.mockReturnValue(makeSkill({ id: 'sk-1', cooldown: 2 }));
       store.$patch({ enemiesCache: { e1: makeEnemyInstance({ id: 'e1', skillPool: ['sk-1'] }), e2: makeEnemyInstance({ id: 'e2' }) } });
       store.useSkill('e1', 'sk-1');
-      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(2);
+      // P15-400：cooldown=2 → 内部记录 N+1=3
+      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(3);
 
       store.deleteEnemy('e1');
 
@@ -584,9 +668,10 @@ describe('useEnemyStore - 敌人 Store', () => {
     });
   });
 
-  // -------------------- Action: clearAll --------------------
-  describe('Action: clearAll', () => {
-    it('清空活跃列表、缓存与冷却记录', () => {
+  // -------------------- 批量清理（P15-714：clearAll 已删除，改由逐个 deleteEnemy 承载） --------------------
+  describe('批量清理：逐个 deleteEnemy（P15-714）', () => {
+    it('逐个删除可清空活跃列表、缓存与冷却记录', () => {
+      // Arrange：clearAll 在全库零调用方，已被删除；战斗侧批量清理由 cleanup 逐个调用 deleteEnemy 完成
       const store = useEnemyStore();
       store.$patch({
         activeEnemyIds: ['e1', 'e2'],
@@ -597,15 +682,23 @@ describe('useEnemyStore - 敌人 Store', () => {
       });
       skillStoreMocks.getSkill.mockReturnValue(makeSkill({ id: 'sk-1', cooldown: 3 }));
       store.useSkill('e1', 'sk-1');
-      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(3);
+      // P15-400：cooldown=3 → 内部记录 N+1=4
+      expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(4);
 
-      store.clearAll();
+      // Act：逐个删除（原 clearAll 的等价覆盖）
+      for (const eid of [...store.activeEnemyIds]) store.deleteEnemy(eid);
 
+      // Assert：与原 clearAll 断言口径完全一致
       expect(store.activeEnemyIds).toEqual([]);
       expect(store.enemiesCache).toEqual({});
       expect(store.enemies).toEqual([]);
       expect(store.enemiesCount).toBe(0);
       expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(0);
+    });
+
+    it('P15-714：clearAll 已从 Store 移除，避免误认为存在批量清理入口', () => {
+      const store = useEnemyStore();
+      expect((store as unknown as Record<string, unknown>).clearAll).toBeUndefined();
     });
   });
 });

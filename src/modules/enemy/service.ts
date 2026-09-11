@@ -155,6 +155,11 @@ export function createEnemyInstance(template: EnemyData, level: number, rng: Rng
     magicAttack: derived.magicAttack,
     magicDefense: derived.magicDefense,
     damage: derived.damage,
+    // P15-712 判定：drops 对普通怪物是"透传但不参与结算"的死字段 ——
+    // useLootHandler.handleLoot 只在 `e.isBoss` 分支消费 drops，
+    // 非 Boss 一律走区域 lootPool roll，即使模板配了 drops 也永不掉落。
+    // 此处保留透传是为了给后台预留扩展位（未来可支持"额外固定掉落"），
+    // 删除它反而会破坏 config_mobs 中已有数据的读取一致性。
     drops: template.drops,
   };
 
