@@ -37,11 +37,11 @@ describe('BossPhaseManager', () => {
       expect(result.changed).toBe(false);
     });
 
-    it('HP 满血时返回初始阶段1（首次 changed=true）', () => {
+    it('HP 满血时返回初始阶段1（P15-005：首次定位视为初始化，changed=false）', () => {
       const phases = makePhases();
       const result = manager.getCurrentPhase(phases, 1000, 1000);
       expect(result.phase?.name).toBe('阶段1');
-      expect(result.changed).toBe(true);
+      expect(result.changed).toBe(false);
     });
 
     it('HP 降到 50% 阈值时切换到阶段2', () => {
@@ -80,6 +80,7 @@ describe('BossPhaseManager', () => {
 
     it('HP 降到 0 时返回最后阶段', () => {
       const phases = makePhases();
+      manager.getCurrentPhase(phases, 1000, 1000); // 初始化到阶段1
       const result = manager.getCurrentPhase(phases, 0, 1000);
       expect(result.phase?.name).toBe('阶段3');
       expect(result.changed).toBe(true);
@@ -113,6 +114,7 @@ describe('BossPhaseManager', () => {
 
     it('findPhaseIndex 返回越界索引时 phase 为 null（防御性兜底分支）', () => {
       const phases = makePhases();
+      manager.getCurrentPhase(phases, 1000, 1000); // 先完成初始化定位，使越界索引算作阶段转换
       // 模拟 findPhaseIndex 返回越界索引以覆盖 `phases[newIndex] || null` 的 falsy 分支
       vi.spyOn(manager as unknown as { findPhaseIndex: () => number | null }, 'findPhaseIndex').mockReturnValue(99);
       const result = manager.getCurrentPhase(phases, 500, 1000);
@@ -137,7 +139,8 @@ describe('BossPhaseManager', () => {
       const phases = makeUnorderedPhases();
       const result = manager.getCurrentPhase(phases, 1000, 1000);
       expect(result.phase?.name).toBe('阶段1');
-      expect(result.changed).toBe(true);
+      // P15-005：首次定位为初始化，不上报转换
+      expect(result.changed).toBe(false);
     });
 
     it('乱序 phases 随 HP 下降依次切换阶段', () => {
@@ -179,13 +182,16 @@ describe('BossPhaseManager', () => {
   });
 
   describe('reset', () => {
-    it('重置后下一次调用 changed 为 true', () => {
+    it('重置后下一次调用重新定位（P15-005：视为初始化，changed=false）', () => {
       const phases = makePhases();
       manager.getCurrentPhase(phases, 1000, 1000); // 首次
       manager.getCurrentPhase(phases, 1000, 1000); // changed=false
       manager.reset();
       const result = manager.getCurrentPhase(phases, 1000, 1000);
-      expect(result.changed).toBe(true);
+      expect(result.phase?.name).toBe('阶段1');
+      expect(result.changed).toBe(false);
+      // 重置后仍能正常检测后续转换
+      expect(manager.getCurrentPhase(phases, 500, 1000).changed).toBe(true);
     });
 
     it('重置后可重新定位到当前 HP 对应阶段', () => {
@@ -195,7 +201,8 @@ describe('BossPhaseManager', () => {
       // 直接从 50% HP 开始定位
       const result = manager.getCurrentPhase(phases, 500, 1000);
       expect(result.phase?.name).toBe('阶段2');
-      expect(result.changed).toBe(true);
+      // P15-005：重置后索引回到 -1，重新定位同样按初始化处理
+      expect(result.changed).toBe(false);
     });
 
     it('连续 reset 不影响后续定位', () => {
@@ -204,7 +211,7 @@ describe('BossPhaseManager', () => {
       manager.reset();
       const result = manager.getCurrentPhase(phases, 1000, 1000);
       expect(result.phase?.name).toBe('阶段1');
-      expect(result.changed).toBe(true);
+      expect(result.changed).toBe(false);
     });
   });
 
@@ -225,7 +232,8 @@ describe('BossPhaseManager', () => {
       const phases = makePhasesWithBase();
       const result = manager.getCurrentPhase(phases, 1000, 1000);
       expect(result.phase?.name).toBe('阶段1');
-      expect(result.changed).toBe(true);
+      // P15-005：开战首次定位不再上报转换，基础阶段不会覆盖模板 AI 策略
+      expect(result.changed).toBe(false);
     });
 
     it('HP 降到 0 时不切回基础阶段，停留在濒死挣扎（BIZ-23）', () => {
@@ -246,7 +254,8 @@ describe('BossPhaseManager', () => {
       // 基础阶段被跳过，但 HP 高于所有非零阈值（无），返回最后一个阶段（基础阶段）
       const result = manager.getCurrentPhase(phases, 1000, 1000);
       expect(result.phase?.name).toBe('基础阶段');
-      expect(result.changed).toBe(true);
+      // P15-005：首次定位为初始化，不上报转换
+      expect(result.changed).toBe(false);
     });
 
     it('仅含基础阶段且 HP=0 时仍返回基础阶段（兜底返回最后一个）', () => {

@@ -15,7 +15,8 @@ import type { BossPhase } from './types';
  * Boss 阶段管理器
  *
  * 维护 currentPhaseIndex 内部状态以跟踪当前阶段。战斗开始时索引为 -1（未初始化），
- * 首次调用 getCurrentPhase 时自动定位到对应阶段。阶段切换通过 changed 返回值通知调用方。
+ * 首次调用 getCurrentPhase 时自动定位到对应阶段（P15-005：该次定位视为初始化，不上报 changed）。
+ * 阶段切换通过 changed 返回值通知调用方。
  *
  * 阶段查找规则：从高索引向低索引遍历 phases 数组，返回第一个 hpPercent ≤ hpThreshold 的阶段。
  * 若 HP 高于所有阈值，则处于基础阶段（数组最后一个，即索引最大的阶段）。
@@ -77,10 +78,11 @@ export class BossPhaseManager {
 
     if (newIndex === null) return { phase: null, changed: false };
 
-    const changed = newIndex !== this._currentPhaseIndex.value;
-    if (changed) {
-      this._currentPhaseIndex.value = newIndex;
-    }
+    // P15-005 修复：索引 -1 表示尚未定位过阶段，首次定位属于初始化而非阶段转换。
+    // 若按 changed 上报，开战首个 Boss 回合即会打出【阶段转换】日志、触发 transitionEffect
+    // 特效，并用基础阶段的 aiStrategy 覆盖模板配置的 Boss 专属策略（如 boss_phase）。
+    const changed = this._currentPhaseIndex.value !== -1 && newIndex !== this._currentPhaseIndex.value;
+    this._currentPhaseIndex.value = newIndex;
     return { phase: normalized[newIndex] || null, changed };
   }
 

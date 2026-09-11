@@ -129,7 +129,7 @@ type StatAndDefenseMechanic =
   | 'invulnerable' | 'revive' | 'counter_stance';
 
 const statAndDefenseExecutors: Record<StatAndDefenseMechanic, MechanicExecutor> = {
-  /** 狂暴：按 attackMultiplier 倍率提升物理攻击力（默认 1.5 倍，仅触发一次） */
+  /** 狂暴：按 attackMultiplier 倍率提升物理与魔法攻击力（默认 1.5 倍，仅触发一次） */
   enrage: (boss, params) => {
     if (boss.runtime.enraged) return;
     // P10-015 修复：enrage 修改 base 属性前，先保存 originalBaseStats 快照
@@ -145,6 +145,9 @@ const statAndDefenseExecutors: Record<StatAndDefenseMechanic, MechanicExecutor> 
     // 阶段二修复：|| 会吞掉 0，改用 ?? 仅在 undefined/null 时回退
     const multiplier = params?.attackMultiplier ?? 1.5;
     boss.base.physicalAttack = Math.round((boss.base.physicalAttack ?? 10) * multiplier);
+    // P15-006 修复：attackType='magical' 的 Boss 伤害取自 magicAttack，只乘物攻会让狂暴
+    // 对纯法系 Boss（亡灵大法师、虚空领主等）完全空转，两攻需按同一倍率同步提升
+    boss.base.magicAttack = Math.round((boss.base.magicAttack ?? 10) * multiplier);
     boss.runtime.enraged = true;
   },
   /** 伤害护盾：叠加 shieldAmount 数值的护盾（默认 30） */
@@ -160,7 +163,13 @@ const statAndDefenseExecutors: Record<StatAndDefenseMechanic, MechanicExecutor> 
     // 阶段二修复：reflectPercent:0 是合法值（不反弹），不应被默认值覆盖
     boss.runtime.reflectDamage = params?.reflectPercent ?? 0.2;
   },
-  /** 无敌：设置免疫所有伤害标记 */
+  /**
+   * 无敌：设置免疫所有伤害标记
+   *
+   * P15-004：该标记无参数、无回合计数，清除点固定在 processBossPhaseMechanics 入口
+   *（每个 Boss 回合调用一次），因此语义为"免疫到 Boss 下次行动前"，
+   * 之后由 intervalTurns 决定是否再次置位。
+   */
   invulnerable: (boss) => { boss.runtime.invulnerable = true; },
   /** 复活：标记可复活一次 */
   revive: (boss) => { boss.runtime.canRevive = true; },
@@ -179,40 +188,43 @@ const summonAndAttackExecutors: Record<SummonAndAttackMechanic, MechanicExecutor
     const count = params?.count ?? 1;
     boss.runtime.pendingSummons = (boss.runtime.pendingSummons ?? 0) + count;
   },
-  /** 召唤精英怪：标记待召唤（由 combat store 处理） */
+  /** 【预留未实现】召唤精英怪：设置 runtime.pendingEliteSummons，但 combat 层未消费（P15-023） */
   summon_elite: (boss) => { boss.runtime.pendingEliteSummons = true; },
   /** 范围攻击：标记下次攻击为 AOE */
   aoe_attack: (boss) => { boss.runtime.aoeNextAttack = true; },
-  /** 冲锋攻击：设置蓄力标记，下回合释放 */
+  /** 【预留未实现】冲锋攻击：设置 runtime.charging，但 combat 层未消费蓄力攻击（P15-023） */
   charge_attack: (boss) => { boss.runtime.charging = true; },
 };
 
 // ---- 玩家效果与场景类执行器：影响玩家或场地，多数仅设置标记由 combat store/UI 消费 ----
+// P15-023 说明：以下带【预留未实现】标记的机制，执行器仅置空/设标记位，
+// 但 combat 层当前无任何消费方，属于"已配置但空转"，此处保留类型与执行器
+// 仅为兼容 admin 已存配置的反序列化，不删除。见文件末尾 mechanicExecutors 注释清单。
 type PlayerEffectAndSceneMechanic =
   | 'stun_player' | 'silence_player' | 'debuff_aura'
   | 'arena_hazard' | 'healing_zone' | 'split' | 'steal_buff';
 
 const playerEffectAndSceneExecutors: Record<PlayerEffectAndSceneMechanic, MechanicExecutor> = {
-  /** 眩晕玩家：标记触发（由 combat store 处理玩家端效果） */
-  stun_player: () => { /* 由 combat store 处理 */ },
-  /** 沉默玩家：标记触发（由 combat store 处理玩家端效果） */
-  silence_player: () => { /* 由 combat store 处理 */ },
-  /** 减益光环：设置光环类型（默认 'attack_down'） */
+  /** 【预留未实现】眩晕玩家：执行器为空，combat 层未对玩家施加 stun（P15-023） */
+  stun_player: () => { /* 预留未实现：combat 层未消费，无实际效果 */ },
+  /** 【预留未实现】沉默玩家：执行器为空，combat 层未对玩家施加 silence（P15-023） */
+  silence_player: () => { /* 预留未实现：combat 层未消费，无实际效果 */ },
+  /** 【预留未实现】减益光环：设置 runtime.debuffAura，但 combat 层未读取应用（P15-023） */
   debuff_aura: (boss, params) => {
     // debuffType 为字符串，空字符串回退到默认值是合理的（与数值 0 的语义不同）
     boss.runtime.debuffAura = params?.debuffType || 'attack_down';
   },
-  /** 场地危险：标记触发（由 UI 层渲染特效） */
-  arena_hazard: () => { /* UI 特效 */ },
-  /** 治疗区域：设置每回合回复量（默认 5） */
+  /** 【预留未实现】场地危险：执行器为空，UI 层未渲染特效（P15-023） */
+  arena_hazard: () => { /* 预留未实现：UI 特效未接入 */ },
+  /** 【预留未实现】治疗区域：设置 runtime.healingZone，但 combat 层未读取应用（P15-023） */
   healing_zone: (boss, params) => {
     // 阶段二修复：healPerTurn:0 是合法值（不治疗），不应被默认值覆盖
     boss.runtime.healingZone = params?.healPerTurn ?? 5;
   },
-  /** 分裂：标记触发（由 combat store 处理分裂逻辑） */
-  split: () => { /* 由 combat store 处理 */ },
-  /** 偷取增益：标记触发（由 combat store 处理偷取逻辑） */
-  steal_buff: () => { /* 由 combat store 处理 */ },
+  /** 【预留未实现】分裂：执行器为空，combat 层未实现分裂逻辑（P15-023） */
+  split: () => { /* 预留未实现：combat 层未消费，无实际效果 */ },
+  /** 【预留未实现】偷取增益：执行器为空，combat 层未实现偷取逻辑（P15-023） */
+  steal_buff: () => { /* 预留未实现：combat 层未消费，无实际效果 */ },
 };
 
 /**
@@ -220,6 +232,15 @@ const playerEffectAndSceneExecutors: Record<PlayerEffectAndSceneMechanic, Mechan
  *
  * 由上述三组分类执行器合并而来，覆盖所有 BossMechanicType。
  * executeBossMechanic 通过此注册表查找并调用对应执行器。
+ *
+ * P15-023 说明——执行器实现现状（17 种机制）：
+ *   已实现（runtime 标记有 combat 层消费方，实际生效）：
+ *     enrage / damage_shield / invulnerable / reflect_damage / counter_stance /
+ *     summon_minions / aoe_attack / revive
+ *   预留未实现（执行器仅置标记或空转，combat 层无消费方，配置后无实际战斗效果）：
+ *     summon_elite / charge_attack / debuff_aura / healing_zone /
+ *     stun_player / silence_player / arena_hazard / split / steal_buff
+ *   保留未实现的执行器与类型是为了兼容 admin 已存配置的反序列化，故不删除。
  */
 const mechanicExecutors: Record<BossMechanicType, MechanicExecutor> = {
   ...statAndDefenseExecutors,
@@ -277,12 +298,21 @@ export function executeBossMechanic(boss: BossInstance, mechanic: BossMechanic, 
 /**
  * 遍历阶段内所有机制并执行就绪的
  *
+ * 每个 Boss 回合由 combat 层调用一次，同时承担无敌标记的周期复位职责。
+ *
  * @param boss - 组合式 Boss 实例
  * @param phase - 当前阶段配置
  * @param turnCount - 当前回合数
  * @returns 本轮触发的机制类型列表（供日志/特效使用）
  */
 export function processBossPhaseMechanics(boss: BossInstance, phase: BossPhase, turnCount: number): BossMechanicType[] {
+  // P15-004 修复：invulnerable 执行器只置位，全项目原本没有任何清除点，
+  // 一旦触发 Boss 永久免伤且 Boss 战禁逃跑 → 战斗卡死。
+  // 本函数是每个 Boss 回合的机制结算入口，在此复位上一轮的免疫标记，
+  // 使无敌只覆盖"触发后到 Boss 下次行动前"，本轮再由 intervalTurns 决定是否重新置位
+  if (boss.runtime.invulnerable) {
+    boss.runtime.invulnerable = false;
+  }
   const triggered: BossMechanicType[] = [];
   for (const mechanic of phase.mechanics) {
     if (executeBossMechanic(boss, mechanic, turnCount)) {
@@ -324,8 +354,10 @@ export function applyPhaseStats(boss: BossInstance, phase: BossPhase): void {
   if (m.magicDefense !== undefined) boss.base.magicDefense = Math.round((orig.magicDefense ?? 5) * m.magicDefense);
 
   // P12-008 修复：阶段切换后重新应用狂暴倍率，防止 applyPhaseStats 从快照重算时清除 enrage 效果
+  // P15-006 修复：与 enrage 执行器保持一致，两攻同步补回倍率（法系 Boss 的狂暴只挂魔攻）
   if (boss.runtime.enraged) {
     const enrageMultiplier = 1.5; // 与 enrage 执行器默认值一致
     boss.base.physicalAttack = Math.round((boss.base.physicalAttack ?? 10) * enrageMultiplier);
+    boss.base.magicAttack = Math.round((boss.base.magicAttack ?? 10) * enrageMultiplier);
   }
 }

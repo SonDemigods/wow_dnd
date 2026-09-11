@@ -68,9 +68,10 @@ export function createBossInstance(template: BossTemplate, level: number, rng: R
     base,
     isBoss: true,
     // P9-031 修复：深拷贝 phases 及 mechanics，防止 engine 修改 lastTriggerTurn 污染模板
+    // P15-022 修复：mechanics 缺失/非数组时补空数组容错，避免旧数据/手改数据 phase.mechanics.map 抛错
     phases: template.phases?.map(phase => ({
       ...phase,
-      mechanics: phase.mechanics.map(m => ({ ...m })),
+      mechanics: (Array.isArray(phase.mechanics) ? phase.mechanics : []).map(m => ({ ...m })),
     })) ?? [],
     intro: template.intro,
     runtime,

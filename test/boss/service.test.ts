@@ -183,6 +183,32 @@ it('保留模板上的 phases 配置（顶层字段）', () => {
       const boss = createBossInstance(makeBossTemplate(), 1);
       expect(boss.intro).toBeUndefined();
     });
+
+    // P15-022 修复：存量/手改数据 mechanics 缺失或非法时容错，不抛 phase.mechanics.map 错误
+    it('阶段缺失 mechanics 时补空数组且不抛错', () => {
+      const phases = [
+        { hpThreshold: 1.0, name: 'P1', dialogue: [], aiStrategy: 'balanced' },
+      ] as unknown as BossTemplate['phases'];
+      const boss = createBossInstance(makeBossTemplate({ phases }), 1);
+      expect(boss.phases).toHaveLength(1);
+      expect(boss.phases![0].mechanics).toEqual([]);
+    });
+
+    it('mechanics 非数组时补空数组且不抛错', () => {
+      const phases = [
+        { hpThreshold: 1.0, name: 'P1', dialogue: [], mechanics: '占位字符串' },
+      ] as unknown as BossTemplate['phases'];
+      const boss = createBossInstance(makeBossTemplate({ phases }), 1);
+      expect(boss.phases![0].mechanics).toEqual([]);
+    });
+
+    it('合法 mechanics 深拷贝隔离，补空数组不影响原阶段对象', () => {
+      const phase = { hpThreshold: 1.0, name: 'P1', dialogue: [], mechanics: [{ type: 'enrage', intervalTurns: 2 }] };
+      const boss = createBossInstance(makeBossTemplate({ phases: [phase] as unknown as BossTemplate['phases'] }), 1);
+      // 实例侧修改不与原阶段共享
+      boss.phases![0].mechanics.push({ type: 'enrage', intervalTurns: 1 } as never);
+      expect(phase.mechanics).toHaveLength(1);
+    });
   });
 
   describe('组合式结构', () => {

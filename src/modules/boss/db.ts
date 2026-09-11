@@ -11,7 +11,7 @@
 import { db as gameDb, dbService } from '@/modules/data/core';
 // P3-152：从 enemy 公共入口引用 fromStorageBase，避免穿透到 @/modules/enemy/db（违反模块边界 error 规则）
 import { fromStorageBase } from '@/modules/enemy';
-import type { BossStorage, BossTemplate } from './types';
+import type { BossStorage, BossTemplate, BossPhase } from './types';
 
 /**
  * Boss 数据层服务
@@ -54,11 +54,40 @@ export class BossDbService {
         skillPool: boss.skillPool || undefined,
         aiStrategy: boss.aiStrategy || undefined,
         attackType: boss.attackType || undefined,
-        phases: boss.phases || undefined,
+        // P15-022 修复：phases 落盘前做形状校验，杜绝 admin 占位/手改的非法结构入库
+        phases: this.normalizePhases(boss.phases),
         intro: boss.intro || undefined,
         drops: boss.drops || undefined
       });
     });
+  }
+
+  /**
+   * P15-022 修复：Boss 阶段落盘前的形状校验与容错归一化
+   *
+   * admin 占位示例结构与真实阶段结构不一致（缺 mechanics、hpThreshold 非法），
+   * 原样入库会导致 createBossInstance 读取 phase.mechanics.map 时抛错。
+   *
+   * 归一化规则：
+   * - 非数组 / 空数组 → undefined（视同未配置阶段）
+   * - 单阶段缺少 hpThreshold 或不是有限数值 → 丢弃该阶段并记录错误（不吞异常）
+   * - 单阶段 mechanics 缺失/非数组 → 补空数组容错（引擎按无机制处理）
+   *
+   * @param phases - 原始阶段配置（可能来自 admin 的可编辑数据，运行时结构不受类型约束）
+   * @returns 归一化后的合法阶段数组，无合法阶段时返回 undefined
+   */
+  private normalizePhases(phases: BossPhase[] | undefined): BossPhase[] | undefined {
+    // 非数组（undefined/null/对象等）视同未配置；空数组保留为 []（与原 `|| undefined` 语义一致）
+    if (!Array.isArray(phases)) return undefined;
+    const valid: BossPhase[] = [];
+    for (const phase of phases) {
+      if (!phase || typeof phase !== 'object' || !Number.isFinite(phase.hpThreshold)) {
+        console.error('[BossDb] 忽略非法 Boss 阶段：hpThreshold 缺失或非数值', phase);
+        continue;
+      }
+      valid.push({ ...phase, mechanics: Array.isArray(phase.mechanics) ? phase.mechanics : [] });
+    }
+    return valid;
   }
 
   /**

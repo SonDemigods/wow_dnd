@@ -14,10 +14,10 @@
  *  - 不 mock db service，确保 put/get/delete/toArray 真实执行
  */
 import 'fake-indexeddb/auto';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { bossDbService } from '@/modules/boss/db';
 import { db } from '@/modules/data/core';
-import type { BossTemplate, BossStorage } from '@/modules/boss/types';
+import type { BossTemplate, BossStorage, BossPhase } from '@/modules/boss/types';
 
 // ==================== 测试数据构造 helper ====================
 
@@ -266,6 +266,75 @@ describe('BossDbService - Boss 数据层（fake-indexeddb 真实 CRUD）', () =>
 
       const result = await bossDbService.getBossTemplate('no-intro');
       expect(result!.intro).toBeUndefined();
+    });
+  });
+
+  // -------------------- P15-022：phases 落盘归一化 --------------------
+
+  describe('saveBossTemplate：phases 归一化（P15-022）', () => {
+    it('phases 非数组（null）时视同未配置，读回 undefined', async () => {
+      // Arrange：admin/手改数据可能给出非数组 phases
+      const boss = makeBoss({ id: 'bad-phases', phases: null as unknown as BossPhase[] });
+
+      // Act
+      await bossDbService.saveBossTemplate(boss);
+
+      // Assert：非数组视同未配置
+      const result = await bossDbService.getBossTemplate('bad-phases');
+      expect(result!.phases).toBeUndefined();
+    });
+
+    it('hpThreshold 非法的条目被丢弃并记录错误，合法条目保留', async () => {
+      // Arrange：两条非法（缺阈值 / NaN 阈值）+ 一条合法
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const boss = makeBoss({
+        id: 'mixed-phases',
+        phases: [
+          { name: '缺阈值' },
+          { hpThreshold: NaN, name: 'NaN 阈值' },
+          { hpThreshold: 0.5, name: '合法阶段', dialogue: [] },
+        ] as unknown as BossPhase[],
+      });
+
+      // Act
+      await bossDbService.saveBossTemplate(boss);
+
+      // Assert：仅合法条目入库，非法条目逐条记录错误（不静默吞掉）
+      const result = await bossDbService.getBossTemplate('mixed-phases');
+      expect(result!.phases).toHaveLength(1);
+      expect(result!.phases![0].name).toBe('合法阶段');
+      expect(errorSpy).toHaveBeenCalledTimes(2);
+      errorSpy.mockRestore();
+    });
+
+    it('合法阶段缺失 mechanics 时补空数组', async () => {
+      // Arrange：admin 占位结构缺 mechanics
+      const boss = makeBoss({
+        id: 'no-mechanics',
+        phases: [{ hpThreshold: 0.5, name: '阶段一', dialogue: [] }] as unknown as BossPhase[],
+      });
+
+      // Act
+      await bossDbService.saveBossTemplate(boss);
+
+      // Assert：mechanics 归一化为 []，避免引擎 map 抛错
+      const result = await bossDbService.getBossTemplate('no-mechanics');
+      expect(result!.phases![0].mechanics).toEqual([]);
+    });
+
+    it('mechanics 非数组时同样归一化为空数组', async () => {
+      // Arrange
+      const boss = makeBoss({
+        id: 'bad-mechanics',
+        phases: [{ hpThreshold: 0.5, name: '阶段一', mechanics: '占位字符串' }] as unknown as BossPhase[],
+      });
+
+      // Act
+      await bossDbService.saveBossTemplate(boss);
+
+      // Assert
+      const result = await bossDbService.getBossTemplate('bad-mechanics');
+      expect(result!.phases![0].mechanics).toEqual([]);
     });
   });
 });

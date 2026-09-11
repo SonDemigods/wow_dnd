@@ -51,22 +51,26 @@ export type BossIntroEffect = 'darken' | 'shake' | 'flame' | 'freeze' | 'lightni
  * - `summon_elite`：召唤精英怪
  * - `damage_shield`：伤害护盾
  * - `invulnerable`：无敌
- * - `reflect_damage`：反弹伤害
- * - `enrage`：狂暴（提升攻击力）
- * - `aoe_attack`：范围攻击
- * - `charge_attack`：冲锋攻击
- * - `stun_player`：眩晕玩家
- * - `silence_player`：沉默玩家
- * - `debuff_aura`：减益光环
- * - `arena_hazard`：场地危险（环境伤害）
- * - `healing_zone`：治疗区域
- * - `split`：分裂
- * - `revive`：复活
- * - `steal_buff`：偷取增益
- * - `counter_stance`：反击姿态
+ * - `reflect_damage`：反弹伤害（已实现）
+ * - `enrage`：狂暴（提升攻击力，已实现）
+ * - `aoe_attack`：范围攻击（已实现）
+ * - `charge_attack`：冲锋攻击【预留未实现：仅置 charging 标记，combat 层未消费】
+ * - `stun_player`：眩晕玩家【预留未实现：执行器空转，combat 层未施加控制】
+ * - `silence_player`：沉默玩家【预留未实现：执行器空转，combat 层未施加控制】
+ * - `debuff_aura`：减益光环【预留未实现：仅置 debuffAura 标记，combat 层未应用】
+ * - `arena_hazard`：场地危险（环境伤害）【预留未实现：执行器空转，UI 特效未接入】
+ * - `healing_zone`：治疗区域【预留未实现：仅置 healingZone 标记，combat 层未应用】
+ * - `split`：分裂【预留未实现：执行器空转，combat 层未实现】
+ * - `revive`：复活（已实现）
+ * - `steal_buff`：偷取增益【预留未实现：执行器空转，combat 层未实现】
+ * - `counter_stance`：反击姿态（已实现）
+ *
+ * P15-023：标注"预留未实现"的机制执行器仅置标记或空转，配置后无实际战斗效果；
+ * 保留其类型定义是为兼容 admin 已存配置的反序列化，请勿删除。
  *
  * @see BossMechanic.type 每个机制实例需指定一个机制类型
  * @see BossPhase.mechanics Boss 阶段通过机制列表配置战斗行为
+ * @see engine.ts mechanicExecutors 执行器实现现状清单
  */
 export type BossMechanicType =
   | 'summon_minions' | 'summon_elite'
@@ -183,7 +187,8 @@ export interface BossPhase {
  * @property {[number, number]} damage - 伤害范围 [最小值, 最大值]
  * @property {number} xp - 经验值奖励（基础值，实际奖励会根据等级缩放）
  * @property {number} gold - 金币奖励（基础值，实际奖励会根据等级缩放）
- * @property {DangerLevel} dangerLevel - 危险等级（影响奖励缩放和 AI 行为）
+ * @property {DangerLevel} dangerLevel - 危险等级（人工难度标签，仅后台展示/筛选用；
+ *   P15-713 校正：运行时不参与奖励缩放与 AI 决策，缩放只看 level）
  * @property {1} isBoss - Boss 标记（恒为 1，区分于普通敌人的 config_mobs 表，对应 BossTemplate.isBoss: true）
  * @property {number|null} [physicalAttack] - 物理攻击力（null 表示未配置，由等级缩放推导）
  * @property {number|null} [physicalDefense] - 物理防御力（null 表示未配置，由等级缩放推导）
