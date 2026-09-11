@@ -15,6 +15,8 @@
  * - setBossCreateFn mock 验证 Boss 创建回调注入与清除（阶段四）
  * - boss/db、boss/service mock 避免 GameBootstrap 顶层导入触发真实模块加载
  * - 使用 createTestPinia 激活 Pinia（mock 的 store 需要在 Pinia 上下文中）
+ * - P15-956：errorReporter / 角色 Store / 天赋 Store / 宠物 Store mock，
+ *   覆盖 Layer 3.5"角色数据缺失"分支的上报行为与 dispose 的天赋回调清理计次
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { createTestPinia } from '../utils/setup';
@@ -33,6 +35,15 @@ const hoisted = vi.hoisted(() => ({
   clearInventoryExternalCallbacksMock: vi.fn(),
   setQuestExternalCallbacksMock: vi.fn(),
   clearQuestExternalCallbacksMock: vi.fn(),
+  // P15-956：errorReporter / 天赋 Store / 宠物 Store / 角色 Store 均改为 mock，
+  // 以便断言"角色数据缺失"分支的上报行为与 dispose 的天赋清理计次
+  errorReportMock: vi.fn(),
+  getCharacterDataMock: vi.fn(),
+  talentInitializeMock: vi.fn().mockResolvedValue(undefined),
+  talentSetPetCallbacksMock: vi.fn(),
+  talentClearPetCallbacksMock: vi.fn(),
+  unlockPetMock: vi.fn(),
+  lockPetMock: vi.fn(),
 }));
 
 const logInitMock = vi.fn().mockResolvedValue(undefined);
@@ -57,8 +68,10 @@ vi.mock('@/modules/inventory/store', () => ({
 }));
 
 const equipmentInitMock = vi.fn().mockResolvedValue(undefined);
+// P15-201：dispose 会调用 equipmentStore.clearState 清理装备运行时状态
+const equipmentClearStateMock = vi.fn();
 vi.mock('@/modules/equipment/store', () => ({
-  useEquipmentStore: () => ({ initialize: equipmentInitMock }),
+  useEquipmentStore: () => ({ initialize: equipmentInitMock, clearState: equipmentClearStateMock }),
   setInventoryCallbacks: hoisted.setInventoryCallbacksMock,
   clearInventoryCallbacks: hoisted.clearInventoryCallbacksMock,
 }));
@@ -142,6 +155,30 @@ vi.mock('@/modules/boss/service', () => ({
   createBossInstance: vi.fn(),
 }));
 
+/**
+ * P15-956 新增 mock：
+ * - errorReporter：断言"角色数据缺失"分支是否上报（Layer 3.5 无 else 时故障不可观测）
+ * - 角色 Store：控制 getCharacterData 返回值以覆盖 if / else 两条分支
+ * - 天赋 Store：断言 initialize/setPetCallbacks 调用与 dispose 的回调清理计次
+ * - 宠物 Store：验证宠物回调注入指向正确的 petStore 方法
+ */
+vi.mock('@/utils/errorReport', () => ({
+  errorReporter: { report: hoisted.errorReportMock },
+}));
+vi.mock('@/modules/character/store', () => ({
+  useCharacterStore: () => ({ getCharacterData: hoisted.getCharacterDataMock }),
+}));
+vi.mock('@/modules/character/talents', () => ({
+  useTalentStore: () => ({
+    initialize: hoisted.talentInitializeMock,
+    setPetCallbacks: hoisted.talentSetPetCallbacksMock,
+    clearPetCallbacks: hoisted.talentClearPetCallbacksMock,
+  }),
+}));
+vi.mock('@/modules/combat/pets', () => ({
+  usePetStore: () => ({ unlockPet: hoisted.unlockPetMock, lockPet: hoisted.lockPetMock }),
+}));
+
 import { gameBootstrap } from '@/services/GameBootstrap';
 
 describe('GameBootstrap 游戏初始化编排服务', () => {
@@ -151,6 +188,7 @@ describe('GameBootstrap 游戏初始化编排服务', () => {
       logInitMock,
       inventoryInitMock,
       equipmentInitMock,
+      equipmentClearStateMock,
       skillInitMock,
       mapInitMock,
       explorationInitMock,
@@ -165,7 +203,17 @@ describe('GameBootstrap 游戏初始化编排服务', () => {
       hoisted.clearInventoryExternalCallbacksMock,
       hoisted.setQuestExternalCallbacksMock,
       hoisted.clearQuestExternalCallbacksMock,
+      hoisted.errorReportMock,
+      hoisted.getCharacterDataMock,
+      hoisted.talentInitializeMock,
+      hoisted.talentSetPetCallbacksMock,
+      hoisted.talentClearPetCallbacksMock,
+      hoisted.unlockPetMock,
+      hoisted.lockPetMock,
     ].forEach(m => m.mockClear());
+    // P15-956：默认无角色数据（对应"未选中角色/角色数据缺失"场景），
+    // 需要覆盖天赋树初始化分支的用例在用例内自行 mockReturnValue
+    hoisted.getCharacterDataMock.mockReturnValue(null);
   });
 
   describe('initialize：按依赖顺序初始化各模块', () => {
@@ -345,6 +393,52 @@ describe('GameBootstrap 游戏初始化编排服务', () => {
     });
   });
 
+  // -------------------- Layer 3.5：天赋树与宠物回调（P15-956） --------------------
+  describe('initialize：Layer 3.5 天赋树与宠物回调（P15-956）', () => {
+    it('P15-956：角色数据缺失时上报 errorReporter 并中文告警，不初始化天赋树', async () => {
+      // Arrange：角色数据缺失
+      hoisted.getCharacterDataMock.mockReturnValue(null);
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      // Act
+      await gameBootstrap.initialize('char_1');
+
+      // Assert：故障可观测（上报 + 中文提示），且明确跳过天赋树初始化与宠物回调注入
+      expect(hoisted.errorReportMock).toHaveBeenCalledTimes(1);
+      const reportCall = hoisted.errorReportMock.mock.calls[0];
+      expect((reportCall[0] as Error).message).toContain('角色数据缺失，天赋树未初始化、宠物天赋链路未注入');
+      expect(reportCall[2].context).toContain('Layer3.5');
+      expect(reportCall[2].characterId).toBe('char_1');
+      expect(warnSpy.mock.calls.some(call => String(call[0]).includes('角色数据缺失'))).toBe(true);
+      expect(hoisted.talentInitializeMock).not.toHaveBeenCalled();
+      expect(hoisted.talentSetPetCallbacksMock).not.toHaveBeenCalled();
+      warnSpy.mockRestore();
+    });
+
+    it('P15-956：角色数据存在时初始化天赋树并注入宠物回调，不上报缺失告警', async () => {
+      // Arrange
+      hoisted.getCharacterDataMock.mockReturnValue({
+        classId: 'warrior',
+        level: 12,
+        talentAllocations: {},
+      });
+
+      // Act
+      await gameBootstrap.initialize('char_1');
+
+      // Assert：Layer 3.5 正常分支行为不变（回归保护）
+      expect(hoisted.talentInitializeMock).toHaveBeenCalledWith('warrior', 12, {});
+      expect(hoisted.talentSetPetCallbacksMock).toHaveBeenCalledTimes(1);
+      expect(hoisted.errorReportMock).not.toHaveBeenCalled();
+      // 注入的宠物回调指向当前 petStore 的 unlockPet / lockPet（P3-172 回调注入语义）
+      const [unlockPet, lockPet] = hoisted.talentSetPetCallbacksMock.mock.calls[0];
+      unlockPet('wolf');
+      lockPet('wolf');
+      expect(hoisted.unlockPetMock).toHaveBeenCalledWith('wolf');
+      expect(hoisted.lockPetMock).toHaveBeenCalledWith('wolf');
+    });
+  });
+
   describe('dispose：清理资源', () => {
     it('调用 exploration store 的 dispose', () => {
       // Act
@@ -378,6 +472,15 @@ describe('GameBootstrap 游戏初始化编排服务', () => {
       expect(hoisted.clearInventoryCallbacksMock).toHaveBeenCalledTimes(1);
     });
 
+    // P15-201 修复：dispose 需清理装备运行时状态，避免登出/角色切换后残留上一角色装备
+    it('dispose 清理装备运行时状态（P15-201）', () => {
+      // Act
+      gameBootstrap.dispose();
+
+      // Assert
+      expect(equipmentClearStateMock).toHaveBeenCalledTimes(1);
+    });
+
     it('清除敌人模块的 Boss 创建回调引用（阶段四：避免回调泄漏）', () => {
       // Act
       gameBootstrap.dispose();
@@ -403,6 +506,17 @@ describe('GameBootstrap 游戏初始化编排服务', () => {
       expect(explorationDisposeMock).toHaveBeenCalledTimes(1);
       expect(combatDisposeMock).toHaveBeenCalledTimes(1);
       expect(audioDisposeMock).toHaveBeenCalledTimes(1);
+    });
+
+    // P15-956 修复：Layer 3.5 注入的宠物天赋回调必须在 dispose 时清除（与 setPetCallbacks 配对），
+    // 否则天赋模块会持有上一角色的 petStore 闭包；talentStore.reset() 由角色生命周期负责，
+    // 不在此重复调用（重复 removeBonus 会造成属性加成二次扣除），故此处置入计次即清理到位。
+    it('dispose 清除天赋模块注入的宠物回调（与 initialize 配对，P15-956）', () => {
+      // Act
+      gameBootstrap.dispose();
+
+      // Assert
+      expect(hoisted.talentClearPetCallbacksMock).toHaveBeenCalledTimes(1);
     });
   });
 });

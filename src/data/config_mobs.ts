@@ -1,6 +1,8 @@
 /**
  * @fileoverview 普通怪物数据模块
- * @description 对应 config_mobs 表，包含所有普通可遭遇怪物的属性和掉落信息
+ * @description 对应 config_mobs 表，包含所有普通可遭遇怪物的属性。
+ *              掉落由所在区域的 lootPool 决定，本表 drops 字段不参与普通怪物掉落结算
+ *              （P15-712 校正，详见 useLootHandler.handleLoot）
  * @module data/mobs
  */
 

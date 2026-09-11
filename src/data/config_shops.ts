@@ -53,7 +53,8 @@ export const SHOPS: ShopConfig[] = [
     icon: 'game-icons:hooded-figure',
     refreshInterval: 1800000,
   },
-  // P3-161：新增装备商店，补全装备获取渠道（配合怪物 drops 与职业专属装备）
+  // P3-161：新增装备商店，补全装备获取渠道（配合区域掉落与职业专属装备）
+  // P15-712 校正：原注释提及"怪物 drops"，但普通怪物掉落走区域 lootPool，drops 不参与结算
   {
     id: 'weapon_shop',
     name: '铁匠铺',

@@ -66,6 +66,7 @@ export const EFFECT_ICONS: Record<string, string> = {
   regen:       'regeneration',
   thorn:       'cactus',
   vulnerable:  'heart-organ',
+  defend_stance: 'shield',
 };
 
 /** 效果图标回退值 */

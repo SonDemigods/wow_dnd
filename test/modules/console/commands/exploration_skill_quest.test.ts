@@ -27,10 +27,18 @@ vi.mock('@/modules/exploration/store', () => ({
 const mapMock = {
   getLocationsByContinent: vi.fn(),
   enterZone: vi.fn(),
+  getLocationData: vi.fn(),
 };
 
 vi.mock('@/modules/map/store', () => ({
   useMapStore: () => mapMock,
+}));
+
+// P15-616：goto 读取当前角色等级传入 enterZone，需 mock character store 提供 level
+const characterMock = { level: 10 };
+
+vi.mock('@/modules/character', () => ({
+  useCharacterStore: () => characterMock,
 }));
 
 // mock db（替代原 @/data/config_locations CONTINENTS mock）
@@ -94,6 +102,8 @@ describe('console/commands - 探索/技能/任务类命令', () => {
     questMock.availableQuests = [];
     questMock.activeQuests = [];
     questMock.completedQuests = [];
+    // P15-616：重置角色等级默认值（用例内按需覆盖）
+    characterMock.level = 10;
   });
 
   // -------------------- exploration --------------------
@@ -123,18 +133,46 @@ describe('console/commands - 探索/技能/任务类命令', () => {
         logSpy.mockRestore();
       });
 
-      it('有效地点 ID 时调用 enterZone', async () => {
+      it('有效地点 ID 时携带角色等级调用 enterZone', async () => {
+        // Arrange：地点存在，角色等级满足门槛
+        mapMock.getLocationData.mockReturnValue({ id: 'ironforge', name: '铁炉堡', levelRange: [1, 10] });
+        characterMock.level = 10;
         mapMock.enterZone.mockReturnValue(true);
+
+        // Act
         const result = await exec('goto ironforge');
+
+        // Assert：P15-616 enterZone 需带 playerLevel 参数
         expect(result).toEqual({ success: true, message: '已传送到 ironforge' });
-        expect(mapMock.enterZone).toHaveBeenCalledWith('ironforge');
+        expect(mapMock.enterZone).toHaveBeenCalledWith('ironforge', 10);
       });
 
-      it('enterZone 返回 false 时返回失败', async () => {
-        mapMock.enterZone.mockReturnValue(false);
+      it('地点不存在时返回未找到提示且不调用 enterZone', async () => {
+        // Arrange：地点查询返回 undefined
+        mapMock.getLocationData.mockReturnValue(undefined);
+
+        // Act
         const result = await exec('goto unknown');
+
+        // Assert
         expect(result.success).toBe(false);
         expect(result.message).toContain('未找到地点: unknown');
+        expect(mapMock.enterZone).not.toHaveBeenCalled();
+      });
+
+      it('P15-616：地点存在但角色等级不足时被拒绝', async () => {
+        // Arrange：地点要求 10 级，角色仅 3 级，enterZone 因等级校验返回 false
+        mapMock.getLocationData.mockReturnValue({ id: 'caern', name: '恐惧魔域', levelRange: [10, 20] });
+        characterMock.level = 3;
+        mapMock.enterZone.mockReturnValue(false);
+
+        // Act
+        const result = await exec('goto caern');
+
+        // Assert：区分"等级不足"而非"未找到"
+        expect(result.success).toBe(false);
+        expect(result.message).toContain('等级不足');
+        expect(result.message).toContain('10');
       });
     });
 

@@ -10,8 +10,63 @@
  *  - 直接调用 exec() 验证命令行为，不依赖 window.cmd 挂载
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { createTestPinia } from '../../../utils/setup';
+import { eventBus, GameEvents } from '@/modules/bus';
 
 // ==================== Mock ====================
+
+/**
+ * P15-950：level 降级链路会调用真实 talentStore（updateLevel / canUnlearn / unlearn），
+ * 天赋 service 依赖 configCache 读取天赋树，故此处以固定夹具替换配置缓存。
+ */
+const { warriorTalentTrees } = vi.hoisted(() => ({
+  warriorTalentTrees: [
+    {
+      id: 'warrior_fire',
+      name: '火焰',
+      classId: 'warrior',
+      icon: 'game-icons:flame',
+      description: '测试天赋树',
+      talents: [
+        {
+          id: 'w_t1',
+          name: '强化力量',
+          description: '',
+          icon: 'game-icons:strength',
+          tier: 1,
+          maxRank: 2,
+          effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 1 }],
+        },
+        {
+          id: 'w_t2',
+          name: '强化敏捷',
+          description: '',
+          icon: 'game-icons:agility',
+          tier: 2,
+          maxRank: 2,
+          requires: ['w_t1'],
+          effects: [],
+        },
+      ],
+    },
+  ],
+}));
+
+vi.mock('@/modules/config', () => ({
+  configCache: {
+    getTalentTreesByClassId: (classId: string) =>
+      classId === 'warrior' ? warriorTalentTrees : [],
+    getTalentById: (talentId: string) => {
+      for (const tree of warriorTalentTrees) {
+        const talent = tree.talents.find(t => t.id === talentId);
+        if (talent) return { talent, tree };
+      }
+      return undefined;
+    },
+    loadTalentTrees: vi.fn(() => Promise.resolve()),
+    loadAll: vi.fn(() => Promise.resolve()),
+  },
+}));
 
 const characterMock = {
   getCharacterData: vi.fn(),
@@ -22,6 +77,7 @@ const characterMock = {
   reset: vi.fn().mockResolvedValue(undefined),
   resurrect: vi.fn().mockResolvedValue(undefined),
   applyBonus: vi.fn().mockResolvedValue(undefined),
+  removeBonus: vi.fn().mockResolvedValue(undefined),
   persistCharacter: vi.fn().mockResolvedValue(undefined),
   character: null as Record<string, unknown> | null,
   level: 1,
@@ -42,30 +98,36 @@ vi.mock('@/modules/character/store', () => ({
 // 触发 character 命令注册
 import '@/modules/console/commands/character';
 import { exec, getCommands } from '@/modules/console/framework';
+import { useTalentStore } from '@/modules/character/talents';
 
 // ==================== 测试用例 ====================
 
 describe('console/commands/character - 角色类命令', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // P15-950：level 降级链路使用真实 talentStore，需要激活 Pinia
+    createTestPinia();
+    eventBus.clearAll();
     // 重置 character mock 的 level 默认值
     characterMock.level = 1;
     characterMock.currentCharacterId = 'c1';
-    // P11-503：level 降级命令通过 store.character 直接修改属性
+    // P11-503：level 降级命令按 store.character 重算等级/点数
     // P14-715：降级后调用 recalculateHpMp，需提供完整字段
+    const zeroStats = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
     characterMock.character = {
+      id: 'c1', name: 'Hero',
       level: 5, exp: 100, expToNextLevel: 500,
-      hp: 50, maxHp: 100, mana: 30, maxMana: 60,
-      stats: { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
-      potionStats: { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 },
-      allocatedStats: { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 },
-    };
-    characterMock.getCharacterData.mockReturnValue({
-      id: 'c1', name: 'Hero', level: 5,
-      hp: 50, maxHp: 100, mana: 30, maxMana: 60,
-      gold: 200, exp: 100, expToNextLevel: 500,
+      hp: 50, maxHp: 100, mana: 30, maxMana: 60, gold: 200,
       factionId: 'alliance', raceId: 'human', classId: 'warrior',
-    });
+      stats: { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
+      potionStats: { ...zeroStats },
+      allocatedStats: { ...zeroStats },
+      unallocatedPoints: 0,
+      talentAllocations: {},
+    };
+    // 与真实 store 对齐：getCharacterData 与 character 同源
+    // （talentStore.unlearn 会经 getCharacterData 回写 character，两者不同源会丢字段）
+    characterMock.getCharacterData.mockImplementation(() => characterMock.character);
   });
 
   // -------------------- stats --------------------
@@ -237,6 +299,92 @@ describe('console/commands/character - 角色类命令', () => {
       expect(result.success).toBe(true);
       expect(characterMock.reset).not.toHaveBeenCalled();
       expect(characterMock.gainExp).toHaveBeenCalled();
+    });
+
+    // -------------------- P15-950：降级重算预算 --------------------
+    describe('降级重算升级点与天赋点预算（P15-950）', () => {
+      /** 构造降级链路需要的完整角色字段（缺字段会掩盖重算逻辑） */
+      function makeCharacter(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+        const zero = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
+        return {
+          id: 'c1', name: 'Hero', gold: 200,
+          factionId: 'alliance', raceId: 'human', classId: 'warrior',
+          level: 20, exp: 0, expToNextLevel: 0,
+          hp: 100, maxHp: 100, mana: 50, maxMana: 50,
+          stats: { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 },
+          potionStats: { ...zero },
+          allocatedStats: { ...zero },
+          unallocatedPoints: 57,
+          talentAllocations: {},
+          ...overrides,
+        };
+      }
+
+      it('未超预算时按新等级重算 unallocatedPoints 并保留已分配属性', async () => {
+        // Arrange
+        characterMock.level = 20;
+        characterMock.character = makeCharacter({
+          allocatedStats: { str: 6, dex: 0, con: 0, int: 0, wis: 0, cha: 0 },
+          unallocatedPoints: 51,
+        });
+        const talentStore = useTalentStore();
+        await talentStore.initialize('warrior', 20, { w_t1: 2, w_t2: 1 });
+        expect(talentStore.totalPoints).toBe(22);
+
+        // Act
+        const result = await exec('level 12');
+
+        // Assert：预算 (12-1)*3=33，已分配 6 → 未分配 27；天赋上限 (12-10+1)*2=6
+        expect(result.success).toBe(true);
+        const char = characterMock.character as Record<string, unknown>;
+        expect(char.level).toBe(12);
+        expect(char.exp).toBe(0);
+        expect(char.unallocatedPoints).toBe(27);
+        expect(char.allocatedStats).toEqual({ str: 6, dex: 0, con: 0, int: 0, wis: 0, cha: 0 });
+        expect(talentStore.totalPoints).toBe(6);
+        expect(talentStore.spentPoints).toBe(3);
+        expect(characterMock.persistCharacter).toHaveBeenCalled();
+      });
+
+      it('超预算时回收属性点并逐点回收天赋点', async () => {
+        // Arrange：等级 20 已分配 30 属性点 + 4 天赋点，降到 5 级预算仅 12 点 / 0 天赋点
+        characterMock.level = 20;
+        characterMock.character = makeCharacter({
+          allocatedStats: { str: 20, dex: 10, con: 0, int: 0, wis: 0, cha: 0 },
+          unallocatedPoints: 27,
+          talentAllocations: { w_t1: 2, w_t2: 2 },
+        });
+        const talentStore = useTalentStore();
+        await talentStore.initialize('warrior', 20, { w_t1: 2, w_t2: 2 });
+        expect(talentStore.spentPoints).toBe(4);
+
+        // Act
+        const result = await exec('level 5');
+
+        // Assert
+        expect(result.success).toBe(true);
+        const char = characterMock.character as Record<string, unknown>;
+        expect(char.unallocatedPoints).toBe(12);
+        expect(char.allocatedStats).toEqual({ str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 });
+        expect(talentStore.totalPoints).toBe(0);
+        expect(talentStore.spentPoints).toBe(0);
+        expect(talentStore.allocations).toEqual({});
+        expect(result.message).toContain('回收超预算天赋点 4');
+      });
+
+      it('降级后发送 CHARACTER_LEVEL_UP 事件', async () => {
+        // Arrange
+        const onLevelUp = vi.fn();
+        eventBus.on(GameEvents.CHARACTER_LEVEL_UP, onLevelUp);
+        characterMock.level = 10;
+
+        // Act
+        await exec('level 3');
+
+        // Assert
+        expect(onLevelUp).toHaveBeenCalledWith({ oldLevel: 10, newLevel: 3 });
+        eventBus.off(GameEvents.CHARACTER_LEVEL_UP, onLevelUp);
+      });
     });
   });
 

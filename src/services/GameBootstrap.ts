@@ -117,6 +117,8 @@ export class GameBootstrapService {
           .reduce((sum, slot) => sum + slot.count, 0);
       },
       addItemToInventory: (itemId, quantity) => inventoryStore.addItem(itemId, quantity),
+      // P15-504：任务交付扣除 collect 目标物品（走 removeItem，不带 quest kind 禁丢门禁）
+      removeItemFromInventory: (itemId, quantity) => inventoryStore.removeItem(itemId, quantity),
     });
 
     // P9-077 修复：注入形态系统外部上下文（character/log Store 方法）
@@ -170,6 +172,17 @@ export class GameBootstrapService {
         (petType: string) => petStore.unlockPet(petType as PetType),
         (petType: string) => petStore.lockPet(petType as PetType),
       );
+    } else {
+      // P15-956 修复：角色数据缺失原先没有 else 分支也不上报，产出的会话既无天赋树
+      // 也未注入宠物天赋链路（setPetCallbacks），talent 侧异常表现（宠物无法解锁/加成缺失）不可观测。
+      // 仅补齐可观测性（errorReporter 上报 + 中文告警），不擅自伪造 classId 初始化，
+      // 也不在此中断初始化：其余模块仍可正常加载，由上层决定是否重试进入角色。
+      const message = '角色数据缺失，天赋树未初始化、宠物天赋链路未注入';
+      errorReporter.report(new Error(message), 'manual', {
+        context: `GameBootstrap.initialize Layer3.5 跳过天赋树初始化（characterId=${characterId}）`,
+        characterId,
+      });
+      console.warn(`[GameBootstrap] ${message}，请检查角色是否已正确加载`);
     }
 
     // ==================== Layer 4：quest（依赖 inventory 回调 + exploration） ====================
@@ -199,9 +212,10 @@ export class GameBootstrapService {
    * - explorationStore：清理 EventBus 监听器与 UI 回调
    * - audioStore：P3-116 后去抖定时器已移除，dispose 为空操作，保留接口供未来扩展
    * - baseStore：清理 GAME_DATA_UPDATED EventBus 监听器（P3-159 修复）
+   * - logStore：清空内存日志与未读计数（P15-801 修复：未读数曾跨角色残留）
    *
    * 以下 initialize 的 Store 经核查无 EventBus 监听器、定时器或订阅需要清理，故不实现 dispose：
-   * - logStore / inventoryStore / equipmentStore / skillStore / mapStore / questStore
+   * - inventoryStore / equipmentStore / skillStore / mapStore / questStore
    * 若未来这些 Store 新增了需释放的资源，应实现 Disposable 接口并加入 disposables 列表。
    *
    * 新增可释放 Store 时，将其加入下方 disposables 列表即可——
@@ -213,11 +227,13 @@ export class GameBootstrapService {
   dispose(): void {
     // 按初始化逆序收集需清理的 Store
     // combat 最先清理，避免后续 dispose 触发战斗回调
+    // log 最后清理（Layer 1 最先初始化）
     const disposables: Disposable[] = [
       useCombatStore(),
       useExplorationStore(),
       useAudioStore(),
       useBaseStore(),
+      useLogStore(),
     ];
     // P14-804 修复：每个 dispose 单独 try/catch，防止单个 Store dispose 抛错跳过后续清理
     for (const disposable of disposables) {
@@ -231,6 +247,12 @@ export class GameBootstrapService {
     // 清除装备模块的背包回调引用（A1/G1 修复：避免角色切换后回调指向旧 Store 实例）
     clearInventoryCallbacks();
 
+    // P15-201 修复：清理装备运行时状态（equipment + 模板 map + 套装配额）。
+    // equipmentStore 无 EventBus/定时器故未实现 Disposable，但其持有角色级数据，
+    // 登出/角色切换后若不在此清理，会以"新角色 + 旧装备"渲染；
+    // initialize 失败路径经 catch 调用本方法同样生效。clearState 仅清内存不写库，失败场景安全。
+    useEquipmentStore().clearState();
+
     // 清除 inventory ↔ quest 双向回调引用（ARCH-2 修复：避免角色切换后回调指向旧 Store 实例）
     clearInventoryExternalCallbacks();
     clearQuestExternalCallbacks();
@@ -243,6 +265,12 @@ export class GameBootstrapService {
 
     // P10-042 修复：清除天赋模块注入的宠物回调引用，
     // 与 initialize 中的 setPetCallbacks 配对，避免闭包残留指向旧 petStore 实例
+    // P15-956 核查说明：talentStore 无 EventBus 监听器与定时器，其角色级运行时状态
+    // （allocations / currentClassId / lastAppliedStats）由 talentStore.reset() 清理，
+    // 而 reset 内部会 await characterStore.removeBonus 回收已施加的天赋属性加成。
+    // 该回收已由角色生命周期在权威时机调用（登出 / 删除角色 / 转职，见 character/store.ts），
+    // dispose 亦在 GameMain 卸载（含角色未登出的临时卸载）时触发，若在此重复调用 reset，
+    // 会出现"同一份 stat_bonus 被扣除两次"的负向加成，故此处只清除回调引用，不重复 reset。
     useTalentStore().clearPetCallbacks();
   }
 }

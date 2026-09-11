@@ -3,10 +3,10 @@
  *
  * 覆盖 2 个核心方法：
  * 1. initializeCharacterSkills：初始化角色技能数据（查询模板 + 填充技能栏 + 持久化）
- * 2. cascadeDeleteCharacter：级联删除角色关联数据（6 个模块并行删除）
+ * 2. cascadeDeleteCharacter：级联删除角色关联数据（8 个模块并行删除，P15-114 补充 map/combat）
  *
  * Mock 策略：
- * - 全量 mock 6 个依赖的 DbService，断言委托调用与参数透传
+ * - 全量 mock 8 个依赖的 DbService，断言委托调用与参数透传
  * - 验证级联删除使用 Promise.all 并行执行
  *
  * CHR-4 修复验证：character/store.ts 不再直接依赖这些 DbService
@@ -14,18 +14,21 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { characterLifecycleService } from '@/services/CharacterLifecycleService';
 
-/** mock 6 个依赖的 DbService（使用 vi.hoisted 避免 hoisting 问题） */
+/** mock 8 个依赖的 DbService（使用 vi.hoisted 避免 hoisting 问题） */
 const mocks = vi.hoisted(() => ({
   // skill DbService
   getSkillTemplatesByClassMock: vi.fn(),
   saveSkillsDataMock: vi.fn(),
   deleteSkillsDataMock: vi.fn(),
-  // 其他 5 个 DbService 的删除方法
+  // 其他 7 个 DbService 的删除方法
   deleteInventoryMock: vi.fn(),
   deleteEquipmentMock: vi.fn(),
   deleteExplorationDataMock: vi.fn(),
   deleteAdventureLogMock: vi.fn(),
   deleteCharacterQuestsMock: vi.fn(),
+  // P15-114：map / combat 清理（runtime_mapState、runtime_combatLogs）
+  clearMapStateMock: vi.fn(),
+  deleteCharacterCombatLogsMock: vi.fn(),
 }));
 
 vi.mock('@/modules/skill', () => ({
@@ -66,6 +69,18 @@ vi.mock('@/modules/quest', () => ({
   },
 }));
 
+vi.mock('@/modules/map', () => ({
+  mapDbService: {
+    clearMapState: mocks.clearMapStateMock,
+  },
+}));
+
+vi.mock('@/modules/combat', () => ({
+  combatDbService: {
+    deleteCharacterCombatLogs: mocks.deleteCharacterCombatLogsMock,
+  },
+}));
+
 const {
   getSkillTemplatesByClassMock,
   saveSkillsDataMock,
@@ -75,6 +90,8 @@ const {
   deleteExplorationDataMock,
   deleteAdventureLogMock,
   deleteCharacterQuestsMock,
+  clearMapStateMock,
+  deleteCharacterCombatLogsMock,
 } = mocks;
 
 describe('CharacterLifecycleService 角色生命周期服务', () => {
@@ -88,6 +105,8 @@ describe('CharacterLifecycleService 角色生命周期服务', () => {
       deleteExplorationDataMock,
       deleteAdventureLogMock,
       deleteCharacterQuestsMock,
+      clearMapStateMock,
+      deleteCharacterCombatLogsMock,
     ].forEach(m => m.mockReset());
   });
 
@@ -186,7 +205,7 @@ describe('CharacterLifecycleService 角色生命周期服务', () => {
   // ========================================================================
 
   describe('cascadeDeleteCharacter 级联删除角色数据', () => {
-    it('应并行删除 6 个模块的角色关联数据', async () => {
+    it('应并行删除 8 个模块的角色关联数据', async () => {
       // Arrange: 所有删除方法返回成功
       deleteSkillsDataMock.mockResolvedValue(undefined);
       deleteInventoryMock.mockResolvedValue(undefined);
@@ -194,17 +213,21 @@ describe('CharacterLifecycleService 角色生命周期服务', () => {
       deleteExplorationDataMock.mockResolvedValue(undefined);
       deleteAdventureLogMock.mockResolvedValue(undefined);
       deleteCharacterQuestsMock.mockResolvedValue(undefined);
+      clearMapStateMock.mockResolvedValue(undefined);
+      deleteCharacterCombatLogsMock.mockResolvedValue(undefined);
 
       // Act
       await characterLifecycleService.cascadeDeleteCharacter('char_001');
 
-      // Assert: 验证 6 个删除方法都被调用
+      // Assert: 验证 8 个删除方法都被调用（P15-114 补充 map/combat）
       expect(deleteSkillsDataMock).toHaveBeenCalledWith('char_001');
       expect(deleteInventoryMock).toHaveBeenCalledWith('char_001');
       expect(deleteEquipmentMock).toHaveBeenCalledWith('char_001');
       expect(deleteExplorationDataMock).toHaveBeenCalledWith('char_001');
       expect(deleteAdventureLogMock).toHaveBeenCalledWith('char_001');
       expect(deleteCharacterQuestsMock).toHaveBeenCalledWith('char_001');
+      expect(clearMapStateMock).toHaveBeenCalledWith('char_001');
+      expect(deleteCharacterCombatLogsMock).toHaveBeenCalledWith('char_001');
     });
 
     it('某个模块删除失败时不应阻止其他模块的删除调用', async () => {
@@ -215,6 +238,8 @@ describe('CharacterLifecycleService 角色生命周期服务', () => {
       deleteExplorationDataMock.mockResolvedValue(undefined);
       deleteAdventureLogMock.mockResolvedValue(undefined);
       deleteCharacterQuestsMock.mockResolvedValue(undefined);
+      clearMapStateMock.mockResolvedValue(undefined);
+      deleteCharacterCombatLogsMock.mockResolvedValue(undefined);
 
       // Act + Assert: Promise.all 会在任一 promise reject 时立即 reject
       await expect(
@@ -235,6 +260,8 @@ describe('CharacterLifecycleService 角色生命周期服务', () => {
         deleteExplorationDataMock,
         deleteAdventureLogMock,
         deleteCharacterQuestsMock,
+        clearMapStateMock,
+        deleteCharacterCombatLogsMock,
       ].forEach(m => m.mockResolvedValue(undefined));
 
       // Act

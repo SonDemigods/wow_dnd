@@ -24,6 +24,9 @@ import { equipmentDbService } from '@/modules/equipment';
 import { explorationDbService } from '@/modules/exploration';
 import { adventureLogDbService } from '@/modules/log';
 import { questDbService } from '@/modules/quest';
+// P15-114 修复：补入 map / combat 两个此前遗漏的清理对象（runtime_mapState、runtime_combatLogs）
+import { mapDbService } from '@/modules/map';
+import { combatDbService } from '@/modules/combat';
 import type { Skill, SkillBar } from '@/modules/skill';
 
 /**
@@ -94,7 +97,7 @@ export class CharacterLifecycleService {
    * 级联删除角色所有关联数据
    *
    * 收口 deleteCharacter 中的跨模块清理：
-   * 并行删除 6 个模块的角色关联数据，确保无孤儿数据残留。
+   * 并行删除 8 个模块的角色关联数据，确保无孤儿数据残留。
    *
    * 删除范围：
    * - skill：char_skills 表
@@ -103,6 +106,8 @@ export class CharacterLifecycleService {
    * - exploration：char_exploration 表
    * - log：runtime_adventureLogs 表
    * - quest：char_quests 表
+   * - map：runtime_mapState 表（P15-114 补充）
+   * - combat：runtime_combatLogs 表（P15-114 补充）
    *
    * @param characterId - 角色 ID
    *
@@ -125,6 +130,9 @@ export class CharacterLifecycleService {
       explorationDbService.deleteExplorationData(characterId),
       adventureLogDbService.deleteAdventureLog(characterId),
       questDbService.deleteCharacterQuests(characterId),
+      // P15-114 修复：补清理此前遗漏的 runtime_mapState 与 runtime_combatLogs 表
+      mapDbService.clearMapState(characterId),
+      combatDbService.deleteCharacterCombatLogs(characterId),
     ]);
     // 汇总失败结果，任一失败则抛出聚合错误（保留全部失败信息便于诊断）
     const failures = results.filter(

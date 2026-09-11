@@ -53,6 +53,14 @@ registerCommand({
       return { success: true, message: '已在上方列出所有可用怪物和Boss' };
     }
 
+    // P15-952 修复：与 win/kill 的守卫口径一致——战斗中禁止召唤新敌人。
+    // 此处不设守卫时，startCombat 内部的 state.reset() 会静默丢弃上一场战斗且不 emit COMBAT_END，
+    // 导致探索侧 onBattleResult 不回写战斗格子与击杀进度，未落盘的战斗日志也被 resetSaveIndex 丢弃。
+    // 列表分支（无参数）为只读查询，无需守卫，故守卫放在此处仅拦截真正开战的分支。
+    if (useCombatStore().isInCombat) {
+      return { success: false, message: '战斗中无法召唤新敌人，请先结束当前战斗' };
+    }
+
     const enemyId = args[0];
     try {
       const enemy = await useEnemyStore().createEnemy(enemyId);
@@ -79,17 +87,19 @@ registerCommand({
  *
  * @param {'victory' | 'fled'} result - 战斗结果类型
  * @param {string} msg - 成功消息
- * @returns {CommandResult} 执行结果
+ * @returns {Promise<CommandResult>} 执行结果
  *
  * @see useCombatStore().endCombat
  * @see win 命令
  * @see flee 命令
  */
-function endCombatCmd(result: 'victory' | 'fled', msg: string): CommandResult {
+async function endCombatCmd(result: 'victory' | 'fled', msg: string): Promise<CommandResult> {
   if (!useCombatStore().isInCombat) {
     return { success: false, message: '当前没有在战斗中' };
   }
-  useCombatStore().endCombat(result);
+  // P15-953 修复：endCombat 为 async（经验/金币/掉落/存档/清理均在结算内），
+  // 原同步调用即返回成功，命令返回时结算尚未完成；窗口内再 spawn 会让上一场结算作用于新战斗状态。
+  await useCombatStore().endCombat(result);
   return { success: true, message: msg };
 }
 
@@ -103,8 +113,9 @@ registerCommand({
   category: 'combat',
   description: '强制结束当前战斗（胜利）',
   usage: 'win',
-  handler() {
-    return endCombatCmd('victory', '战斗已强制胜利');
+  // P15-953 修复：handler 改为 async 并 await，确保命令返回时结算链路已完成
+  async handler() {
+    return await endCombatCmd('victory', '战斗已强制胜利');
   }
 });
 
@@ -118,8 +129,8 @@ registerCommand({
   category: 'combat',
   description: '强制结束当前战斗（逃跑）',
   usage: 'flee',
-  handler() {
-    return endCombatCmd('fled', '已从战斗中逃跑');
+  async handler() {
+    return await endCombatCmd('fled', '已从战斗中逃跑');
   }
 });
 

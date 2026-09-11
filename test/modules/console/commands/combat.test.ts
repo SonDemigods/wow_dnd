@@ -107,6 +107,37 @@ describe('console/commands/combat - 战斗类命令', () => {
       expect(result.success).toBe(false);
       expect(result.message).toContain('未找到敌人: broken');
     });
+
+    // P15-952 修复：战斗中 spawn 会经 startCombat → state.reset() 静默丢弃上一场战斗
+    // 且不 emit COMBAT_END，守卫口径须与 win/kill 一致（拒绝 + 中文提示）
+    it('P15-952：战斗中 spawn 被拒绝且不开战', async () => {
+      // Arrange：正处于战斗中
+      combatMock.isInCombat = true;
+      enemyMock.createEnemy.mockResolvedValue({ id: 'goblin', name: '哥布林', hp: 50 });
+
+      // Act
+      const result = await exec('spawn goblin');
+
+      // Assert：拒绝且完全不触碰敌人创建与 startCombat（不会触发 state.reset 丢弃上一场）
+      expect(result).toEqual({ success: false, message: '战斗中无法召唤新敌人，请先结束当前战斗' });
+      expect(enemyMock.createEnemy).not.toHaveBeenCalled();
+      expect(combatMock.startCombat).not.toHaveBeenCalled();
+    });
+
+    it('P15-952：无参数列出敌人列表不受战斗中守卫影响（只读查询）', async () => {
+      // Arrange
+      combatMock.isInCombat = true;
+      adminQueryMock.queryAllEnemyTemplates.mockResolvedValue({ mobs: [], bosses: [] });
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      // Act
+      const result = await exec('spawn');
+
+      // Assert
+      expect(result.success).toBe(true);
+      expect(adminQueryMock.queryAllEnemyTemplates).toHaveBeenCalled();
+      logSpy.mockRestore();
+    });
   });
 
   // -------------------- win --------------------
@@ -124,6 +155,25 @@ describe('console/commands/combat - 战斗类命令', () => {
       expect(result).toEqual({ success: true, message: '战斗已强制胜利' });
       expect(combatMock.endCombat).toHaveBeenCalledWith('victory');
     });
+
+    // P15-953 修复：endCombat 是 async（经验/金币/掉落/存档/清理都在结算内），
+    // 命令必须 await 它，否则命令返回时结算未完成，窗口内再 spawn 会把结算作用于新战斗
+    it('P15-953：win 命令 resolve 时 endCombat 结算已完成', async () => {
+      // Arrange：endCombat 延迟 resolve 并在结算结束时打点
+      combatMock.isInCombat = true;
+      const settleOrder: string[] = [];
+      combatMock.endCombat.mockImplementation(async () => {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        settleOrder.push('结算完成');
+      });
+
+      // Act
+      const result = await exec('win');
+
+      // Assert：命令返回前结算打点已写入（未 await 时此处数组仍为空）
+      expect(settleOrder).toEqual(['结算完成']);
+      expect(result.success).toBe(true);
+    });
   });
 
   // -------------------- flee --------------------
@@ -138,6 +188,23 @@ describe('console/commands/combat - 战斗类命令', () => {
       combatMock.isInCombat = true;
       const result = await exec('flee');
       expect(result).toEqual({ success: true, message: '已从战斗中逃跑' });
+      expect(combatMock.endCombat).toHaveBeenCalledWith('fled');
+    });
+
+    it('P15-953：flee 命令同样 await endCombat 结算后才返回', async () => {
+      // Arrange
+      combatMock.isInCombat = true;
+      const settleOrder: string[] = [];
+      combatMock.endCombat.mockImplementation(async () => {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        settleOrder.push('结算完成');
+      });
+
+      // Act
+      await exec('flee');
+
+      // Assert
+      expect(settleOrder).toEqual(['结算完成']);
       expect(combatMock.endCombat).toHaveBeenCalledWith('fled');
     });
   });

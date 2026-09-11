@@ -84,3 +84,21 @@ export const SHOP_RARITY_PURCHASE_LIMIT: Partial<Record<ItemRarity, number>> = {
   epic: 3,
   legendary: 1
 };
+
+/**
+ * 单商店回购物品条目（不同 itemId）数量上限（P15-511）
+ *
+ * 防止 soldItems 无界增长耗尽内存与持久化空间，超限的出售请求将被拒绝并提示。
+ *
+ * @see src/modules/shop/store.ts sellItem
+ */
+export const SHOP_SOLD_ITEMS_MAX_ENTRIES = 100;
+
+/**
+ * 单商店回购列表中单个物品的累计数量上限（P15-511）
+ *
+ * 与条目上限配合，避免单一条目数量无限累加。
+ *
+ * @see src/modules/shop/store.ts sellItem
+ */
+export const SHOP_SOLD_ITEM_MAX_QUANTITY = 999;

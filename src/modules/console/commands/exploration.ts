@@ -8,6 +8,7 @@
  */
 import { useExplorationStore } from '@/modules/exploration';
 import { useMapStore } from '@/modules/map';
+import { useCharacterStore } from '@/modules/character';
 import { db } from '@/modules/data';
 import { registerCommand, logTag, STYLE } from '../framework';
 
@@ -35,6 +36,10 @@ registerCommand({
  * 将角色传送到指定地点 ID，跨大陆传送。
  * 无参数时列出所有可用地点。
  *
+ * P15-616 修复：补等级门槛（读当前角色等级传入 enterZone），与普通进入路径
+ * （MapView/onConfirmEnter→enterZone）一致，避免低等级角色经 goto 绕过区域等级限制；
+ * 失败时区分"地点不存在"与"等级不足"并给出中文提示。
+ *
  * @param {string[]} args - args[0] 为地点 ID（空则列出可用列表）
  *
  * @see useMapStore().enterZone
@@ -60,11 +65,23 @@ registerCommand({
     }
 
     const locationId = args[0];
-    const success = useMapStore().enterZone(locationId);
+    const mapStore = useMapStore();
+    // P15-616：先判地点是否存在，以区分"未找到地点"与"等级不足"两种失败
+    const location = mapStore.getLocationData(locationId);
+    if (!location) {
+      return { success: false, message: `未找到地点: ${locationId}，输入 goto 查看可用列表` };
+    }
+
+    // P15-616：读取当前角色等级传入 enterZone，命中等级门槛则拒绝
+    const playerLevel = useCharacterStore().level;
+    const success = mapStore.enterZone(locationId, playerLevel);
     if (success) {
       return { success: true, message: `已传送到 ${locationId}` };
     }
-    return { success: false, message: `未找到地点: ${locationId}，输入 goto 查看可用列表` };
+    return {
+      success: false,
+      message: `等级不足，无法传送到 ${locationId}（需达到 ${location.levelRange[0]} 级）`,
+    };
   }
 });
 

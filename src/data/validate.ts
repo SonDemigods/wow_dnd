@@ -114,15 +114,22 @@ export function validateQuestData(): number {
 }
 
 /**
- * 校验套装定义的 ID 唯一性
+ * 校验套装定义的结构完整性
  *
  * P3-2：防止套装 ID 重复定义导致 setService.getAllSetProgresses 计算错误。
  *
- * @returns 校验通过的套装数量；若存在重复 ID，会在控制台输出错误日志
+ * P15-219 修复：补充两条结构校验（与 setService 的计件口径对齐）：
+ * 1. `parts` 不得重复声明同一槽位 —— 重复声明会让 totalPieces 虚高、UI 部件清单重复；
+ * 2. `bonusTiers` 的 requiredPieces 必须严格递增 —— 乱序或重复门槛会让
+ *    getSetProgress 的 activeTiers / nextTier 判定错乱（同一件数重复激活同档奖励）。
+ *
+ * @returns 校验通过的套装数量；若存在问题，会在控制台输出错误日志
  */
 export function validateItemSets(): number {
   const errors: string[] = [];
   const seenIds = new Set<string>();
+  // P15-219：结构违规的套装 ID（同一套装多条违规只扣减一次有效计数）
+  const invalidSetIds = new Set<string>();
   let duplicateCount = 0;
 
   for (const set of SET_DEFINITIONS) {
@@ -131,16 +138,36 @@ export function validateItemSets(): number {
       duplicateCount++;
     }
     seenIds.add(set.id);
+
+    // P15-219 校验①：parts 槽位不得重复
+    const partSlots = new Set<string>();
+    for (const part of set.parts) {
+      if (partSlots.has(part.slot)) {
+        errors.push(`套装 ${set.id} (${set.name}) 的 parts 重复声明槽位 "${part.slot}"`);
+        invalidSetIds.add(set.id);
+      }
+      partSlots.add(part.slot);
+    }
+
+    // P15-219 校验②：bonusTiers 的 requiredPieces 必须按声明顺序严格递增
+    for (let i = 1; i < set.bonusTiers.length; i++) {
+      const prev = set.bonusTiers[i - 1].requiredPieces;
+      const curr = set.bonusTiers[i].requiredPieces;
+      if (curr <= prev) {
+        errors.push(`套装 ${set.id} (${set.name}) 的 bonusTiers[${i}].requiredPieces=${curr} 未严格大于前一档 ${prev}`);
+        invalidSetIds.add(set.id);
+      }
+    }
   }
 
   if (errors.length > 0) {
     console.error(`[数据校验] 套装数据存在 ${errors.length} 处问题:`);
     errors.forEach(e => console.error(`  - ${e}`));
   } else {
-    console.log(`[数据校验] 套装数据校验通过：${SET_DEFINITIONS.length} 个套装 ID 均唯一`);
+    console.log(`[数据校验] 套装数据校验通过：${SET_DEFINITIONS.length} 个套装的 ID/parts/bonusTiers 均合法`);
   }
 
-  return SET_DEFINITIONS.length - duplicateCount;
+  return SET_DEFINITIONS.length - duplicateCount - invalidSetIds.size;
 }
 
 /**

@@ -48,10 +48,13 @@ export const VISION_RANGE = 3;
 // ==================== Boss 封印（阶段四） ====================
 // Boss 格初始 sealed=true，触发战斗前检查解锁条件。
 // 解锁前点击 Boss 格不触发战斗，UI 显示锁形图标 + 红色警告色（"看得见打不到"的目标感）。
-// 解锁条件A：visitedCells >= BOSS_SEAL_REQUIRED_CELLS（约 1/3 网格，强制充分探索）。
+// 解锁条件A：visitedCells >= BOSS_SEAL_REQUIRED_CELLS（占 10×10=100 格的 30%，强制充分探索）。
 // 解锁条件B（选配）：已击败守卫怪数量 >= GUARD_MONSTER_COUNT；0 表示不启用守卫怪方案。
 
-/** Boss 封印解除所需已探索格数（建议 30，约 10×10 网格的 1/3） */
+/**
+ * Boss 封印解除所需已探索格数（建议 30，占 10×10=100 格的 30%）
+ * P15-966 校正：原注释"约 1/3 网格"与实际不符（30/100 = 30%，非 1/3），已按实现口径改为 30%。
+ */
 export const BOSS_SEAL_REQUIRED_CELLS = 30;
 /** 区域守卫怪数量（Boss 封印解锁条件B，0 表示不启用守卫怪方案） */
 export const GUARD_MONSTER_COUNT = 0;
