@@ -355,12 +355,18 @@ export const useBaseStore = defineStore('base', () => {
     // 过滤出 base 相关类型后重新加载本地缓存
     if (dataUpdatedHandler === null) {
       dataUpdatedHandler = (payload) => {
-        // 仅响应 base 类型或通配符的更新通知
-        // 忽略 'bulk' action：这是 initialize 自身 emit 的，避免循环刷新
-        if (
-          (payload.type === 'base' || payload.type === '*' || payload.id === '*') &&
-          payload.action !== 'bulk'
-        ) {
+        // P15-810 修复：原过滤要求 (type∈{base,*} 或 id==='*') 且 action!=='bulk'，
+        // 而全库实际 emit 的载荷只有两类，且全部被旧条件挡掉 → 缓存失效通道永不执行：
+        //   1) 本 store CRUD：{ type:'faction'|'race'|'class', action:'create'|'update'|'delete', id }
+        //   2) dataInitializer 的 init/repair：{ type:'init'|'repair', action:'bulk', id:'*' }
+        // 现按实际载荷字段过滤：命中 base 关心的三类实体，或任一全量广播（action==='bulk' / id==='*'），
+        // 都重新加载本地缓存；仅排除本 store initialize 自身发出的 'base' 就绪信号以避免自激重载。
+        // 副作用：本 store CRUD 会额外触发一次全量重载（此前由 loadFn 增量刷新），
+        // 属幂等读操作且 loadAllData 不再 emit，不会形成循环。
+        if (payload.type === 'base') return;
+        const isBaseEntity = payload.type === 'faction' || payload.type === 'race' || payload.type === 'class';
+        const isBulkBroadcast = payload.action === 'bulk' || payload.id === '*';
+        if (isBaseEntity || isBulkBroadcast) {
           loadAllData().catch(err => {
             // P2 DB-8 修复：上报 errorReporter 便于运维监测
             console.error('[BaseStore] 响应 GAME_DATA_UPDATED 刷新失败:', err);

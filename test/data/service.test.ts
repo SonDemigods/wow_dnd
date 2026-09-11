@@ -28,8 +28,12 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { db } from '@/modules/data/core';
 import type { GameStateStorage } from '@/modules/data/core';
 import { DataInitializer, BackupService, ImportService } from '@/modules/data/service';
+// P15-911：校验和新口径需在测试内重算（模拟篡改闸门字段后重新签算的攻击者）
+import { calculateBackupChecksum } from '@/modules/data/backup';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { BACKUP_CONFIG } from '@/config/database';
+import { CURRENT_DATA_VERSION, APP_VERSION } from '@/config/version';
+import { markDataMigrated } from '@/modules/data/gameStateHelper';
 import type { BackupFile, BackupData, ImportResult } from '@/modules/data/types';
 import type { CombatLogStorage } from '@/modules/combat/types';
 import type { AdventureLogData, LogEntry } from '@/modules/log/types';
@@ -204,7 +208,10 @@ function createMinimalBackupData(): BackupData {
     adventureLog: [], // P9-060 修复：adventureLog 从 Record 改为 AdventureLogData[]
     map: [],
     shop: [],
-    gameState: {},
+    // P15-904 修复：备份必须携带可识别的数据版本戳，否则导入被显式拒绝
+    gameState: {
+      gameState: { id: 'gameState', dataVersion: CURRENT_DATA_VERSION } as GameStateStorage,
+    },
     shopItems: {},
   };
 }
@@ -361,11 +368,10 @@ describe('DataInitializer 数据初始化服务', () => {
         mockSeedData.CLASS_ABILITIES.reduce((sum, entry) => sum + entry.skills.length, 0) +
         mockSeedData.MONSTER_ABILITIES.length;
       expect(await db.config_skills.count()).toBe(expectedSkills);
-      // 游戏常量
+      // 游戏常量（P15-921 行为变更：initializer 不再写入 game_constants 空记录，
+      // 该键全库零消费，断言由 toBeDefined 改为 toBeUndefined 以锁定新行为）
       const constants = await db.runtime_gameState.get('game_constants');
-      expect(constants).toBeDefined();
-      // P9-058 修复：initGameConstants 不再写入废弃的 maxLevel 字段
-      expect(constants).not.toHaveProperty('maxLevel');
+      expect(constants).toBeUndefined();
     });
 
     it('首次初始化后写入初始化标志', async () => {
@@ -639,16 +645,37 @@ describe('BackupService 数据备份服务', () => {
       expect(backup.data).toBeDefined();
     });
 
-    it('相同数据返回相同校验和', async () => {
+    // P15-911 契约变更：校验和口径从"仅 data"扩展为"version/gameVersion/timestamp + data"。
+    // 原断言"timestamp 不同不影响 checksum"随之失效——闸门字段必须被覆盖才能发现篡改，
+    // 故此处固定时间戳后再断言同数据同校验和（可复现性仍成立）。
+    it('相同闸门字段与相同数据返回相同校验和', async () => {
       // Arrange
       await initializer.initializeData();
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1700000000000);
 
       // Act
       const backup1 = await backupService.createBackup();
       const backup2 = await backupService.createBackup();
 
-      // Assert：data 相同则 checksum 相同（timestamp 不同不影响 checksum）
+      // Assert
       expect(backup1.checksum).toBe(backup2.checksum);
+      nowSpy.mockRestore();
+    });
+
+    // P15-911 新增：闸门字段进入校验范围，仅时间戳不同也必须产生不同校验和
+    it('P15-911：校验和覆盖闸门字段（timestamp 变化即改变校验和）', async () => {
+      // Arrange
+      await initializer.initializeData();
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1700000000000);
+      const backup1 = await backupService.createBackup();
+
+      // Act：仅时间戳不同，data 完全一致
+      nowSpy.mockReturnValue(1700000000001);
+      const backup2 = await backupService.createBackup();
+
+      // Assert
+      expect(backup1.checksum).not.toBe(backup2.checksum);
+      nowSpy.mockRestore();
     });
 
     it('不同数据返回不同校验和', async () => {
@@ -722,10 +749,12 @@ describe('BackupService 数据备份服务', () => {
       // Act
       const backup = await backupService.createBackup();
 
-      // Assert：gameState 应包含初始化标志和游戏常量
+      // Assert：gameState 应包含初始化标志
       expect(Object.keys(backup.data.gameState).length).toBeGreaterThan(0);
       expect(backup.data.gameState['data_initialized']).toBeDefined();
-      expect(backup.data.gameState['game_constants']).toBeDefined();
+      // P15-921 行为变更：initializer 不再写入 game_constants 空记录，
+      // 备份中该键随之消失，断言改为 toBeUndefined 锁定新行为
+      expect(backup.data.gameState['game_constants']).toBeUndefined();
     });
   });
 
@@ -837,14 +866,15 @@ describe('ImportService 数据导入服务', () => {
 
   // ==================== checkVersionCompatibility ====================
 
+  // P15-910 契约变更：CompatibilityResult 删除 requiresMigration（零消费 + 与 dataVersion
+  // 迁移判定重复），checkVersionCompatibility 仅表达"结构代际是否受支持"
   describe('checkVersionCompatibility 版本兼容性检查', () => {
-    it('支持的版本返回兼容且无需迁移', () => {
+    it('支持的版本返回兼容', () => {
       // Act
       const result = importService.checkVersionCompatibility(BACKUP_CONFIG.backupVersion);
 
       // Assert
       expect(result.compatible).toBe(true);
-      expect(result.requiresMigration).toBe(false);
       expect(result.message).toBe('版本兼容');
     });
 
@@ -854,7 +884,6 @@ describe('ImportService 数据导入服务', () => {
 
       // Assert
       expect(result.compatible).toBe(false);
-      expect(result.requiresMigration).toBe(false);
       expect(result.message).toContain('版本');
     });
 
@@ -900,9 +929,18 @@ describe('ImportService 数据导入服务', () => {
       expect(result.error).toContain('损坏');
     });
 
-    it('缺少 version 字段时返回格式错误', async () => {
-      // Arrange：构造缺少 version 的非法 JSON
-      const invalidData = { timestamp: Date.now(), checksum: 'abc', data: createMinimalBackupData() };
+    // P15-910 / P15-911 契约变更：validateBackupData 改为「信封形状 → 校验和 → 代际闸门」
+    // 三段式。原"缺 version 字段一律判格式错误"不再成立：缺代际标识的老备份交由校验和与
+    // dataVersion 闸门把关，只有 data 不是对象这类真正的信封缺陷才报格式错误。
+    it('data 非对象时返回格式错误', async () => {
+      // Arrange：构造缺少数据信封的非法 JSON
+      const invalidData = {
+        version: BACKUP_CONFIG.backupVersion,
+        timestamp: Date.now(),
+        gameVersion: '1.0.0',
+        checksum: 'abc',
+        data: null
+      };
       const file = new File([JSON.stringify(invalidData)], 'backup.json', { type: 'application/json' });
 
       // Act
@@ -911,6 +949,20 @@ describe('ImportService 数据导入服务', () => {
       // Assert
       expect(result.success).toBe(false);
       expect(result.error).toContain('格式错误');
+    });
+
+    // P15-911：校验和先行——缺 version 且校验和不匹配的备份先被完整性拦下
+    it('缺少 version 字段且校验和不匹配时优先判损坏', async () => {
+      // Arrange：无 version 字段 + 无效校验和
+      const invalidData = { timestamp: Date.now(), checksum: 'abc', data: createMinimalBackupData() };
+      const file = new File([JSON.stringify(invalidData)], 'backup.json', { type: 'application/json' });
+
+      // Act
+      const result = await importService.validateBackup(file);
+
+      // Assert
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('损坏');
     });
 
     it('JSON 解析失败时返回格式错误', async () => {
@@ -926,10 +978,13 @@ describe('ImportService 数据导入服务', () => {
     });
 
     it('版本不兼容时返回版本错误', async () => {
-      // Arrange：构造版本不兼容的备份（修改 version 不影响 checksum，因为 checksum 基于 data）
+      // Arrange：构造版本不兼容的备份。
+      // P15-911 契约变更：version 已进入校验和范围，改 version 必须同步重算校验和，
+      // 否则会先被完整性校验拦下（校验和是完整性校验而非签名，重算后仍需被代际闸门拒绝）
       await initializer.initializeData();
       const backup = await backupService.createBackup();
       const incompatibleBackup: BackupFile = { ...backup, version: 'v0.9' };
+      incompatibleBackup.checksum = await calculateBackupChecksum(incompatibleBackup);
       const file = backupToFile(incompatibleBackup);
 
       // Act
@@ -939,6 +994,25 @@ describe('ImportService 数据导入服务', () => {
       expect(result.success).toBe(false);
       expect(result.error).toContain('版本');
     });
+
+    // P15-911 新增：闸门字段被改写而未重算校验和 → 完整性校验发现
+    it('P15-911：篡改 version / gameVersion / timestamp 后校验失败', async () => {
+      // Arrange
+      await initializer.initializeData();
+      await markDataMigrated(CURRENT_DATA_VERSION, APP_VERSION);
+      const backup = await backupService.createBackup();
+
+      // Act & Assert：三个闸门字段各自单独改写都被判损坏
+      for (const tampered of [
+        { ...backup, version: 'v9.9' },
+        { ...backup, gameVersion: '9.9.9' },
+        { ...backup, timestamp: backup.timestamp + 1000 }
+      ] as BackupFile[]) {
+        const result = await importService.validateBackup(backupToFile(tampered));
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('损坏');
+      }
+    });
   });
 
   // ==================== importBackup ====================
@@ -947,6 +1021,8 @@ describe('ImportService 数据导入服务', () => {
     it('有效备份时成功导入数据到各表', async () => {
       // Arrange：先初始化数据并创建备份
       await initializer.initializeData();
+      // P15-904：备份必须携带版本戳（真实应用中由 populate/gameStore 盖戳）
+      await markDataMigrated(CURRENT_DATA_VERSION, APP_VERSION);
       const backup = await backupService.createBackup();
       const file = backupToFile(backup);
 
@@ -970,6 +1046,8 @@ describe('ImportService 数据导入服务', () => {
     it('空备份数据时所有表计入 skippedStores', async () => {
       // Arrange：清空数据库后创建备份（所有数据为空，checksum 由 createBackup 正确计算）
       await clearAllTables();
+      // P15-904：即使是"空数据"备份也必须携带版本戳，否则导入被拒绝
+      await markDataMigrated(CURRENT_DATA_VERSION, APP_VERSION);
       const emptyBackup = await backupService.createBackup();
       const file = backupToFile(emptyBackup);
 
@@ -1003,7 +1081,7 @@ describe('ImportService 数据导入服务', () => {
       await db.config_factions.put({
         id: 'faction_imported', name: '导入阵营', icon: 'shield', color: '#000', description: '导入测试',
       });
-      await db.runtime_gameState.put({ id: 'imported_key', maxLevel: 99 } as GameStateStorage);
+      await db.runtime_gameState.put({ id: 'imported_key', maxLevel: 99, dataVersion: CURRENT_DATA_VERSION } as GameStateStorage);
       const backup = await backupService.createBackup();
       const file = backupToFile(backup);
 
@@ -1067,6 +1145,7 @@ describe('ImportService 数据导入服务', () => {
     it('importData 抛出异常时 catch 返回导入失败结果', async () => {
       // Arrange：创建有效备份文件，mock 私有方法 importData 抛错（覆盖 importBackup 的 catch）
       await initializer.initializeData();
+      await markDataMigrated(CURRENT_DATA_VERSION, APP_VERSION);
       const backup = await backupService.createBackup();
       const file = backupToFile(backup);
       vi.spyOn(
@@ -1091,6 +1170,7 @@ describe('ImportService 数据导入服务', () => {
     it('事务失败时返回错误结果（不向上抛出）', async () => {
       // Arrange：创建有效备份文件，mock db.transaction 抛错（覆盖 importData 的 catch）
       await initializer.initializeData();
+      await markDataMigrated(CURRENT_DATA_VERSION, APP_VERSION);
       const backup = await backupService.createBackup();
       const file = backupToFile(backup);
       const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -1114,6 +1194,8 @@ describe('ImportService 数据导入服务', () => {
       const logEntry: LogEntry = { id: 'log_1', timestamp: 1000, type: 'combat', message: '战斗胜利' };
       const backupData: BackupData = {
         ...createMinimalBackupData(),
+        // P15-903：角色键控记录须归属备份内角色，补充 char_1 角色记录
+        characters: { char_1: { characterId: 'char_1', name: '英雄' } as unknown as CharacterDataStorage },
         // P9-060 修复：adventureLog 为数组格式
         adventureLog: [{ characterId: 'char_1', entries: [logEntry], updatedAt: 5000 }],
       };
@@ -1148,19 +1230,19 @@ describe('ImportService 数据导入服务', () => {
     });
   });
 
-  // ==================== checkVersionCompatibility 旧版迁移 ====================
+  // ==================== checkVersionCompatibility 旧代际兼容（P15-910 收口）====================
 
-  describe('checkVersionCompatibility 旧版迁移', () => {
-    it('支持的旧版本返回兼容且需要迁移', () => {
-      // Arrange：覆盖私有 SUPPORTED_VERSIONS 模拟多版本支持场景（最新版置于末尾，旧版 'v0.9' 非末尾 → 需迁移）
-      (importService as unknown as { SUPPORTED_VERSIONS: string[] }).SUPPORTED_VERSIONS = ['v0.9', 'v1.0'];
-
+  describe('checkVersionCompatibility 旧代际兼容', () => {
+    // P15-910 契约变更：原"支持的旧版本 → requiresMigration=true"断言随字段删除而失效。
+    // 代际闸门只回答"这代结构还认不认识"，是否需要迁移改由备份内 gameState.dataVersion
+    // 与 CURRENT_DATA_VERSION 的比较决定（收敛到 importData 的 fromVersion → runMigrations）。
+    it('旧代际 v1.0 仍判兼容且不再给出迁移标记', () => {
       // Act
-      const result = importService.checkVersionCompatibility('v0.9');
+      const result = importService.checkVersionCompatibility('v1.0');
 
       // Assert
       expect(result.compatible).toBe(true);
-      expect(result.requiresMigration).toBe(true);
+      expect('requiresMigration' in result).toBe(false);
     });
   });
 });

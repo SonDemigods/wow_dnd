@@ -66,5 +66,6 @@ export type { Migration, MigrationResult } from './migrations/types';
 /** 导出游戏状态辅助模块 */
 export {
   getGameState,
-  saveGameState
+  saveGameState,
+  markDataMigrated
 } from './gameStateHelper';

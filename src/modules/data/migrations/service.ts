@@ -5,10 +5,12 @@
  *
  *   迁移流程：
  *   1. 读取 runtime_gameState.dataVersion（当前存档版本戳）
- *   2. 若 dataVersion < CURRENT_DATA_VERSION，收集全量数据为 BackupData
- *   3. 调用 runMigrations 运行迁移链
- *   4. 清空所有表，写入迁移后的数据（复用 ImportService.importData）
- *   5. 更新 runtime_gameState.dataVersion = CURRENT_DATA_VERSION
+ *   2. 若 dataVersion < CURRENT_DATA_VERSION，先导出迁移预备份（P15-920，
+ *      失败即中止且不触碰任何数据）
+ *   3. 收集全量数据为 BackupData
+ *   4. 调用 runMigrations 运行迁移链
+ *   5. 清空所有表，写入迁移后的数据（复用 ImportService.importData）
+ *   6. 更新 runtime_gameState.dataVersion = CURRENT_DATA_VERSION
  *
  *   复用 BackupService.collectAllData 读取数据，复用 ImportService.importData 写回数据，
  *   确保迁移路径与备份导入路径一致，避免两套写入逻辑分叉。
@@ -19,7 +21,7 @@ import { db } from '../core';
 import { runMigrations } from './index';
 import type { MigrationResult } from './types';
 import { CURRENT_DATA_VERSION, APP_VERSION } from '@/config/version';
-import { BackupService } from '../backup';
+import { BackupService, PRE_MIGRATION_BACKUP_FILE_PREFIX } from '../backup';
 import { ImportService } from '../importer';
 
 /**
@@ -67,19 +69,50 @@ export class MigrationService {
     }
 
     try {
-      // 2. 收集全量数据（复用 BackupService.collectAllData）
+      // 2. P15-920 修复：全量改写前先导出一份"预备份"存档
+      //    迁移会在单个事务里清空并重写所有表，一旦迁移链或写回失败，
+      //    改写前的数据再无第二份副本可回灌。这里复用手动导出同一条链路
+      //    （createBackup + downloadBlob），仅文件名前缀不同以便识别。
+      //    导出失败（如无下载能力的嵌入环境）时直接中止，不触碰任何数据。
       const backupService = new BackupService();
+      try {
+        await backupService.exportBackup(PRE_MIGRATION_BACKUP_FILE_PREFIX);
+      } catch (backupError) {
+        return {
+          success: false,
+          fromVersion,
+          toVersion: fromVersion,
+          migratedRecords: 0,
+          error: `迁移已中止：预备份导出失败（${(backupError as Error).message}），未改写任何数据。`
+            + `请先通过"导出存档"手动备份后再重试迁移`
+        };
+      }
+
+      // 3. 收集全量数据（复用 BackupService.collectAllData）
       const data = await backupService.collectAllData();
 
-      // 3. 运行迁移链
+      // 4. 运行迁移链
       const migratedData = runMigrations(data, fromVersion);
 
-      // 4. 写回迁移后的数据（复用 ImportService.importData）
+      // 5. 写回迁移后的数据（复用 ImportService.importData）
       //    P8-016 修复：importData 为覆盖式写入（bulkPut），不删除已有记录；迁移需删除场景需另行清理
+      //    P15-902 修复：版本戳写入移入 importData 的同一事务（onBeforeCommit 回调）——
+      //    原实现数据导入与版本戳 update 分属两事务，中途崩溃或 update 命中 0 行时
+      //    数据已改写而 dataVersion 未升，重启后迁移链在已迁移数据上重跑、字段重复变换。
+      //    现两者原子推进：回调抛错（含 update 命中 0 行）即回滚整个导入事务。
       const importService = new ImportService();
-      const importResult = await importService.importData(migratedData);
+      const importResult = await importService.importData(migratedData, undefined, async () => {
+        const updatedCount = await db.runtime_gameState.update('gameState', {
+          dataVersion: CURRENT_DATA_VERSION,
+          appVersion: APP_VERSION
+        });
+        if (updatedCount === 0) {
+          throw new Error('更新版本戳失败：runtime_gameState 中不存在 gameState 记录');
+        }
+      });
 
-      // P7-004 修复：校验 importData 返回值，失败时不更新版本戳
+      // P7-004 修复：校验 importData 返回值，失败时不更新版本戳（版本戳已并入事务，
+      // 导入失败即意味着版本戳同样未写入）
       if (!importResult.success) {
         return {
           success: false,
@@ -88,16 +121,6 @@ export class MigrationService {
           migratedRecords: 0,
           error: `数据写入失败: ${importResult.error ?? '未知错误'}`
         };
-      }
-
-      // 5. 更新版本戳
-      // P9-057 修复：检查 update 返回值，失败时 throw（update 返回更新行数，0 表示未找到记录）
-      const updatedCount = await db.runtime_gameState.update('gameState', {
-        dataVersion: CURRENT_DATA_VERSION,
-        appVersion: APP_VERSION
-      });
-      if (updatedCount === 0) {
-        throw new Error('更新版本戳失败：runtime_gameState 中不存在 gameState 记录');
       }
 
       return {

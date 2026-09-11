@@ -5,6 +5,7 @@
  * 1. runMigrations：空迁移链原样返回数据（fromVersion === CURRENT_DATA_VERSION 与 fromVersion < CURRENT_DATA_VERSION 两路）
  * 2. MIGRATIONS：注册表当前为空（基线版本无迁移）
  * 3. MigrationService.runStartupMigration：存档已是最新版本时返回 migratedRecords: 0
+ * 4. P15-920：真实迁移路径先导出预备份且早于数据写回；预备份导出失败时迁移中止不改写数据
  *
  * 版本基线重构后 DATA_VERSION = 1 为基线，迁移链为空。
  * 未来版本变更时新增 Migration 文件并在此测试中补充对应用例。
@@ -15,11 +16,13 @@
  *  - 不 mock db，使用 fake-indexeddb 真实执行事务
  */
 import 'fake-indexeddb/auto';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { runMigrations, MIGRATIONS } from '@/modules/data/migrations';
 import { MigrationService, migrationService } from '@/modules/data/migrations/service';
 import { CURRENT_DATA_VERSION } from '@/config/version';
 import { db } from '@/modules/data/core';
+import { BackupService } from '@/modules/data/backup';
+import { ImportService } from '@/modules/data/importer';
 import type { BackupData } from '@/modules/data/types';
 
 /** 构造最小化的有效 BackupData（所有字段为空） */
@@ -111,6 +114,61 @@ describe('migrations 迁移框架', () => {
 
     it('migrationService 单例是 MigrationService 类的实例', () => {
       expect(migrationService).toBeInstanceOf(MigrationService);
+    });
+
+    // -------------------- P15-920：迁移前强制导出预备份 --------------------
+    it('P15-920：真实迁移路径下预备份导出先于数据写回发生', async () => {
+      // 1. Arrange：低版本存档（dataVersion = 0）触发真实迁移路径；
+      //    MigrationService 内部 new BackupService()，故 spy 原型而非实例
+      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 0 });
+      const backupSpy = vi
+        .spyOn(BackupService.prototype, 'exportBackup')
+        .mockResolvedValue(undefined);
+      const importSpy = vi.spyOn(ImportService.prototype, 'importData');
+
+      // 2. Act
+      const service = new MigrationService();
+      const result = await service.runStartupMigration();
+
+      // 3. Assert：预备份恰好导出一次，且发生在 importData 写回之前（调用序号可比序）
+      expect(result.success).toBe(true);
+      expect(backupSpy).toHaveBeenCalledTimes(1);
+      expect(importSpy).toHaveBeenCalledTimes(1);
+      expect(backupSpy.mock.invocationCallOrder[0]).toBeLessThan(
+        importSpy.mock.invocationCallOrder[0]
+      );
+      // 迁移完成后版本戳推进到当前版本
+      const gameState = await db.runtime_gameState.get('gameState');
+      expect(gameState?.dataVersion).toBe(CURRENT_DATA_VERSION);
+
+      backupSpy.mockRestore();
+      importSpy.mockRestore();
+    });
+
+    it('P15-920：预备份导出失败时迁移中止，返回失败且未改写任何数据', async () => {
+      // 1. Arrange：低版本存档 + 库内业务数据；exportBackup 模拟导出失败（如无下载能力）
+      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 0 });
+      await db.config_mobs.put({ id: 'mob_keep', name: '迁移前怪物' } as never);
+      const backupSpy = vi
+        .spyOn(BackupService.prototype, 'exportBackup')
+        .mockRejectedValue(new Error('当前环境不支持下载'));
+      const importSpy = vi.spyOn(ImportService.prototype, 'importData');
+
+      // 2. Act
+      const service = new MigrationService();
+      const result = await service.runStartupMigration();
+
+      // 3. Assert：迁移中止并回传含"预备份导出失败"的错误；写回从未发生，数据原样保留
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('预备份导出失败');
+      expect(importSpy).not.toHaveBeenCalled();
+      const gameState = await db.runtime_gameState.get('gameState');
+      expect(gameState?.dataVersion).toBe(0);
+      const mob = await db.config_mobs.get('mob_keep');
+      expect(mob?.name).toBe('迁移前怪物');
+
+      backupSpy.mockRestore();
+      importSpy.mockRestore();
     });
   });
 });

@@ -92,6 +92,22 @@ export { TABLES_TO_BACKUP };
 export type { ArrayBackupField };
 
 /**
+ * 手动导出备份的文件名前缀
+ *
+ * 最终文件名为 `wow_dnd_backup_${ ISO 时间戳 }.json`（时间戳中的 `:` 与 `.` 替换为 `-`）。
+ */
+export const BACKUP_FILE_PREFIX = 'wow_dnd_backup';
+
+/**
+ * 全量迁移预备份的文件名前缀（P15-920）
+ *
+ * 迁移会整体改写 IndexedDB 数据，一旦迁移链或写回出错，存档即不可回退。
+ * 因此 `MigrationService.runStartupMigration` 在改写前先用该前缀导出一份
+ * 改写前的全量存档，文件名即可与用户手动导出区分，成为唯一回滚依据。
+ */
+export const PRE_MIGRATION_BACKUP_FILE_PREFIX = 'wow_dnd_preMigration_backup';
+
+/**
  * 计算数据的校验和（SHA-256）
  *
  * 用于验证备份文件的完整性。采用 Web Crypto API 的 SHA-256 算法，
@@ -129,6 +145,36 @@ export async function calculateChecksum(data: unknown): Promise<string> {
 }
 
 /**
+ * 备份文件闸门字段（参与校验和计算的信封字段）
+ *
+ * P15-911：version / gameVersion / timestamp 是导入侧的兼容与迁移闸门输入，
+ * 必须与 data 一起被校验和覆盖，否则可被任意改写而不被发现。
+ */
+export type BackupEnvelope = Pick<BackupFile, 'version' | 'gameVersion' | 'timestamp' | 'data'>;
+
+/**
+ * 计算备份文件的校验和（新口径，P15-911 修复）
+ *
+ * 原实现只对 `data` 求摘要，version / gameVersion / timestamp 三个闸门字段游离在
+ * 校验范围之外：改写字段即可让旧代际备份冒充新代际、或伪造 gameVersion。
+ * 现按固定键序 `{ version, gameVersion, timestamp, data }` 组对象后求摘要。
+ *
+ * 说明：校验和是完整性校验而非签名——攻击者可自行重算，因此它只防"意外损坏/
+ * 局部篡改"，真正的越权防线是导入侧的归属校验（P15-903）与版本闸门（P15-904）。
+ *
+ * @param envelope - 备份信封（version / gameVersion / timestamp / data）
+ * @returns 64 字符的 SHA-256 十六进制字符串
+ */
+export async function calculateBackupChecksum(envelope: BackupEnvelope): Promise<string> {
+  return calculateChecksum({
+    version: envelope.version,
+    gameVersion: envelope.gameVersion,
+    timestamp: envelope.timestamp,
+    data: envelope.data
+  });
+}
+
+/**
  * 备份服务类
  *
  * 提供游戏数据的备份功能，包括：
@@ -152,7 +198,13 @@ export class BackupService implements IBackupService {
     const timestamp = Date.now();
     const data = await this.collectAllData();
     // P3-113：calculateChecksum 改为异步（SHA-256 via Web Crypto API），需 await
-    const checksum = await calculateChecksum(data);
+    // P15-911：校验和范围扩展为闸门字段 + data（导入侧保留旧口径回退以兼容存量备份）
+    const checksum = await calculateBackupChecksum({
+      version: this.BACKUP_VERSION,
+      gameVersion: APP_VERSION,
+      timestamp,
+      data
+    });
 
     return {
       version: this.BACKUP_VERSION,
@@ -168,14 +220,20 @@ export class BackupService implements IBackupService {
    * 导出备份文件
    *
    * 将备份数据导出为 JSON 文件供用户下载
+   *
+   * P15-920：文件名前缀参数化，供全量迁移在改写数据前产出"预备份"
+   * （前缀 `wow_dnd_preMigration_backup`），与用户手动导出的存档区分，
+   * 便于迁移出问题后识别并回灌改写前的原始数据。
+   *
+   * @param filePrefix - 下载文件名前缀，默认 `wow_dnd_backup`（手动导出语义）
    */
-  async exportBackup(): Promise<void> {
+  async exportBackup(filePrefix: string = BACKUP_FILE_PREFIX): Promise<void> {
     const backup = await this.createBackup();
     const blob = new Blob([JSON.stringify(backup, null, 2)], {
       type: 'application/json'
     });
     const dateStr = new Date().toISOString().replace(/[:.]/g, '-');
-    downloadBlob(blob, `wow_dnd_backup_${dateStr}.json`);
+    downloadBlob(blob, `${filePrefix}_${dateStr}.json`);
   }
 
   /**

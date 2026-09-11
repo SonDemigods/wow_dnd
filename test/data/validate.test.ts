@@ -6,6 +6,7 @@
  *    - 全部有效时返回 LOCATIONS.length
  *    - 校验逻辑覆盖 enemies 和 bosses 两个数组
  *    - 返回值为有效地点数量
+ * 2. validateItemSets —— 套装 ID 唯一性 + parts 槽位不重复 + bonusTiers 门槛严格递增（P15-219）
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { validateLocationData, validateQuestData, validateItemSets } from '@/data/validate';
@@ -160,7 +161,13 @@ async function importValidateWith(overrides: {
     }>;
   }>;
   LOOT_ITEMS?: ReadonlyArray<{ id: string }>;
-  SET_DEFINITIONS?: ReadonlyArray<{ id: string; name: string }>;
+  // P15-219：validateItemSets 会遍历 parts / bonusTiers，mock 必须提供这两个字段
+  SET_DEFINITIONS?: ReadonlyArray<{
+    id: string;
+    name: string;
+    parts: ReadonlyArray<{ slot: string; subtype?: string; itemId?: string }>;
+    bonusTiers: ReadonlyArray<{ requiredPieces: number }>;
+  }>;
 }): Promise<typeof import('@/data/validate')> {
   vi.resetModules();
   vi.doMock('@/data/config_mobs', () => ({ MOBS: overrides.MOBS ?? [] }));
@@ -169,6 +176,11 @@ async function importValidateWith(overrides: {
   vi.doMock('@/data/config_quests', () => ({ QUESTS: overrides.QUESTS ?? [] }));
   vi.doMock('@/data/config_items', () => ({ LOOT_ITEMS: overrides.LOOT_ITEMS ?? [] }));
   vi.doMock('@/data/config_set_definitions', () => ({ SET_DEFINITIONS: overrides.SET_DEFINITIONS ?? [] }));
+  // validate 模块顶层 DEV 块会执行 validateItemSetReferences：以真实 CLASS_EQUIPMENT / SET_PARTS
+  // 比对被 mock 的 SET_DEFINITIONS，会刷出大量 setId 引用错误污染 console.error 断言。
+  // 本辅助只覆盖 ID/parts/bonusTiers 类校验，不涉及 setId 引用，故把这两个数据源置空隔离。
+  vi.doMock('@/data/config_set_parts', () => ({ SET_PARTS: [] }));
+  vi.doMock('@/data/config_class_equipment', () => ({ CLASS_EQUIPMENT: [] }));
   return await import('@/data/validate');
 }
 
@@ -393,13 +405,30 @@ describe('validateItemSets 错误分支', () => {
     vi.resetModules();
   });
 
+  /** P15-219：构造结构合法的套装定义（parts 槽位不重复、bonusTiers 门槛严格递增） */
+  function makeSet(
+    id: string,
+    name: string,
+    overrides: {
+      parts?: Array<{ slot: string; subtype?: string }>;
+      bonusTiers?: Array<{ requiredPieces: number }>;
+    } = {},
+  ) {
+    return {
+      id,
+      name,
+      parts: overrides.parts ?? [{ slot: 'helm', subtype: 'helm' }, { slot: 'chest', subtype: 'chest' }],
+      bonusTiers: overrides.bonusTiers ?? [{ requiredPieces: 2 }],
+    };
+  }
+
   it('套装 ID 重复时返回去重后的数量并输出错误日志', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { validateItemSets } = await importValidateWith({
       SET_DEFINITIONS: [
-        { id: 'set_a', name: '套装A' },
-        { id: 'set_a', name: '套装A重复' },
-        { id: 'set_b', name: '套装B' },
+        makeSet('set_a', '套装A'),
+        makeSet('set_a', '套装A重复'),
+        makeSet('set_b', '套装B'),
       ],
     });
 
@@ -411,12 +440,74 @@ describe('validateItemSets 错误分支', () => {
     errSpy.mockRestore();
   });
 
+  // P15-219 校验①：parts 同槽重复声明会让 totalPieces 虚高、setService 计件口径与 UI 清单不一致
+  it('parts 重复声明同一槽位时计入错误并减少有效套装数', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { validateItemSets } = await importValidateWith({
+      SET_DEFINITIONS: [
+        makeSet('set_ok', '合法套装'),
+        makeSet('set_dup', '重复槽位套装', {
+          parts: [{ slot: 'helm', subtype: 'helm' }, { slot: 'helm', subtype: 'helm' }],
+        }),
+      ],
+    });
+
+    const count = validateItemSets();
+
+    // Assert：仅 set_ok 有效
+    expect(count).toBe(1);
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('parts 重复声明槽位 "helm"'));
+    errSpy.mockRestore();
+  });
+
+  // P15-219 校验②：门槛乱序/重复会让 activeTiers 与 nextTier 判定错乱
+  it('bonusTiers 件数门槛未严格递增时计入错误', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { validateItemSets } = await importValidateWith({
+      SET_DEFINITIONS: [
+        makeSet('set_flat', '门槛重复套装', {
+          bonusTiers: [{ requiredPieces: 2 }, { requiredPieces: 2 }],
+        }),
+        makeSet('set_desc', '门槛倒序套装', {
+          bonusTiers: [{ requiredPieces: 4 }, { requiredPieces: 2 }],
+        }),
+      ],
+    });
+
+    const count = validateItemSets();
+
+    // Assert：两个套装均被判为结构违规
+    expect(count).toBe(0);
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('未严格大于前一档'));
+    errSpy.mockRestore();
+  });
+
+  it('结构合法的套装不会误报（bonusTiers 2/4 严格递增）', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { validateItemSets } = await importValidateWith({
+      SET_DEFINITIONS: [
+        makeSet('set_ok', '合法套装', {
+          bonusTiers: [{ requiredPieces: 2 }, { requiredPieces: 4 }],
+        }),
+      ],
+    });
+
+    const count = validateItemSets();
+
+    expect(count).toBe(1);
+    expect(errSpy).not.toHaveBeenCalled();
+    expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('套装数据校验通过'));
+    logSpy.mockRestore();
+    errSpy.mockRestore();
+  });
+
   it('套装 ID 全部唯一时输出校验通过日志', async () => {
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const { validateItemSets } = await importValidateWith({
       SET_DEFINITIONS: [
-        { id: 'set_a', name: '套装A' },
-        { id: 'set_b', name: '套装B' },
+        makeSet('set_a', '套装A'),
+        makeSet('set_b', '套装B'),
       ],
     });
 
@@ -460,6 +551,10 @@ describe('import.meta.env.DEV 分支', () => {
     vi.doMock('@/data/config_quests', () => ({ QUESTS: [] }));
     vi.doMock('@/data/config_items', () => ({ LOOT_ITEMS: [] }));
     vi.doMock('@/data/config_set_definitions', () => ({ SET_DEFINITIONS: [] }));
+    // 隔离 validateItemSetReferences：CLASS_EQUIPMENT / SET_PARTS 置空，
+    // 避免真实装备数据在 DEV 守卫失效时与空 SET_DEFINITIONS 比对刷错
+    vi.doMock('@/data/config_set_parts', () => ({ SET_PARTS: [] }));
+    vi.doMock('@/data/config_class_equipment', () => ({ CLASS_EQUIPMENT: [] }));
 
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});

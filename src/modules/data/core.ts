@@ -210,6 +210,13 @@ export class GameDatabase extends Dexie {
 
     // P14-703 修复：runtime_combatLogs 主键改为 battleLogId（每条日志唯一），
     // combatId 作为索引（同一场战斗多条日志）。原主键 combatId 导致同场战斗日志互相覆盖。
+    //
+    // P15-901 说明（Dexie 4.4.x 实测结论）：Dexie 不支持同一表名跨版本变更主键，
+    // 即使补 .upgrade() 也会在 versionchange 时抛 UpgradeError:
+    // "Not yet support for changing primary key"。官方 workaround 是新增表名两步搬迁，
+    // 但 version(2) 声明已发布、改声明会使已升到 v2 的库报 InvalidStateError，
+    // 故此处无法追加自动迁移。旧行缺 battleLogId 的导入风险已由
+    // ImportService.importData 写库前规范化回填兜底（缺 battleLogId 回填为 combatId）。
     this.version(DB_SCHEMA_VERSION).stores({
       runtime_combatLogs: 'battleLogId, combatId, timestamp',
     });
