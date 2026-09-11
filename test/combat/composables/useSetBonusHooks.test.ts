@@ -150,6 +150,21 @@ describe('useSetBonusHooks 战斗侧套装钩子（P15-213）', () => {
     expect(rage.generate).toHaveBeenCalledWith(1, 'passive');
   });
 
+  it('crit 修正以 0~1 小数下发 crit_chance，不预乘 100（P16-003）', () => {
+    // Arrange：crit_bonus_3_percent 为 passive 来源，产出 crit 意图 0.03
+    const progress = makeProgress('combat_p1603_crit', [
+      { kind: 'trigger', triggerId: 'crit_bonus_3_percent', description: '2件：暴击率提升 3%' },
+    ]);
+    const { getPassiveStatModifiers } = useSetBonusHooks(() => [progress], () => [], () => {});
+
+    // Act
+    const modifiers = getPassiveStatModifiers();
+
+    // Assert：百分点换算由唯一消费方 critCalc.extractCritModifiers 的 ×100 负责，
+    // 此处若预乘会双次放大（0.03 → 300 百分点）导致暴击率钳到 100%
+    expect(modifiers).toEqual([{ stat: 'crit_chance', value: 0.03 }]);
+  });
+
   it('trigger 的 percent_regen(mp) 走 applyManaRegen 回调且不上报', () => {
     // Arrange：mp_regen_5_percent 为 on_turn_start 触发，产出 percent_regen('mp') 意图
     const progress = makeProgress('combat_p213_mp', [

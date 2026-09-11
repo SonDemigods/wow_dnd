@@ -187,7 +187,7 @@ const TABLES_TO_CLEAR = [
   db.char_data, db.char_inventory, db.char_quests, db.char_equipment,
   db.char_skills, db.char_exploration, db.runtime_combatLogs,
   db.runtime_adventureLogs, db.runtime_gameState, db.runtime_mapState,
-  db.runtime_shopItems,
+  db.runtime_shopItemsByChar, db.runtime_shopSoldItemsByChar,
 ] as const;
 
 /** 清空所有数据库表，避免用例间数据污染 */
@@ -284,8 +284,8 @@ async function seedRuntimeData(): Promise<void> {
   await db.runtime_adventureLogs.put(makeAdventureLog('char_2', false));
   // 地图运行时状态
   await db.runtime_mapState.put({ id: 'map_char_1', currentLocationId: 'loc_1' } as MapStateStorage);
-  // 商店商品运行时数据
-  await db.runtime_shopItems.put({ shopId: 'shop_1', items: [], lastRefresh: Date.now() } as ShopItemsStorage);
+  // 商店商品运行时数据（P16-001：复合主键 [characterId+shopId]，两键字段均需赋值）
+  await db.runtime_shopItemsByChar.put({ characterId: 'char_1', shopId: 'shop_1', items: [], lastRefresh: Date.now() } as ShopItemsStorage);
   // 角色数据（覆盖 toCharacterRecord 循环体）
   await db.char_data.put({
     characterId: 'char_1', name: '英雄', factionId: 'f1', raceId: 'r1', classId: 'c1',
@@ -836,7 +836,8 @@ describe('BackupService 数据备份服务', () => {
 
       // Assert
       expect(backup.data.mapState!['map_char_1']).toBeDefined();
-      expect(backup.data.shopItems['shop_1']).toBeDefined();
+      // P16-001：商店运行时备份键为复合键 `${characterId}::${shopId}`
+      expect(backup.data.shopItems['char_1::shop_1']).toBeDefined();
       expect(backup.data.characters['char_1']).toBeDefined();
     });
   });

@@ -151,11 +151,20 @@ export class BgmSynth {
    * 清理顺序：定时器 → Pattern → Loop → OrganVoice → 振荡器 → LFO → Transport
    */
   stopBgm(): void {
+    // P16-007 修复：交叉淡变窗口内 bgmChannel 音量被拉到 -80dB 等新场景起播。
+    // 若此窗口由外部触发 stopBgm（如 AudioService 在 EXPLORATION_END 的停止），
+    // 淡变定时器被取消而新场景永不启动，通道会永久停在 -80dB —— 之后所有 BGM 无声，
+    // 只有下次音量变更才由 applyBgmVolume 偶然恢复。与 setBgmScene 的
+    // "取消 pending 淡变"分支（P12-015）保持同一口径：淡变被中断即复位音量。
+    const wasFading = this.isFading;
     if (this.bgmFadeTimer) {
       clearTimeout(this.bgmFadeTimer);
       this.bgmFadeTimer = null;
     }
     this.isFading = false;
+    if (wasFading) {
+      this.nodes.bgmChannel.volume.value = this.lastBgmDb;
+    }
     if (this.bgmTransitionTimer) {
       clearTimeout(this.bgmTransitionTimer);
       this.bgmTransitionTimer = null;

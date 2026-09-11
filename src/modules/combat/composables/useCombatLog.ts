@@ -92,7 +92,10 @@ export function useCombatLog(state: ReturnType<typeof useCombatState>, ctx: ICom
         const logsToSave = logs.slice(start);
         await Promise.all(logsToSave.map(log => combatDbService.saveCombatLog(log)));
         // 保存成功后推进指针（forceAll 时同步全部指针到末尾）
-        lastSavedIndex = forceAll ? state.combatLogs.value.length : start + logsToSave.length;
+        // P16-R05 修复：必须用"本次实际保存的快照长度"而非 await 之后的实时 length。
+        // await 期间若有新日志入列，用实时长度会把未保存的新日志一并算作已保存，
+        // 后续增量保存从不再覆盖它们的位置起算 → 尾部日志永久漏存。
+        lastSavedIndex = forceAll ? logs.length : start + logsToSave.length;
       } catch (e) {
         console.error('[CombatStore] 保存战斗日志失败:', e);
       } finally {

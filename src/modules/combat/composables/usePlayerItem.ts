@@ -21,11 +21,13 @@ import { rollPlayerCrit } from './helpers/critCalc';
 import { hasCapability } from '@/modules/item/capabilityRegistry';
 // P8-102 修复：引入治疗加成换算除数，用于 restoreEffect 接入 healBonus
 import { HEAL_BONUS_DIVISOR } from '@/config/combat';
+import { defaultRng } from '@/utils/rng';
 import type { useCombatState } from './useCombatState';
 import type { useCombatLog } from './useCombatLog';
 import type { useInitiative } from './useInitiative';
 import type { usePassiveSkills } from './usePassiveSkills';
 import type { useBossMechanics } from './useBossMechanics';
+import type { useSetBonusHooks } from './useSetBonusHooks';
 
 export function usePlayerItem(
   state: ReturnType<typeof useCombatState>,
@@ -37,6 +39,8 @@ export function usePlayerItem(
   boss: ReturnType<typeof useBossMechanics>,
   // P3-146：注入被动技能，用于读取 stat_modifier 接入伤害管线与暴击判定
   passive: ReturnType<typeof usePassiveSkills>,
+  // P16-002：套装触发效果钩子（可选，击杀时机接入）
+  setBonusHooks?: ReturnType<typeof useSetBonusHooks>,
 ) {
   const { addCombatLog, createPlayerEffectContext, createEnemyEffectContext } = log;
   const { aliveEnemies, currentTarget, playerEffects, enemyEffects, effectRegistry } = state;
@@ -243,6 +247,8 @@ export function usePlayerItem(
       if (itemKilledEnemy && damageResult) {
         state.resourceSystems.value.forEach(sys => sys.onKill?.());
         passive.onKill();
+        // P16-002：物品击杀同样触发套装 on_kill（原缺失，灵魂碎片类击杀回资源套装在此路径失效）
+        setBonusHooks?.onKill((p) => defaultRng.bool(p));
       }
       if (damageResult && aliveEnemies.value.length === 0) {
         endCombat('victory');

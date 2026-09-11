@@ -58,6 +58,9 @@ export const formFieldsMap: Record<ConfigTableName, FormField[]> = {
     { key: 'icon', label: '图标', type: 'text', placeholder: 'emoji 图标' },
     { key: 'description', label: '描述', type: 'textarea', placeholder: '物品描述' },
     { key: 'effects', label: '效果列表', type: 'json', placeholder: '[{"type":"heal","value":50}]' },
+    // P16-005：能力标签由配置层显式声明（plan.md §3.4），后台新建行必须一并填写，
+    // 否则物品能力判定（可用/可堆叠/可出售）会落空
+    { key: 'capabilities', label: '能力标签', type: 'json', placeholder: '["describable","usable","stackable","sellable"]' },
     { key: 'value', label: '价值', type: 'number', min: 0 },
     { key: 'level', label: '物品等级', type: 'number' },
     { key: 'template', label: '模板', type: 'text', placeholder: '物品模板标识' },
@@ -73,6 +76,8 @@ export const formFieldsMap: Record<ConfigTableName, FormField[]> = {
     { key: 'icon', label: '图标', type: 'text', placeholder: 'emoji 图标' },
     { key: 'description', label: '描述', type: 'textarea', placeholder: '装备描述' },
     { key: 'bonus', label: '属性加成', type: 'json', placeholder: '{"str": 3}' },
+    // P16-005：同 items，装备能力需显式声明；缺该列的行读库后能力判定全部落空
+    { key: 'capabilities', label: '能力标签', type: 'json', placeholder: '["describable","equippable","sellable","enchantable"]' },
     { key: 'value', label: '价值', type: 'number', min: 0 },
     { key: 'slots', label: '适用槽位', type: 'multiselect' },
     { key: 'levelRequirement', label: '等级需求', type: 'number' },

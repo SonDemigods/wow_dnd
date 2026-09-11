@@ -24,8 +24,10 @@ registerCommand({
   category: 'exploration',
   description: '重置当前区域的探索状态',
   usage: 'resetExplore',
-  handler() {
-    useExplorationStore().reset();
+  // P16-R03 修复：reset 为 async，原同步 handler 不 await 即返回成功，
+  // 落库可能未完成（fire-and-forget）
+  async handler() {
+    await useExplorationStore().reset();
     return { success: true, message: '探索状态已重置' };
   }
 });

@@ -130,11 +130,13 @@ registerCommand({
   category: 'item',
   description: '清空背包',
   usage: 'clearBag',
-  handler() {
+  // P16-R03 修复：resetInventory 是 async（内部 await persistInventory），
+  // 原同步 handler 不 await 即返回"已清空"，落库可能尚未完成就刷新/关页会残留物品
+  async handler() {
     // P14-714 修复：添加 requireCharacter 前置检查
     const req = requireCharacter();
     if (!req.ok) return req.result;
-    useInventoryStore().resetInventory();
+    await useInventoryStore().resetInventory();
     return { success: true, message: '背包已清空' };
   }
 });

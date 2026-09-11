@@ -24,5 +24,11 @@ export const CURRENT_DATA_VERSION = DATA_VERSION;
  * 不影响 DATA_VERSION（DATA_VERSION 管数据字段演进，与表结构无关）。
  *
  * core.ts 中 GameDatabase 构造函数直接使用此常量调用 version(DB_SCHEMA_VERSION)。
+ *
+ * 升版记录：
+ * - 1：全量表结构基线（27 表）
+ * - 2：runtime_combatLogs 主键改 battleLogId（P14-703）
+ * - 3：商店运行时表按角色隔离，新增 runtime_shopItemsByChar /
+ *      runtime_shopSoldItemsByChar 复合主键表并搬迁删除旧表（P16-001）
  */
-export const DB_SCHEMA_VERSION = 2;
+export const DB_SCHEMA_VERSION = 3;

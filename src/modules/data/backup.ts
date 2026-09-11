@@ -279,9 +279,9 @@ export class BackupService implements IBackupService {
       db.runtime_adventureLogs.toArray(),
       db.runtime_gameState.toArray(),
       db.runtime_mapState.toArray(),
-      db.runtime_shopItems.toArray(),
-      // P7-001 修复：补齐 runtime_shopSoldItems 读取
-      db.runtime_shopSoldItems.toArray(),
+      db.runtime_shopItemsByChar.toArray(),
+      // P7-001 修复：补齐回购表读取（P16-001 起为按角色分行的复合主键表）
+      db.runtime_shopSoldItemsByChar.toArray(),
       // 配置表（数组形状）：通过 getTable<具体类型> 收敛 Table 类型断言（CODE-5）
       // 表清单与 TABLES_TO_BACKUP 配置保持一致
       getTable<LocationData>(db, 'config_locations').toArray(),
@@ -328,12 +328,17 @@ export class BackupService implements IBackupService {
     const mapState: Record<string, MapStateStorage> = {};
     mapStateRecords.forEach((item) => { mapState[item.id] = item; });
 
-    const shopItems: Record<string, ShopItemsStorage> = {};
-    shopItemsRecords.forEach((item) => { shopItems[item.shopId] = item; });
+    // P16-001：商店运行时行按 `[characterId+shopId]` 分行，备份键必须同为复合键，
+    // 否则同一商店的多角色行会在 Record 折叠时互相覆盖（与 DB 侧原缺陷同构）。
+    const shopItemsKey = (row: { characterId?: string; shopId: string }): string =>
+      `${row.characterId ?? ''}::${row.shopId}`;
 
-    // P7-001 修复：补齐 runtime_shopSoldItems 备份
+    const shopItems: Record<string, ShopItemsStorage> = {};
+    shopItemsRecords.forEach((item) => { shopItems[shopItemsKey(item)] = item; });
+
+    // P7-001 修复：补齐回购表备份
     const shopSoldItems: Record<string, ShopSoldItemsStorage> = {};
-    shopSoldItemsRecords.forEach((item) => { shopSoldItems[item.shopId] = item; });
+    shopSoldItemsRecords.forEach((item) => { shopSoldItems[shopItemsKey(item)] = item; });
 
     return {
       characters,

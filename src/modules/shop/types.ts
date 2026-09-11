@@ -129,14 +129,15 @@ export interface ShopDisplayItem {
 /**
  * 商店商品持久化格式
  *
- * 存储在 IndexedDB `runtime_shopItems` 表中，以 shopId 为主键。
+ * 存储在 IndexedDB `runtime_shopItemsByChar` 表中，主键为复合键 `[characterId+shopId]`（P16-001）。
  * `lastRefresh` 记录上次生成时间戳，用于判断是否超过 {@link ShopConfig.refreshInterval}
  * 并触发自动刷新。
  *
- * @property {string} shopId - 商店ID，作为主键
+ * @property {string} shopId - 商店ID，复合主键的第二段
  * @property {ShopItem[]} items - 商品列表
  * @property {number} lastRefresh - 上次生成时间戳（Date.now()）
- * @property {string} [characterId] - 归属角色ID（P15-513），用于多角色读写隔离；旧行缺省视为公共
+ * @property {string} [characterId] - 归属角色ID（P16-001 复合主键第一段）；
+ *              无角色上下文与 P15-513 之前的存量公共行统一落 ''
  *
  * @see shopDbService.saveShopItems 写入此格式到 DB
  * @see shopDbService.getShopItems 从 DB 读取此格式

@@ -287,6 +287,61 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
     expect(typeof item.playerUseItem).toBe('function');
   });
 
+  describe('P16-002：setBonusHooks 注入链路', () => {
+    /** 伤害型消耗品 + 击杀结果的公共前置（返回 takeDamage 已置 true 的 state） */
+    function prepareKillingItemUse() {
+      const enemy = makeEnemy({ id: 'e1', name: '史莱姆' });
+      const state = makeStateMock({ target: enemy, alive: [enemy] });
+      inventoryStoreMock.getItemInfo.mockReturnValue({
+        name: '投掷炸弹',
+        kind: 'consumable',
+        capabilities: ['describable', 'usable', 'stackable', 'sellable'],
+        effects: [{ type: 'physical_damage', value: 50 }],
+      });
+      return state;
+    }
+
+    it('物品击杀敌人时触发套装 on_kill 钩子', async () => {
+      const state = prepareKillingItemUse();
+      enemyStoreMock.takeDamage.mockReturnValue(true);
+      const onKill = vi.fn();
+      const hooks = {
+        onKill,
+        setBonusModifiers: { value: { healBonus: 0, critBonus: 0, elementalDamageBonus: 0 } },
+        getPassiveStatModifiers: vi.fn((): [] => []),
+      } as never;
+
+      const result = await usePlayerItem(
+        state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(), makeBossMock(), makePassiveMock(), hooks,
+      ).playerUseItem('bomb_1');
+
+      expect(result.success).toBe(true);
+      // 原缺陷：物品击杀路径连 setBonusHooks 参数都没有，灵魂碎片类击杀回资源套装静默失效
+      expect(onKill).toHaveBeenCalledTimes(1);
+      // 钩子收到的是按概率取布尔的 roll 回调
+      const roll = onKill.mock.calls[0][0] as (probability: number) => boolean;
+      expect(roll(1)).toBe(true);
+      expect(roll(0)).toBe(false);
+    });
+
+    it('物品未击杀时不触发套装 on_kill 钩子', async () => {
+      const state = prepareKillingItemUse();
+      enemyStoreMock.takeDamage.mockReturnValue(false);
+      const onKill = vi.fn();
+      const hooks = {
+        onKill,
+        setBonusModifiers: { value: { healBonus: 0, critBonus: 0, elementalDamageBonus: 0 } },
+        getPassiveStatModifiers: vi.fn((): [] => []),
+      } as never;
+
+      await usePlayerItem(
+        state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(), makeBossMock(), makePassiveMock(), hooks,
+      ).playerUseItem('bomb_1');
+
+      expect(onKill).not.toHaveBeenCalled();
+    });
+  });
+
   describe('伤害型物品', () => {
     it('无目标时返回 success=false', async () => {
       inventoryStoreMock.getItemInfo.mockReturnValue({

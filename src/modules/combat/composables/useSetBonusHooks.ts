@@ -137,8 +137,8 @@ export function useSetBonusHooks(
   /**
    * 以 passive stat_modifier 口径返回修正条目（P14-307）
    *
-   * - crit → `crit_chance`（百分点，0.03 → 3.0，与 critCalc.extractCritModifiers
-   *   的 value×100 转换口径一致）
+   * - crit → `crit_chance`（0~1 小数，如 0.03 = +3% 暴击率）。×100 换算百分点由唯一
+   *   消费方 critCalc.extractCritModifiers 负责，此处不得提前放大（P16-003）
    * - elemental_damage → `bonus_magic_damage_percent`（加性小数，pipeline
    *   extractAttackerModifiers 的 bonusKey 口径，减伤后乘入预期伤害）
    * - heal 无 stat_modifier 管线字段，由 usePlayerSkill 直接读取 setBonusModifiers
@@ -147,7 +147,9 @@ export function useSetBonusHooks(
     const m = setBonusModifiers.value;
     const result: Array<{ stat: string; value: number }> = [];
     if (m.critBonus > 0) {
-      result.push({ stat: 'crit_chance', value: m.critBonus * 100 });
+      // P16-003 修复：原 `m.critBonus * 100` 与 critCalc 内部的 ×100 叠加成双次放大
+      // （0.03 → 300 百分点），暴击率被钳到 100% 导致每击必暴
+      result.push({ stat: 'crit_chance', value: m.critBonus });
     }
     if (m.elementalDamageBonus > 0) {
       result.push({ stat: 'bonus_magic_damage_percent', value: m.elementalDamageBonus });

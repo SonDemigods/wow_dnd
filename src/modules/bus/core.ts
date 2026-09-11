@@ -104,6 +104,13 @@ export class EventBus implements IEventBus {
     if (!this.groups[groupName]) {
       this.groups[groupName] = [];
     }
+    // P16-006 修复：on() 对同引用回调去重，监听器实际只有一份。原实现在该回调
+    // 已由 on() 或其它分组注册时，仍把归属无条件记入本组，于是 clearGroup(本组)
+    // 会把他人持有的唯一实例 splice 掉 —— 对方在自认为仍注册的状态下静默丢监听（漏事件）。
+    // 故仅当本次确为本组新增监听时才登记归属；已注册的不重复登记、也不重复注册。
+    if (this.listeners[event]?.includes(callback as EventCallback)) {
+      return;
+    }
     this.groups[groupName].push({ event, callback: callback as EventCallback });
     this.on(event, callback);
   }

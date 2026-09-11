@@ -172,6 +172,10 @@ export interface ICombatCommand {
 
   /** 背包域（写入）：来自 useInventoryStore 的状态变更方法 */
   inventory: {
+    /**
+     * 使用物品（按 itemId）。
+     * P16-004：战斗侧由本上下文结算伤害型效果，故固定以 `settleDamage: true` 调用背包侧。
+     */
     useItem(itemId: string): Promise<boolean>;
     /** P10-029 修复：按索引使用指定物品组 */
     useItemByIndex(index: number): Promise<boolean>;
@@ -272,8 +276,11 @@ export function createCombatContext(): ICombatContext {
       addLogEntry: (entry) => logStore.addLogEntry(entry),
     },
     inventory: {
-      useItem: (itemId) => inventoryStore.useItem(itemId),
-      useItemByIndex: (index) => inventoryStore.useItemByIndex(index),
+      // P16-004 修复：战斗侧会自行结算 physical_damage / magic_damage（usePlayerItem），
+      // 必须显式声明 settleDamage，背包侧才允许消耗伤害型物品；
+      // 背包 UI 等非战斗入口不带该声明，攻击卷轴不再被白耗。
+      useItem: (itemId) => inventoryStore.useItem(itemId, { settleDamage: true }),
+      useItemByIndex: (index) => inventoryStore.useItemByIndex(index, { settleDamage: true }),
       getItemInfo: (itemId) => inventoryStore.getItemInfo(itemId),
       addItem: (itemId, quantity) => inventoryStore.addItem(itemId, quantity),
     },

@@ -5,14 +5,15 @@
  *  - saveShopConfig / getShopConfig / getAllShopConfigs / deleteShopConfig / clearAllShopConfigs：
  *    配置表 config_shops 的 CRUD
  *  - saveShopItems / getShopItems / getShopItemsStorage / getAllShopItemsStorage / clearAllShopItems：
- *    商品表 runtime_shopItems 的 CRUD + lastRefresh 时间戳语义
+ *    商品表 runtime_shopItemsByChar 的 CRUD + lastRefresh 时间戳语义
  *  - saveSoldItems / getSoldItems / getAllSoldItems / clearAllSoldItems：
- *    回购表 runtime_shopSoldItems 的 CRUD
+ *    回购表 runtime_shopSoldItemsByChar 的 CRUD
  *  - saveCurrentShopId / getCurrentShopId：当前商店ID（runtime_gameState 表）读写
  *
  * 设计说明（遵循 code_rule 红线）：
  *  - 顶部 `import 'fake-indexeddb/auto'` 注入 IndexedDB shim
- *  - beforeEach 清空 config_shops / runtime_shopItems / runtime_shopSoldItems / runtime_gameState 四张表
+ *  - beforeEach 清空 config_shops / runtime_shopItemsByChar /
+ *    runtime_shopSoldItemsByChar / runtime_gameState 四张表
  *  - 不 mock db service，确保 put/get/delete/toArray 真实执行
  */
 import 'fake-indexeddb/auto';
@@ -49,8 +50,8 @@ describe('ShopDbService - 商店数据层（fake-indexeddb 真实 CRUD）', () =
     // 清空四张相关表，确保每个用例从空库开始
     await Promise.all([
       db.config_shops.clear(),
-      db.runtime_shopItems.clear(),
-      db.runtime_shopSoldItems.clear(),
+      db.runtime_shopItemsByChar.clear(),
+      db.runtime_shopSoldItemsByChar.clear(),
       db.runtime_gameState.clear(),
     ]);
   });
@@ -358,10 +359,28 @@ describe('ShopDbService - 商店数据层（fake-indexeddb 真实 CRUD）', () =
     });
   });
 
-  // -------------------- P15-513：运行时表多角色隔离（字段 + 过滤） --------------------
+  // -------------------- P16-001：运行时表多角色隔离（复合主键 [characterId+shopId]） --------------------
 
-  describe('P15-513：runtime_shopItems 多角色隔离', () => {
-    it('A 角色写入的商品行，B 角色按角色读取不到，A 角色与未指定角色可读', async () => {
+  describe('P16-001：runtime_shopItemsByChar 多角色隔离', () => {
+    it('同一商店被 B 角色重新生成不再整行覆盖 A 角色的商品数据', async () => {
+      // Arrange：A 角色先建商品并扣减库存，B 角色随后打开同一商店
+      const itemsA = [makeShopItem('potion', 10, 1)];
+      await shopDbService.saveShopItems('shop-1', itemsA, 1000, 'charA');
+      const itemsB = [makeShopItem('potion', 10, 5), makeShopItem('elixir', 99, 3)];
+      await shopDbService.saveShopItems('shop-1', itemsB, 2000, 'charB');
+
+      // Act & Assert：A 的行仍在且内容未被 B 覆盖（原缺陷：整行 put 导致 A 数据销毁）
+      expect(await shopDbService.getShopItems('shop-1', 'charA')).toEqual(itemsA);
+      // 注：必须写成 `(await f())?.x`。`await f()?.x` 会解析为 `await (f()?.x)`，
+      // 在 Promise 上取属性恒为 undefined。
+      expect((await shopDbService.getShopItemsStorage('shop-1', 'charA'))?.lastRefresh).toBe(1000);
+      expect(await shopDbService.getShopItems('shop-1', 'charB')).toEqual(itemsB);
+      expect((await shopDbService.getShopItemsStorage('shop-1', 'charB'))?.lastRefresh).toBe(2000);
+      // 两角色各占一行，互不覆盖
+      expect(await db.runtime_shopItemsByChar.toArray()).toHaveLength(2);
+    });
+
+    it('A 角色写入的商品行，B 角色与未指定角色（公共键）均读不到', async () => {
       // Arrange：以角色 A 身份写入商品
       const items = [makeShopItem('potion', 10, 5)];
       await shopDbService.saveShopItems('shop-1', items, 1000, 'charA');
@@ -369,18 +388,26 @@ describe('ShopDbService - 商店数据层（fake-indexeddb 真实 CRUD）', () =
       // Act & Assert：B 角色读取视为不存在
       expect(await shopDbService.getShopItems('shop-1', 'charB')).toBeNull();
       expect(await shopDbService.getShopItemsStorage('shop-1', 'charB')).toBeNull();
-      // A 角色与未指定角色（全可见）可读取
+      // 未指定角色读公共键行，A 的私有行对其不可见
+      expect(await shopDbService.getShopItems('shop-1')).toBeNull();
+      // A 角色可读取
       expect(await shopDbService.getShopItems('shop-1', 'charA')).toEqual(items);
-      expect(await shopDbService.getShopItems('shop-1')).toEqual(items);
     });
 
-    it('旧行无 characterId 视为公共可读，任何角色均可见', async () => {
-      // Arrange：绕过 save 直接写入无归属的旧格式行（模拟升级前存量数据）
+    it('自有行缺失时回落无归属公共行（存量兼容），且写入按角色另存副本', async () => {
+      // Arrange：直接写入无归属（characterId=''）的旧格式行，模拟 P15-513 之前存量数据
       const legacyItems = [makeShopItem('old_sword', 80, 1)];
-      await db.runtime_shopItems.put({ shopId: 'shop-legacy', items: legacyItems, lastRefresh: 500 });
+      await db.runtime_shopItemsByChar.put({ characterId: '', shopId: 'shop-legacy', items: legacyItems, lastRefresh: 500 });
 
       // Act & Assert：任意角色查询均可见（迁移兼容）
       expect(await shopDbService.getShopItems('shop-legacy', 'charA')).toEqual(legacyItems);
+      expect(await shopDbService.getShopItems('shop-legacy', 'charB')).toEqual(legacyItems);
+
+      // Act：A 角色基于公共行改价后写回自己的行
+      await shopDbService.saveShopItems('shop-legacy', [makeShopItem('old_sword', 60, 1)], 600, 'charA');
+
+      // Assert：公共行原样保留，B 角色仍读公共行（copy-on-write，不互相覆盖）
+      expect(await shopDbService.getShopItems('shop-legacy', 'charA')).toEqual([makeShopItem('old_sword', 60, 1)]);
       expect(await shopDbService.getShopItems('shop-legacy', 'charB')).toEqual(legacyItems);
     });
 
@@ -388,7 +415,7 @@ describe('ShopDbService - 商店数据层（fake-indexeddb 真实 CRUD）', () =
       // Arrange：A 行 / B 行 / 无归属旧行 各一
       await shopDbService.saveShopItems('shop-a', [makeShopItem('a', 1, 1)], 1000, 'charA');
       await shopDbService.saveShopItems('shop-b', [makeShopItem('b', 1, 1)], 2000, 'charB');
-      await db.runtime_shopItems.put({ shopId: 'shop-legacy', items: [], lastRefresh: 1 });
+      await db.runtime_shopItemsByChar.put({ characterId: '', shopId: 'shop-legacy', items: [], lastRefresh: 1 });
 
       // Act
       const forA = await shopDbService.getAllShopItemsStorage('charA');
@@ -400,24 +427,36 @@ describe('ShopDbService - 商店数据层（fake-indexeddb 真实 CRUD）', () =
     });
   });
 
-  describe('P15-513：runtime_shopSoldItems 多角色隔离', () => {
-    it('A 角色写入的回购行，B 角色读不到，A 角色与未指定角色可读', async () => {
+  describe('P16-001：runtime_shopSoldItemsByChar 多角色隔离', () => {
+    it('A 角色的回购物品不会被 B 角色开店覆盖销毁', async () => {
+      // Arrange：A 出售物品形成回购记录（背包已扣，该记录是唯一副本）
+      const soldA = [makeSoldItem('sword', 50, 1)];
+      await shopDbService.saveSoldItems('shop-1', soldA, 'charA');
+
+      // Act：B 角色在同一商店出售别的物品
+      await shopDbService.saveSoldItems('shop-1', [makeSoldItem('staff', 30, 2)], 'charB');
+
+      // Assert：A 的回购副本仍在
+      expect(await shopDbService.getSoldItems('shop-1', 'charA')).toEqual(soldA);
+      expect(await shopDbService.getSoldItems('shop-1', 'charB')).toEqual([makeSoldItem('staff', 30, 2)]);
+    });
+
+    it('A 角色写入的回购行，B 角色与未指定角色（公共键）均读不到', async () => {
       // Arrange
       const soldItems = [makeSoldItem('sword', 50, 1)];
       await shopDbService.saveSoldItems('shop-1', soldItems, 'charA');
 
-      // Act & Assert：B 角色读取为空数组
+      // Act & Assert：B 角色与未指定角色读取为空数组，A 角色可读取
       expect(await shopDbService.getSoldItems('shop-1', 'charB')).toEqual([]);
-      // A 角色与未指定角色可读取
+      expect(await shopDbService.getSoldItems('shop-1')).toEqual([]);
       expect(await shopDbService.getSoldItems('shop-1', 'charA')).toEqual(soldItems);
-      expect(await shopDbService.getSoldItems('shop-1')).toEqual(soldItems);
     });
 
     it('旧行无 characterId 视为公共可读；getAllSoldItems 按角色过滤', async () => {
       // Arrange：A 行 / B 行 / 无归属旧行
       await shopDbService.saveSoldItems('shop-a', [makeSoldItem('a', 1, 1)], 'charA');
       await shopDbService.saveSoldItems('shop-b', [makeSoldItem('b', 1, 1)], 'charB');
-      await db.runtime_shopSoldItems.put({ shopId: 'shop-legacy', soldItems: [makeSoldItem('old', 1, 1)] });
+      await db.runtime_shopSoldItemsByChar.put({ characterId: '', shopId: 'shop-legacy', soldItems: [makeSoldItem('old', 1, 1)] });
 
       // Act
       const forA = await shopDbService.getAllSoldItems('charA');

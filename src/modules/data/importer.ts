@@ -454,9 +454,9 @@ export class ImportService implements IImportService {
           db.config_class_talents,
           db.config_set_definitions,
           db.runtime_mapState,
-          db.runtime_shopItems,
-          // P7-001 修复：补齐 runtime_shopSoldItems 到导入事务
-          db.runtime_shopSoldItems,
+          db.runtime_shopItemsByChar,
+          // P7-001 修复：补齐回购表到导入事务（P16-001 起为复合主键表）
+          db.runtime_shopSoldItemsByChar,
         ],
         async () => {
           // 辅助函数：Record 形状数据有数据则 clear+bulkPut，否则计入 skipped
@@ -495,6 +495,20 @@ export class ImportService implements IImportService {
             }
           };
 
+          // P16-001 辅助：商店运行时行规范化。表主键已改为复合键 [characterId+shopId]，
+          // 旧版本备份行缺 characterId 会使复合键取值为 undefined 而抛 DataBindingFailure，
+          // 故写库前统一回填 ''（同 P15-901 对 battleLogId 的兜底口径）
+          const normalizeShopRows = <T extends { shopId: string; characterId?: string }>(
+            record: Record<string, T> | undefined
+          ): Record<string, T> | undefined =>
+            record
+              ? Object.fromEntries(
+                  Object.entries(record).map(
+                    ([key, row]) => [key, { ...row, characterId: row.characterId ?? '' }] as [string, T]
+                  )
+                )
+              : undefined;
+
           // Record 形状的表（角色表 + 运行时表）
           await bulkPutIfNotEmpty(db.char_data, data.characters, 'char_data');
           await bulkPutIfNotEmpty(db.char_inventory, data.inventory, 'char_inventory');
@@ -506,9 +520,9 @@ export class ImportService implements IImportService {
           await bulkPutIfNotEmpty(db.runtime_combatLogs, data.combat, 'runtime_combatLogs');
           await bulkPutIfNotEmpty(db.runtime_gameState, data.gameState, 'runtime_gameState');
           await bulkPutIfNotEmpty(db.runtime_mapState, data.mapState, 'runtime_mapState');
-          await bulkPutIfNotEmpty(db.runtime_shopItems, data.shopItems, 'runtime_shopItems');
-          // P7-001 修复：补齐 runtime_shopSoldItems 导入
-          await bulkPutIfNotEmpty(db.runtime_shopSoldItems, data.shopSoldItems, 'runtime_shopSoldItems');
+          await bulkPutIfNotEmpty(db.runtime_shopItemsByChar, normalizeShopRows(data.shopItems), 'runtime_shopItemsByChar');
+          // P7-001 修复：补齐回购表导入
+          await bulkPutIfNotEmpty(db.runtime_shopSoldItemsByChar, normalizeShopRows(data.shopSoldItems), 'runtime_shopSoldItemsByChar');
 
           // adventureLog：转换为 AdventureLogData[] 后统一处理
           // P9-060 修复：保留备份中的原始 updatedAt 时间戳，而非用 Date.now()

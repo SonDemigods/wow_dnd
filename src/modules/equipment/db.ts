@@ -167,8 +167,12 @@ export class EquipmentDbService {
       // P3.1 新增可选字段直传（undefined 表示无限制/无套装）
       classRestriction: data.classRestriction,
       setId: data.setId,
-      // plan.md §3.4：能力标签集合透传（配置层显式声明，无派生兜底）
-      capabilities: data.capabilities
+      // plan.md §3.4：能力标签集合透传（配置层显式声明，不做 subtype 派生兜底）。
+      // P16-005 修复：缺列时补空数组，与 inventory/db.ts 的 P6-052 口径一致。
+      // 原直传 undefined 会让 hasCapability/getCapability 读 `undefined.includes` 抛
+      // TypeError（后台新建 config_equipment_items 行必然缺该列），
+      // 崩溃点含 shop/store 出售判定、item/descriptors、usePlayerItem。
+      capabilities: data.capabilities ?? []
     };
   }
 

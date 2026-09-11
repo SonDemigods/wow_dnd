@@ -1,9 +1,19 @@
 # 当前待修复问题
 
-> 最近批次：2026-09-10 第十四轮 P15 系列**全部修复完成并归档**（194 项：P0×3、P1×36、P2×68、P3×85、待复核×2；处理明细与判定记录见归档文件）
-> 修复后基线：tsc / eslint 零错误 | vitest：234 文件 / 6484 用例全绿
-> 当前待办仅剩：下表所列往轮"暂不修复"P3、验证后排除项、设计保留项
+> 最近批次：2026-09-11 第十五轮 P16 系列**全部修复完成并归档**（9 项：P0×1、P1×1、P2×3、P3×2、待复核落实×2；明细见归档文件）
+> 修复后基线：vue-tsc 0 错误 | eslint 0 错误 / 110 警告 | vitest：234 文件 / 6490 用例全绿
+> 当前待办仅剩：下表所列往轮"暂不修复"P3、待复核 3 项、验证后排除项、设计保留项
 > 归档目录：[doc/fixed/](./)
+
+---
+
+## 待复核（无法构造确定触发路径，留待下轮确认）
+
+| 编号 | 位置 | 疑点 |
+|------|------|------|
+| P16-R01 | `audio/service.ts` `setBgmScene` 未就绪分支 | 两个场景并发入队 `pendingBgmScene` 且 `tryResume()` 乱序完成时可能留下旧场景。 |
+| P16-R02 | `audio/service.ts` `flushPreInitBgm` | `preInitBgmCaptureActive` 置 false 后不随 `destroy()` 重激活，二次 init 不再受保护。 |
+| P16-R04 | `log/store.ts` `addLogEntry` | 持久化失败仅 `errorHandler.report`，`unreadCount++` 不回滚，未读数与内容长期不一致。 |
 
 ---
 
@@ -84,6 +94,7 @@
 
 | 轮次 | 归档 | 项数 |
 |------|------|------|
+| 2026-09-11（第十五轮 P16 系列逐文件全量检查与修复：Shop 运行时表角色隔离复合主键、Combat 套装钩子注入与暴击口径、Inventory 伤害型物品结算契约、Equipment 能力标签兜底与后台字段、Bus 分组注销、Audio BGM 淡变复位、Console/CombatLog 加固） | [fixed_20260911121707.md](./fixed_20260911121707.md) | 9 |
 | 2026-09-10（第十四轮 P15 系列全量修复：Combat/Boss、Character、Equipment、Inventory/Item、Skill、Shop/Quest、Exploration/Map、Enemy、Log/Bus/Game/Base、Data、Admin 核心与 UI、Console/Services/Utils、Audio/Animation/坐骑、弹窗、视图、Admin UI） | [fixed_20260910173134.md](./fixed_20260910173134.md) | 194 |
 | 2026-09-09（第十三轮 P14 系列收尾：Combat / Character / Equipment / Inventory / Exploration / Enemy / Shop / Boss / Audio / Data / Log / Config / Utils / Components） | [fixed_20260909104045.md](./fixed_20260909104045.md) | 44 |
 | 2026-08 全月（怪物 ID 规范化 / 宠物 / 商店 / 战斗系统五阶段 / 架构重构 / 第一至十二轮全量审查） | [archive_2026_08.md](./archive_2026_08.md) | 约 524 |

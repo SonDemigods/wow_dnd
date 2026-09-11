@@ -428,6 +428,17 @@ async function useItem(itemId: string) {
   // P3.3：consumable 下沉为判别字面量，用 kind 收窄替代旧 info.consumable 布尔
   if (!info || info.kind !== 'consumable') return;
 
+  // P16-004 修复：伤害型效果只在战斗中由战斗侧结算，背包是非战斗入口。
+  // 原此处理念上依赖 store 放行伤害型效果（P15-001），导致战斗外使用攻击卷轴
+  // 会扣除物品却不产生任何伤害、还提示使用成功。现明确拒绝并给出可用场景提示。
+  const hasDamageEffect = info.effects.some(
+    (e) => e.type === 'physical_damage' || e.type === 'magic_damage'
+  );
+  if (hasDamageEffect) {
+    toast.show({ message: `${info.name} 需在战斗中施放`, type: 'warning' });
+    return;
+  }
+
   // P14-908 修复：await 前捕获被使用堆叠的稳定标识（槽位索引 + 使用前数量），
   // 重载数组对象全部重建后据此重新定位，避免多组同 ID 堆叠时与点击项错位
   const usedCount = inventoryItems.value[index].count;

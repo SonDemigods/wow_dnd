@@ -521,8 +521,9 @@ describe('useInventoryStore - 背包 Store', () => {
       expect(store.inventory).toEqual([]);
     });
 
-    // P15-001 修复：伤害型效果由调用方（战斗侧）结算施加，背包侧只负责消耗，预校验需放行
-    it('magic_damage 卷轴：预校验放行并正常消耗，背包侧不施加伤害', async () => {
+    // P15-001：伤害型效果由调用方（战斗侧）结算施加，背包侧只负责消耗。
+    // P16-004：放行以调用方声明 settleDamage 为前提，非战斗入口不得消耗伤害型物品。
+    it('magic_damage 卷轴：调用方声明 settleDamage 时正常消耗，背包侧不施加伤害', async () => {
       const store = useInventoryStore();
       mocks.gameStore.currentCharacterId = 'char-1';
       store.$patch({
@@ -535,7 +536,7 @@ describe('useInventoryStore - 背包 Store', () => {
         } as Partial<Item>)),
       });
 
-      const result = await store.useItem('scroll_fireball');
+      const result = await store.useItem('scroll_fireball', { settleDamage: true });
 
       expect(result).toBe(true);
       expect(store.inventory).toEqual([inv('scroll_fireball', 1)]);
@@ -544,7 +545,28 @@ describe('useInventoryStore - 背包 Store', () => {
       expect(mocks.characterStore.changeMp).not.toHaveBeenCalled();
     });
 
-    it('physical_damage 消耗品：预校验放行并正常消耗', async () => {
+    it('magic_damage 卷轴：未声明 settleDamage 时拒绝使用且不扣除物品（P16-004）', async () => {
+      const store = useInventoryStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        inventory: [inv('scroll_fireball', 2)],
+        itemTemplates: mapOf(makeItem({
+          id: 'scroll_fireball',
+          name: '火球术卷轴',
+          subtype: 'scroll',
+          effects: [{ type: 'magic_damage', value: 60 }],
+        } as Partial<Item>)),
+      });
+
+      // Act：背包 UI 等战斗外入口不带 settleDamage 声明
+      const result = await store.useItem('scroll_fireball');
+
+      // Assert：拒绝使用，堆叠数量原样保留（原缺陷：扣除 1 个且提示成功、伤害白落）
+      expect(result).toBe(false);
+      expect(store.inventory).toEqual([inv('scroll_fireball', 2)]);
+    });
+
+    it('physical_damage 消耗品：声明 settleDamage 时正常消耗', async () => {
       const store = useInventoryStore();
       mocks.gameStore.currentCharacterId = 'char-1';
       store.$patch({
@@ -556,7 +578,7 @@ describe('useInventoryStore - 背包 Store', () => {
         } as Partial<Item>)),
       });
 
-      const result = await store.useItem('run');
+      const result = await store.useItem('run', { settleDamage: true });
 
       expect(result).toBe(true);
       expect(store.inventory).toEqual([]);

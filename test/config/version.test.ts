@@ -54,10 +54,11 @@ describe('config/version 版本号统一源', () => {
       expect(DB_SCHEMA_VERSION).toBeGreaterThan(0);
     });
 
-    it('当前基线版本为 2（GameDatabase 构造函数使用此常量调用 version()）', () => {
+    it('当前基线版本为 3（GameDatabase 构造函数使用此常量调用 version()）', () => {
       // P14-703 修复：runtime_combatLogs 主键由 combatId 改为 battleLogId，
       // 索引变更需升 Dexie schema 版本，故基线由 1 升至 2。
-      expect(DB_SCHEMA_VERSION).toBe(2);
+      // P16-001 修复：商店运行时表改复合主键需新增表搬迁删除旧表，基线升至 3。
+      expect(DB_SCHEMA_VERSION).toBe(3);
     });
   });
 });

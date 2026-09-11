@@ -9,6 +9,23 @@ import { findItemIndex, computeStatBonus } from '../service';
 import { hasCapability } from '../../item/capabilityRegistry';
 import type { InventoryState } from './useInventoryState';
 
+/**
+ * 物品使用调用方声明（P16-004）
+ *
+ * 伤害型效果（physical_damage / magic_damage）不在背包侧结算，
+ * 而由调用方负责施加（战斗侧 usePlayerItem）。因此"是否允许消耗伤害型物品"
+ * 必须由调用方显式声明，不能对所有入口一律放行。
+ */
+export interface UseItemOptions {
+  /**
+   * 调用方是否会自行结算伤害型效果。
+   * 仅战斗侧（combat 的 usePlayerItem）为 true；
+   * 背包 UI 等非战斗入口保持缺省 false —— 否则攻击卷轴会被扣除
+   * 却不产生任何伤害，还提示使用成功。
+   */
+  settleDamage?: boolean;
+}
+
 export function useItemEffect(state: InventoryState) {
   const { inventory, itemTemplates, currentCharacterId, persistInventory, logItemUsed } = state;
 
@@ -20,13 +37,13 @@ export function useItemEffect(state: InventoryState) {
    */
   let useInFlight = false;
 
-  async function useItem(itemId: string): Promise<boolean> {
+  async function useItem(itemId: string, options?: UseItemOptions): Promise<boolean> {
     if (!currentCharacterId.value) return false;
 
     const idx = findItemIndex(inventory.value, itemId);
     if (idx === -1) return false;
 
-    return useItemAt(idx);
+    return useItemAt(idx, options);
   }
 
   /**
@@ -34,19 +51,19 @@ export function useItemEffect(state: InventoryState) {
    * P14-908 修复：useItemByIndex 原实现按索引取 itemId 后再查找第一个同 ID 堆叠，
    * 多组同 ID 堆叠时实际扣减与指定索引（用户点击项）错位，现直接按索引定位
    */
-  async function useItemAt(index: number): Promise<boolean> {
+  async function useItemAt(index: number, options?: UseItemOptions): Promise<boolean> {
     // P15-981 修复：结算进行中的重入调用直接拒绝
     if (useInFlight) return false;
     useInFlight = true;
     try {
-      return await applyItemAt(index);
+      return await applyItemAt(index, options);
     } finally {
       useInFlight = false;
     }
   }
 
   /** useItemAt 的无守卫内部实现（P15-981 拆出，仅由 useItemAt 守卫包装调用） */
-  async function applyItemAt(index: number): Promise<boolean> {
+  async function applyItemAt(index: number, options?: UseItemOptions): Promise<boolean> {
     if (!currentCharacterId.value) return false;
 
     const invItem = inventory.value[index];
@@ -75,22 +92,31 @@ export function useItemEffect(state: InventoryState) {
 
     // P9-046 修复：遍历处理所有非 stat 效果（此前仅处理首个非 stat 效果）
     // P14-402 修复：先验证所有非 stat 效果是否可处理，再统一应用，避免部分效果应用后 return false 导致物品未消耗
+    // P16-004：伤害型效果是否可由本次调用消耗，取决于调用方是否声明会自行结算
+    const settleDamage = options?.settleDamage === true;
+
     if (itemTemplate.kind === 'consumable') {
       const nonStatEffects = itemTemplate.effects.filter(e => e.type !== 'stat');
       // 预校验：所有非 stat 效果必须为可处理的类型
       for (const effect of nonStatEffects) {
         const { type, value, percentValue } = effect;
+        const isDamageType = type === 'physical_damage' || type === 'magic_damage';
         const isSupported =
           (type === 'health_restore' && typeof value === 'number' && (value > 0 || (percentValue && percentValue > 0))) ||
           (type === 'mana_restore' && typeof value === 'number' && (value > 0 || (percentValue && percentValue > 0))) ||
           // P15-001 修复：伤害型效果由调用方（战斗侧 usePlayerItem）结算施加，背包侧只负责消耗，
-          // 预校验需放行，否则 P14-402 后攻击卷轴在任何入口都不可用
-          type === 'physical_damage' ||
-          type === 'magic_damage';
+          // 预校验需放行，否则 P14-402 后攻击卷轴在任何入口都不可用。
+          // P16-004 修复：放行必须限定调用方声明 settleDamage。原实现对所有入口无条件放行，
+          // 战斗外在背包使用攻击卷轴会扣除物品、不结算任何伤害，还提示使用成功。
+          (isDamageType && settleDamage);
         if (!isSupported) {
           if (import.meta.env.DEV) {
             console.warn(
-              `[InventoryStore] 消耗品 ${itemTemplate.id} (${itemTemplate.name}) 的效果类型 ${type} 未被处理，已阻止消耗。`
+              isDamageType
+                // P16-004：伤害型效果只有在调用方声明会自行结算时才允许消耗
+                ? `[InventoryStore] 消耗品 ${itemTemplate.id} (${itemTemplate.name}) 的效果类型 ${type} 需由调用方结算，` +
+                  '本次调用未声明 settleDamage，已阻止消耗（伤害型物品仅限战斗内使用）。'
+                : `[InventoryStore] 消耗品 ${itemTemplate.id} (${itemTemplate.name}) 的效果类型 ${type} 未被处理，已阻止消耗。`
             );
           }
           return false;
@@ -151,10 +177,10 @@ export function useItemEffect(state: InventoryState) {
     return true;
   }
 
-  async function useItemByIndex(index: number): Promise<boolean> {
+  async function useItemByIndex(index: number, options?: UseItemOptions): Promise<boolean> {
     if (index < 0 || index >= inventory.value.length) return false;
     // P14-908 修复：直接对指定索引的堆叠执行使用逻辑，不再转 itemId 后回退到第一个同 ID 堆叠
-    return useItemAt(index);
+    return useItemAt(index, options);
   }
 
   return { useItem, useItemByIndex };

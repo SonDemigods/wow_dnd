@@ -33,8 +33,9 @@ vi.mock('@/config/version', () => ({
   APP_VERSION: '1.0.0',
   DATA_VERSION: 3,
   CURRENT_DATA_VERSION: 3,
-  // P14-703 修复：DB_SCHEMA_VERSION 升级为 2，测试 mock 需包含
-  DB_SCHEMA_VERSION: 2,
+  // P14-703 修复：DB_SCHEMA_VERSION 升级后测试 mock 需包含；
+  // P16-001 修复：商店运行时表复合主键升版，mock 值同步为 3
+  DB_SCHEMA_VERSION: 3,
 }));
 
 // Mock BACKUP_CONFIG（保留 DATABASE_CONFIG 等其他导出）

@@ -300,7 +300,9 @@ export const useCombatStore = defineStore('combat', () => {
   }
 
   // 7. 先攻/调度层（依赖 endCombat）
-  const initiative = useInitiative(state, log, ctx, enemy, boss, endCombat, passive, pet);
+  // P16-002 修复：注入 setBonusHooks，否则 on_turn_start（回合开始回资源）与
+  // DOT/宠物击杀路径上的套装触发效果全部静默失效
+  const initiative = useInitiative(state, log, ctx, enemy, boss, endCombat, passive, pet, setBonusHooks);
 
   // P2-35 修复：initiative 已就位，绑定到 initiativeHolder 供 bossCtx.rebuildInitiativeOrder 使用
   initiativeHolder.current = initiative;
@@ -318,7 +320,9 @@ export const useCombatStore = defineStore('combat', () => {
   // BIZ-5：注入 passive 以便在伤害计算中应用 stat_modifier 和 buff 效果
   // 阶段九：注入 boss 以便调用 Boss 防御/反击/复活机制（已从 usePlayerAction 迁出到 useBossMechanics）
   // P3-156 M4-4：注入 pet 以便 usePlayerSkill 处理狩猎指令宠物联动与召唤/解散技能
-  const player = usePlayerAction(state, log, ctx, initiative, endCombat, passive, boss, pet);
+  // P16-002 修复：注入 setBonusHooks，否则套装 on_kill（普攻/技能/AOE/物品）与
+  // passive（治疗加成/暴击加成/元素伤害加成）在整条玩家行动链路上静默失效
+  const player = usePlayerAction(state, log, ctx, initiative, endCombat, passive, boss, pet, setBonusHooks);
 
   // P2-36 修复：player 已就位，绑定到 playerHolder 供 endCombat.handleLoot 使用
   playerHolder.current = player;

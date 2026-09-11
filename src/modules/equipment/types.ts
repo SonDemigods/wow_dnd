@@ -153,8 +153,14 @@ export interface EquipmentTemplateStorage {
   classRestriction?: string[];
   /** 所属套装 ID（可空，P3.1 新增） */
   setId?: string;
-  /** 能力标签集合（plan.md §3.4，配置层显式声明，mapTemplateToEquipmentItem 透传） */
-  capabilities: Capability[];
+  /**
+   * 能力标签集合（plan.md §3.4，配置层显式声明，mapTemplateToEquipmentItem 透传）
+   *
+   * 声明为可选以如实反映 DB 现实：源码常量由配置层注入该字段，而后台新建的
+   * config_equipment_items 行可能不带（P16-005）。读库侧统一 `?? []` 兜底，
+   * 避免 hasCapability/getCapability 读 undefined.includes 抛 TypeError。
+   */
+  capabilities?: Capability[];
 }
 
 // ============================================================================

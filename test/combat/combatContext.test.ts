@@ -276,10 +276,12 @@ describe('combatContext - 战斗上下文工厂（A2 读写分离）', () => {
       expect(logStub.addLogEntry).toHaveBeenCalledWith(entry);
     });
 
-    it('inventory.useItem 委托到 inventoryStore.useItem', async () => {
+    it('inventory.useItem 委托到 inventoryStore.useItem 并声明 settleDamage', async () => {
       const ctx = createCombatContext();
       await ctx.inventory.useItem('potion-1');
-      expect(inventoryStub.useItem).toHaveBeenCalledWith('potion-1');
+      // P16-004：战斗侧自行结算伤害型效果，必须带 settleDamage 声明，
+      // 背包侧才会允许消耗攻击卷轴等伤害型物品
+      expect(inventoryStub.useItem).toHaveBeenCalledWith('potion-1', { settleDamage: true });
     });
 
     it('inventory.addItem 委托到 inventoryStore.addItem 并返回数量', () => {

@@ -176,7 +176,7 @@ describe('getTable 强类型表引用获取', () => {
       'config_class_passives', 'config_class_talents', 'config_set_definitions',
       'char_data', 'char_inventory', 'char_equipment', 'char_skills',
       'char_quests', 'char_exploration', 'runtime_gameState', 'runtime_combatLogs',
-      'runtime_adventureLogs', 'runtime_mapState', 'runtime_shopItems', 'runtime_shopSoldItems'
+      'runtime_adventureLogs', 'runtime_mapState', 'runtime_shopItemsByChar', 'runtime_shopSoldItemsByChar'
     ];
     const mockDb = {} as unknown as import('@/modules/data/core').GameDatabase;
     for (const name of tableNames) {
