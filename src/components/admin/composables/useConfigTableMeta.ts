@@ -141,10 +141,15 @@ export function useConfigTableMeta(): UseConfigTableMetaReturn {
       // type 字段按表名区分翻译
       // P15-1050 口径说明：quests/shops 的 type 在表单为自由文本，管理员可直填中文标签
       // 或字典未收录值。t() 查不到时原样返回（String(val)），既不吞值也让未收录项可见，
-      // 故此处无需额外回退分支；classEquipment 等其他表的 type 列沿用无字典的原样渲染。
+      // 故此处无需额外回退分支。
       if (col.key === 'type') {
         const tn = currentTable.value;
-        if (tn === 'equipmentItems') return { ...col, format: (v: CellValue) => t(EQUIP_TYPE_NAMES, v) };
+        // P12-037 修复：classEquipment 的 type 与 equipmentItems 同值域
+        //（表单选项即 weapon/armor，见 config-meta/formFields.ts classEquipment.type），
+        // 此前只有后者接字典，前者列表直显英文 key（weapon）与同列中文口径不一致
+        if (tn === 'equipmentItems' || tn === 'classEquipment') {
+          return { ...col, format: (v: CellValue) => t(EQUIP_TYPE_NAMES, v) };
+        }
         if (tn === 'locations') return { ...col, format: (v: CellValue) => t(LOCATION_TYPE_NAMES, v) };
         if (tn === 'quests') return { ...col, format: (v: CellValue) => t(QUEST_TYPE_NAMES, v) };
         if (tn === 'skills') return { ...col, format: (v: CellValue) => t(SKILL_TYPE_NAMES, v) };

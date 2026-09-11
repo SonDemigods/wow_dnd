@@ -34,7 +34,19 @@ export function toRawData<T>(data: T): T {
       console.warn('[toRawData] structuredClone 失败，回退到 JSON 序列化（Date/Map/Set 等特殊类型将丢失）');
     }
   }
-  return JSON.parse(JSON.stringify(data));
+  // P13-023 修复：回退路径同样需兜异常。循环引用、BigInt、函数等 structuredClone
+  // 与 JSON 都无法处理的数据，原样抛出只会得到 "Converting circular structure to JSON"
+  // 这类与业务无关的原始错误，且被 withRetry 当作可重试错误反复重试。
+  // 改为带上下文的重抛，让上层 errorHandler 能定位到是哪条数据写库失败。
+  try {
+    return JSON.parse(JSON.stringify(data)) as T;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    console.error('[toRawData] structuredClone 与 JSON 序列化均失败，数据无法写入 IndexedDB：', error, data);
+    // 注：不用 `new Error(msg, { cause })`——项目 TS lib 目标低于 ES2022，
+    // ErrorOptions 不可用；原始异常已通过上面的 console.error 保留完整堆栈
+    throw new Error(`[toRawData] 数据无法序列化：${detail}`);
+  }
 }
 
 /**

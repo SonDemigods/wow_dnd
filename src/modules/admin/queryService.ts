@@ -85,12 +85,29 @@ export class AdminQueryService {
   async queryItemTemplate(
     itemId: string
   ): Promise<{ type: 'item'; data: Item } | { type: 'equipment'; data: EquipmentItem } | null> {
-    // P3-120 修复：并行查询消耗品与装备表，避免串行等待
+    // P3-120 修复：并行查询消耗品与装备表，避免串行等待。
+    // P13-022 修复：改用 allSettled。Promise.all 下任一表读失败即整体 reject，
+    // 另一张表已成功的命中被丢弃 → 单表故障时 item 命令对所有物品都报"未找到"。
+    // allSettled 保留可用一侧的结果，失败侧单独上报。
     try {
-      const [lootItem, equipItem] = await Promise.all([
+      const [itemResult, equipResult] = await Promise.allSettled([
         inventoryDbService.getItemTemplate(itemId),
         equipmentDbService.getEquipmentTemplate(itemId),
       ]);
+      if (itemResult.status === 'rejected') {
+        console.error(`[AdminQueryService] queryItemTemplate(${itemId}) 消耗品表查询失败:`, itemResult.reason);
+        errorReporter.report(itemResult.reason, 'manual', {
+          context: `AdminQueryService.queryItemTemplate(${itemId}) 查询消耗品模板失败`,
+        });
+      }
+      if (equipResult.status === 'rejected') {
+        console.error(`[AdminQueryService] queryItemTemplate(${itemId}) 装备表查询失败:`, equipResult.reason);
+        errorReporter.report(equipResult.reason, 'manual', {
+          context: `AdminQueryService.queryItemTemplate(${itemId}) 查询装备模板失败`,
+        });
+      }
+      const lootItem = itemResult.status === 'fulfilled' ? itemResult.value : null;
+      const equipItem = equipResult.status === 'fulfilled' ? equipResult.value : null;
 
       // 同时命中时消耗品优先（与原串行逻辑的返回顺序保持一致）
       if (lootItem) {

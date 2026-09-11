@@ -877,6 +877,14 @@ export const useCharacterStore = defineStore('character', () => {
       bonusStats.value = computeBonusChange(bonusStats.value, oldMountBonus, false);
     }
 
+    // P13-005 修复：天赋 stat_bonus 是以 applyBonus 固化进 bonusStats 的聚合值，
+    // 原 reset 只清 character.talentAllocations，已固化的加成不回退 → 重置后属性永久虚高。
+    // 与转职路径（P14-302）同法：动态 import 规避 store 循环依赖；talentStore.reset()
+    // 内部按 lastAppliedStats 基线全额扣除 stat_bonus 并回锁天赋来源宠物。
+    // 装备加成按设计保留：装备仍穿在身上，其加成由装备系统持有，卸下时自然回退。
+    const { useTalentStore } = await import('./talents/store');
+    await useTalentStore().reset();
+
     const race = racesData.value[character.value.raceId];
     const cls = classesData.value[character.value.classId];
     raceBonus.value = race?.bonus || {};

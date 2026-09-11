@@ -388,11 +388,20 @@ function selectCategory(catId: string) {
  */
 async function doOrganize() {
   eventBus.emit(GameEvents.UI_CLICK, { source: 'inventory_organize' });
-  // P11-601 修复：await organizeInventory 完成后再 loadInventory，避免竞态条件
-  await inventoryStore.organizeInventory();
-  await loadInventory();
-  selectedEntry.value = null;
-  toast.show({ message: '背包已整理', type: 'success', icon: '📋' });
+  // P13-016 修复：补 try/catch（对齐 loadInventory 的 P8-029 口径）。
+  // organizeInventory 内部的 Dexie 写库失败原样抛出 → 异步事件处理器里成为
+  // 未处理拒绝，用户看不到任何反馈且背包顺序可能与落盘结果不一致
+  try {
+    // P11-601 修复：await organizeInventory 完成后再 loadInventory，避免竞态条件
+    await inventoryStore.organizeInventory();
+    await loadInventory();
+    selectedEntry.value = null;
+    toast.show({ message: '背包已整理', type: 'success', icon: '📋' });
+  } catch (e) {
+    console.error('[InventoryPopup] 整理背包失败:', e);
+    errorHandler.report(e);
+    toast.show({ message: '整理背包失败，请重试', type: 'danger' });
+  }
 }
 
 function selectItem(entry: ItemEntry) {
@@ -444,7 +453,18 @@ async function useItem(itemId: string) {
   const usedCount = inventoryItems.value[index].count;
 
   // 使用物品（内部处理HP/MP恢复和堆叠数量递减）
-  const success = await inventoryStore.useItemByIndex(index);
+  // P13-016 修复：useItemByIndex 内部会写库（背包落盘 + 角色 HP/MP 变更落盘），
+  // 失败原样抛出在事件处理器中成为未处理拒绝，用户只看到点了没反应。
+  // 此处兜住并给出与失败分支一致的提示（下方 loadInventory 自带 P8-029 兜底）
+  let success: boolean;
+  try {
+    success = await inventoryStore.useItemByIndex(index);
+  } catch (e) {
+    console.error('[InventoryPopup] 使用物品失败:', e);
+    errorHandler.report(e);
+    toast.show({ message: '物品使用失败，请重试', type: 'danger' });
+    return;
+  }
   if (!success) {
     // P15-981 修复：失败静默 return 用户无感知，补充 toast 提示
     // （含连点时 store 层互斥保护拒绝重入的场景）
@@ -549,6 +569,12 @@ async function doEquip(item: EquipmentItem, slot: EquipmentSlot) {
         type: 'warning'
       });
     }
+  } catch (e) {
+    // P13-016 修复：补 catch。equipItem 涉及背包扣除 + 落库，异常原样抛出会成为
+    // 未处理拒绝；此时槽位选择遮罩与 in-flight 标志仍由下方 finally 复位
+    console.error('[InventoryPopup] 装备失败:', e);
+    errorHandler.report(e);
+    toast.show({ message: '装备失败，请重试', type: 'danger' });
   } finally {
     showSlotSelect.value = false;
     pendingEquipItem.value = null;
@@ -616,6 +642,12 @@ async function confirmDrop() {
         });
       }
     }
+  } catch (e) {
+    // P13-016 修复：补 catch。removeItemByIndex 落盘失败原样抛出会成为未处理拒绝，
+    // 用户看不到"丢弃失败"提示，只感觉点了没反应
+    console.error('[InventoryPopup] 丢弃物品失败:', e);
+    errorHandler.report(e);
+    toast.show({ message: '丢弃失败，请重试', type: 'danger' });
   } finally {
     // P15-980 修复：无论成败失败均复位待丢弃标记与 in-flight 标志
     pendingDropItemId.value = null;

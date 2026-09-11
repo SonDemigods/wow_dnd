@@ -159,14 +159,7 @@ class AudioService implements IAudioService {
    *  待首次交互 flush，语义与常规调用一致）。
    */
   private flushPreInitBgm(): void {
-    for (const { event, handler } of preInitBgmListeners) {
-      // 修复 TS2345：原 `as (data: never) => void` 断言在事件总线泛型化
-      // （on/off 回调按 GameEventPayloadMap[K] 逆变校验）后不再成立；
-      // handler 本身为 EventCallback（(...args: unknown[]) => void），
-      // 对任意事件载荷逆变兼容，直接传入即可
-      eventBus.off(event, handler);
-    }
-    preInitBgmListeners.length = 0;
+    // P16-R02 修复：只关窗、不注销捕获监听（监听随模块常驻，见 rearmPreInitBgmCapture 说明）
     preInitBgmCaptureActive = false;
     if (preInitBgmScene) {
       const scene = preInitBgmScene;
@@ -409,6 +402,14 @@ class AudioService implements IAudioService {
       this.pendingBgmScene = scene;
       // P7-025 修复：tryResume 后若 context 就绪则重放本次请求
       this.tryResume().then(() => {
+        // P16-R01 修复：只应用"仍是当前 pending"的场景。
+        // 原回调无条件把 pendingBgmScene 置 null 并应用自身闭包里的 scene：
+        // 未就绪期间连切两次场景（A→B）会产生两个在途回调，先完成的那个会把
+        // pending 抹成 null 并应用旧场景 A；若两个 tryResume 的完成顺序与入队
+        // 顺序相反（一个走 in-flight 复用、一个走新发起的 resume 时即可能），
+        // 最终停在旧场景 A，B 的场景请求被静默丢弃。
+        // 现：已被更新请求取代则让位给该次回调；自己已被应用过则不重复应用。
+        if (this.pendingBgmScene !== scene) return;
         this.pendingBgmScene = null;
         if (this.isReady()) {
           this.bgmSynth?.setBgmScene(scene);
@@ -708,6 +709,13 @@ class AudioService implements IAudioService {
     // P10-023 修复：重置节流时间戳，允许 destroy 后重新尝试 tryResume
     this.lastResumeAttempt = 0;
     this.lastStepTime = 0;
+
+    // P16-R02 修复：重新武装模块级 BGM 捕获窗口。
+    // destroy 后 init 可被再次调用（见上方 initialized 重置），
+    // 而捕获窗口在首次 flushPreInitBgm 时已关闭并注销监听，
+    // 不重武装则二次 init 的「模块已加载 → init 完成」窗口内
+    // 开场/场景 BGM 事件会再次被静默丢弃。
+    rearmPreInitBgmCapture();
   }
 }
 
@@ -729,11 +737,11 @@ class AudioService implements IAudioService {
  * main.ts 统一 pointerdown 口径，最大化首交互启动成功率。
  */
 let preInitBgmScene: BgmScene | null = null;
-/** 捕获窗口是否激活：init 冲刷后置 false，避免与 bindEvents 常规订阅重复处理 */
+/**
+ * 捕获窗口是否激活：init 冲刷后置 false（改由 bindEvents 常规订阅处理），
+ * destroy 时经 rearmPreInitBgmCapture 重新置 true，覆盖二次 init 的同类窗口。
+ */
 let preInitBgmCaptureActive = true;
-/** 模块级捕获监听器记录，init 冲刷时注销以防重复处理与泄漏 */
-const preInitBgmListeners: { event: keyof GameEventPayloadMap; handler: EventCallback }[] = [];
-
 /** 开场/场景类 BGM 事件 → 目标场景映射（与 bindEvents 内 setBgmScene 场景保持一致） */
 const PRE_INIT_BGM_SCENE_EVENTS: Array<[keyof GameEventPayloadMap, BgmScene]> = [
   [GameEvents.EXPLORATION_START, 'exploration'],
@@ -743,11 +751,29 @@ const PRE_INIT_BGM_SCENE_EVENTS: Array<[keyof GameEventPayloadMap, BgmScene]> = 
 ];
 for (const [event, scene] of PRE_INIT_BGM_SCENE_EVENTS) {
   const handler: EventCallback = () => {
+    // 关窗（flushPreInitBgm / destroy 之外）后仅做一次布尔判断即返回，不产生副作用；
+    // 监听本身随模块常驻，避免"注销—重注册" churn 与漏注册窗口（见 P16-R02 修复说明）。
     if (preInitBgmCaptureActive) preInitBgmScene = scene;
   };
   // 修复 TS2345：同 flushPreInitBgm，EventCallback 对泛型载荷逆变兼容，无需 never 断言
   eventBus.on(event, handler);
-  preInitBgmListeners.push({ event, handler });
+}
+
+/**
+ * P16-R02 修复：重新开启模块级 BGM 捕获窗口（供 destroy 调用）。
+ *
+ * 原实现在 flushPreInitBgm 里把 preInitBgmCaptureActive 置 false 并注销捕获监听，
+ * 之后 destroy() → init() 的二次生命周期内既不重激活也不重注册，
+ * 「模块已加载 → init 完成」窗口重新变成静默丢弃（正是本机制要覆盖的场景）。
+ *
+ * 现方案：捕获监听只随模块求值注册一次、永不注销（4 个轻量监听，关窗后仅剩一次
+ * 布尔判断），窗口的开/关完全由本函数与 flushPreInitBgm 通过标志位控制。
+ * 这样 destroy 能可靠重开窗口，且 eventBus 上的注册数恒定，
+ * 不破坏"destroy 注销数 == 注册数"的防泄漏约定。
+ */
+function rearmPreInitBgmCapture(): void {
+  preInitBgmScene = null;
+  preInitBgmCaptureActive = true;
 }
 
 /** 音频服务单例 */

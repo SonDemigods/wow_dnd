@@ -100,6 +100,12 @@ export const useLogStore = defineStore('log', () => {
     }
     logs.value = nextLogs;
     // 新增日志计入未读
+    // P16-R04 复核（判定非缺陷，不改行为）：unreadCount 是"本会话内存未读数"，
+    // 与 logs.value 的内存内容严格同步（归零点仅 initialize / markAllRead / clearLogs / reset），
+    // 从不持久化。持久化失败造成的是"内存有、DB 无"的内容分歧，与未读徽章无关：
+    // 重启后 initialize 会把未读数归零，不存在"未读数长期虚高"。
+    // 反向若在 catch 里回滚 unreadCount，则会让角标与用户此刻已能在面板看到的
+    // 内存日志条目数量不一致（用户看得见这条日志、角标却少 1），是更差的行为。
     unreadCount.value++;
     try {
       // P14-710 修复：单条增量追加（仅传新增条目，裁剪逻辑保留在数据层），

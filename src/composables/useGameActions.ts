@@ -48,6 +48,20 @@ export function useGameActions(onExit: () => void) {
   const showSystem = ref(false);
   const showMultiOptionEvent = ref(false);
   const currentMultiOptionEvent = ref<MultiOptionEventResult | null>(null);
+  /**
+   * 弹窗挂载门（懒挂载 + 关闭即卸载）
+   *
+   * P12-035 说明（澄清语义，非缺陷修复）：`popupMounted.x` 与 `showX` 看似矛盾
+   *（"已挂载"却在 @close 里被置回 false），实为两个不同职责：
+   * - `popupMounted.x`：控制组件是否被创建（v-if）。首次点击才挂载，避免首屏
+   *   实例化全部弹窗；关闭时置 false 卸载，使弹窗内状态与已加载数据随组件销毁，
+   *   下次打开重新 initialize —— 这是刻意的"关闭即卸载"设计（弹窗数据每次打开都需刷新）。
+   * - `showX`：传给弹窗的 `visible`，控制遮罩可见性。
+   * 已知取舍：两者在同一 handler 内同时置 false，组件被同步卸载，
+   * BasePopup 的 `.popup-leave-active` 出场动画因此不播放（只有进场动画）。
+   * 若要恢复出场动画，需改为"关闭仅置 visible=false，待 Transition after-leave
+   * 再卸载"，涉及 BasePopup 与全部弹窗的事件透传，不在 P3 范围内。
+   */
   const popupMounted = reactive({
     characterInfo: false, inventory: false, build: false, progress: false,
     shop: false, questBoard: false,
@@ -402,7 +416,9 @@ export function useGameActions(onExit: () => void) {
     // 菜单徽章
     characterBadge, inventoryBadge, buildBadge, progressBadge,
     // Actions
-    showNotif, handleExit, onClickPanel, onPanelClose,
+    // P12-034：面板"打开"侧埋点需与 onPanelClose 成对暴露，
+    // 供非底部导航入口（如角色面板跳背包）补发 UI_PANEL_OPENED
+    showNotif, handleExit, onClickPanel, onPanelOpen, onPanelClose,
     openAudioFromSystem, handleMapTabClick, handleExploreTabClick,
     handleCombatClose, handleCombatLoadFailure, handleShopClose,
     handleEventChoice, handleMultiOptionEventClose, handleBattleTriggered,

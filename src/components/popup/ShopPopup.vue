@@ -297,10 +297,14 @@ const displayShopItems = computed<ShopDisplayItem[]>(() => {
 const displaySellItems = computed<SellItemEntry[]>(() => {
   const config = shopStore.getShopConfig(currentShopId.value);
   const shopCats = config ? SHOP_CATEGORIES[config.type] : [];
+  // P13-020 修复：模板查不到的物品（info=null，如后台删配置后的残留背包行）必须在
+  // 两个分支统一过滤掉。原"全部"分支直接透传，渲染出图标/名称/描述全空的空白卡片，
+  // 且可被选中后按 sellPrice 缺省值出售。分类分支本就已过滤，两分支口径需一致。
   const invItems = inventoryStore.inventory;
+  const knownItems = invItems.filter(item => inventoryStore.getItemInfo(item.itemId) !== null);
   const filtered = selectedCategory.value === 'all'
-    ? invItems
-    : invItems.filter(item => {
+    ? knownItems
+    : knownItems.filter(item => {
         const info = inventoryStore.getItemInfo(item.itemId);
         if (!info) return false;
         const cat = shopCats.find(c => c.id === selectedCategory.value);

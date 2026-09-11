@@ -424,16 +424,21 @@ function onTouchMove(e: TouchEvent) {
   const touch = e.touches[0];
   const dx = touch.clientX - touchStartX;
   const dy = touch.clientY - touchStartY;
-  
-  // 只有移动超过阈值才视为拖动
-  if (Math.abs(dx) > DRAG_THRESHOLD || Math.abs(dy) > DRAG_THRESHOLD) {
-    if (e.cancelable) {
-      e.preventDefault(); // 拖动时阻止页面滚动
-    }
+
+  // P13-018 修复：与鼠标路径 onDrag 的 P11-600 口径统一 ——
+  // 阈值只用于判定"这次触摸是拖动还是点击"，一旦判定为拖动就持续更新 pan。
+  // 原实现每帧都要求"相对起触点的累计位移仍超过阈值"才更新 pan，
+  // 于是手指拖过阈值后又移回起点附近时（dx/dy 双双回落到阈值内）停止更新，
+  // 地图会停在原位不再跟随甚至回跳；鼠标端同场景则始终平滑跟随。
+  if (!hasDragged.value) {
+    if (Math.abs(dx) <= DRAG_THRESHOLD && Math.abs(dy) <= DRAG_THRESHOLD) return;
     hasDragged.value = true;
-    panX.value = touch.clientX - startX.value;
-    panY.value = touch.clientY - startY.value;
   }
+  if (e.cancelable) {
+    e.preventDefault(); // 拖动时阻止页面滚动
+  }
+  panX.value = touch.clientX - startX.value;
+  panY.value = touch.clientY - startY.value;
 }
 
 function onTouchEnd() {

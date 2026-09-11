@@ -170,7 +170,11 @@ export function useShopTransactions(options: UseShopTransactionsOptions) {
 
   function incSellQty(): void {
     eventBus.emit(GameEvents.UI_CLICK, { source: 'shop_qty_inc' });
-    sellQuantity.value++;
+    // P13-019 修复：补上界钳制到持有数（与 clampSellQuantity / 模板 :max 同一口径）。
+    // 原 `sellQuantity.value++` 无上界：输入框手输大值后再点 + 即超过持有数，
+    // 数量显示与总价按超额计算，出售时按持有数成交 → 价格与实收不一致
+    if (!selectedSellEntry.value) return;
+    sellQuantity.value = Math.min(sellQuantity.value + 1, selectedSellEntry.value.item.count);
   }
 
   // ==================== 买卖操作 ====================

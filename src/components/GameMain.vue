@@ -265,7 +265,7 @@ const {
   showManaBar, classResourceSystems, exp, expToNext, expPercent, gold,
   currentArea, hasCurrentLocation, raceIcon,
   characterBadge, inventoryBadge, buildBadge, progressBadge,
-  showNotif, handleExit, onClickPanel, onPanelClose,
+  showNotif, handleExit, onClickPanel, onPanelOpen, onPanelClose,
   openAudioFromSystem, handleMapTabClick, handleExploreTabClick,
   handleCombatClose, handleCombatLoadFailure, handleShopClose,
   handleEventChoice, handleMultiOptionEventClose,
@@ -330,6 +330,11 @@ function handleOpenInventoryFromCharacter() {
   onPanelClose('character_info');
   popupMounted.inventory = true;
   showInventory.value = true;
+  // P12-034 修复：背包侧只补了关闭事件的对，打开侧仍绕过埋点——
+  // InventoryPopup 关闭时 @close 会发 UI_PANEL_CLOSED('inventory')，
+  // 而此处打开未发 UI_PANEL_OPENED，面板开关事件依旧不成对（埋点统计只记到关闭）。
+  // 与 openAudioFromSystem（同为非底部导航入口）口径对齐，补发打开事件
+  onPanelOpen('inventory');
 }
 
 // P9-104 修复：init() 包裹 try-catch，避免初始化异常导致未捕获 rejection

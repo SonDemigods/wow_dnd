@@ -21,6 +21,9 @@ describe('downloadBlob 文件下载', () => {
   let removeChildSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
+    // P13-021：downloadBlob 把 revokeObjectURL 延后 1s（宏任务）执行，
+    // 用 fake timers 精确推进，避免真实等待
+    vi.useFakeTimers();
     // jsdom 不提供 URL.createObjectURL / revokeObjectURL，需 mock
     createObjectURLSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-url');
     revokeObjectURLSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
@@ -30,6 +33,7 @@ describe('downloadBlob 文件下载', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it('调用 URL.createObjectURL 创建下载 URL', () => {
@@ -95,6 +99,10 @@ describe('downloadBlob 文件下载', () => {
     downloadBlob(blob, 'file.txt');
 
     // Assert
+    // P13-021：revoke 必须与 click 分离（延后到宏任务），故先确认同步阶段未释放，
+    // 推进定时器后再确认释放，同时覆盖"不提前释放"与"最终会释放"两个语义
+    expect(revokeObjectURLSpy).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
     expect(revokeObjectURLSpy).toHaveBeenCalledTimes(1);
     expect(revokeObjectURLSpy).toHaveBeenCalledWith('blob:mock-url');
   });
@@ -121,6 +129,8 @@ describe('downloadBlob 文件下载', () => {
 
     // Act
     downloadBlob(blob, 'order.txt');
+    // P13-021：revoke 延后到宏任务，推进定时器后才进入 callOrder 末尾
+    vi.advanceTimersByTime(1000);
 
     // Assert
     expect(callOrder).toEqual([

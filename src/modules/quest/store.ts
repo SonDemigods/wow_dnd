@@ -636,6 +636,13 @@ export const useQuestStore = defineStore('quest', () => {
 
     // P1-1：对 collect 类型目标，扫描当前背包设置初始进度
     // ARCH-2 修复：通过回调注入替代 useInventoryStore() 直接调用，消除 quest → inventory 静态依赖
+    //
+    // P13-006 判定（设计保留，非缺陷）：collect 进度采用"累计收集"语义 ——
+    // 接单时按当前持有数预置，之后由拾取事件累加，物品被出售/丢弃/消耗均不回退。
+    // 依据：目标文案为"收集 N 个 X"，玩家确实已完成收集动作；若改为跟随背包回退，
+    // 需在每条消耗路径反向通知 quest（inventory → quest 反向依赖），且会出现
+    // "卖掉物品导致任务进度倒退甚至不可完成"的惩罚性体验。
+    // 已知边界（可接受）：接单前已持有足量物品可直接交付；接单后卖掉仍可按已收集数交付。
     const hasCollectObjective = definition.objectives.some(obj => obj.type === 'collect' && obj.itemId);
     const getItemCount = getInventoryItemCountCallback;
     if (hasCollectObjective && getItemCount) {

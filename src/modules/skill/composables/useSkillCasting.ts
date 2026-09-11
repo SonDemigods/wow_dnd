@@ -41,11 +41,27 @@ export function useSkillCasting(state: SkillState) {
   ): Promise<SkillUseResult> {
     const characterStore = useCharacterStore();
     const charData = characterStore.getCharacterData();
-    const skill = skills.value.find(s => s.id === skillId)
-      || skillTemplates.value.get(skillId);
+    // P11-106 说明（保留模板兜底，加可观测性）：兜底到 skillTemplates 允许
+    // "未列入已学清单"的技能被施放。已核实其危害被两道闸门限制在窄区间：
+    // ① skillTemplates 由 loadTemplatesForClass 按当前职业加载
+    //    （getSkillTemplatesByClass），跨职业技能取不到；
+    // ② 下方 P15-423 的 unlockLevel 门禁与 canUseSkill 同口径。
+    // 残余风险仅为"同职业、已达等级但需天赋/其它途径解锁"的技能被直接调用
+    //（技能栏只渲染已装备技能，正常 UI 路径不会命中兜底）。
+    // 去掉兜底会同时打断依赖它的调用面，故改为兜底命中时发 DEV 警告，
+    // 便于后续出现越权施放时第一时间定位到调用方。
+    const learned = skills.value.find(s => s.id === skillId);
+    const skill = learned || skillTemplates.value.get(skillId);
 
     if (!skill) {
       return { success: false, skillId, type: 'physical_damage', message: '技能不存在' };
+    }
+
+    if (!learned && import.meta.env.DEV) {
+      console.warn(
+        `[SkillStore] castSkill(${skillId}) 未在已学技能中命中，已回退到职业模板。` +
+        '请确认调用方是否应改用已学技能列表（技能栏/装备入口）。'
+      );
     }
 
     if (!charData) {

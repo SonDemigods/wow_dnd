@@ -144,6 +144,8 @@ const statAndDefenseExecutors: Record<StatAndDefenseMechanic, MechanicExecutor> 
     }
     // 阶段二修复：|| 会吞掉 0，改用 ?? 仅在 undefined/null 时回退
     const multiplier = params?.attackMultiplier ?? 1.5;
+    // P13-008 修复：记录实际生效倍率，供 applyPhaseStats 阶段切换后按同值补回
+    boss.runtime.enrageMultiplier = multiplier;
     boss.base.physicalAttack = Math.round((boss.base.physicalAttack ?? 10) * multiplier);
     // P15-006 修复：attackType='magical' 的 Boss 伤害取自 magicAttack，只乘物攻会让狂暴
     // 对纯法系 Boss（亡灵大法师、虚空领主等）完全空转，两攻需按同一倍率同步提升
@@ -356,7 +358,10 @@ export function applyPhaseStats(boss: BossInstance, phase: BossPhase): void {
   // P12-008 修复：阶段切换后重新应用狂暴倍率，防止 applyPhaseStats 从快照重算时清除 enrage 效果
   // P15-006 修复：与 enrage 执行器保持一致，两攻同步补回倍率（法系 Boss 的狂暴只挂魔攻）
   if (boss.runtime.enraged) {
-    const enrageMultiplier = 1.5; // 与 enrage 执行器默认值一致
+    // P13-008 修复：必须用 enrage 执行器本次实际生效的倍率（已记入 runtime），
+    // 原硬编码 1.5 会使配置了非默认 attackMultiplier 的 Boss 在阶段切换后
+    // 狂暴倍率被静默改写（如配 2.0 的 Boss 切阶段后变 1.5）
+    const enrageMultiplier = boss.runtime.enrageMultiplier ?? 1.5;
     boss.base.physicalAttack = Math.round((boss.base.physicalAttack ?? 10) * enrageMultiplier);
     boss.base.magicAttack = Math.round((boss.base.magicAttack ?? 10) * enrageMultiplier);
   }

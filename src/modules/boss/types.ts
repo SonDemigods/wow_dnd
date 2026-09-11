@@ -305,6 +305,14 @@ export interface BossRuntimeState {
   counterStance?: boolean;
   /** 狂暴已激活标记（enrage 机制设置，防止多次触发无限叠加攻击力） */
   enraged?: boolean;
+  /**
+   * 本次狂暴实际生效的攻击倍率（enrage 执行器写入配置值或默认 1.5）。
+   *
+   * P13-008：`applyPhaseStats` 从 originalBaseStats 快照重算属性会清掉狂暴效果，
+   * 需按同一倍率补回。原重应用处硬编码 1.5，与配置了非默认 attackMultiplier
+   * 的 Boss 不一致 → 阶段切换后狂暴倍率被静默改写。
+   */
+  enrageMultiplier?: number;
   /** P7-021：原始战斗属性快照，applyPhaseStats 基于此重算，防止阶段切换累积连乘 */
   originalBaseStats?: {
     physicalAttack?: number;

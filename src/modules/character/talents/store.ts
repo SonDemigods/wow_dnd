@@ -23,6 +23,7 @@ import {
   type TalentEffectSummary
 } from './service';
 import { configCache } from '@/modules/config';
+import { errorReporter } from '@/utils/errorReport';
 import { useCharacterStore } from '@/modules/character/store';
 import type { Stats } from '@/modules/character/types';
 
@@ -142,19 +143,33 @@ export const useTalentStore = defineStore('talent', () => {
     currentClassId.value = classId;
     currentLevel.value = level;
     // 过滤无效 key（旧存档中可能存在当前树不存在的天赋 ID）
+    // P11-108 修复：同趟遍历顺带收集 maxRank 并钳制已存档等级。
+    // 原只校验 ID 存在性：后台把某天赋 maxRank 下调（或改配置树）后，存档里的
+    // 超档等级会原样进入 statBonuses → stat_bonus 按超档算进 bonusStats，
+    // 而 P9-006 之后 initialize 只对齐 diff 基线不重施加加成，虚高值永不自愈。
     if (savedAllocations) {
-      const validKeys = new Set<string>();
+      const maxRankMap = new Map<string, number>();
       const trees = configCache.getTalentTreesByClassId(classId);
       for (const tree of trees) {
         for (const talent of tree.talents) {
-          validKeys.add(talent.id);
+          maxRankMap.set(talent.id, talent.maxRank);
         }
       }
       const filtered: TalentAllocation = {};
+      const clamped: string[] = [];
       for (const [key, value] of Object.entries(savedAllocations)) {
-        if (validKeys.has(key)) {
-          filtered[key] = value;
-        }
+        const maxRank = maxRankMap.get(key);
+        if (maxRank === undefined) continue;
+        const safeRank = Math.min(Math.max(0, Math.floor(value) || 0), maxRank);
+        if (safeRank !== value) clamped.push(`${key}(${value}→${safeRank})`);
+        if (safeRank > 0) filtered[key] = safeRank;
+      }
+      if (clamped.length > 0) {
+        // 与 P15-962 坐骑失效 ID 同口径：可自愈但需可感知，避免静默改档
+        console.warn(`[TalentStore] 存档天赋等级超出当前配置上限，已钳制：${clamped.join(', ')}`);
+        errorReporter.report(new Error(`天赋存档等级越界已钳制：${clamped.join(', ')}`), 'manual', {
+          context: `TalentStore.initialize(${classId}) 天赋分配合法性校验`,
+        });
       }
       allocations.value = filtered;
     } else {
