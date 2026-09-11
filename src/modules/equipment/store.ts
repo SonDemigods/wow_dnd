@@ -9,10 +9,6 @@ import { defineStore } from 'pinia';
 import { useEquipmentState, setInventoryCallbacks, clearInventoryCallbacks } from './composables/useEquipmentState';
 import { useSetBonus } from './composables/useSetBonus';
 import { useEquipmentOps } from './composables/useEquipmentOps';
-import { useCharacterStore } from '@/modules/character/store';
-import { equipmentDbService } from './db';
-import { createEmptySlotMap, computeEquipBonus } from './service';
-import type { EquipmentSlot } from './types';
 
 // 重新导出回调管理函数（供 GameBootstrap 调用）
 export { setInventoryCallbacks, clearInventoryCallbacks };
@@ -28,27 +24,9 @@ export const useEquipmentStore = defineStore('equipment', () => {
     setBonus.syncAppliedBonuses();
   }
 
-  async function reset(): Promise<void> {
-    const charId = state.currentCharacterId.value;
-    if (charId) {
-      for (const slot of Object.keys(state.equipment.value) as EquipmentSlot[]) {
-        const eq = state.equipment.value[slot];
-        if (!eq) continue;
-        const bonus = computeEquipBonus(eq.item);
-        if (Object.keys(bonus).length > 0) {
-          await useCharacterStore().removeBonus(bonus);
-        }
-      }
-    }
-    state.equipment.value = createEmptySlotMap(null);
-
-    if (charId) {
-      await setBonus.reapplySetBonuses();
-      const emptyIdMap = createEmptySlotMap<string | null>(null);
-      await equipmentDbService.saveEquipment(charId, emptyIdMap);
-    }
-    state.equipmentTemplates.value = new Map();
-  }
+  // P15-214 修复：删除 Store 层零调用方的 reset（useEquipmentState 内的第二套实现已一并删除）。
+  // 两套 reset 在"套装加成移除方式"和"是否清空模板缓存"上分叉，任一侧修补都会让另一侧静默带病；
+  // 登出 / 角色切换的状态清理由 clearState（GameBootstrap.dispose）承担，装备本身仍归属各角色存档。
 
   return {
     // 状态
@@ -68,7 +46,7 @@ export const useEquipmentStore = defineStore('equipment', () => {
 
     // 生命周期
     initialize,
-    reset,
+    clearState: state.clearState,
 
     // 装备操作
     equipItem: ops.equipItem,
@@ -81,8 +59,7 @@ export const useEquipmentStore = defineStore('equipment', () => {
     isSlotLocked: ops.isSlotLocked,
     getEquipmentTemplate: state.getEquipmentTemplate,
 
-    // 模板管理
+    // 模板管理（P15-211：removeEquipmentTemplate 为零调用方死代码，已随 state 层一并删除）
     addEquipmentTemplate: state.addEquipmentTemplate,
-    removeEquipmentTemplate: state.removeEquipmentTemplate,
   };
 });

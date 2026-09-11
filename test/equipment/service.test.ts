@@ -4,7 +4,7 @@
  * 覆盖范围：
  * 1. ALL_EQUIPMENT_SLOTS / createEmptySlotMap —— 槽位基础设施
  * 2. validateSlot —— 装备与槽位匹配校验（类型匹配 + 槽位兼容）
- * 3. computeEquipBonus —— 装备属性加成计算（含浅拷贝保护）
+ * 3. computeEquipBonus —— 装备属性加成计算（含浅拷贝保护 + 六维白名单裁剪 P15-216）
  * 4. canEquipItem —— 可装备性综合判断
  * 5. getEquipmentBySlot —— 槽位查询（含兜底）
  * 6. checkClassRestriction —— 职业限制校验
@@ -17,6 +17,7 @@ import {
   createEmptySlotMap,
   validateSlot,
   computeEquipBonus,
+  EQUIPMENT_BONUS_STAT_KEYS,
   canEquipItem,
   getEquipmentBySlot,
   checkClassRestriction,
@@ -146,6 +147,22 @@ describe('computeEquipBonus 装备属性加成', () => {
     const result = computeEquipBonus(item);
     result.str = 999;
     expect(item.bonus!.str).toBe(5);
+  });
+
+  // P15-216：bonus 来自后台可编辑的配置 json，六维之外的非法键必须在进入
+  // 角色 bonusStats 之前被裁剪，否则会被永久固化进存档
+  it('裁剪六维之外的非法属性键', () => {
+    const item = makeItem({ bonus: { str: 5, dex: 2, armorPenetration: 9, haste: 1 } as never });
+    expect(computeEquipBonus(item)).toEqual({ str: 5, dex: 2 });
+  });
+
+  it('全部为非法键时返回空对象（等价于无加成）', () => {
+    const item = makeItem({ bonus: { armorPenetration: 9 } as never });
+    expect(computeEquipBonus(item)).toEqual({});
+  });
+
+  it('导出的白名单与 totalStats 六维持平', () => {
+    expect([...EQUIPMENT_BONUS_STAT_KEYS].sort()).toEqual(['cha', 'con', 'dex', 'int', 'str', 'wis']);
   });
 });
 

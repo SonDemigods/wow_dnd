@@ -44,14 +44,26 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
       throw new Error('[EquipmentStore] inventoryAddItemCallback 未注入，无法卸下装备。请检查 GameBootstrap 初始化流程。');
     }
 
-    // P12-012 修复：先尝试添加到背包，成功后再移除装备槽和属性加成，避免异常时装备丢失
-    const added = cb.addItem()!(equippedItem.item.id, 1);
-    if (added <= 0) {
-      throw new Error(`[EquipmentStore] 背包已满，无法卸下「${equippedItem.item.name}」。请先清理背包。`);
-    }
-
+    // P15-212 修复：调整 P12-012 的顺序 —— 先移除属性加成并清空装备槽，再把装备放回背包。
+    // 原顺序（先 addItem）一旦后续 removeBonus 抛错，调用方回滚需要"从背包取回该装备"，
+    // 取回失败即出现同一件装备同时存在于背包与装备槽的双重持有；现顺序下装备槽是唯一事实来源：
+    // addItem 失败（背包满等）时把装备装回槽位并恢复加成，状态与卸下前完全一致。
     await removeBonusesFromSlot(slot);
     equipment.value[slot] = null;
+
+    const added = cb.addItem()!(equippedItem.item.id, 1);
+    if (added <= 0) {
+      equipment.value[slot] = equippedItem;
+      try {
+        await applyBonusForSlot(slot);
+      } catch (rollbackErr) {
+        console.error('[EquipmentStore] doUnequip 回滚装备 bonus 失败:', rollbackErr);
+      }
+      errorReporter.report(new Error('背包已满，卸下操作已回滚，装备保留在槽位'), 'manual', {
+        context: '卸下装备失败（背包已满）', slot, itemId: equippedItem.item.id,
+      });
+      throw new Error(`[EquipmentStore] 背包已满，无法卸下「${equippedItem.item.name}」。请先清理背包。`);
+    }
     return equippedItem;
   }
 
@@ -219,6 +231,14 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
 
   async function unequipItem(slot: EquipmentSlot): Promise<EquippedItem | null> {
     if (!currentCharacterId.value) return null;
+    // P15-218 修复：双手武器占用主手时副手处于锁定状态（正常流程下副手必为空）。
+    // 导入存档 / 异常构造出的"主手双手武器 + 副手有装备"若允许单独卸下副手，
+    // 会绕过双手武器占两槽的约束，故与 equipItem 的 P8-207 拦截保持一致：拒绝该操作，
+    // 调用方（UI）需先卸下主手双手武器，副手才会解锁并可正常卸下。
+    if (slot === 'weapon2' && isSlotLockedByTwoHanded(equipment.value, 'weapon2')) {
+      console.warn('[EquipmentStore] 副手被主手双手武器锁定，拒绝单独卸下 weapon2，请先卸下主手武器。');
+      return null;
+    }
     const equippedItem = await doUnequip(slot);
     if (!equippedItem) return null;
 

@@ -2,7 +2,7 @@
  * @fileoverview equipment/setService 单元测试
  *
  * 覆盖：
- * 1. getSetProgress：部件清单匹配（slot/subtype/itemId 约束）、件数统计、激活档位、下一档
+ * 1. getSetProgress：部件清单匹配（slot/subtype/itemId 约束）、件数统计（按槽位去重 P15-219）、激活档位、下一档
  * 2. getSetProgressById：找到/未找到
  * 3. getAllSetProgresses：扫描装备去重、跳过未知 setId
  * 4. getActiveBonusEffects / getActiveTriggers / hasActiveBonus
@@ -106,6 +106,47 @@ describe('getSetProgress 套装进度计算', () => {
     expect(progress.activeTiers).toHaveLength(1);
     expect(progress.activeTiers[0].requiredPieces).toBe(2);
     expect(progress.nextTier?.requiredPieces).toBe(4);
+  });
+
+  // P15-219 修复：件数按「槽位去重」统计。后台 parts 误配同一槽位两条时，
+  // 旧的逐条计数会把一件装备算成两件，导致 2 件档奖励在只穿一件时提前激活
+  it('parts 重复声明同一槽位时按槽位去重计件，不误激活（P15-219）', () => {
+    const dupPartsSet = makeArmorSet({
+      parts: [
+        { slot: 'helm', subtype: 'helm' },
+        { slot: 'helm', subtype: 'helm' },
+        { slot: 'chest', subtype: 'chest' },
+      ],
+    });
+    const equipment = emptyEquipment();
+    equipment.helm = makeEquippedItem('helm', { setId: 'test_armor_set' });
+
+    const progress = getSetProgress(dupPartsSet, equipment);
+
+    // Assert：partsStatus 仍逐条给出匹配结果（2 条 helm 都命中），但件数只算 1
+    expect(progress.partsStatus.filter(p => p.equipped)).toHaveLength(2);
+    expect(progress.equippedPieces).toBe(1);
+    expect(progress.activeTiers).toEqual([]);
+    expect(progress.nextTier?.requiredPieces).toBe(2);
+  });
+
+  it('重复 parts 下再穿第二件不同槽位仍正常激活（P15-219 不误伤）', () => {
+    const dupPartsSet = makeArmorSet({
+      parts: [
+        { slot: 'helm', subtype: 'helm' },
+        { slot: 'helm', subtype: 'helm' },
+        { slot: 'chest', subtype: 'chest' },
+      ],
+    });
+    const equipment = emptyEquipment();
+    equipment.helm = makeEquippedItem('helm', { setId: 'test_armor_set' });
+    equipment.chest = makeEquippedItem('chest', { setId: 'test_armor_set' });
+
+    const progress = getSetProgress(dupPartsSet, equipment);
+
+    // Assert：不同槽位各计一件，达到 2 件门槛
+    expect(progress.equippedPieces).toBe(2);
+    expect(progress.activeTiers).toHaveLength(1);
   });
 
   it('穿戴 4 件激活 2/4 件两档', () => {

@@ -264,10 +264,10 @@ export function validateSubtypeSlot(
 /**
  * 综合可装备性校验（替代旧版 `canEquipItem`）
  *
- * 三重校验：
+ * 校验规则（以 `equipment/store.ts` 的 `equipItem` 实际行为为准）：
  * 1. 目标槽位必须在该子类型的可装备槽位列表中（`validateSubtypeSlot`）
- * 2. 目标槽位必须空闲
- * 3. 双手武器额外校验：副手槽也必须空闲（否则无法双手握持）
+ * 2. 目标槽位必须空闲（双手武器占用副手时，装主手会自动卸下副手，不视为冲突）
+ * 3. 主手已装双手武器时副手为锁定槽，不可作为目标槽（P8-207）
  *
  * @param item - 装备模板
  * @param equipment - 当前装备状态
@@ -285,10 +285,9 @@ export function canEquip(
   if (equipment[targetSlot]) {
     return { ok: false, reason: '目标槽位已被占用' };
   }
-  // 双手武器需要主副手同时空闲
-  if (item.grip === 'two_handed' && equipment.weapon2) {
-    return { ok: false, reason: '双手武器需要主副手槽位都空闲' };
-  }
+  // P15-217 修复：删除"双手武器要求 weapon2 空闲"的规则。该规则与 service.canEquipItem
+  // （P11-104）结论相反，两套 API 对同一场景给出相反答案。统一以 equipItem 的行为为准：
+  // P8-015 下双手武器装 weapon1 会自动卸下 weapon2 的装备，故副手被占用不阻止装备。
   // P8-207 修复：主手已装双手武器时，副手不可装备
   if (targetSlot === 'weapon2' && equipment.weapon1?.item?.grip === 'two_handed') {
     return { ok: false, reason: '主手双手武器占用副手' };
@@ -299,7 +298,7 @@ export function canEquip(
 /**
  * 查询某装备在当前状态下所有可装备的空闲槽位
  *
- * 供 UI 高亮"可放置槽位"。遍历 `SUBTYPE_SLOTS` 候选，过滤掉被占用与双手武器冲突的槽位。
+ * 供 UI 高亮"可放置槽位"。遍历 `SUBTYPE_SLOTS` 候选，过滤掉被占用与双手武器锁定冲突的槽位。
  */
 export function getAvailableSlots(
   item: EquipmentItem,

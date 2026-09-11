@@ -90,17 +90,39 @@ function isSlotOccupied(
 // ==================== 属性加成计算 ====================
 
 /**
+ * 六维核心属性白名单（P15-216）
+ *
+ * 装备 bonus 来自后台 `config_equipment_items` 的 json 字段，可被写入任意键。
+ * 本常量是"哪些键允许进出 char_data.bonusStats"的单一来源，
+ * 与 useEquipmentState.totalStats 的展示口径保持一致。
+ */
+export const EQUIPMENT_BONUS_STAT_KEYS: readonly (keyof Stats)[] = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
+
+/** 白名单查询集合（避免逐次构造 Set） */
+const EQUIPMENT_BONUS_STAT_KEY_SET: ReadonlySet<string> = new Set<string>(EQUIPMENT_BONUS_STAT_KEYS);
+
+/**
  * 计算装备提供的属性加成
  *
- * 对 bonus 字段做浅拷贝后返回，避免外部修改影响装备模板原始数据。
+ * 返回按六维白名单裁剪后的新对象，避免外部修改影响装备模板原始数据。
  * 若装备无 bonus 字段，返回空对象 `{}`。
+ *
+ * P15-216 修复：原实现浅拷贝整个 bonus，后台多写的非法键会被 `applyBonus` 原样累加进
+ * `char_data.bonusStats`（totalStats 只按六维展示，两侧口径不一致且非法键被固化）。
+ * 本函数是装备属性进出 bonusStats 的唯一入口，在入口处裁剪即可同时保护应用与移除两条路径。
  *
  * @param itemTemplate - 装备模板
  * @returns 属性加成（空对象表示无加成）
  */
 export function computeEquipBonus(itemTemplate: EquipmentItem): Partial<Stats> {
   if (!itemTemplate.bonus) return {};
-  return { ...itemTemplate.bonus };
+  const bonus: Partial<Stats> = {};
+  for (const key of Object.keys(itemTemplate.bonus)) {
+    if (!EQUIPMENT_BONUS_STAT_KEY_SET.has(key)) continue;
+    const statKey = key as keyof Stats;
+    bonus[statKey] = itemTemplate.bonus[statKey] ?? 0;
+  }
+  return bonus;
 }
 
 // ==================== 可装备性检查 ====================

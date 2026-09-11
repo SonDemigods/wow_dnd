@@ -404,18 +404,23 @@ describe('useEquipmentStore - 阶段二 DB-1/DB-2 跨表事务保护', () => {
       expect(equipmentDbService.saveEquipment).toHaveBeenCalledTimes(1);
     });
 
-    it('persist 跳过（无 currentCharacterId）时不重置 persistError', async () => {
+    it('persist 跳过（无 currentCharacterId）时不落库也不重置 persistError', async () => {
       // Arrange：currentCharacterId 为 null 时 persist 不调用 saveEquipment，也不重置 persistError
       const store = useEquipmentStore();
       mocks.gameStore.currentCharacterId = null;
-      store.$patch({ persistError: '保留的错误' });
+      store.$patch({
+        persistError: '保留的错误',
+        equipment: buildEquipment({ weapon1: { item: makeWeapon({ bonus: { str: 5 } }), equippedAt: 1 } }),
+      });
 
-      // 直接调用内部 persist 通过 reset（reset 会清空状态）
-      // 这里通过 reset 验证 persist 跳过逻辑：reset 内部 charId 为 null 时不调用 saveEquipment
-      await store.reset();
+      // P15-214 修复：原用例借道 reset 间接触发 persist，reset 作为零调用方死代码已删除；
+      // 改为走公开 API（未初始化角色时卸下动作会提前返回，内部 persist 同样被跳过）验证同一分支
+      const result = await store.unequipItem('weapon1');
 
-      // Assert：未调用 saveEquipment
+      // Assert：未调用 saveEquipment，persistError 保持原值
+      expect(result).toBeNull();
       expect(equipmentDbService.saveEquipment).not.toHaveBeenCalled();
+      expect(store.persistError).toBe('保留的错误');
     });
   });
 });

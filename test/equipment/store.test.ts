@@ -9,9 +9,9 @@
  *    - unequipItem（成功卸下+放回背包 / 空槽位 / 未初始化）
  *    - canEquip（等级不足 / 职业限制 / 指定槽位校验 / 无槽位时 canEquipItem）
  *    - getEquipment / getEquippedItem / getEquipmentTemplate
- *    - addEquipmentTemplate / removeEquipmentTemplate
- *    - initialize（加载模板 + 解析 ID 映射）
- *    - reset（清空装备 + 持久化 + 清状态）
+ *    - addEquipmentTemplate（removeEquipmentTemplate 为零调用方死代码，P15-211 已删除）
+ *    - initialize（加载模板 + 解析 ID 映射 + 模板缺失上报）
+ *    - clearState（P15-214 删除两套分叉的 reset 后，状态清理统一由 clearState 承担）
  *
  * Mock 策略（遵循 code_rule 隔离原则）：
  *  - equipmentDbService 全量 mock，不触碰真实 IndexedDB。
@@ -24,6 +24,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { useEquipmentStore, setInventoryCallbacks, clearInventoryCallbacks } from '@/modules/equipment/store';
+import { errorReporter } from '@/utils/errorReport';
 import { createTestPinia } from '../utils/setup';
 import type { EquipmentItem, EquipmentSlot, EquippedItem } from '@/modules/equipment/types';
 
@@ -34,6 +35,13 @@ const mocks = vi.hoisted(() => ({
     classId: 'warrior',
     applyBonus: vi.fn().mockResolvedValue(undefined),
     removeBonus: vi.fn().mockResolvedValue(undefined),
+    // P15-200：reconcile 读取内存 bonusStats 并在不一致时重持久化角色数据
+    bonusStats: {} as Partial<Record<'str' | 'dex' | 'con' | 'int' | 'wis' | 'cha', number>>,
+    persistCharacter: vi.fn().mockResolvedValue(undefined),
+  },
+  // P15-200：useEquipmentState.persist 会回读 char_data.bonusStats 校验一致性
+  characterDb: {
+    getCharacterData: vi.fn().mockResolvedValue({ bonusStats: {} }),
   },
   /** 背包回调 stub：A1/G1 修复后通过 setInventoryCallbacks 注入（替代 useInventoryStore mock） */
   inventoryCallbacks: {
@@ -65,6 +73,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/modules/equipment/db', () => ({ equipmentDbService: mocks.equipmentDb }));
 vi.mock('@/modules/character/store', () => ({ useCharacterStore: () => mocks.characterStore }));
+// P15-200：装备写入后回读 char_data.bonusStats 校验一致性，需隔离角色 DB
+vi.mock('@/modules/character/db', () => ({ characterDbService: mocks.characterDb }));
 vi.mock('@/modules/log/store', () => ({ useLogStore: () => mocks.logStore }));
 vi.mock('@/modules/log/service', () => ({ generateLogId: vi.fn().mockReturnValue('log-id') }));
 // P3-153：mock useGameStore，currentCharacterId 由 mocks.gameStore 控制
@@ -97,6 +107,8 @@ vi.mock('@/modules/equipment/setService', async (importOriginal) => {
 
 import { equipmentDbService } from '@/modules/equipment/db';
 import { getAllSetProgresses } from '@/modules/equipment/setService';
+// P15-215：persist 白名单断言需要合法的 7 个槽位清单
+import { ALL_EQUIPMENT_SLOTS } from '@/modules/equipment/service';
 import { ref } from 'vue';
 
 // P3-153：gameStore.currentCharacterId 需要 reactive 支持，使 computed 能追踪变化
@@ -170,6 +182,12 @@ describe('useEquipmentStore - 装备 Store', () => {
     mocks.characterStore.removeBonus.mockReset();
     mocks.characterStore.removeBonus.mockResolvedValue(undefined);
     mocks.inventoryCallbacks.removeItem.mockReturnValue(1);
+    // P15-200：重置角色内存态与 DB 读取，默认二者一致（空）使 reconcile 为 no-op
+    mocks.characterStore.bonusStats = {};
+    mocks.characterStore.persistCharacter.mockReset();
+    mocks.characterStore.persistCharacter.mockResolvedValue(undefined);
+    mocks.characterDb.getCharacterData.mockReset();
+    mocks.characterDb.getCharacterData.mockResolvedValue({ bonusStats: {} });
     // P3-153：重置 gameStore.currentCharacterId（默认未登录状态）
     mocks.gameStore.currentCharacterId = null;
     // A1/G1 修复：通过回调注入替代 useInventoryStore 直接依赖
@@ -479,18 +497,8 @@ describe('useEquipmentStore - 装备 Store', () => {
       expect(equipmentDbService.saveEquipmentTemplate).toHaveBeenCalledWith(weapon);
     });
 
-    it('removeEquipmentTemplate 从缓存删除并持久化', () => {
-      const store = useEquipmentStore();
-      const weapon = makeWeapon({ id: 'rm-w' });
-      const map = new Map<string, EquipmentItem>();
-      map.set('rm-w', weapon);
-      store.$patch({ equipmentTemplates: map });
-
-      store.removeEquipmentTemplate('rm-w');
-
-      expect(store.getEquipmentTemplate('rm-w')).toBeNull();
-      expect(equipmentDbService.deleteEquipmentTemplate).toHaveBeenCalledWith('rm-w');
-    });
+    // P15-211 修复：删除 removeEquipmentTemplate 用例 —— 该函数全仓零调用方（含本测试之外无引用），
+    // 装备模板删除由后台配置管理承担，运行时删除路径已随函数一并移除。
   });
 
   // -------------------- Actions: initialize --------------------
@@ -518,7 +526,8 @@ describe('useEquipmentStore - 装备 Store', () => {
       expect(store.equipment.weapon2).toBeNull();
     });
 
-    it('DB 中不存在的装备 ID 会被忽略', async () => {
+    it('DB 中不存在的装备 ID 会被忽略并按空槽处理且上报（P15-211）', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
       vi.mocked(equipmentDbService.getAllEquipmentTemplates).mockResolvedValueOnce([]);
       vi.mocked(equipmentDbService.getEquipment).mockResolvedValueOnce({
         weapon1: 'missing', weapon2: null, helm: null, chest: null, gloves: null, legs: null, boots: null,
@@ -528,49 +537,221 @@ describe('useEquipmentStore - 装备 Store', () => {
       mocks.gameStore.currentCharacterId = 'char-1';
       await store.initialize('char-1');
 
-      // 模板不存在时该槽位保持空
+      // Assert：模板不存在时该槽位保持空
       expect(store.equipment.weapon1).toBeNull();
+      // Assert：静默丢弃改为可观测 —— 上报带上缺失的槽位与 itemId
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      const context = reportSpy.mock.calls[0][2] as {
+        context: string;
+        missingTemplates: Array<{ slot: string; itemId: string }>;
+      };
+      expect(context.context).toContain('装备模板缺失');
+      expect(context.missingTemplates).toEqual([{ slot: 'weapon1', itemId: 'missing' }]);
+      // Assert：不把清空的槽位回写 char_equipment（模板表临时不可用时会永久清空玩家装备）
+      expect(equipmentDbService.saveEquipment).not.toHaveBeenCalled();
+      reportSpy.mockRestore();
+    });
+
+    it('存档引用的模板全部命中时不上报（P15-211 happy path）', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const weapon = makeWeapon({ id: 'w1' });
+      vi.mocked(equipmentDbService.getAllEquipmentTemplates).mockResolvedValueOnce([weapon]);
+      vi.mocked(equipmentDbService.getEquipment).mockResolvedValueOnce({
+        weapon1: 'w1', weapon2: null, helm: null, chest: null, gloves: null, legs: null, boots: null,
+      });
+      const store = useEquipmentStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+
+      await store.initialize('char-1');
+
+      // Assert：槽位正常解析，无缺失上报
+      expect(store.equipment.weapon1?.item.id).toBe('w1');
+      expect(reportSpy).not.toHaveBeenCalled();
+      reportSpy.mockRestore();
     });
   });
 
-  // -------------------- Actions: reset --------------------
-  describe('Actions: reset', () => {
-    it('清空装备、移除所有 bonus、持久化空映射、清状态', async () => {
-      const weapon = makeWeapon({ bonus: { str: 5 } });
+  // -------------------- Actions: 卸下失败复原（P15-212）--------------------
+  describe('Actions: 卸下装备失败复原（P15-212）', () => {
+    it('背包已满时装备保留在原槽位且属性加成净变化为 0', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
       const store = useEquipmentStore();
+      const weapon = makeWeapon({ bonus: { str: 5 } });
       mocks.gameStore.currentCharacterId = 'char-1';
       store.$patch({
         equipment: buildEquipment({ weapon1: { item: weapon, equippedAt: 1 } }),
-        equipmentTemplates: new Map([['w1', weapon]]),
       });
+      // 一件也放不进背包（背包已满）
+      mocks.inventoryCallbacks.addItem.mockReturnValueOnce(0);
 
-      await store.reset();
-
-      expect(store.equipment).toEqual(emptyEquipment());
-      // P3-153：currentCharacterId 为只读 computed 代理，reset 不再清除（由 gameStore 管理）
-      expect(store.equipmentTemplates.size).toBe(0);
-      // 卸下时移除了 bonus
+      // Act & Assert：抛出背包已满，装备未丢失
+      await expect(store.unequipItem('weapon1')).rejects.toThrow('背包已满');
+      expect(store.equipment.weapon1?.item.id).toBe('w1');
+      // Assert：加成先减后加回，净变化为 0（装备槽是唯一事实来源）
       expect(mocks.characterStore.removeBonus).toHaveBeenCalledWith({ str: 5 });
-      // 持久化空映射
-      expect(equipmentDbService.saveEquipment).toHaveBeenCalledWith(
-        'char-1',
-        { weapon1: null, weapon2: null, helm: null, chest: null, gloves: null, legs: null, boots: null }
-      );
+      expect(mocks.characterStore.applyBonus).toHaveBeenCalledWith({ str: 5 });
+      // Assert：失败已上报，且未把空槽位落库
+      expect(reportSpy).toHaveBeenCalled();
+      expect(equipmentDbService.saveEquipment).not.toHaveBeenCalled();
+      reportSpy.mockRestore();
     });
 
-    it('无角色 ID 时不持久化但清空状态', async () => {
+    it('addItem 成功时装备正常放回背包且不触发回滚', async () => {
       const store = useEquipmentStore();
-      const weapon = makeWeapon();
-      // currentCharacterId 默认为 null（未登录状态）
+      const weapon = makeWeapon({ bonus: { str: 5 } });
+      mocks.gameStore.currentCharacterId = 'char-1';
       store.$patch({
         equipment: buildEquipment({ weapon1: { item: weapon, equippedAt: 1 } }),
       });
+      mocks.inventoryCallbacks.addItem.mockReturnValueOnce(1);
 
-      await store.reset();
+      const result = await store.unequipItem('weapon1');
+
+      expect(result?.item.id).toBe('w1');
+      expect(store.equipment.weapon1).toBeNull();
+      expect(mocks.characterStore.applyBonus).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------- 持久化白名单裁剪（P15-215）--------------------
+  describe('持久化按 ALL_EQUIPMENT_SLOTS 裁剪（P15-215）', () => {
+    it('equipment 上的非法槽位键不会回写 char_equipment', async () => {
+      const store = useEquipmentStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      // 导入存档带入旧版槽位键 armor1（不在 ALL_EQUIPMENT_SLOTS 白名单内）
+      const dirtyEquipment = {
+        ...buildEquipment({ weapon1: { item: makeWeapon({ id: 'legacy' }), equippedAt: 1 } }),
+        armor1: { item: makeArmor({ id: 'legacy-armor' }), equippedAt: 1 },
+      } as Record<EquipmentSlot, EquippedItem | null>;
+      store.$patch({ equipment: dirtyEquipment });
+
+      // Act：装备新武器触发 persist
+      const result = await store.equipItem('weapon1', makeWeapon({ id: 'new' }));
+
+      // Assert：落库映射只包含 7 个合法槽位，非法键不再被固化
+      expect(result).toBe(true);
+      const savedIdMap = vi.mocked(equipmentDbService.saveEquipment).mock.calls[0][1];
+      expect(Object.keys(savedIdMap).sort()).toEqual([...ALL_EQUIPMENT_SLOTS].sort());
+      expect(savedIdMap).not.toHaveProperty('armor1');
+    });
+  });
+
+  // -------------------- 装备 bonus 六维白名单（P15-216）--------------------
+  describe('装备 bonus 非法属性键裁剪（P15-216）', () => {
+    it('后台多写的非法键不进 applyBonus / removeBonus', async () => {
+      const store = useEquipmentStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      // 后台 json 字段在六维之外多写了 armorPenetration 键
+      const weapon = makeWeapon({ id: 'dirty', bonus: { str: 5, armorPenetration: 9 } as never });
+
+      await store.equipItem('weapon1', weapon);
+
+      // Assert：仅六维键进入角色 bonusStats
+      expect(mocks.characterStore.applyBonus).toHaveBeenCalledWith({ str: 5 });
+      expect(mocks.characterStore.applyBonus.mock.calls[0][0]).not.toHaveProperty('armorPenetration');
+
+      await store.unequipItem('weapon1');
+
+      // Assert：移除路径同口径，避免加减不对称导致属性漂移
+      expect(mocks.characterStore.removeBonus).toHaveBeenCalledWith({ str: 5 });
+    });
+
+    it('非法键不进 totalStats（与 bonusStats 口径一致）', () => {
+      const store = useEquipmentStore();
+      const weapon = makeWeapon({ bonus: { str: 5, armorPenetration: 9 } as never });
+      store.$patch({
+        equipment: buildEquipment({ weapon1: { item: weapon, equippedAt: 1 } }),
+      });
+      expect(store.totalStats).toEqual({ str: 5, dex: 0, con: 0, int: 0, wis: 0, cha: 0 });
+    });
+  });
+
+  // -------------------- P15-200：装备写入后 bonusStats 一致性自愈 --------------------
+  describe('Actions: bonusStats 一致性自愈（P15-200）', () => {
+    it('char_data.bonusStats 落后于内存态时以内存态重持久化并上报', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const store = useEquipmentStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      // 内存 bonusStats 已含装备加成 str:5，但 DB 停留在空（模拟 applyBonus 内 persistCharacter 写库失败）
+      mocks.characterStore.bonusStats = { str: 5 };
+      mocks.characterDb.getCharacterData.mockResolvedValueOnce({ bonusStats: {} });
+
+      await store.equipItem('weapon1', makeWeapon({ bonus: { str: 5 } }));
+
+      // 以内存态为准重新落盘一次角色数据
+      expect(mocks.characterStore.persistCharacter).toHaveBeenCalledTimes(1);
+      // 不一致已上报
+      expect(reportSpy).toHaveBeenCalled();
+      reportSpy.mockRestore();
+    });
+
+    it('char_data.bonusStats 与内存一致时不自愈、不上报', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const store = useEquipmentStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      // 默认内存 {} 与 DB {bonusStats:{}} 视为一致（缺失/空等价于全 0）
+
+      await store.equipItem('weapon1', makeWeapon({ bonus: { str: 5 } }));
+
+      expect(mocks.characterStore.persistCharacter).not.toHaveBeenCalled();
+      expect(reportSpy).not.toHaveBeenCalled();
+      reportSpy.mockRestore();
+    });
+
+    it('回读角色数据本身失败时上报但不回滚已成功的装备写入', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const store = useEquipmentStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      mocks.characterDb.getCharacterData.mockRejectedValueOnce(new Error('read fail'));
+
+      const result = await store.equipItem('weapon1', makeWeapon({ bonus: { str: 5 } }));
+
+      // 装备写入成功，返回 true（一致性校验失败不回滚）
+      expect(result).toBe(true);
+      expect(equipmentDbService.saveEquipment).toHaveBeenCalledTimes(1);
+      expect(reportSpy).toHaveBeenCalled();
+      reportSpy.mockRestore();
+    });
+  });
+
+  // -------------------- P15-201：初始化失败 / 登出清空装备状态 --------------------
+  describe('Actions: 初始化失败与状态清空（P15-201）', () => {
+    it('initialize 抛错时清空 equipment/模板/套装配额并置 persistError，且上抛', async () => {
+      const store = useEquipmentStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      // 预置上一角色残留数据
+      store.$patch({
+        equipment: buildEquipment({ weapon1: { item: makeWeapon(), equippedAt: 1 } }),
+        equipmentTemplates: new Map<string, EquipmentItem>([['w1', makeWeapon()]]),
+      });
+      // 模拟加载失败
+      vi.mocked(equipmentDbService.getAllEquipmentTemplates).mockRejectedValueOnce(new Error('db down'));
+
+      await expect(store.initialize('char-1')).rejects.toThrow('db down');
+
+      // 残留数据被清空，不再"新角色 + 旧装备"
+      expect(store.equipment).toEqual(emptyEquipment());
+      expect(store.equipmentTemplates.size).toBe(0);
+      // 错误标记供 UI 判断
+      expect(store.persistError).toBe('db down');
+      expect(store.isLoading).toBe(false);
+    });
+
+    it('clearState 清空 equipment 映射与模板缓存', () => {
+      const store = useEquipmentStore();
+      store.$patch({
+        equipment: buildEquipment({ weapon1: { item: makeWeapon(), equippedAt: 1 } }),
+        equipmentTemplates: new Map<string, EquipmentItem>([['w1', makeWeapon()]]),
+      });
+
+      store.clearState();
 
       expect(store.equipment).toEqual(emptyEquipment());
-      expect(equipmentDbService.saveEquipment).not.toHaveBeenCalled();
+      expect(store.equipmentTemplates.size).toBe(0);
     });
+
+    // P15-214 修复：删除原"reset 在无角色 ID 时仍清空套装配额与残留装备"用例。
+    // reset 为零调用方死代码已删除，登出 / 角色切换的残留清理由上方 clearState 用例覆盖。
   });
 
   // -------------------- Actions: 套装奖励 reapplySetBonuses --------------------
@@ -974,6 +1155,57 @@ describe('useEquipmentStore - 装备 Store', () => {
 
         expect(equipResult).toBe(true);
         expect(store.equipment.weapon2?.item.id).toBe('shield');
+      });
+
+      it('主手为双手武器时拒绝单独卸下副手（P15-218）', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const store = useEquipmentStore();
+        const twoHanded = makeTwoHandedWeapon();
+        const shield = makeWeapon({
+          id: 'shield', name: '铁盾', subtype: 'shield', grip: 'off_hand',
+          slots: ['weapon2'], occupies: ['weapon2'], bonus: { con: 5 },
+        });
+        mocks.gameStore.currentCharacterId = 'char-1';
+        // 非法状态：导入存档 / 旧版本数据构造出「主手双手武器 + 副手仍有装备」
+        store.$patch({
+          equipment: buildEquipment({
+            weapon1: { item: twoHanded, equippedAt: 1 },
+            weapon2: { item: shield, equippedAt: 1 },
+          }),
+        });
+
+        const result = await store.unequipItem('weapon2');
+
+        // Assert：操作被拒绝，副手装备保留，未回背包也未减属性（避免绕过双手武器占两槽约束）
+        expect(result).toBeNull();
+        expect(store.equipment.weapon2?.item.id).toBe('shield');
+        expect(mocks.inventoryCallbacks.addItem).not.toHaveBeenCalled();
+        expect(mocks.characterStore.removeBonus).not.toHaveBeenCalled();
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('副手被主手双手武器锁定'));
+        warnSpy.mockRestore();
+      });
+
+      it('主手为单手武器时副手可正常卸下（P15-218 守卫不误伤）', async () => {
+        const store = useEquipmentStore();
+        const oneHanded = makeWeapon({ id: 'sword', grip: 'one_handed', bonus: { str: 5 } });
+        const shield = makeWeapon({
+          id: 'shield', name: '铁盾', subtype: 'shield', grip: 'off_hand',
+          slots: ['weapon2'], occupies: ['weapon2'], bonus: { con: 5 },
+        });
+        mocks.gameStore.currentCharacterId = 'char-1';
+        store.$patch({
+          equipment: buildEquipment({
+            weapon1: { item: oneHanded, equippedAt: 1 },
+            weapon2: { item: shield, equippedAt: 1 },
+          }),
+        });
+
+        const result = await store.unequipItem('weapon2');
+
+        // Assert：副手未锁定，正常卸下
+        expect(result?.item.id).toBe('shield');
+        expect(store.equipment.weapon2).toBeNull();
+        expect(mocks.characterStore.removeBonus).toHaveBeenCalledWith({ con: 5 });
       });
     });
 

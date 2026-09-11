@@ -342,13 +342,26 @@ describe('canEquip 综合可装备性校验', () => {
     expect(result.ok).toBe(true);
   });
 
-  it('双手武器副手已被占用 → 不可装备', () => {
+  // P15-217 修复：该规则与 equipItem 实际行为相反，已删除；双手武器装主手时
+  // 会自动卸下副手装备（P8-015 / P11-104），副手被占用不再阻止装备
+  it('双手武器副手已被占用 → 可装备（装备时自动卸下副手）', () => {
     const greatsword = makeEquipment({ subtype: 'greatsword', grip: 'two_handed', slots: ['weapon1'] });
     const equipment = emptyEquipment();
     equipment.weapon2 = makeEquipped(makeEquipment({ subtype: 'shield', grip: 'off_hand', slots: ['weapon2'] }));
     const result = canEquip(greatsword, equipment, 'weapon1');
+    expect(result.ok).toBe(true);
+    expect(result.reason).toBe('');
+  });
+
+  // P8-207：主手已装双手武器时副手是锁定槽，不可作为装备目标
+  it('主手已装双手武器 → 副手不可作为目标槽', () => {
+    const greatsword = makeEquipment({ subtype: 'greatsword', grip: 'two_handed', slots: ['weapon1'] });
+    const shield = makeEquipment({ subtype: 'shield', grip: 'off_hand', slots: ['weapon2'] });
+    const equipment = emptyEquipment();
+    equipment.weapon1 = makeEquipped(greatsword);
+    const result = canEquip(shield, equipment, 'weapon2');
     expect(result.ok).toBe(false);
-    expect(result.reason).toContain('双手武器');
+    expect(result.reason).toContain('主手双手武器占用副手');
   });
 
   it('盾牌装入空闲副手 → ok', () => {
@@ -382,11 +395,12 @@ describe('getAvailableSlots 可用槽位查询', () => {
     expect(getAvailableSlots(greatsword, emptyEquipment())).toEqual(['weapon1']);
   });
 
-  it('双手剑副手被占用 → 返回空数组', () => {
+  // P15-217 修复：双手剑不再因副手被占用而无槽可用，主手仍是合法目标（装备时自动卸副手）
+  it('双手剑副手被占用 → 仍返回主手', () => {
     const greatsword = makeEquipment({ subtype: 'greatsword', grip: 'two_handed', slots: ['weapon1'] });
     const equipment = emptyEquipment();
     equipment.weapon2 = makeEquipped(makeEquipment({ subtype: 'shield', grip: 'off_hand', slots: ['weapon2'] }));
-    expect(getAvailableSlots(greatsword, equipment)).toEqual([]);
+    expect(getAvailableSlots(greatsword, equipment)).toEqual(['weapon1']);
   });
 
   it('护甲仅返回对应部位槽', () => {
