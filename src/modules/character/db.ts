@@ -11,6 +11,7 @@ import type { CharacterDataStorage } from './types';
 import type { Character, CharacterListItem, Stats, RaceType, ClassType, FactionType } from './types';
 import { toRawData } from '../../utils';
 import { POINTS_PER_LEVEL } from '@/config/character';
+import { getExpForLevel } from '@/utils/calculations';
 import { computeEffectiveStats, recalculateHpMp } from './service';
 
 /**
@@ -41,7 +42,10 @@ export class CharacterDbService {
         level: character.level,
         // 以下字段来自 existing，保留以避免覆盖完整角色数据
         exp: existing?.exp ?? 0,
-        expToNextLevel: existing?.expToNextLevel ?? 100,
+        // P15-115 修复：满级角色以 null 落盘（Infinity 无法 JSON 序列化），
+        // 列表字段更新时须原样保留该 null，否则会被占位值 100 覆盖导致满级语义丢失；
+        // 仅 existing 不存在（新建占位）时才使用 100 占位
+        expToNextLevel: existing ? existing.expToNextLevel ?? null : 100,
         gold: existing?.gold ?? 0,
         baseStats: existing?.baseStats ?? defaultStats,
         // 四层属性新字段：existing 存在则保留，否则初始化为 0（新角色或旧存档由 fromStorageFormat 迁移）
@@ -55,6 +59,8 @@ export class CharacterDbService {
         bonusStats: existing?.bonusStats ?? {},
         // 坐骑配置：existing 存在则保留，否则初始化为全 null（旧存档由 fromStorageFormat 迁移）
         mountChoices: existing?.mountChoices ?? [null, null, null, null, null],
+        // P15-962：坐骑固化加成快照为坐骑详情的组成部分，列表字段更新时同样需保留，避免被覆盖丢失
+        mountBonusApplied: existing?.mountBonusApplied ?? {},
         talentAllocations: existing?.talentAllocations ?? {},
         createdTime: character.createdTime,
         lastPlayedTime: character.lastPlayedTime,
@@ -161,7 +167,10 @@ export class CharacterDbService {
       classId: character.classId,
       level: character.level,
       exp: character.exp,
-      expToNextLevel: character.expToNextLevel,
+      // P15-115 修复：满级时 expToNextLevel 为 Infinity，JSON 序列化（备份导出/结构化克隆兜底）
+      // 会失真为 null，导致导入后满级语义丢失。写库前统一以 null 表达"已满级"，
+      // 读取侧由 fromStorageFormat 按等级还原为 getExpForLevel(level + 1)
+      expToNextLevel: Number.isFinite(character.expToNextLevel) ? character.expToNextLevel : null,
       gold: character.gold,
       baseStats: character.stats,
       // 四层属性：药剂层、升级层、未分配点数
@@ -175,6 +184,8 @@ export class CharacterDbService {
       bonusStats,
       // 坐骑配置：直接写入（Character.mountChoices 必有值，由 createInitialCharacter/fromStorageFormat 保证）
       mountChoices: character.mountChoices,
+      // P15-962：上次实际固化的坐骑加成快照，重算/卸下时以此为扣除基准（缺失时 store 回退重算）
+      mountBonusApplied: character.mountBonusApplied ?? {},
       talentAllocations: character.talentAllocations ?? {},
       createdTime: character.createdTime ?? Date.now(), // 兜底：createdTime 为可选字段
       lastPlayedTime: Date.now(),
@@ -227,7 +238,9 @@ export class CharacterDbService {
       classId: storage.classId as ClassType,
       level: storage.level,
       exp: storage.exp,
-      expToNextLevel: storage.expToNextLevel,
+      // P15-115 修复：满级以 null 落盘（Infinity 无法 JSON 序列化），读取侧按等级还原
+      // getExpForLevel(level + 1)：满级得到 Infinity（满级语义），异常缺失值也回到正确档位
+      expToNextLevel: storage.expToNextLevel ?? getExpForLevel(storage.level + 1),
       hp: storage.currentHp,
       maxHp: storage.maxHp,
       mana: storage.currentMp,
@@ -236,11 +249,20 @@ export class CharacterDbService {
       // 四层属性：旧存档迁移为默认值，新存档直接使用
       potionStats: storage.potionStats ?? createZeroStats(),
       allocatedStats: storage.allocatedStats ?? createZeroStats(),
-      unallocatedPoints: storage.unallocatedPoints ?? levelBonus * POINTS_PER_LEVEL,
+      // P15-113 修复：旧存档补发点数与存档已有值取较大者。曾转职（setRace/setClass 会重置
+      // baseStats）或已部分迁移过的旧档，其 baseStats 并不含等级加成，上方的反推剥离会过度扣减属性；
+      // 此时若直接以补发值覆盖 unallocatedPoints，玩家已持有的点数会被一并剥离（二次损失）。
+      // 取 max(补发值, 存档已有值) 保证迁移"只补不扣"。新存档（含 potionStats）保持原语义。
+      unallocatedPoints: isOldSave
+        ? Math.max(storage.unallocatedPoints ?? 0, levelBonus * POINTS_PER_LEVEL)
+        : storage.unallocatedPoints ?? levelBonus * POINTS_PER_LEVEL,
       gold: storage.gold,
       // 坐骑配置：旧存档缺失时迁移为全 null（5 档未选）；新存档直接使用
       // 旧存档即使有 mountChoices 也无需重算 bonus（store 加载时由 selectCharacter 重建 bonusStats）
       mountChoices: storage.mountChoices ?? [null, null, null, null, null],
+      // P15-962：固化加成快照直接透传；旧存档缺失时保持 undefined，
+      // store 扣除路径回退为按当前选择重算（见 getMountBonusDeduction）
+      mountBonusApplied: storage.mountBonusApplied,
       // 天赋分配：旧存档缺失时迁移为空对象
       talentAllocations: storage.talentAllocations ?? {},
       // P1-16 修复：保留 createdTime，避免重新加载角色时被 Date.now() 覆盖

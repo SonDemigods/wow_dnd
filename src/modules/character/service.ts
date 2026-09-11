@@ -167,7 +167,10 @@ export function createInitialCharacter(params: CreateCharacterParams, raceData: 
     // 坐骑配置：5 档全 null（1 级仅解锁 common 档选择权，但初始不预选任何方向）
     mountChoices: [null, null, null, null, null],
     // 天赋分配：初始为空（10 级前无天赋点）
-    talentAllocations: {}
+    talentAllocations: {},
+    // P15-117 修复：回填创建时间。原实现留空导致本会话每次 persistCharacter 都以
+    // toStorageFormat 的 `?? Date.now()` 兜底覆写 DB 中的 createdTime（创建时间随会话漂移）
+    createdTime: Date.now()
   };
 }
 
@@ -386,16 +389,21 @@ export function isTierUnlocked(tierIndex: number, level: number): boolean {
  *
  * 行为：
  * - `unallocatedPoints <= 0` 时返回原 character 不变（点数不足）
+ * - P15-112 修复：升级层 `allocatedStats[stat]` 已达 MAX_STAT 时同样返回原 character 不变，
+ *   与 store 层的前置拦截对称；原实现依赖 clampStat 削平结果但仍扣 1 点，白耗玩家点数
  * - 否则 allocatedStats[stat]++（受 clampStat 限制 [1, MAX_STAT]），unallocatedPoints--
  * - 不重算 HP/MP：若 stat 为 con/int/wis，由 Store Action 调用 recalculateHpMp
  *
- * 边界：allocatedStats[stat] 已达 MAX_STAT 时仍消耗点数（clampStat 兜底），上层应校验。
+ * 边界说明：本纯函数只能看到 character 自身的升级层，无法感知 potionStats/bonusStats；
+ * 聚合口径（effectiveStats）的上限校验仍由 Store Action 负责。
  *
  * @param character - 当前角色数据
  * @param stat - 目标属性键
  */
 export function allocateStat(character: Character, stat: keyof Stats): Character {
   if (character.unallocatedPoints <= 0) return character;
+  // P15-112 修复：已达上限不再扣点，直接返回原状（对称防御，避免"分配失败仍耗点"）
+  if (character.allocatedStats[stat] >= MAX_STAT) return character;
   return {
     ...character,
     allocatedStats: {

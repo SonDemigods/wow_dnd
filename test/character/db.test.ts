@@ -18,6 +18,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { characterDbService } from '@/modules/character/db';
 import { db } from '@/modules/data/core';
 import { POINTS_PER_LEVEL } from '@/config/character';
+import { getExpForLevel } from '@/utils/calculations';
 import type {
   Character,
   CharacterListItem,
@@ -414,6 +415,42 @@ describe('CharacterDbService - 角色数据层（fake-indexeddb 真实 CRUD）',
         'legendary_dex_wis',
       ]);
     });
+
+    it('P15-115：满级角色 expToNextLevel=Infinity 落盘 null、读回还原为 getExpForLevel(level+1)', () => {
+      // Arrange：满级（20 级）角色的 expToNextLevel = getExpForLevel(21) = Infinity
+      const character = makeCharacter({ level: 20, expToNextLevel: getExpForLevel(21) });
+      expect(character.expToNextLevel).toBe(Infinity);
+
+      // Act：写库前 Infinity 统一以 null 表达（Infinity 无法 JSON 序列化）
+      const storage = characterDbService.toStorageFormat('char-max', character, {});
+      expect(storage.expToNextLevel).toBeNull();
+
+      // Assert：读取侧按等级还原为 getExpForLevel(level + 1)，往返不失真
+      const restored = characterDbService.fromStorageFormat(storage);
+      expect(restored.level).toBe(20);
+      expect(restored.expToNextLevel).toBe(getExpForLevel(21));
+      expect(restored.expToNextLevel).toBe(Infinity);
+    });
+
+    it('P15-115：saveCharacterListItem 更新列表字段时保留满级 null，不被占位 100 覆盖', async () => {
+      // Arrange：完整数据已以 null 表达满级
+      const fullData = makeStorageData({
+        characterId: 'char-merge-max',
+        level: 20,
+        expToNextLevel: null,
+      });
+      await characterDbService.saveCharacterData(fullData);
+
+      // Act：仅更新列表字段（level 等）
+      await characterDbService.saveCharacterListItem(
+        makeListItem({ id: 'char-merge-max', level: 20 })
+      );
+
+      // Assert：existing 的 null 被原样保留，而非被新建占位值 100 覆盖
+      const stored = await characterDbService.getCharacterData('char-merge-max');
+      expect(stored).not.toBeNull();
+      expect(stored!.expToNextLevel).toBeNull();
+    });
   });
 
   // -------------------- 四层属性：旧存档迁移 --------------------
@@ -440,6 +477,24 @@ describe('CharacterDbService - 角色数据层（fake-indexeddb 真实 CRUD）',
       expect(character.allocatedStats).toEqual({ str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 });
       // 补发 (level - 1) * POINTS_PER_LEVEL = 4 * 3 = 12 点
       expect(character.unallocatedPoints).toBe(12);
+    });
+
+    it('P15-113：曾转职旧档（存档点数高于补发值）迁移取 max，玩家点数不被剥离', () => {
+      // Arrange：5 级旧档，玩家曾通过转职重置过 baseStats（不含等级加成），
+      // 但已持有 50 未分配点，高于按等级补发的 4 * POINTS_PER_LEVEL = 12
+      const storage = makeStorageData({
+        level: 5,
+        baseStats: { str: 14, dex: 12, con: 13, int: 11, wis: 11, cha: 11 },
+        potionStats: undefined,
+        allocatedStats: undefined,
+        unallocatedPoints: 50,
+      } as Partial<CharacterDataStorage>);
+
+      // Act
+      const character = characterDbService.fromStorageFormat(storage as CharacterDataStorage);
+
+      // Assert：迁移"只补不扣"——取 max(存档 50, 补发 12) = 50，避免二次剥离玩家已持有属性点
+      expect(character.unallocatedPoints).toBe(50);
     });
 
     it('旧存档迁移后 maxHp/maxMana 基于反推后的 con/int 重算', () => {
@@ -607,6 +662,31 @@ describe('CharacterDbService - 角色数据层（fake-indexeddb 真实 CRUD）',
       const stored = await characterDbService.getCharacterData('char-new-mount');
       expect(stored).not.toBeNull();
       expect(stored!.mountChoices).toEqual([null, null, null, null, null]);
+    });
+
+    it('P15-962：mountBonusApplied 固化快照格式转换透传且列表更新时保留', async () => {
+      // Arrange：完整数据含固化加成快照（其中含失效方向 ID 的历史加成）
+      const fullData = makeStorageData({
+        characterId: 'char-merge-applied',
+        mountChoices: ['common_str', 'removed_str', null, null, null],
+        mountBonusApplied: { str: 6 },
+      });
+      await characterDbService.saveCharacterData(fullData);
+
+      // Act/Assert：fromStorageFormat 透传快照（store 扣除以此为基准）
+      const character = characterDbService.fromStorageFormat(fullData);
+      expect(character.mountBonusApplied).toEqual({ str: 6 });
+      // toStorageFormat 回写快照（Character → 存储格式往返）
+      const roundTrip = characterDbService.toStorageFormat('char-merge-applied', character, {});
+      expect(roundTrip.mountBonusApplied).toEqual({ str: 6 });
+
+      // 列表项更新同样保留快照（不被覆盖丢失）
+      await characterDbService.saveCharacterListItem(
+        makeListItem({ id: 'char-merge-applied', name: '更新名' })
+      );
+      const stored = await characterDbService.getCharacterData('char-merge-applied');
+      expect(stored).not.toBeNull();
+      expect(stored!.mountBonusApplied).toEqual({ str: 6 });
     });
   });
 });

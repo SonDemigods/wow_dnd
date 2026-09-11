@@ -769,3 +769,54 @@ describe('createInitialCharacter 坐骑配置初始化', () => {
     expect(char.mountChoices).toHaveLength(5);
   });
 });
+
+// ============================================================
+// P3 源码修复补充用例（P15-112 / P15-117）
+// ============================================================
+
+describe('allocateStat 升级层达上限对称防御（P15-112）', () => {
+  it('allocatedStats[stat] 已达 MAX_STAT 时返回原状且不扣点', () => {
+    // Arrange：升级层 str 已封顶，玩家仍持有未分配点数
+    const char = makeCharacter({
+      unallocatedPoints: 5,
+      allocatedStats: makeZeroStats({ str: MAX_STAT }),
+    });
+    // Act
+    const result = allocateStat(char, 'str');
+    // Assert：与 store 层前置拦截对称——直接返回原 character，不扣点、不叠加，避免白耗点数
+    expect(result).toBe(char);
+    expect(result.unallocatedPoints).toBe(5);
+    expect(result.allocatedStats.str).toBe(MAX_STAT);
+  });
+
+  it('allocatedStats[stat] 未达上限时正常分配并扣点', () => {
+    // Arrange：str 距上限还差 1 点
+    const char = makeCharacter({
+      unallocatedPoints: 5,
+      allocatedStats: makeZeroStats({ str: MAX_STAT - 1 }),
+    });
+    // Act
+    const result = allocateStat(char, 'str');
+    // Assert：正常叠加到上限并扣 1 点
+    expect(result.allocatedStats.str).toBe(MAX_STAT);
+    expect(result.unallocatedPoints).toBe(4);
+  });
+});
+
+describe('createInitialCharacter 回填创建时间（P15-117）', () => {
+  it('createdTime 为 Date.now() 区间内的合理数值', () => {
+    // Arrange：记录调用前后时间戳
+    const before = Date.now();
+    // Act
+    const char = createInitialCharacter(
+      { name: '英雄', factionId: 'alliance', raceId: 'human', classId: 'warrior' },
+      makeRaceData(),
+      makeClassData()
+    );
+    const after = Date.now();
+    // Assert：回填创建时间落在调用窗口内（修复前留空会导致每次持久化以 Date.now 兜底漂移）
+    expect(typeof char.createdTime).toBe('number');
+    expect(char.createdTime).toBeGreaterThanOrEqual(before);
+    expect(char.createdTime).toBeLessThanOrEqual(after);
+  });
+});

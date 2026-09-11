@@ -80,6 +80,47 @@ vi.mock('@/modules/game', async () => {
   return { useGameStore };
 });
 
+// ==================== Mock：天赋 Store（P15-102：logout/deleteCharacter/setClass 调用 talentStore.reset） ====================
+// 隔离天赋模块，避免测试触发真实 configCache/petStore 依赖，并便于断言 reset/initialize 被调用。
+// P15-116：setClass 转职后会调用 talentStore.initialize(新职业, 等级)，故 mock 工厂需同时暴露 initialize
+const { mockTalentReset, mockTalentInitialize } = vi.hoisted(() => ({
+  mockTalentReset: vi.fn().mockResolvedValue(undefined),
+  mockTalentInitialize: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock('@/modules/character/talents/store', () => ({
+  useTalentStore: vi.fn(() => ({ reset: mockTalentReset, initialize: mockTalentInitialize })),
+}));
+
+// ==================== Mock：战斗 Store（P15-119：allocateStat/resetAllocatedStats 战斗态门禁） ====================
+// character store 通过动态 import 取 combatStore.isInCombat 做门禁；mock 为可控开关，
+// 用普通对象承载 isInCombat（不随 vi.clearAllMocks 重置），beforeEach 显式复位为 false。
+const mockCombatState = vi.hoisted(() => ({ isInCombat: false }));
+vi.mock('@/modules/combat/store', () => ({
+  useCombatStore: vi.fn(() => ({ isInCombat: mockCombatState.isInCombat })),
+}));
+
+// ==================== Mock：探索 / 日志 Store（P15-1012：logout 清 cid 前收尾持久化） ====================
+// logout 内部动态 import 这两模块的 store，mock 其既有 persist/save 收口函数，
+// 便于用 invocationCallOrder 断言"持久化发生在 currentCharacterId 置 null 之前"
+const mockExplorationPersistState = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const mockLogSaveToDb = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock('@/modules/exploration/store', () => ({
+  useExplorationStore: vi.fn(() => ({
+    hasStartedExploration: true,
+    persistState: mockExplorationPersistState,
+  })),
+}));
+vi.mock('@/modules/log/store', () => ({
+  useLogStore: vi.fn(() => ({ saveToDb: mockLogSaveToDb })),
+}));
+
+// ==================== Mock：useToast（P15-962：坐骑配置失效自愈提示） ====================
+// character store 仅在检测到坐骑方向 ID 失效时调用 toast，mock 便于断言提示被触发
+const { mockToastShow } = vi.hoisted(() => ({ mockToastShow: vi.fn() }));
+vi.mock('@/composables/useToast', () => ({
+  useToast: vi.fn(() => ({ show: mockToastShow })),
+}));
+
 // ==================== Mock：7 个 DB service ====================
 vi.mock('@/modules/character/db', () => ({
   characterDbService: {
@@ -350,6 +391,8 @@ import { getExpForLevel } from '@/utils/calculations';
 import { backupService, importService, dataInitializer } from '@/modules/data';
 import { useGameStore } from '@/modules/game';
 import { useCharacterStore } from '@/modules/character/store';
+// P15-962：坐骑方向 ID 失效上报断言（真实 errorReporter + 用例内 spy）
+import { errorReporter } from '@/utils/errorReport';
 
 // ==================== 测试数据构造 helper ====================
 
@@ -429,6 +472,8 @@ describe('useCharacterStore - 角色 Store', () => {
     createTestPinia();
     vi.clearAllMocks();
     eventBus.clearAll();
+    // P15-119：显式复位战斗态门禁默认值（clearAllMocks 不会重置普通对象上的字段）
+    mockCombatState.isInCombat = false;
   });
 
   // -------------------- State 初始值 --------------------
@@ -923,6 +968,20 @@ describe('useCharacterStore - 角色 Store', () => {
       expect(store.bonusStats).toEqual({});
       // P3-116：currentCharacterId 持久化由 GameStore 负责
       expect(gameStoreSpies.setCurrentCharacterId).toHaveBeenCalledWith(null);
+      // P15-102 修复：删除当前角色需重置天赋模块
+      expect(mockTalentReset).toHaveBeenCalledTimes(1);
+    });
+
+    // P15-102 修复：删除非当前角色不应影响当前角色的天赋状态
+    it('P15-102：删除非当前角色时不重置 talentStore', async () => {
+      vi.mocked(characterDbService.getCharacterListItem).mockResolvedValueOnce(makeListItem({ id: 'other' }));
+      vi.mocked(characterDbService.getAllCharacterListItems).mockResolvedValueOnce([]);
+      const store = setupLoggedInStore(); // 当前为 char_test_1
+
+      await store.deleteCharacter('other');
+
+      expect(mockTalentReset).not.toHaveBeenCalled();
+      expect(store.currentCharacterId).toBe('char_test_1');
     });
   });
 
@@ -943,6 +1002,42 @@ describe('useCharacterStore - 角色 Store', () => {
       // P3-116：currentCharacterId 持久化由 GameStore 负责
       expect(gameStoreSpies.setCurrentCharacterId).toHaveBeenCalledWith(null);
       expect(spy).toHaveBeenCalledWith(null);
+    });
+
+    // P15-102 修复：登出必须重置天赋模块，否则 petStore 已解锁宠物与 lastAppliedStats 本轮会话无人回收
+    it('P15-102：logout 调用 talentStore.reset 回收天赋宠物与加成基线', async () => {
+      const store = setupLoggedInStore();
+      await store.logout();
+      expect(mockTalentReset).toHaveBeenCalledTimes(1);
+    });
+
+    // P15-1012 修复：末次进度收尾持久化必须发生在 currentCharacterId 置 null 之前，
+    // 否则 exploration persistState / 角色 persistCharacter / 日志 saveToDb
+    // 会因 cid=null 被静默跳过，登出后末次进度丢失
+    it('P15-1012：探索/角色/日志的收尾持久化均先于 setCurrentCharacterId(null)', async () => {
+      // Arrange：显式清空计数与调用序，避免相邻用例残留干扰
+      mockExplorationPersistState.mockClear();
+      mockLogSaveToDb.mockClear();
+      const saveCharacterSpy = vi.mocked(characterDbService.saveCharacterData);
+      saveCharacterSpy.mockClear();
+      gameStoreSpies.setCurrentCharacterId.mockClear();
+      const store = setupLoggedInStore();
+
+      // Act
+      await store.logout();
+
+      // Assert：三项收尾持久化各被调用一次（本用例内）
+      expect(mockExplorationPersistState).toHaveBeenCalledTimes(1);
+      expect(saveCharacterSpy).toHaveBeenCalledTimes(1);
+      expect(mockLogSaveToDb).toHaveBeenCalledTimes(1);
+      // 顺序断言：最新一次 setCurrentCharacterId（即登出清 cid）晚于所有收尾持久化
+      const clearOrder = gameStoreSpies.setCurrentCharacterId.mock.invocationCallOrder.at(-1) ?? 0;
+      const persistOrder = mockExplorationPersistState.mock.invocationCallOrder.at(-1) ?? Infinity;
+      const characterOrder = saveCharacterSpy.mock.invocationCallOrder.at(-1) ?? Infinity;
+      const logOrder = mockLogSaveToDb.mock.invocationCallOrder.at(-1) ?? Infinity;
+      expect(persistOrder).toBeLessThan(clearOrder);
+      expect(characterOrder).toBeLessThan(clearOrder);
+      expect(logOrder).toBeLessThan(clearOrder);
     });
   });
 
@@ -1029,6 +1124,45 @@ describe('useCharacterStore - 角色 Store', () => {
       expect(store.character?.hp).toBe(100);
       await store.setHp(-10);
       expect(store.character?.hp).toBe(0);
+    });
+
+    // ==================== P15-101 修复：形态 HP 倍率封顶 ====================
+    it('P15-101 receiveHeal：形态倍率>1 时以有效 maxHp 封顶，治疗可回满形态额外生命池', async () => {
+      const store = setupLoggedInStore(makeChar({ hp: 50, maxHp: 100 }));
+      await store.setFormHpMultiplier(1.3); // 有效 maxHp = floor(100*1.3) = 130
+      await store.receiveHeal(100);
+      // 旧实现受限于原始 maxHp(100)，治疗卡在 100；修复后可回满至 130
+      expect(store.character?.hp).toBe(130);
+      expect(store.maxHp).toBe(130);
+    });
+
+    it('P15-101 takeDamage：形态倍率>1 时受伤不按原始 maxHp 削平形态额外生命池', async () => {
+      const store = setupLoggedInStore(makeChar({ hp: 130, maxHp: 100 }));
+      await store.setFormHpMultiplier(1.3); // 有效 maxHp=130
+      await store.takeDamage(10);
+      // 旧实现会把 hp 从 130 错误削到 min(原始 maxHp=100, 120)=100
+      expect(store.character?.hp).toBe(120);
+    });
+
+    it('P15-101 setHp：形态倍率>1 时封顶到有效 maxHp', async () => {
+      const store = setupLoggedInStore(makeChar({ hp: 50, maxHp: 100 }));
+      await store.setFormHpMultiplier(1.3);
+      await store.setHp(999);
+      expect(store.character?.hp).toBe(130);
+    });
+
+    it('P15-101 setFormHpMultiplier：下调倍率钳制 hp 并持久化（退出重进不复活形态掉血）', async () => {
+      const store = setupLoggedInStore(makeChar({ hp: 100, maxHp: 100 }));
+      await store.setFormHpMultiplier(0.9); // 有效 maxHp=90，hp=100>90 → 钳制到 90
+      expect(store.character?.hp).toBe(90);
+      expect(characterDbService.saveCharacterData).toHaveBeenCalledTimes(1);
+    });
+
+    it('P15-101 setFormHpMultiplier：上调倍率不回血也不触发多余持久化', async () => {
+      const store = setupLoggedInStore(makeChar({ hp: 50, maxHp: 100 }));
+      await store.setFormHpMultiplier(1.3); // hp=50 未超有效上限(130)，无需钳制
+      expect(store.character?.hp).toBe(50);
+      expect(characterDbService.saveCharacterData).not.toHaveBeenCalled();
     });
   });
 
@@ -1817,6 +1951,111 @@ describe('useCharacterStore - 角色 Store', () => {
     });
   });
 
+  // -------------------- P15-962：坐骑失效方向 ID 自愈 --------------------
+  describe('P15-962：坐骑失效方向 ID 按固化加成快照全额扣除并上报', () => {
+    it('P15-962：resetMountChoices 按固化快照扣除失效 ID，属性回到基线并上报+toast', async () => {
+      // Arrange：uncommon 档选择的 'removed_str' 已从配置移除（getMountOptionById 返回 undefined），
+      // 固化快照 mountBonusApplied 仍含其历史加成（common_str 2 + removed_str 4 = str 6）
+      const store = setupLoggedInStore(
+        makeChar({
+          level: 20,
+          mountChoices: ['common_str', 'removed_str', null, null, null],
+          mountBonusApplied: { str: 6 },
+        })
+      );
+      store.$patch({ bonusStats: { str: 6 } });
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => undefined);
+      mockToastShow.mockClear();
+
+      // Act
+      await store.resetMountChoices();
+
+      // Assert：扣除按固化快照（而非跳过失效 ID 的重算结果）→ 属性回到基线，不虚高
+      expect(store.bonusStats.str).toBe(0);
+      expect(store.character?.mountChoices).toEqual([null, null, null, null, null]);
+      expect(store.character?.mountBonusApplied).toEqual({});
+      // 失效 ID 以中文上下文上报，并 toast 提示已自动修正
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      const [reportError, reportSource, reportContext] = reportSpy.mock.calls[0];
+      expect(reportError).toBeInstanceOf(Error);
+      expect(reportSource).toBe('manual');
+      expect(reportContext?.context).toContain('坐骑方向 ID 已从配置中移除');
+      expect(reportContext?.invalidOptionIds).toEqual(['removed_str']);
+      expect(mockToastShow).toHaveBeenCalledWith(
+        expect.objectContaining({ message: '坐骑配置已失效，属性加成已自动修正', type: 'warning' })
+      );
+      reportSpy.mockRestore();
+    });
+
+    it('P15-962：setMountChoice 重选时按固化值全额扣除，并自清理其他档位的失效 ID', async () => {
+      // Arrange：common 档 'removed_str'(str 4) 与 rare 档 'removed_int'(int 6) 均已从配置移除，
+      // 固化快照为二者之和
+      const store = setupLoggedInStore(
+        makeChar({
+          level: 5,
+          mountChoices: ['removed_str', null, 'removed_int', null, null],
+          mountBonusApplied: { str: 4, int: 6 },
+        })
+      );
+      store.$patch({ bonusStats: { str: 4, int: 6 } });
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => undefined);
+
+      // Act：common 档重选有效方向
+      await store.setMountChoice(0, 'common_str');
+
+      // Assert：固化值（str 4/int 6）全额扣除后，新选择加成重新叠加（common_str str 2）→ 不虚高
+      expect(store.bonusStats).toEqual({ str: 2, int: 0 });
+      // rare 档失效 ID 被自愈清理，不再处于"UI 显示已选但加成已扣"的不一致状态
+      expect(store.character?.mountChoices).toEqual(['common_str', null, null, null, null]);
+      // 固化快照更新为本次实际叠加值，作为下次扣除基准
+      expect(store.character?.mountBonusApplied).toEqual({ str: 2 });
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      reportSpy.mockRestore();
+    });
+
+    it('P15-962：旧存档无固化快照时扣除回退为按当前选择重算且不误上报', async () => {
+      // Arrange：无 mountBonusApplied（旧存档），选择的 ID 均有效
+      const store = setupLoggedInStore(
+        makeChar({ level: 5, mountChoices: ['common_str', 'uncommon_str', null, null, null] })
+      );
+      store.$patch({ bonusStats: { str: 6 } });
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => undefined);
+      mockToastShow.mockClear();
+
+      // Act
+      await store.resetMountChoices();
+
+      // Assert：扣除行为与既往一致（按重算结果 str 6），无失效 ID 时不上报、不提示
+      expect(store.bonusStats.str).toBe(0);
+      expect(reportSpy).not.toHaveBeenCalled();
+      expect(mockToastShow).not.toHaveBeenCalled();
+      reportSpy.mockRestore();
+    });
+
+    it('P15-962：reset 对失效方向 ID 同样按固化快照全额扣除并清空快照', async () => {
+      // Arrange
+      const store = setupLoggedInStore(
+        makeChar({
+          level: 20,
+          mountChoices: ['removed_str', null, null, null, null],
+          mountBonusApplied: { str: 4 },
+        })
+      );
+      store.$patch({ bonusStats: { str: 4 } });
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => undefined);
+
+      // Act
+      await store.reset();
+
+      // Assert
+      expect(store.bonusStats.str).toBe(0);
+      expect(store.character?.mountChoices).toEqual([null, null, null, null, null]);
+      expect(store.character?.mountBonusApplied).toEqual({});
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      reportSpy.mockRestore();
+    });
+  });
+
   // -------------------- 覆盖率补全：防御性分支 --------------------
   describe('覆盖率补全：防御性分支', () => {
     it('effectiveStats 在 character 为 null 时返回默认属性', () => {
@@ -1861,6 +2100,133 @@ describe('useCharacterStore - 角色 Store', () => {
       // 调用 takeDamage 会触发 persistCharacter，但 currentCharacterId 为 null → 直接返回
       await store.takeDamage(10);
       expect(characterDbService.saveCharacterData).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------- P3 源码修复：等级变更后同步 characterList 内存条目（P15-110） --------------------
+  describe('P15-110：等级变更后同步刷新 characterList 内存条目', () => {
+    it('gainExp 升级后同步列表条目 level', async () => {
+      vi.mocked(applyExpGain).mockReturnValueOnce({
+        character: makeChar({ level: 6, exp: 0 }),
+        leveledUp: true,
+        levelsGained: 1,
+        newLevel: 6,
+      });
+      const store = setupLoggedInStore(makeChar({ level: 5, exp: 50 }));
+      store.$patch({ characterList: [makeListItem({ id: 'char_test_1', level: 5 })] });
+
+      await store.gainExp(200);
+
+      const entry = store.characterList.find(i => i.id === 'char_test_1');
+      expect(entry?.level).toBe(6);
+    });
+
+    it('reset 后同步列表条目 level 为 1', async () => {
+      const store = setupLoggedInStore(makeChar({ level: 5, exp: 50 }));
+      store.$patch({ characterList: [makeListItem({ id: 'char_test_1', level: 5 })] });
+
+      await store.reset();
+
+      const entry = store.characterList.find(i => i.id === 'char_test_1');
+      expect(entry?.level).toBe(1);
+    });
+  });
+
+  // -------------------- P3 源码修复：转职后重新初始化天赋树（P15-116） --------------------
+  describe('P15-116：转职后按新职业重新初始化天赋树', () => {
+    it('setClass 切换职业后以 (新职业, 当前等级) 调用 talentStore.initialize', async () => {
+      const store = setupLoggedInStore(makeChar({ classId: 'warrior', level: 5 }));
+      store.$patch({
+        classesData: {
+          warrior: makeClass(),
+          mage: makeClass({ id: 'mage', bonus: { int: 3 } }),
+        },
+      });
+
+      await store.setClass('mage');
+
+      expect(mockTalentInitialize).toHaveBeenCalledWith('mage', 5);
+    });
+
+    it('setClass 目标职业与当前相同时不重新初始化天赋', async () => {
+      const store = setupLoggedInStore(makeChar({ classId: 'warrior', level: 5 }));
+      store.$patch({ classesData: { warrior: makeClass() } });
+
+      await store.setClass('warrior');
+
+      expect(mockTalentInitialize).not.toHaveBeenCalled();
+      expect(mockTalentReset).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------- P3 源码修复：首存失败回滚（P15-118） --------------------
+  describe('P15-118：createCharacter 首存失败回滚占位并抛中文错误', () => {
+    it('saveCharacterData 失败：删除占位记录、上报错误、抛中文错误、清空内存', async () => {
+      vi.mocked(characterDbService.saveCharacterData).mockRejectedValueOnce(new Error('DB 写入失败'));
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => undefined);
+      const store = useCharacterStore();
+      store.$patch({ racesData: { human: makeRace() }, classesData: { warrior: makeClass() } });
+
+      await expect(
+        store.createCharacter('英雄', 'alliance', 'human', 'warrior')
+      ).rejects.toThrow('角色数据保存失败，请稍后重试');
+
+      // 删除 saveCharacterListItem 写入的硬编码占位记录
+      expect(characterDbService.deleteCharacterData).toHaveBeenCalledWith('char_test_1');
+      // 首存失败已上报（中文上下文由 errorReporter 承载）
+      expect(reportSpy).toHaveBeenCalledWith(
+        expect.any(Error),
+        'manual',
+        expect.objectContaining({ characterId: 'char_test_1' })
+      );
+      // 内存状态已回滚，失败的半截角色不再可见
+      expect(store.character).toBeNull();
+      expect(store.currentCharacterId).toBeNull();
+      reportSpy.mockRestore();
+    });
+  });
+
+  // -------------------- P3 源码修复：战斗态门禁（P15-119） --------------------
+  describe('P15-119：战斗中拒绝升级层属性变更', () => {
+    it('isInCombat=true 时 allocateStat 返回 false 且不消耗点数', async () => {
+      mockCombatState.isInCombat = true;
+      const store = setupLoggedInStore(makeChar({ unallocatedPoints: 5 }));
+
+      const ok = await store.allocateStat('str');
+
+      expect(ok).toBe(false);
+      expect(allocateStat).not.toHaveBeenCalled();
+      expect(store.character?.unallocatedPoints).toBe(5);
+      expect(characterDbService.saveCharacterData).not.toHaveBeenCalled();
+    });
+
+    it('isInCombat=true 时 resetAllocatedStats 返回 false 且点数不变', async () => {
+      mockCombatState.isInCombat = true;
+      const store = setupLoggedInStore(
+        makeChar({
+          unallocatedPoints: 1,
+          allocatedStats: { str: 2, dex: 0, con: 0, int: 0, wis: 0, cha: 0 },
+        })
+      );
+
+      const ok = await store.resetAllocatedStats();
+
+      expect(ok).toBe(false);
+      expect(resetAllocatedStats).not.toHaveBeenCalled();
+      expect(store.character?.unallocatedPoints).toBe(1);
+      expect(store.character?.allocatedStats.str).toBe(2);
+      expect(characterDbService.saveCharacterData).not.toHaveBeenCalled();
+    });
+
+    it('isInCombat=false 时 allocateStat 正常分配', async () => {
+      mockCombatState.isInCombat = false;
+      const store = setupLoggedInStore(makeChar({ unallocatedPoints: 3 }));
+
+      const ok = await store.allocateStat('str');
+
+      expect(ok).toBe(true);
+      expect(allocateStat).toHaveBeenCalledWith(expect.any(Object), 'str');
+      expect(store.character?.allocatedStats.str).toBe(1);
     });
   });
 });

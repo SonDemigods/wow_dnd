@@ -170,10 +170,21 @@ export const useTalentStore = defineStore('talent', () => {
 
   /**
    * 重置天赋系统状态（退出角色时调用）
+   *
+   * P15-102/P15-103 修复：
+   * - 改为 async 并 await removeBonus，消除未处理 Promise 拒绝、让调用方可感知失败。
+   * - 与 P15-100 协同：清空分配前收集 unlock_pet 宠物类型并逐一回锁，
+   *   避免 petStore 已解锁宠物在本轮会话内无人回收（petStore 默认解锁列表不受影响）。
    */
-  function reset(): void {
-    // 重置前移除已应用的 stat_bonus
-    removeStatBonusesFromCharacter();
+  async function reset(): Promise<void> {
+    // 回锁天赋来源的宠物解锁（须在清空 allocations 前收集）
+    const lostPetTypes = collectAllocatedPetTypes(allocations.value);
+    // 移除已应用的 stat_bonus 并回收 lastAppliedStats 基线（await 保证串行落盘）
+    await removeStatBonusesFromCharacter();
+    for (const petType of lostPetTypes) {
+      // pets/service.lockPet 会在该宠物正召唤出战时一并解散，故立即回锁是安全的
+      onPetLock?.(petType);
+    }
     allocations.value = {};
     currentClassId.value = '';
     currentLevel.value = 1;
@@ -245,15 +256,49 @@ export const useTalentStore = defineStore('talent', () => {
    * @param talentId - 刚学习的天赋 ID
    */
   function applyUnlockPetEffects(talentId: string): void {
-    const found = configCache.getTalentById(talentId);
-    if (!found) return;
+    for (const petType of getUnlockPetTypes(talentId)) {
+      // P3-172：通过回调注入替代直接 import usePetStore
+      onPetUnlock?.(petType);
+    }
+  }
 
+  /**
+   * 取出指定天赋定义中所有 unlock_pet 效果声明的宠物类型
+   *
+   * @param talentId - 天赋 ID
+   * @returns 宠物类型列表（天赋不存在或无该效果时为空数组）
+   */
+  function getUnlockPetTypes(talentId: string): string[] {
+    const found = configCache.getTalentById(talentId);
+    if (!found) return [];
+
+    const petTypes: string[] = [];
     for (const effect of found.talent.effects) {
       if (effect.type === 'unlock_pet') {
-        // P3-172：通过回调注入替代直接 import usePetStore
-        onPetUnlock?.(effect.petType);
+        petTypes.push(effect.petType);
       }
     }
+    return petTypes;
+  }
+
+  /**
+   * 收集一组天赋分配中由 unlock_pet 效果解锁的宠物类型（去重）
+   *
+   * P15-100 修复：洗点前据此确定"本次会失去的宠物解锁"，
+   * 只回锁天赋来源的宠物，不会误伤宠物系统默认解锁列表（小鬼/虚空行者等）。
+   *
+   * @param target - 待解析的天赋分配
+   * @returns 去重后的宠物类型列表
+   */
+  function collectAllocatedPetTypes(target: TalentAllocation): string[] {
+    const petTypes = new Set<string>();
+    for (const [talentId, rank] of Object.entries(target)) {
+      if (rank <= 0) continue;
+      for (const petType of getUnlockPetTypes(talentId)) {
+        petTypes.add(petType);
+      }
+    }
+    return [...petTypes];
   }
 
   // ==================== stat_bonus 属性接入 ====================
@@ -292,12 +337,13 @@ export const useTalentStore = defineStore('talent', () => {
   /**
    * 移除所有已应用的天赋 stat_bonus
    *
-   * 在 reset/logout 时调用，将天赋 bonus 从角色 bonusStats 中扣除。
+   * 在 reset 时调用，将天赋 bonus 从角色 bonusStats 中扣除。
+   * P15-103 修复：改为 async 并 await removeBonus，消除调用方无法感知的未处理 Promise 拒绝。
    */
-  function removeStatBonusesFromCharacter(): void {
+  async function removeStatBonusesFromCharacter(): Promise<void> {
     if (Object.keys(lastAppliedStats).length === 0) return;
     const characterStore = useCharacterStore();
-    characterStore.removeBonus(lastAppliedStats);
+    await characterStore.removeBonus(lastAppliedStats);
     lastAppliedStats = {};
   }
 
@@ -326,7 +372,15 @@ export const useTalentStore = defineStore('talent', () => {
    * 注意：实际游戏中可能需要消耗道具或金币，此处仅实现纯逻辑。
    */
   async function resetAllAllocations(): Promise<void> {
+    // P15-100 修复：洗点前收集本次会失去的 unlock_pet 宠物解锁，清空后逐一回锁。
+    // petStore.initialize 刻意保留已解锁列表、startCombat 只做 unlock 不做回锁，
+    // 少了这一步猎豹/魔暴龙等天赋宠物将永久留在已解锁列表中收不回。
+    const lostPetTypes = collectAllocatedPetTypes(allocations.value);
     allocations.value = resetAllocations();
+    for (const petType of lostPetTypes) {
+      // pets/service.lockPet 会在该宠物正召唤出战时一并解散，故立即回锁是安全的
+      onPetLock?.(petType);
+    }
     await applyStatBonusesToCharacter();
     await syncAllocationsToCharacter();
   }
@@ -376,14 +430,9 @@ export const useTalentStore = defineStore('talent', () => {
    * @param talentId - 被取消的天赋 ID
    */
   function rollbackUnlockPetEffects(talentId: string): void {
-    const found = configCache.getTalentById(talentId);
-    if (!found) return;
-
-    for (const effect of found.talent.effects) {
-      if (effect.type === 'unlock_pet') {
-        // P3-172：通过回调注入替代直接 import usePetStore
-        onPetLock?.(effect.petType);
-      }
+    for (const petType of getUnlockPetTypes(talentId)) {
+      // P3-172：通过回调注入替代直接 import usePetStore
+      onPetLock?.(petType);
     }
   }
 

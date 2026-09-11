@@ -43,6 +43,8 @@ import { getMountOptionById, MOUNT_TIERS } from '@/data/config_mounts';
 import { getExpForLevel } from '@/utils/calculations';
 import { BASE_STAT_VALUE, MAX_STAT } from '@/config/character';
 import { errorReporter } from '@/utils/errorReport';
+// P15-962：坐骑配置失效自愈时的用户提示（与 shop store 出售失败提示同模式）
+import { useToast } from '@/composables/useToast';
 import { backupService, importService, dataInitializer } from '../data';
 import type { ImportResult, ValidationResult } from '../data';
 
@@ -117,7 +119,11 @@ export const useCharacterStore = defineStore('character', () => {
     const cls = classBonus.value;
     // P1 增强：从 bonusStats 中拆分出坐骑贡献，单独展示为 mount 层
     // 防御 char.mountChoices 缺失（旧存档迁移前或测试 mock 不完整时可能为 undefined）
-    const mountBonus = char?.mountChoices ? computeMountBonus(char.mountChoices) : {};
+    // P15-962：优先取上次实际固化的快照 mountBonusApplied 作为坐骑层数值，
+    // 使含失效方向 ID 的历史加成也能如实展示（bonusStats 中确实含有该部分）；
+    // 旧存档无此字段时回退为按当前选择重算
+    const mountBonus = char?.mountBonusApplied
+      ?? (char?.mountChoices ? computeMountBonus(char.mountChoices) : {});
 
     const keys: (keyof Stats)[] = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
     const result = {} as Record<keyof Stats, StatSource[]>;
@@ -224,6 +230,54 @@ export const useCharacterStore = defineStore('character', () => {
     characterList.value = await characterDbService.getAllCharacterListItems();
   }
 
+  /**
+   * P15-110 修复：等级等列表字段变更后同步刷新内存列表中对应条目。
+   *
+   * characterList 只在 initialize / 增删角色 / setName 时整体重载，
+   * 升级与重置角色后 DB 已落盘新等级，但内存列表仍是旧值，
+   * 角色选择界面等消费方会读到过期等级（缓存一致性隐患）。
+   * 这里只就地更新受影响的列表字段（level），不额外发起 DB 读；
+   * 列表尚未加载（条目不存在）时静默跳过，重载入口已覆盖该场景。
+   *
+   * @param level - 变更后的等级
+   */
+  function syncCharacterListLevel(level: number): void {
+    const id = currentCharacterId.value;
+    if (!id) return;
+    const index = characterList.value.findIndex(item => item.id === id);
+    if (index < 0) return;
+    characterList.value[index] = { ...characterList.value[index], level };
+  }
+
+  /**
+   * P15-118 修复：角色首次持久化失败后的回滚。
+   *
+   * 删除 saveCharacterListItem 写入的硬编码占位记录，并清空本次写入的内存状态，
+   * 避免失败的半截角色出现在角色列表中被再次选中。
+   * 清理自身失败时不再抛出（不掩盖原始保存异常），单独上报以便运维定位残留记录。
+   *
+   * @param id - 创建失败的角色 ID
+   * @param cause - 触发回滚的原始异常
+   */
+  async function rollbackFailedCharacterCreation(id: string, cause: unknown): Promise<void> {
+    try {
+      await characterDbService.deleteCharacterData(id);
+    } catch (cleanupErr) {
+      errorReporter.report(cleanupErr, 'manual', {
+        context: '角色首存失败后占位记录清理失败，DB 可能残留占位角色',
+        characterId: id,
+      });
+    }
+    character.value = null;
+    raceBonus.value = {};
+    classBonus.value = {};
+    await gameStore.setCurrentCharacterId(null);
+    errorReporter.report(cause, 'manual', {
+      context: '角色创建首次持久化失败，已回滚占位数据',
+      characterId: id,
+    });
+  }
+
   // ==================== Action：创建角色 ====================
   // 编排流程：Service 纯函数 → Store 状态更新 → 技能初始化 → DB 持久化 → 事件通知
 
@@ -289,8 +343,22 @@ export const useCharacterStore = defineStore('character', () => {
       createdTime: Date.now(),
       lastPlayedTime: Date.now()
     };
-    await characterDbService.saveCharacterListItem(listItem);
-    await persistCharacter();
+    // P15-118 修复：首存失败不再静默。
+    // saveCharacterListItem 写入的是硬编码占位记录（HP/MP=100/50、expToNextLevel=100 等默认值），
+    // 真实数据紧随其后的 saveCharacterData 才会覆盖。原实现走 persistCharacter，
+    // 其内部 catch 后仅上报不抛（P3-108 fire-and-forget），首存失败时占位值即成 DB 终值，
+    // 玩家看到的却是"创建成功"，重启后角色以错误数值复活。
+    // 修复：显式落盘完整数据并捕获异常，失败时删除占位记录 + 回滚内存状态 + 抛中文错误，
+    // 调用方 useCharacterCreation.doCreate 已 try/catch 并弹出错误提示，可优雅承接。
+    try {
+      await characterDbService.saveCharacterListItem(listItem);
+      await characterDbService.saveCharacterData(
+        characterDbService.toStorageFormat(id, newChar, bonusStats.value)
+      );
+    } catch (err) {
+      await rollbackFailedCharacterCreation(id, err);
+      throw new Error('角色数据保存失败，请稍后重试');
+    }
 
     // 4. 初始化技能数据（CHR-4 修复：通过 CharacterLifecycleService 收口跨模块持久化）
     await characterLifecycleService.initializeCharacterSkills(id, classIdParam);
@@ -391,6 +459,11 @@ export const useCharacterStore = defineStore('character', () => {
       bonusStats.value = {};
       raceBonus.value = {};
       classBonus.value = {};
+      // P15-102 修复：删除当前角色时重置天赋模块，回收 unlock_pet 宠物解锁与 lastAppliedStats 基线。
+      // 置于 character 清空之后执行，talentStore.reset 内的 removeBonus 会因角色已空而跳过持久化，
+      // 从而只清理运行时状态（宠物回锁、分配、基线），不污染已删除角色的 DB 记录。
+      const { useTalentStore } = await import('./talents/store');
+      await useTalentStore().reset();
     }
 
     // 通知 UI
@@ -403,12 +476,45 @@ export const useCharacterStore = defineStore('character', () => {
   // ==================== Action：登出 ====================
 
   async function logout(): Promise<void> {
+    // P15-1012 修复：清空 currentCharacterId 之前先完成运行态收尾持久化。
+    // exploration/character/log 的持久化入口都依赖 currentCharacterId，原实现先清
+    // cid，GameMain 卸载收尾期的写库因 cid=null 被静默跳过且无提示，末次进度丢失。
+    // 此处趁角色状态未清、cid 仍有效，按序 await 各模块既有 persist/save 收口函数，
+    // 再清 cid、再返回（App.vue 随后卸载 GameMain，dispose 语义不变）。
+
+    // 探索：有区域进度（本次会话已加载或进入过区域）时持久化末次状态；
+    // 无进度时跳过，避免以空状态覆盖 DB 既有记录
+    const { useExplorationStore } = await import('@/modules/exploration/store');
+    const explorationStore = useExplorationStore();
+    if (explorationStore.hasStartedExploration) {
+      await explorationStore.persistState();
+    }
+
+    // 角色：persistCharacter 内部对 cid/character 均有守卫，未登录时为空操作
+    await persistCharacter();
+
+    // 日志：全量快照落库（覆盖 addLogEntry 增量追加失败的条目）；
+    // 失败不阻断登出流程，上报后继续
+    const { useLogStore } = await import('@/modules/log/store');
+    try {
+      await useLogStore().saveToDb();
+    } catch (err) {
+      errorReporter.report(err, 'manual', {
+        context: 'P15-1012：登出时日志收尾持久化失败',
+        characterId: currentCharacterId.value,
+      });
+    }
+
     // P3-116 修复：通过 GameStore 清空 currentCharacterId（触发持久化）
     await gameStore.setCurrentCharacterId(null);
     character.value = null;
     bonusStats.value = {};
     raceBonus.value = {};
     classBonus.value = {};
+    // P15-102 修复：登出时重置天赋模块，回收 unlock_pet 已解锁宠物（本轮会话宠物状态无其他回收点）
+    // 与 lastAppliedStats 基线。置于角色清空后，reset 内 removeBonus 跳过持久化，仅清运行时状态。
+    const { useTalentStore } = await import('./talents/store');
+    await useTalentStore().reset();
     eventBus.emit(GameEvents.CHARACTER_LOGOUT, null);
   }
 
@@ -417,22 +523,31 @@ export const useCharacterStore = defineStore('character', () => {
   /** 受到伤害（供其他模块直接调用，BIZ-9：仅扣血，死亡处理由调用方触发） */
   async function takeDamage(amount: number): Promise<void> {
     if (!character.value || amount <= 0) return;
-    const updated = applyHpChange(character.value, -amount);
-    character.value = updated;
+    // P15-101 修复：applyHpChange 以存储的原始 character.maxHp 封顶，
+    // 形态倍率 >1（如熊 1.3）时当前 hp 可能高于原始 maxHp，直接用原始值封顶会把
+    // 形态额外生命池在受伤时错误削平。以有效 maxHp（乘倍率后）参与封顶，再还原原始上限。
+    const originalMaxHp = character.value.maxHp;
+    const updated = applyHpChange({ ...character.value, maxHp: maxHp.value }, -amount);
+    character.value = { ...updated, maxHp: originalMaxHp };
     await persistCharacter();
   }
 
   /** 获得生命恢复（供其他模块直接调用） */
   async function receiveHeal(amount: number): Promise<void> {
     if (!character.value || amount <= 0) return;
-    character.value = applyHpChange(character.value, amount);
+    // P15-101 修复：同 takeDamage，以有效 maxHp（乘形态倍率后）封顶，
+    // 否则形态额外生命池治疗无法回满（applyHpChange 会卡在原始 maxHp）。
+    const originalMaxHp = character.value.maxHp;
+    const healed = applyHpChange({ ...character.value, maxHp: maxHp.value }, amount);
+    character.value = { ...healed, maxHp: originalMaxHp };
     await persistCharacter();
   }
 
   /** 直接设置生命值 */
   async function setHp(value: number): Promise<void> {
     if (!character.value) return;
-    character.value = { ...character.value, hp: Math.min(character.value.maxHp, Math.max(0, value)) };
+    // P15-101 修复：封顶统一用有效 maxHp（乘形态倍率后），而非原始 character.maxHp
+    character.value = { ...character.value, hp: Math.min(maxHp.value, Math.max(0, value)) };
     await persistCharacter();
   }
 
@@ -464,6 +579,8 @@ export const useCharacterStore = defineStore('character', () => {
     await persistCharacter();
 
     if (leveledUp) {
+      // P15-110 修复：等级已落盘，同步刷新内存列表中该角色条目，避免角色列表读到旧等级
+      syncCharacterListLevel(updated.level);
       eventBus.emit(GameEvents.CHARACTER_LEVEL_UP, { oldLevel, newLevel: updated.level });
     }
   }
@@ -523,11 +640,13 @@ export const useCharacterStore = defineStore('character', () => {
 
   // P12-006 修复：形态 HP 倍率控制（德鲁伊变形用）
   /** 设置形态 HP 倍率并钳制当前 HP */
-  function setFormHpMultiplier(multiplier: number): void {
+  async function setFormHpMultiplier(multiplier: number): Promise<void> {
     formHpMultiplier.value = multiplier;
     // 倍率降低时钳制当前 HP 不超过新上限
     if (character.value && character.value.hp > maxHp.value) {
       character.value = { ...character.value, hp: maxHp.value };
+      // P15-101 修复：钳制后的 hp 必须落盘，否则退出重进会以 DB 中未钳制的高值复活形态掉血
+      await persistCharacter();
     }
   }
 
@@ -540,6 +659,20 @@ export const useCharacterStore = defineStore('character', () => {
   // 三个 Action 均委托 service.ts 中的纯函数（已 as 重命名为 *Pure）。
   // HP/MP 上限变更统一由本段 Action 调用 recalculateHpMp 处理，
   // 遵循"纯函数只更新对应层级字段，Store 统一重算"的分层约定（见 service.ts §四层属性注释）。
+
+  /**
+   * P15-119 修复：升级层属性变更的战斗态门禁。
+   *
+   * allocatedStats 会即时重算 maxHp / 战斗属性，战斗中允许调整等于每场战斗免费重配一次属性。
+   * 采用动态 import 取 combatStore（与 logout 中 exploration/log 的取法一致），
+   * 避免 character 与 combat 模块在静态导入上互相依赖。
+   *
+   * @returns 处于战斗中返回 true（调用方应直接拒绝本次变更）
+   */
+  async function isStatMutationBlockedByCombat(): Promise<boolean> {
+    const { useCombatStore } = await import('@/modules/combat/store');
+    return useCombatStore().isInCombat;
+  }
 
   /**
    * 永久叠加药剂属性到药剂层（不可重置）
@@ -578,11 +711,17 @@ export const useCharacterStore = defineStore('character', () => {
    * - 影响 con/int/wis 时重算 HP/MP 上限
    * - 当前 HP/MP 不自动回满：分配 con 增加 maxHp 时当前 hp 不变（避免 exploit）
    *
+   * P15-119 修复：战斗中拒绝分配。属性分配会即时改变 maxHp/命中/伤害等战斗参数，
+   * 若战斗中可达则相当于"逐场免费调整属性"。当前 UI（CombatPopup 未挂载属性面板）虽不可达，
+   * 仍按纵深防御在 Action 层加门禁，与项目内 `useCombatStore().isInCombat` 守卫口径一致。
+   *
    * @param stat - 目标属性键（str/dex/con/int/wis/cha）
-   * @returns 是否分配成功（点数不足或未登录返回 false）
+   * @returns 是否分配成功（点数不足、未登录或战斗中返回 false）
    */
   async function allocateStat(stat: keyof Stats): Promise<boolean> {
     if (!character.value || character.value.unallocatedPoints <= 0) return false;
+    // P15-119 修复：战斗中禁止调整升级层属性（动态 import 避免 character ↔ combat 模块循环依赖）
+    if (await isStatMutationBlockedByCombat()) return false;
     // P4-003 修复：属性已达 MAX_STAT 时拒绝分配，避免白耗点数
     // P6-057 修复：上限判定基于 effectiveStats（含 potionStats/bonusStats 的聚合值），
     // 避免属性已通过药剂/装备达到上限但仍消耗升级点
@@ -608,9 +747,16 @@ export const useCharacterStore = defineStore('character', () => {
    * - 不影响药剂层 `potionStats`（不可重置）
    * - 统一重算 HP/MP：玩家可能已分配 con/int/wis，重置后这些属性归零，maxHp/maxMana 可能降低
    *   当前 HP/MP 按原 `recalculateHpMp` 规则截断到新上限
+   *
+   * P15-119 修复：与 allocateStat 同样加战斗态门禁（免费洗点风险更高）；
+   * 返回值由 void 放宽为 boolean 以便调用方/测试判定被拒，现有调用方忽略返回值，行为不变。
+   *
+   * @returns 是否重置成功（未登录或战斗中返回 false）
    */
-  async function resetAllocatedStats(): Promise<void> {
-    if (!character.value) return;
+  async function resetAllocatedStats(): Promise<boolean> {
+    if (!character.value) return false;
+    // P15-119 修复：战斗中禁止免费洗点
+    if (await isStatMutationBlockedByCombat()) return false;
     const newChar = resetAllocatedStatsPure(character.value);
     // 重置必然可能影响 con/int/wis（玩家可能点了这些属性），统一重算
     character.value = recalculateHpMp(
@@ -618,6 +764,7 @@ export const useCharacterStore = defineStore('character', () => {
       computeEffectiveStats(newChar.stats, newChar.potionStats, newChar.allocatedStats, bonusStats.value)
     );
     await persistCharacter();
+    return true;
   }
 
   // ==================== Action：种族/职业变更 ====================
@@ -673,9 +820,14 @@ export const useCharacterStore = defineStore('character', () => {
       const { useTalentStore } = await import('./talents/store');
       const talentStore = useTalentStore();
       // reset 内部调用 removeStatBonusesFromCharacter 清除旧职业 stat_bonus
-      talentStore.reset();
+      // P15-103 修复：reset 改为 async，await 确保 stat_bonus 移除与宠物回锁串行完成后再改职业
+      await talentStore.reset();
       // 清除角色数据中的旧天赋分配
       character.value = { ...character.value, talentAllocations: {} };
+      // P15-116 修复：reset 会把 currentClassId 置空且无重建路径，转职后天赋界面读不到新职业树
+      // （可用点数恒为 0、learn 全部被拒）。与 GameBootstrap 的加载路径对齐，按新职业重新初始化。
+      // 新职业从 0 点起步，故不传 savedAllocations（上方已清空 talentAllocations）。
+      await talentStore.initialize(classIdParam, character.value.level);
     }
 
     classBonus.value = classData?.bonus || {};
@@ -719,7 +871,8 @@ export const useCharacterStore = defineStore('character', () => {
     if (!character.value) return;
     // plan §5.3：reset 一并清空 mountChoices，需先从 bonusStats 扣除当前坐骑 bonus
     // 直接操作 bonusStats 避免多次 recalculateHpMp/persist，最终由本 Action 统一 recalc + persist
-    const oldMountBonus = computeMountBonus(character.value.mountChoices);
+    // P15-962：扣除以上次实际固化的加成快照为准（失效方向 ID 同样能全额扣除并上报）
+    const oldMountBonus = getMountBonusDeduction(character.value);
     if (Object.keys(oldMountBonus).length > 0) {
       bonusStats.value = computeBonusChange(bonusStats.value, oldMountBonus, false);
     }
@@ -739,7 +892,9 @@ export const useCharacterStore = defineStore('character', () => {
       allocatedStats: { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 },
       unallocatedPoints: 0,
       // 坐骑配置：一并清空（plan §5.3）；bonus 已在上方扣除
+      // P15-962：固化加成快照同步清空（bonus 已全额扣除，快照归零）
       mountChoices: [null, null, null, null, null],
+      mountBonusApplied: {},
       // P9-081 修复：重置时清除天赋分配，回到 1 级角色状态（无天赋点）
       talentAllocations: {},
     };
@@ -753,6 +908,8 @@ export const useCharacterStore = defineStore('character', () => {
     // 重置后回满 HP/MP（更新 maxHp/maxMpa 后同步当前值到上限）
     character.value = { ...character.value, hp: character.value.maxHp, mana: character.value.maxMana };
     await persistCharacter();
+    // P15-110 修复：等级已重置为 1 并落盘，同步刷新内存列表条目
+    syncCharacterListLevel(1);
   }
 
   // ==================== Action：坐骑配置 ====================
@@ -760,6 +917,39 @@ export const useCharacterStore = defineStore('character', () => {
   // 战斗中校验已省略：CharacterInfoPopup 在战斗界面不展示，UI 层天然无法修改坐骑（用户确认）。
   // 优化：直接操作 bonusStats.value 并统一 recalculateHpMp + persistCharacter，
   //       避免调用 applyBonus/removeBonus 触发两次 persist。
+
+  /**
+   * P15-962 修复：计算本次需从 bonusStats 扣除的坐骑加成（三处扣除路径统一入口）。
+   *
+   * 扣除基准 = 上一次实际固化的加成快照 character.mountBonusApplied
+   *（setMountChoice 应用加成时写入的实际值），而非重算后的 computeMountBonus 结果。
+   * 原因：computeMountBonus 对失效方向 ID（配置版本变更/后台删除）静默跳过，
+   * 若扣除也用重算结果，失效 ID 已固化进 bonusStats 的加成将永远扣不掉，
+   * 属性永久虚高且 UI 坐骑层显示 0；改以固化快照为准后可全额扣除并自愈。
+   * 旧存档无此字段（undefined）时回退为按当前选择重算（best-effort，无法恢复未知值）。
+   *
+   * 副作用：检测到失效方向 ID 时，通过 errorReporter 上报中文上下文，
+   * 并以 toast 提示用户属性加成已自动修正。
+   */
+  function getMountBonusDeduction(char: Character): Partial<Stats> {
+    const invalidIds = (char.mountChoices ?? []).filter(
+      (id): id is string => !!id && !getMountOptionById(id),
+    );
+    if (invalidIds.length > 0) {
+      // P15-962：遇失效 ID 按上次固化值全额扣除并自愈，先上报与提示
+      errorReporter.report(new Error(`坐骑方向配置已失效: ${invalidIds.join(', ')}`), 'manual', {
+        context: '坐骑方向 ID 已从配置中移除（版本变更或后台删除），本次扣除按上次固化的加成值全额执行，属性加成已自动修正',
+        characterId: currentCharacterId.value ?? undefined,
+        invalidOptionIds: invalidIds,
+      });
+      useToast().show({
+        message: '坐骑配置已失效，属性加成已自动修正',
+        type: 'warning',
+        duration: 3000,
+      });
+    }
+    return char.mountBonusApplied ?? computeMountBonus(char.mountChoices ?? []);
+  }
 
   /**
    * 设置某档坐骑方向
@@ -800,8 +990,8 @@ export const useCharacterStore = defineStore('character', () => {
       }
     }
 
-    // 计算旧总 bonus 并扣除
-    const oldBonus = computeMountBonus(character.value.mountChoices);
+    // P15-962：扣除基准为上次实际固化的加成快照（检测失效方向 ID 时上报并 toast）
+    const oldBonus = getMountBonusDeduction(character.value);
     if (Object.keys(oldBonus).length > 0) {
       bonusStats.value = computeBonusChange(bonusStats.value, oldBonus, false);
     }
@@ -811,10 +1001,17 @@ export const useCharacterStore = defineStore('character', () => {
     // 长度兜底：旧存档迁移或异常数据可能导致 mountChoices 长度不足 5
     while (newChoices.length < MOUNT_TIERS.length) newChoices.push(null);
     newChoices[tierIndex] = optionId;
-    character.value = { ...character.value, mountChoices: newChoices };
+    // P15-962：自愈 —— 同步清理其他档位中已从配置移除的失效方向 ID，
+    // 避免其 UI 仍显示已选中但对应加成已被扣除的不一致状态
+    for (let i = 0; i < newChoices.length; i++) {
+      const choiceId = newChoices[i];
+      if (choiceId && !getMountOptionById(choiceId)) newChoices[i] = null;
+    }
 
     // 计算新总 bonus 并叠加
     const newBonus = computeMountBonus(newChoices);
+    // P15-962：将本次实际叠加进 bonusStats 的加成固化为快照，作为下次扣除基准
+    character.value = { ...character.value, mountChoices: newChoices, mountBonusApplied: newBonus };
     if (Object.keys(newBonus).length > 0) {
       bonusStats.value = computeBonusChange(bonusStats.value, newBonus, true);
     }
@@ -840,16 +1037,17 @@ export const useCharacterStore = defineStore('character', () => {
   async function resetMountChoices(): Promise<void> {
     if (!character.value) return;
 
-    // 扣除当前总 bonus
-    const oldBonus = computeMountBonus(character.value.mountChoices);
+    // P15-962：扣除基准为上次实际固化的加成快照（检测失效方向 ID 时上报并 toast）
+    const oldBonus = getMountBonusDeduction(character.value);
     if (Object.keys(oldBonus).length > 0) {
       bonusStats.value = computeBonusChange(bonusStats.value, oldBonus, false);
     }
 
-    // 清空选择
+    // 清空选择（P15-962：固化加成快照同步清空，bonus 已全额扣除）
     character.value = {
       ...character.value,
       mountChoices: [null, null, null, null, null],
+      mountBonusApplied: {},
     };
 
     // 重算 HP/MP

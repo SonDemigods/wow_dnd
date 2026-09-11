@@ -388,6 +388,19 @@ export interface Character {
    * @see setMountChoice 修改单档选择
    */
   mountChoices: (string | null)[];
+  /**
+   * P15-962 修复：上一次实际固化（写入 bonusStats）的坐骑总加成快照。
+   *
+   * 背景：computeMountBonus 对失效方向 ID（配置版本变更/后台删除）静默跳过；
+   * 若重算/卸下时仍用该重算结果做扣除，失效 ID 已固化的加成永远扣不掉，
+   * 造成 UI 坐骑层显示 0 而属性永久虚高。扣除改以本固化快照为准，
+   * 遇失效 ID 也能按上次实际加成全额扣除并自愈。
+   *
+   * 旧存档无此字段（undefined）时，扣除回退为按当前选择重算（best-effort）。
+   *
+   * @see setMountChoice 应用坐骑加成时同步写入本字段（reset/resetMountChoices 时清空为 {}）
+   */
+  mountBonusApplied?: Partial<Stats>;
   /** 天赋分配状态：key 为天赋 ID，value 为当前等级 */
   talentAllocations?: Record<string, number>;
   /** 角色创建时间戳（毫秒），持久化用，不在 UI 中展示 */
@@ -677,7 +690,7 @@ export interface ClassStorage {
  * @property {string} classId - 职业 ID
  * @property {number} level - 等级
  * @property {number} exp - 当前经验值
- * @property {number} expToNextLevel - 升级所需经验值
+ * @property {number|null} expToNextLevel - 升级所需经验值（满级以 null 表达，P15-115）
  * @property {number} gold - 金币数量
  * @property {Stats} baseStats - 基础核心属性（10 + 种族 + 职业；不含等级加成）
  * @property {Stats} [potionStats] - 药剂层累加属性（可选，旧存档缺失时由 fromStorageFormat 迁移为全 0）
@@ -689,6 +702,7 @@ export interface ClassStorage {
  * @property {number} maxMp - 最大法力值（对应 Character.maxMana）
  * @property {Partial<Stats>} bonusStats - 装备/buff 提供的属性加成
  * @property {(string|null)[]} [mountChoices] - 坐骑配置（可选，旧存档缺失时迁移为全 null）
+ * @property {Partial<Stats>} [mountBonusApplied] - 上次实际固化的坐骑加成快照（P15-962，可选，旧存档缺失时扣除回退重算）
  * @property {number} createdTime - 角色创建时间戳（毫秒）
  * @property {number} lastPlayedTime - 最后游玩时间戳（毫秒）
  * @property {number} updatedAt - 数据最后更新时间戳（毫秒）
@@ -704,7 +718,13 @@ export interface CharacterDataStorage {
   classId: string;
   level: number;
   exp: number;
-  expToNextLevel: number;
+  /**
+   * 升级所需经验值。
+   *
+   * P15-115 修复：运行时满级值为 Infinity，JSON 序列化（备份导出）会失真为 null。
+   * 落盘统一以 null 表达"已满级"，读取侧由 fromStorageFormat 按等级还原。
+   */
+  expToNextLevel: number | null;
   gold: number;
   baseStats: Stats;
   /** 药剂层累加属性（可选，旧存档缺失时迁移为全 0） */
@@ -720,6 +740,8 @@ export interface CharacterDataStorage {
   bonusStats: Partial<Stats>;
   /** 坐骑配置（可选，旧存档缺失时迁移为 [null,null,null,null,null]） */
   mountChoices?: (string | null)[];
+  /** 上次实际固化的坐骑加成快照（P15-962，可选；旧存档缺失时扣除回退为按当前选择重算） */
+  mountBonusApplied?: Partial<Stats>;
   /** 天赋分配状态（可选，旧存档缺失时迁移为空对象） */
   talentAllocations?: Record<string, number>;
   createdTime: number;

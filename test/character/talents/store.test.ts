@@ -26,7 +26,7 @@ import type { TalentTree } from '@/modules/character/talents/types';
 
 // P3-156 M4-2：mock 宠物 Store，使用 hoisted 确保单例引用可断言
 const { mockPetStore } = vi.hoisted(() => ({
-  mockPetStore: { unlockPet: vi.fn() },
+  mockPetStore: { unlockPet: vi.fn(), lockPet: vi.fn() },
 }));
 
 /** mock 天赋 service 纯函数层 */
@@ -396,6 +396,89 @@ describe('useTalentStore - 天赋 Store', () => {
       expect(resetAllocations).toHaveBeenCalledTimes(1);
       expect(store.allocations).toEqual({});
     });
+
+    // P15-100 修复：洗点仅回退 stat_bonus 而不清除宠物解锁，
+    // 会导致猎豹/魔暴龙等天赋宠物永久留在已解锁列表中收不回
+    it('清空分配时对失去的 unlock_pet 天赋调用宠物回锁回调（同宠物去重）', async () => {
+      // Arrange：t4/t5 均解锁猎豹，t6 解锁魔暴龙，t1 无宠物效果
+      vi.mocked(resetAllocations).mockReturnValue({});
+      vi.mocked(getTalentStatBonuses).mockReturnValue({});
+      vi.mocked(getTalentById).mockImplementation((talentId: string) => {
+        const petType: Record<string, string> = {
+          hunter_beast_t4: 'cat',
+          hunter_beast_t5: 'cat',
+          hunter_beast_t6: 'raptor',
+        };
+        if (!petType[talentId]) return undefined;
+        return {
+          talent: {
+            id: talentId, name: talentId, description: 'd', icon: 'i',
+            tier: 4, maxRank: 1,
+            effects: [{ type: 'unlock_pet', petType: petType[talentId] }],
+          },
+          tree: {},
+        } as never;
+      });
+      const lockSpy = vi.fn();
+      const store = useTalentStore();
+      store.setPetCallbacks(mockPetStore.unlockPet, lockSpy);
+      store.$patch({
+        currentClassId: 'hunter',
+        allocations: { hunter_beast_t4: 1, hunter_beast_t5: 1, hunter_beast_t6: 1, t1: 3 },
+      });
+
+      // Act
+      await store.resetAllAllocations();
+
+      // Assert：两只宠物各回锁一次，且分配已清空
+      expect(lockSpy).toHaveBeenCalledTimes(2);
+      expect(lockSpy).toHaveBeenCalledWith('cat');
+      expect(lockSpy).toHaveBeenCalledWith('raptor');
+      expect(store.allocations).toEqual({});
+    });
+
+    it('洗点时等级为 0 的 unlock_pet 天赋不回锁，未注入回锁回调时不报错', async () => {
+      // Arrange：t4 已学习（需回锁），t7 等级为 0（不影响解锁，不应回锁）
+      vi.mocked(resetAllocations).mockReturnValue({});
+      vi.mocked(getTalentStatBonuses).mockReturnValue({});
+      vi.mocked(getTalentById).mockImplementation((talentId: string) => {
+        if (talentId !== 'hunter_beast_t4') return undefined;
+        return {
+          talent: {
+            id: talentId, name: talentId, description: 'd', icon: 'i',
+            tier: 4, maxRank: 1, effects: [{ type: 'unlock_pet', petType: 'cat' }],
+          },
+          tree: {},
+        } as never;
+      });
+      const store = useTalentStore();
+      store.setPetCallbacks(vi.fn(), mockPetStore.lockPet);
+      store.$patch({
+        currentClassId: 'hunter',
+        allocations: { hunter_beast_t4: 1, hunter_beast_t7: 0 },
+      });
+
+      // Act
+      await store.resetAllAllocations();
+
+      // Assert
+      expect(mockPetStore.lockPet).toHaveBeenCalledTimes(1);
+      expect(mockPetStore.lockPet).toHaveBeenCalledWith('cat');
+    });
+
+    it('未注入宠物回调时洗点仍完成清空与持久化', async () => {
+      // Arrange：GameBootstrap 未注入回调（clearPetCallbacks 后）不应抛错
+      vi.mocked(resetAllocations).mockReturnValue({});
+      const store = useTalentStore();
+      store.$patch({ allocations: { t1: 2 } });
+
+      // Act
+      await store.resetAllAllocations();
+
+      // Assert
+      expect(store.allocations).toEqual({});
+      expect(mockCharacterStore.persistCharacter).toHaveBeenCalled();
+    });
   });
 
   // -------------------- Action: getTalentRank --------------------
@@ -445,11 +528,50 @@ describe('useTalentStore - 天赋 Store', () => {
       const store = useTalentStore();
       await store.initialize('warrior', 10, { t1: 2 });
 
-      store.reset();
+      await store.reset();
 
       expect(store.allocations).toEqual({});
       expect(store.currentClassId).toBe('');
       expect(store.currentLevel).toBe(1);
+    });
+
+    // P15-103 修复：reset 改为 async 并 await removeBonus，回收 lastAppliedStats 基线
+    it('P15-103：reset 移除已应用 stat_bonus 并回收加成基线', async () => {
+      vi.mocked(getTalentStatBonuses).mockReturnValue({ str: 5, con: 3 });
+      const store = useTalentStore();
+      await store.initialize('warrior', 10); // initialize 后 lastAppliedStats = { str: 5, con: 3 }
+      mockCharacterStore.removeBonus.mockClear();
+
+      await store.reset();
+
+      // stat_bonus 基线经 await removeBonus 移除
+      expect(mockCharacterStore.removeBonus).toHaveBeenCalledWith({ str: 5, con: 3 });
+      expect(store.allocations).toEqual({});
+    });
+
+    // P15-102/P15-100 协同：reset 清空分配前收集并回锁 unlock_pet 天赋宠物
+    it('P15-102：reset 回锁天赋来源的 unlock_pet 宠物', async () => {
+      vi.mocked(getTalentStatBonuses).mockReturnValue({});
+      vi.mocked(getTalentById).mockImplementation((talentId: string) => {
+        if (talentId !== 'hunter_beast_t4') return undefined;
+        return {
+          talent: {
+            id: talentId, name: '驯服猎豹', description: 'd', icon: 'i',
+            tier: 4, maxRank: 1, effects: [{ type: 'unlock_pet', petType: 'cat' }],
+          },
+          tree: {},
+        } as never;
+      });
+      const lockSpy = vi.fn();
+      const store = useTalentStore();
+      store.setPetCallbacks(vi.fn(), lockSpy);
+      store.$patch({ currentClassId: 'hunter', allocations: { hunter_beast_t4: 1 } });
+
+      await store.reset();
+
+      expect(lockSpy).toHaveBeenCalledWith('cat');
+      expect(store.allocations).toEqual({});
+      expect(store.currentClassId).toBe('');
     });
   });
 });
