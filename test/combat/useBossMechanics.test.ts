@@ -57,6 +57,8 @@ function makeStateMock() {
     bossInstances: new Map(),
     bossIntros: ref<Record<string, BossIntro>>({}),
     playerEffects: ref<EffectContainer>(createEmptyContainer()),
+    enemyEffects: ref<Record<string, EffectContainer>>({}),
+    effectRegistry: { get: () => undefined },
     enemyPositions: ref<Record<string, { row: 'front' | 'back'; col: number }>>({}),
     enemyIds: ref<string[]>([]),
   } as never;
@@ -1265,6 +1267,227 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
 
       expect(result).toBe(false);
       expect(log.addCombatLog).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------- 2026-11 补齐：summon_elite / split / arena_hazard / steal_buff --------------------
+
+  describe('applyMechanicEffect：summon_elite 召唤精英', () => {
+    it('pendingEliteSummons 置位时召唤精英怪并按 BOSS_ELITE_STAT_MULTIPLIER 强化属性', async () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const eliteMinion = { id: 'e1', name: '史莱姆', maxHp: 100, hp: 100, damage: [10, 20] };
+      const bossCtx = makeBossCtxMock({
+        createMinion: vi.fn().mockResolvedValue(eliteMinion),
+      });
+      const boss = useBossMechanics(state, log, bossCtx);
+
+      const enemy = makeBossEnemy({ id: 'boss-elite', name: '召唤者', level: 5 });
+      const bossInstance = wrapAsBossInstance(enemy);
+      bossInstance.runtime.pendingEliteSummons = true;
+      const phase = makePhase({
+        mechanics: [{ type: 'summon_elite', intervalTurns: 3 }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, 'summon_elite', phase);
+      await flushPromises();
+
+      expect(bossCtx.createMinion).toHaveBeenCalledWith('slime', 5);
+      // 1.5 倍强化：maxHp 150 / hp 150 / damage [15, 30]
+      expect(eliteMinion.maxHp).toBe(150);
+      expect(eliteMinion.hp).toBe(150);
+      expect(eliteMinion.damage).toEqual([15, 30]);
+      expect(state.enemyIds.value).toEqual(['e1']);
+      const logCall = log.addCombatLog.mock.calls[0][0];
+      expect(logCall.message).toContain('精英');
+      expect(logCall.message).toContain('史莱姆');
+      // 标记被消费
+      expect(bossInstance.runtime.pendingEliteSummons).toBe(false);
+    });
+
+    it('pendingEliteSummons 未置位时不召唤', async () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const bossCtx = makeBossCtxMock();
+      const boss = useBossMechanics(state, log, bossCtx);
+
+      const enemy = makeBossEnemy({ id: 'boss-elite' });
+      const bossInstance = wrapAsBossInstance(enemy);
+      const phase = makePhase({
+        mechanics: [{ type: 'summon_elite', intervalTurns: 3 }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, 'summon_elite', phase);
+      await flushPromises();
+
+      expect(bossCtx.createMinion).not.toHaveBeenCalled();
+    });
+
+    it('count:0 为合法值（不召唤）且不被默认值覆盖', async () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const bossCtx = makeBossCtxMock();
+      const boss = useBossMechanics(state, log, bossCtx);
+
+      const enemy = makeBossEnemy({ id: 'boss-elite' });
+      const bossInstance = wrapAsBossInstance(enemy);
+      bossInstance.runtime.pendingEliteSummons = true;
+      const phase = makePhase({
+        mechanics: [{ type: 'summon_elite', intervalTurns: 3, params: { count: 0 } }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, 'summon_elite', phase);
+      await flushPromises();
+
+      expect(bossCtx.createMinion).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('applyMechanicEffect：split 分裂', () => {
+    it('默认分裂 2 个复制体，生命为 Boss 上限的 30%，重命名并记录日志', async () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const clone1 = { id: 'c1', name: '史莱姆', maxHp: 50, hp: 50 };
+      const clone2 = { id: 'c2', name: '史莱姆', maxHp: 50, hp: 50 };
+      const bossCtx = makeBossCtxMock({
+        createMinion: vi.fn()
+          .mockResolvedValueOnce(clone1)
+          .mockResolvedValueOnce(clone2),
+      });
+      const boss = useBossMechanics(state, log, bossCtx);
+
+      const enemy = makeBossEnemy({ id: 'boss-split', name: '母体', maxHp: 1000 });
+      const bossInstance = wrapAsBossInstance(enemy);
+      const phase = makePhase({
+        mechanics: [{ type: 'split', intervalTurns: 3 }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, 'split', phase);
+      await flushPromises();
+
+      expect(bossCtx.createMinion).toHaveBeenCalledTimes(2);
+      // floor(1000 × 0.3) = 300
+      expect(clone1.maxHp).toBe(300);
+      expect(clone1.hp).toBe(300);
+      expect(clone1.name).toBe('母体的分裂体');
+      expect(clone2.maxHp).toBe(300);
+      expect(state.enemyIds.value).toEqual(['c1', 'c2']);
+      const logCall = log.addCombatLog.mock.calls[0][0];
+      expect(logCall.message).toContain('分裂');
+      expect(logCall.message).toContain('母体的分裂体');
+    });
+
+    it('params.count 指定分裂体数量', async () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const bossCtx = makeBossCtxMock({
+        createMinion: vi.fn().mockResolvedValue({ id: 'c1', name: '史莱姆', maxHp: 50, hp: 50 }),
+      });
+      const boss = useBossMechanics(state, log, bossCtx);
+
+      const enemy = makeBossEnemy({ id: 'boss-split', name: '母体', maxHp: 1000 });
+      const bossInstance = wrapAsBossInstance(enemy);
+      const phase = makePhase({
+        mechanics: [{ type: 'split', intervalTurns: 3, params: { count: 1 } }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, 'split', phase);
+      await flushPromises();
+
+      expect(bossCtx.createMinion).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('applyMechanicEffect：arena_hazard 场地危险', () => {
+    it('默认基础伤害 8 按 Boss 等级缩放后对玩家生效', () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const bossCtx = makeBossCtxMock();
+      const boss = useBossMechanics(state, log, bossCtx);
+
+      const enemy = makeBossEnemy({ id: 'boss-hazard', name: '灾厄', level: 5 });
+      const bossInstance = wrapAsBossInstance(enemy);
+      const phase = makePhase({
+        mechanics: [{ type: 'arena_hazard', intervalTurns: 3 }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, 'arena_hazard', phase);
+
+      // scaleBossEffectValue(8, 5) = floor(8 × 1.32) = 10
+      expect(bossCtx.applyDamageToPlayer).toHaveBeenCalledWith(10);
+      const logCall = log.addCombatLog.mock.calls[0][0];
+      expect(logCall.message).toContain('场地危险');
+      expect(logCall.message).toContain('10');
+    });
+
+    it('params.damage 覆盖基础伤害', () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const bossCtx = makeBossCtxMock();
+      const boss = useBossMechanics(state, log, bossCtx);
+
+      const enemy = makeBossEnemy({ id: 'boss-hazard', level: 1 });
+      const bossInstance = wrapAsBossInstance(enemy);
+      const phase = makePhase({
+        mechanics: [{ type: 'arena_hazard', intervalTurns: 3, params: { damage: 25 } }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, 'arena_hazard', phase);
+
+      // level 1 无缩放
+      expect(bossCtx.applyDamageToPlayer).toHaveBeenCalledWith(25);
+    });
+  });
+
+  describe('applyMechanicEffect：steal_buff 偷取增益', () => {
+    it('玩家持有可偷取增益时：从玩家移除并施加到 Boss 敌方效果容器', () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const bossCtx = makeBossCtxMock();
+      const boss = useBossMechanics(state, log, bossCtx);
+
+      // 玩家挂一个 attack_up 增益
+      state.playerEffects.value.effects.push({
+        id: 'buff-1', type: 'attack_up', remainingTurns: 3, value: 10,
+        source: 'player', sourceName: '英雄',
+      });
+
+      const enemy = makeBossEnemy({ id: 'boss-steal', name: '窃取者' });
+      const bossInstance = wrapAsBossInstance(enemy);
+      const phase = makePhase({
+        mechanics: [{ type: 'steal_buff', intervalTurns: 3 }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, 'steal_buff', phase);
+
+      // 玩家身上增益被移除
+      expect(state.playerEffects.value.effects.find(e => e.type === 'attack_up')).toBeUndefined();
+      // Boss 获得同类型增益（新 id、来源为 enemy）
+      const bossBuff = state.enemyEffects.value['boss-steal']?.effects.find(e => e.type === 'attack_up');
+      expect(bossBuff).toBeDefined();
+      expect(bossBuff!.source).toBe('enemy');
+      expect(bossBuff!.sourceName).toBe('窃取者');
+      const logCall = log.addCombatLog.mock.calls[0][0];
+      expect(logCall.message).toContain('偷取');
+    });
+
+    it('玩家无可偷取增益时记录"没有可偷取的增益"日志', () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const bossCtx = makeBossCtxMock();
+      const boss = useBossMechanics(state, log, bossCtx);
+
+      const enemy = makeBossEnemy({ id: 'boss-steal', name: '窃取者' });
+      const bossInstance = wrapAsBossInstance(enemy);
+      const phase = makePhase({
+        mechanics: [{ type: 'steal_buff', intervalTurns: 3 }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, 'steal_buff', phase);
+
+      expect(state.enemyEffects.value['boss-steal']).toBeUndefined();
+      const logCall = log.addCombatLog.mock.calls[0][0];
+      expect(logCall.message).toContain('没有可偷取的增益');
     });
   });
 });

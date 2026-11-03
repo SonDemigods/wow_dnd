@@ -533,7 +533,11 @@ export function useInitiative(
           for (const mechType of triggered) {
             const mechNames: Record<string, string> = {
               enrage: '狂暴', damage_shield: '伤害护盾', aoe_attack: '范围攻击',
-              summon_minions: '召唤小怪', stun_player: '眩晕玩家', debuff_aura: '减益光环'
+              summon_minions: '召唤小怪', summon_elite: '召唤精英', stun_player: '眩晕玩家',
+              silence_player: '沉默玩家', debuff_aura: '减益光环', charge_attack: '蓄力攻击',
+              arena_hazard: '场地危险', healing_zone: '治疗区域', split: '分裂',
+              steal_buff: '偷取增益', invulnerable: '无敌', reflect_damage: '反弹伤害',
+              revive: '复活', counter_stance: '反击姿态'
             };
             log.addCombatLog({
               actorType: 'system', actorId: 'system', actorName: '系统',

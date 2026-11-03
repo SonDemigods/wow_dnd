@@ -14,12 +14,22 @@ import { BossPhaseManager } from '@/modules/boss';
 import {
   generateEffectId,
   addEffectToContainer,
+  removeEffectFromContainer,
+  createEmptyContainer,
   type Effect,
   type EffectType,
 } from '../effects';
 import type { useCombatState } from './useCombatState';
 import type { useCombatLog } from './useCombatLog';
-import { BOSS_COUNTER_DAMAGE_RATIO, BOSS_REVIVE_HP_RATIO, BOSS_EFFECT_SCALE_STEP } from '@/config/combat';
+import {
+  BOSS_COUNTER_DAMAGE_RATIO,
+  BOSS_REVIVE_HP_RATIO,
+  BOSS_EFFECT_SCALE_STEP,
+  BOSS_ELITE_STAT_MULTIPLIER,
+  BOSS_SPLIT_HP_RATIO,
+  BOSS_ARENA_HAZARD_BASE_DAMAGE,
+  BOSS_STEALABLE_BUFF_TYPES,
+} from '@/config/combat';
 
 /**
  * Boss 机制上下文接口
@@ -99,6 +109,100 @@ export function useBossMechanics(
   function scaleBossEffectValue(baseValue: number, bossLevel: number): number {
     // P6-004 修复：魔法数字 0.08 抽取到 config/combat.ts BOSS_EFFECT_SCALE_STEP
     return Math.floor(baseValue * (1 + (bossLevel - 1) * BOSS_EFFECT_SCALE_STEP));
+  }
+
+  /**
+   * 异步批量召唤小怪并登记到战斗状态（summon_minions / summon_elite / split 共用）
+   *
+   * P1-6 约定：调用方需在调用前同步清零待召唤标记，避免异步执行期间下一回合重复召唤。
+   * P2-32 约定：失败时清理已创建的小怪并记录错误（优雅降级，不向上抛出）。
+   * P3-173 约定：异步间隙战斗结束（逃跑/死亡）时中止写入，防止污染已清理的状态。
+   *
+   * @param boss - Boss 实例（召唤等级取 base.level）
+   * @param opts.count - 召唤数量
+   * @param opts.minionId - 小怪模板 ID
+   * @param opts.label - 失败日志中的机制名称（如"小怪"/"精英"/"分裂体"）
+   * @param opts.message - 每个小怪的召唤成功日志文案
+   * @param opts.enhance - 小怪创建后的属性调整回调（精英强化 / 分裂体生命覆盖）
+   */
+  function spawnMinions(
+    boss: BossInstance,
+    opts: {
+      count: number;
+      minionId: string;
+      label: string;
+      message: (minionName: string) => string;
+      enhance?: (minion: EnemyInstance) => void;
+    },
+  ): void {
+    const { base } = boss;
+    const { count, minionId, label, message, enhance } = opts;
+    if (count <= 0) return;
+    // 异步批量创建小怪，一次性重建先攻顺序
+    (async () => {
+      const newMinions: { id: string; name: string }[] = [];
+      try {
+        for (let i = 0; i < count; i++) {
+          const minion = await bossCtx.createMinion(minionId, base.level);
+          // P3-173：战斗在 createMinion 期间可能已结束（玩家逃跑/死亡），guard 防止写入已清理的状态
+          if (state.state.value !== 'fighting') return;
+          if (minion) {
+            enhance?.(minion);
+            // P2-41 修复：分配位置时优先前排，前排满时使用后排，避免位置重叠
+            const existingPos = Object.values(state.enemyPositions.value);
+            const frontUsedCols = existingPos.filter(p => p.row === 'front').map(p => p.col);
+            const backUsedCols = existingPos.filter(p => p.row === 'back').map(p => p.col);
+            const frontAvailableCol = [0, 1, 2].find(c => !frontUsedCols.includes(c));
+            const backAvailableCol = [0, 1, 2].find(c => !backUsedCols.includes(c));
+            const { row, col } = frontAvailableCol !== undefined
+              ? { row: 'front' as const, col: frontAvailableCol }
+              : { row: 'back' as const, col: backAvailableCol ?? 0 };
+            state.enemyPositions.value = {
+              ...state.enemyPositions.value,
+              [minion.id]: { row, col }
+            };
+            state.enemyIds.value.push(minion.id);
+            newMinions.push({ id: minion.id, name: minion.name });
+          }
+        }
+        // 所有小怪创建完成后，一次性重建先攻顺序
+        if (newMinions.length > 0) {
+          bossCtx.rebuildInitiativeOrder();
+          for (const m of newMinions) {
+            log.addCombatLog({
+              actorType: 'system', actorId: 'system', actorName: '系统',
+              eventType: 'combat_event', targetType: 'enemy', targetId: m.id,
+              targetName: m.name, isCrit: false, isDodge: false,
+              message: message(m.name)
+            });
+          }
+        }
+      } catch (err) {
+        // P2-32 修复：优雅降级 —— 清理已创建的小怪避免半成品状态污染战斗，
+        // 并通过战斗日志和错误上报记录失败原因（替代原仅 console.warn 的吞异常行为）
+        console.error(`[BossMechanics] ${base.name} 召唤${label}失败，清理已创建的 ${newMinions.length} 个小怪:`, err);
+        for (const m of newMinions) {
+          const pos = state.enemyPositions.value[m.id];
+          if (pos) {
+            const newPos = { ...state.enemyPositions.value };
+            delete newPos[m.id];
+            state.enemyPositions.value = newPos;
+          }
+          const idx = state.enemyIds.value.indexOf(m.id);
+          if (idx >= 0) {
+            const newIds = [...state.enemyIds.value];
+            newIds.splice(idx, 1);
+            state.enemyIds.value = newIds;
+          }
+        }
+        log.addCombatLog({
+          actorType: 'system', actorId: 'system', actorName: '系统',
+          eventType: 'combat_event', targetType: 'enemy', targetId: base.id,
+          targetName: base.name, isCrit: false, isDodge: false,
+          message: `${base.name} 的召唤仪式被打断！`
+        });
+      }
+    })();
   }
 
   /**
@@ -193,70 +297,102 @@ export function useBossMechanics(
         if (count > 0) {
           // P1-6 修复：同步清零 pendingSummons，避免异步执行期间下一回合重复召唤
           runtime.pendingSummons = 0;
-          // 异步批量创建小怪，一次性重建先攻顺序
-          (async () => {
-            const newMinions: { id: string; name: string }[] = [];
-            try {
-              for (let i = 0; i < count; i++) {
-                const minion = await bossCtx.createMinion('slime', base.level);
-                // P3-173：战斗在 createMinion 期间可能已结束（玩家逃跑/死亡），guard 防止写入已清理的状态
-                if (state.state.value !== 'fighting') return;
-                if (minion) {
-                  // P2-41 修复：分配位置时优先前排，前排满时使用后排，避免位置重叠
-                  const existingPos = Object.values(state.enemyPositions.value);
-                  const frontUsedCols = existingPos.filter(p => p.row === 'front').map(p => p.col);
-                  const backUsedCols = existingPos.filter(p => p.row === 'back').map(p => p.col);
-                  const frontAvailableCol = [0, 1, 2].find(c => !frontUsedCols.includes(c));
-                  const backAvailableCol = [0, 1, 2].find(c => !backUsedCols.includes(c));
-                  const { row, col } = frontAvailableCol !== undefined
-                    ? { row: 'front' as const, col: frontAvailableCol }
-                    : { row: 'back' as const, col: backAvailableCol ?? 0 };
-                  state.enemyPositions.value = {
-                    ...state.enemyPositions.value,
-                    [minion.id]: { row, col }
-                  };
-                  state.enemyIds.value.push(minion.id);
-                  newMinions.push({ id: minion.id, name: minion.name });
-                }
-              }
-              // 所有小怪创建完成后，一次性重建先攻顺序
-              if (newMinions.length > 0) {
-                bossCtx.rebuildInitiativeOrder();
-                for (const m of newMinions) {
-                  log.addCombatLog({
-                    actorType: 'system', actorId: 'system', actorName: '系统',
-                    eventType: 'combat_event', targetType: 'enemy', targetId: m.id,
-                    targetName: m.name, isCrit: false, isDodge: false,
-                    message: `${base.name} 召唤了 ${m.name}！`
-                  });
-                }
-              }
-            } catch (err) {
-              // P2-32 修复：优雅降级 —— 清理已创建的小怪避免半成品状态污染战斗，
-              // 并通过战斗日志和错误上报记录失败原因（替代原仅 console.warn 的吞异常行为）
-              console.error(`[BossMechanics] ${base.name} 召唤小怪失败，清理已创建的 ${newMinions.length} 个小怪:`, err);
-              for (const m of newMinions) {
-                const pos = state.enemyPositions.value[m.id];
-                if (pos) {
-                  const newPos = { ...state.enemyPositions.value };
-                  delete newPos[m.id];
-                  state.enemyPositions.value = newPos;
-                }
-                const idx = state.enemyIds.value.indexOf(m.id);
-                if (idx >= 0) {
-                  const newIds = [...state.enemyIds.value];
-                  newIds.splice(idx, 1);
-                  state.enemyIds.value = newIds;
-                }
-              }
-              log.addCombatLog({
-                actorType: 'system', actorId: 'system', actorName: '系统',
-                eventType: 'combat_event', targetType: 'enemy', targetId: base.id,
-                targetName: base.name, isCrit: false, isDodge: false,
-                message: `${base.name} 的召唤仪式被打断！`
-              });
-            }
-          })();
+          spawnMinions(boss, {
+            count,
+            minionId: 'slime',
+            label: '小怪',
+            message: (minionName) => `${base.name} 召唤了 ${minionName}！`,
+          });
+        }
+        break;
+      }
+      case 'summon_elite': {
+        // summon_elite 标记已由 engine 设置在 runtime.pendingEliteSummons
+        if (runtime.pendingEliteSummons) {
+          runtime.pendingEliteSummons = false;
+          // P14-602 口径：params 可能为字符串数字；count:0 合法（不召唤），不被默认值覆盖
+          const parsedCount = Number(params?.count);
+          const count = Number.isFinite(parsedCount) && parsedCount >= 0 ? Math.floor(parsedCount) : 1;
+          spawnMinions(boss, {
+            count,
+            minionId: String(params?.minionId ?? 'slime'),
+            label: '精英',
+            message: (minionName) => `${base.name} 召唤了精英 ${minionName}！`,
+            enhance: (minion) => {
+              // 精英强化：生命与伤害按 BOSS_ELITE_STAT_MULTIPLIER 放大
+              minion.maxHp = Math.max(1, Math.round(minion.maxHp * BOSS_ELITE_STAT_MULTIPLIER));
+              minion.hp = minion.maxHp;
+              minion.damage = [
+                Math.round(minion.damage[0] * BOSS_ELITE_STAT_MULTIPLIER),
+                Math.round(minion.damage[1] * BOSS_ELITE_STAT_MULTIPLIER),
+              ];
+            },
+          });
+        }
+        break;
+      }
+      case 'split': {
+        // 分裂：生成 Boss 复制体（生命为 Boss 上限的 BOSS_SPLIT_HP_RATIO），不消耗 Boss 生命
+        // minionId 默认 'slime'：避免用 Boss 模板 id 召唤触发 enemyStore 的 bossCreateFn
+        // 回退生成完整 Boss 实例（携带 phases/isBoss）造成战斗状态污染，可经 params.minionId 覆盖
+        const parsedCount = Number(params?.count);
+        const count = Number.isFinite(parsedCount) && parsedCount >= 0 ? Math.floor(parsedCount) : 2;
+        spawnMinions(boss, {
+          count,
+          minionId: String(params?.minionId ?? 'slime'),
+          label: '分裂体',
+          message: (minionName) => `${base.name} 分裂出了 ${minionName}！`,
+          enhance: (minion) => {
+            const splitHp = Math.max(1, Math.floor(base.maxHp * BOSS_SPLIT_HP_RATIO));
+            minion.maxHp = splitHp;
+            minion.hp = splitHp;
+            minion.name = `${base.name}的分裂体`;
+          },
+        });
+        break;
+      }
+      case 'arena_hazard': {
+        // 场地危险：对玩家造成环境伤害（基础值按 Boss 等级缩放）
+        const raw = params?.damage;
+        const baseDamage = raw != null && Number.isFinite(Number(raw)) ? Number(raw) : BOSS_ARENA_HAZARD_BASE_DAMAGE;
+        const hazardDamage = scaleBossEffectValue(baseDamage, base.level);
+        bossCtx.applyDamageToPlayer(hazardDamage);
+        log.addCombatLog({
+          actorType: 'system', actorId: 'system', actorName: '系统',
+          eventType: 'combat_damage', targetType: 'player', targetId: 'player',
+          targetName: playerName, damage: hazardDamage, isCrit: false, isDodge: false,
+          message: `场地危险！${playerName} 受到 ${hazardDamage} 点环境伤害！`
+        });
+        break;
+      }
+      case 'steal_buff': {
+        // 偷取增益：移除玩家一个正面增益并以 Boss 为来源重新施加到 Boss 自身
+        const stealable = BOSS_STEALABLE_BUFF_TYPES as readonly EffectType[];
+        const playerContainer = state.playerEffects.value;
+        const stolen = playerContainer.effects.find(e => stealable.includes(e.type));
+        if (stolen) {
+          removeEffectFromContainer(playerContainer, stolen.type, state.effectRegistry);
+          const bossContainer = state.enemyEffects.value[base.id] ?? createEmptyContainer();
+          state.enemyEffects.value[base.id] = bossContainer;
+          addEffectToContainer(bossContainer, {
+            ...stolen,
+            id: generateEffectId(),
+            source: 'enemy',
+            sourceName: base.name,
+          }, state.effectRegistry);
+          log.addCombatLog({
+            actorType: 'system', actorId: 'system', actorName: '系统',
+            eventType: 'combat_event', targetType: 'player', targetId: 'player',
+            targetName: playerName, isCrit: false, isDodge: false,
+            message: `${base.name} 偷取了 ${playerName} 的增益并据为己有！`
+          });
+        } else {
+          log.addCombatLog({
+            actorType: 'system', actorId: 'system', actorName: '系统',
+            eventType: 'combat_event', targetType: 'enemy', targetId: base.id,
+            targetName: base.name, isCrit: false, isDodge: false,
+            message: `${base.name} 试图偷取增益，但 ${playerName} 身上没有可偷取的增益！`
+          });
         }
         break;
       }

@@ -190,43 +190,42 @@ const summonAndAttackExecutors: Record<SummonAndAttackMechanic, MechanicExecutor
     const count = params?.count ?? 1;
     boss.runtime.pendingSummons = (boss.runtime.pendingSummons ?? 0) + count;
   },
-  /** 【预留未实现】召唤精英怪：设置 runtime.pendingEliteSummons，但 combat 层未消费（P15-023） */
+  /** 召唤精英怪：设置 runtime.pendingEliteSummons，由 useBossMechanics.applyMechanicEffect 消费 */
   summon_elite: (boss) => { boss.runtime.pendingEliteSummons = true; },
   /** 范围攻击：标记下次攻击为 AOE */
   aoe_attack: (boss) => { boss.runtime.aoeNextAttack = true; },
-  /** 【预留未实现】冲锋攻击：设置 runtime.charging，但 combat 层未消费蓄力攻击（P15-023） */
+  /** 冲锋攻击：设置 runtime.charging，由 useEnemyAction.enemyAction 消费（下次攻击倍率放大） */
   charge_attack: (boss) => { boss.runtime.charging = true; },
 };
 
 // ---- 玩家效果与场景类执行器：影响玩家或场地，多数仅设置标记由 combat store/UI 消费 ----
-// P15-023 说明：以下带【预留未实现】标记的机制，执行器仅置空/设标记位，
-// 但 combat 层当前无任何消费方，属于"已配置但空转"，此处保留类型与执行器
-// 仅为兼容 admin 已存配置的反序列化，不删除。见文件末尾 mechanicExecutors 注释清单。
+// 实现说明：执行器仅置标记位（或为空），实际效果由 useBossMechanics.applyMechanicEffect
+// 按机制类型分支应用（施加控制/减益效果、环境伤害、召唤分裂体、偷取增益等）。
 type PlayerEffectAndSceneMechanic =
   | 'stun_player' | 'silence_player' | 'debuff_aura'
   | 'arena_hazard' | 'healing_zone' | 'split' | 'steal_buff';
 
 const playerEffectAndSceneExecutors: Record<PlayerEffectAndSceneMechanic, MechanicExecutor> = {
-  /** 【预留未实现】眩晕玩家：执行器为空，combat 层未对玩家施加 stun（P15-023） */
-  stun_player: () => { /* 预留未实现：combat 层未消费，无实际效果 */ },
-  /** 【预留未实现】沉默玩家：执行器为空，combat 层未对玩家施加 silence（P15-023） */
-  silence_player: () => { /* 预留未实现：combat 层未消费，无实际效果 */ },
-  /** 【预留未实现】减益光环：设置 runtime.debuffAura，但 combat 层未读取应用（P15-023） */
+  /** 眩晕玩家：效果由 applyMechanicEffect 施加 stun 效果到 playerEffects */
+  stun_player: () => { /* 实际效果在 applyMechanicEffect stun_player 分支应用 */ },
+  /** 沉默玩家：效果由 applyMechanicEffect 施加 silence 效果到 playerEffects */
+  silence_player: () => { /* 实际效果在 applyMechanicEffect silence_player 分支应用 */ },
+  /** 减益光环：效果由 applyMechanicEffect 施加减益效果到 playerEffects */
   debuff_aura: (boss, params) => {
     // debuffType 为字符串，空字符串回退到默认值是合理的（与数值 0 的语义不同）
     boss.runtime.debuffAura = params?.debuffType || 'attack_down';
   },
-  /** 【预留未实现】场地危险：执行器为空，UI 层未渲染特效（P15-023） */
-  arena_hazard: () => { /* 预留未实现：UI 特效未接入 */ },
-  /** 【预留未实现】治疗区域：设置 runtime.healingZone，但 combat 层未读取应用（P15-023） */
+  /** 场地危险：效果由 applyMechanicEffect 对玩家造成环境伤害 */
+  arena_hazard: () => { /* 实际效果在 applyMechanicEffect arena_hazard 分支应用 */ },
+  /** 治疗区域：效果由 applyMechanicEffect 恢复 Boss 生命 */
   healing_zone: (boss, params) => {
     // 阶段二修复：healPerTurn:0 是合法值（不治疗），不应被默认值覆盖
     boss.runtime.healingZone = params?.healPerTurn ?? 5;
   },
-  /** 【预留未实现】分裂：执行器为空，combat 层未实现分裂逻辑（P15-023） */
-  split: () => { /* 预留未实现：combat 层未消费，无实际效果 */ },
-  /** 【预留未实现】偷取增益：执行器为空，combat 层未实现偷取逻辑（P15-023） */
-  steal_buff: () => { /* 预留未实现：combat 层未消费，无实际效果 */ },
+  /** 分裂：效果由 applyMechanicEffect 生成 Boss 复制体 */
+  split: () => { /* 实际效果在 applyMechanicEffect split 分支应用 */ },
+  /** 偷取增益：效果由 applyMechanicEffect 从玩家窃取增益并施加到 Boss */
+  steal_buff: () => { /* 实际效果在 applyMechanicEffect steal_buff 分支应用 */ },
 };
 
 /**
@@ -238,11 +237,12 @@ const playerEffectAndSceneExecutors: Record<PlayerEffectAndSceneMechanic, Mechan
  * P15-023 说明——执行器实现现状（17 种机制）：
  *   已实现（runtime 标记有 combat 层消费方，实际生效）：
  *     enrage / damage_shield / invulnerable / reflect_damage / counter_stance /
- *     summon_minions / aoe_attack / revive
- *   预留未实现（执行器仅置标记或空转，combat 层无消费方，配置后无实际战斗效果）：
- *     summon_elite / charge_attack / debuff_aura / healing_zone /
- *     stun_player / silence_player / arena_hazard / split / steal_buff
- *   保留未实现的执行器与类型是为了兼容 admin 已存配置的反序列化，故不删除。
+ *     summon_minions / aoe_attack / revive / summon_elite / charge_attack /
+ *     stun_player / silence_player / debuff_aura / arena_hazard /
+ *     healing_zone / split / steal_buff
+ *   2026-11 补齐：summon_elite / charge_attack / split / arena_hazard / steal_buff
+ *   五种机制的 combat 层消费方（useBossMechanics.applyMechanicEffect 与
+ *   useEnemyAction.enemyAction），全部 17 种机制均已实际生效。
  */
 const mechanicExecutors: Record<BossMechanicType, MechanicExecutor> = {
   ...statAndDefenseExecutors,

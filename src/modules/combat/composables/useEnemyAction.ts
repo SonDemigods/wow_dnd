@@ -12,7 +12,7 @@ import type { ICombatContext } from '../combatContext';
 import { eventBus, GameEvents } from '../../bus';
 import { rollCritical, rollDodge } from '../service';
 import { AggressiveStrategy, DefensiveStrategy, BalancedStrategy, BossPhaseStrategy } from '../ai/strategies';
-import { CRIT_DAMAGE_MULTIPLIER, ENEMY_AOE_DAMAGE_MULTIPLIER, DEFEND_DEFENSE_BONUS, DEFEND_DURATION_TURNS } from '@/config/combat';
+import { CRIT_DAMAGE_MULTIPLIER, ENEMY_AOE_DAMAGE_MULTIPLIER, DEFEND_DEFENSE_BONUS, DEFEND_DURATION_TURNS, BOSS_CHARGE_ATTACK_MULTIPLIER } from '@/config/combat';
 import { defaultRng, type Rng } from '@/utils/rng';
 import {
   createEmptyContainer,
@@ -576,6 +576,50 @@ export function useEnemyAction(
       return {
         success: true, type: 'attack', damage: actualAoeDamage, isCrit: isAoeCrit,
         message: `${e.name} 发动了范围攻击！`
+      };
+    }
+
+    // charge_attack 蓄力攻击消费（2026-11 补齐）：机制触发时置 runtime.charging 标记，
+    // 本次攻击按 BOSS_CHARGE_ATTACK_MULTIPLIER 放大原始伤害并消耗标记（与 aoeNextAttack 同一消费模式）
+    const isChargeAttack = bossInstance?.runtime.charging === true;
+    if (isChargeAttack && bossInstance) {
+      bossInstance.runtime.charging = false;
+      const rawDamage = Math.round(ctx.enemy.calculateDamage(e) * BOSS_CHARGE_ATTACK_MULTIPLIER);
+
+      // 检查玩家闪避
+      const dodgeChance = ctx.character.attributes.dodgeChance / 100;
+      const isDodge = rollDodge(dodgeChance);
+
+      if (isDodge) {
+        addCombatLog({
+          actorType: 'enemy', actorId: e.id, actorName: e.name,
+          eventType: 'combat_miss', targetType: 'player', targetId: 'player',
+          targetName: ctx.character.name, isCrit: false, isDodge: true,
+          message: `${e.name} 的蓄力攻击被 ${ctx.character.name} 闪避了！`
+        });
+        eventBus.emit(GameEvents.COMBAT_DODGE, {
+          attackerName: e.name, dodgerName: ctx.character.name, dodgerType: 'player'
+        });
+        return { success: true, type: 'attack', isDodge: true, message: '你闪避了敌人的蓄力攻击！' };
+      }
+
+      // P3-169：根据敌人攻击类型传入正确的 damageType
+      const chargeDamageType: DamageType = e.attackType === 'magical' ? 'magical' : 'physical';
+      // 与普攻同一暴击判定口径（P15-701）
+      const isChargeCrit = rollCritical(toCritProbability(e.critChance), enemyRollRng);
+      const { actualDamage } = applyEnemyDamageToPlayer(e, rawDamage, undefined, chargeDamageType, isChargeCrit);
+
+      addCombatLog({
+        actorType: 'system', actorId: 'system', actorName: '系统',
+        eventType: 'combat_event', targetType: 'player', targetId: 'player',
+        targetName: ctx.character.name, damage: actualDamage,
+        isCrit: isChargeCrit, isDodge: false,
+        message: `${e.name} 发动蓄力攻击${isChargeCrit ? '（暴击）' : ''}，对 ${ctx.character.name} 造成 ${actualDamage} 点伤害！`
+      });
+
+      return {
+        success: true, type: 'attack', damage: actualDamage, isCrit: isChargeCrit,
+        message: `${e.name} 发动了蓄力攻击！`
       };
     }
 

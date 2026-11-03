@@ -1305,4 +1305,84 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
       expect(lastLog.isCrit).toBe(true);
     });
   });
+
+  // -------------------- charge_attack 蓄力攻击消费（2026-11 补齐） --------------------
+
+  describe('charge_attack：蓄力攻击消费', () => {
+    it('charging 标记置位时按 BOSS_CHARGE_ATTACK_MULTIPLIER 放大原始伤害并消耗标记', () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const ctx = makeMockCtx();
+      ctx.enemy.calculateDamage.mockReturnValue(10);
+      const action = useEnemyAction(state, log, ctx);
+
+      const enemy = makeEnemy({ id: 'e1', name: '巨龙' });
+      state.bossInstances.set(enemy.id, wrapAsBossInstance(enemy));
+      state.bossInstances.get(enemy.id)!.runtime.charging = true;
+
+      vi.mocked(processDamagePipeline).mockClear();
+      const result = action.enemyAction(enemy);
+
+      // 原始伤害 = round(10 × 2.0) = 20（普通攻击为 10）
+      const callArgs = vi.mocked(processDamagePipeline).mock.calls[0];
+      expect(callArgs[6]).toBe(20);
+      expect(result.success).toBe(true);
+      expect(result.message).toContain('蓄力攻击');
+      // 标记被消费
+      expect(state.bossInstances.get(enemy.id)!.runtime.charging).toBe(false);
+    });
+
+    it('charging 未置位时走普通攻击（原始伤害不放大）', () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const ctx = makeMockCtx();
+      ctx.enemy.calculateDamage.mockReturnValue(10);
+      const action = useEnemyAction(state, log, ctx);
+
+      const enemy = makeEnemy({ id: 'e1', name: '巨龙' });
+      state.bossInstances.set(enemy.id, wrapAsBossInstance(enemy));
+
+      vi.mocked(processDamagePipeline).mockClear();
+      action.enemyAction(enemy);
+
+      const callArgs = vi.mocked(processDamagePipeline).mock.calls[0];
+      expect(callArgs[6]).toBe(10);
+    });
+
+    it('蓄力攻击被闪避时返回 isDodge=true 且仍消耗标记', () => {
+      vi.mocked(rollDodge).mockReturnValue(true);
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const ctx = makeMockCtx();
+      const action = useEnemyAction(state, log, ctx);
+
+      const enemy = makeEnemy({ id: 'e1', name: '巨龙' });
+      state.bossInstances.set(enemy.id, wrapAsBossInstance(enemy));
+      state.bossInstances.get(enemy.id)!.runtime.charging = true;
+
+      const result = action.enemyAction(enemy);
+
+      expect(result.isDodge).toBe(true);
+      expect(result.message).toContain('闪避');
+      expect(ctx.character.takeDamage).not.toHaveBeenCalled();
+      expect(state.bossInstances.get(enemy.id)!.runtime.charging).toBe(false);
+    });
+
+    it('蓄力攻击命中时记录"发动蓄力攻击"系统日志', () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const ctx = makeMockCtx();
+      ctx.enemy.calculateDamage.mockReturnValue(10);
+      const action = useEnemyAction(state, log, ctx);
+
+      const enemy = makeEnemy({ id: 'e1', name: '巨龙' });
+      state.bossInstances.set(enemy.id, wrapAsBossInstance(enemy));
+      state.bossInstances.get(enemy.id)!.runtime.charging = true;
+
+      action.enemyAction(enemy);
+
+      const lastLog = log.addCombatLog.mock.calls[log.addCombatLog.mock.calls.length - 1][0] as Record<string, unknown>;
+      expect(lastLog.message).toContain('发动蓄力攻击');
+    });
+  });
 });

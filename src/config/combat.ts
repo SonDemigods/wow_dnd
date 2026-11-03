@@ -464,6 +464,53 @@ export const BOSS_REVIVE_HP_RATIO = 0.5;
  */
 export const BOSS_EFFECT_SCALE_STEP = 0.08;
 
+/**
+ * Boss 蓄力攻击伤害倍率（charge_attack 机制）
+ *
+ * 蓄力标记置位后，Boss 下一次攻击按此倍率放大原始伤害。
+ *
+ * @see src/modules/combat/composables/useEnemyAction.ts enemyAction 蓄力分支
+ */
+export const BOSS_CHARGE_ATTACK_MULTIPLIER = 2.0;
+
+/**
+ * Boss 精英召唤物属性倍率（summon_elite 机制）
+ *
+ * 精英小怪创建后按此倍率放大 maxHp / hp / damage。
+ *
+ * @see src/modules/combat/composables/useBossMechanics.ts applyMechanicEffect summon_elite 分支
+ */
+export const BOSS_ELITE_STAT_MULTIPLIER = 1.5;
+
+/**
+ * Boss 分裂体生命比例（split 机制）
+ *
+ * 分裂出的复制体 maxHp = floor(Boss maxHp × 该比例)。
+ *
+ * @see src/modules/combat/composables/useBossMechanics.ts applyMechanicEffect split 分支
+ */
+export const BOSS_SPLIT_HP_RATIO = 0.3;
+
+/**
+ * Boss 场地危险基础伤害（arena_hazard 机制）
+ *
+ * 实际伤害经 scaleBossEffectValue 按 Boss 等级缩放。
+ *
+ * @see src/modules/combat/composables/useBossMechanics.ts applyMechanicEffect arena_hazard 分支
+ */
+export const BOSS_ARENA_HAZARD_BASE_DAMAGE = 8;
+
+/**
+ * Boss 偷取增益可窃取的效果类型（steal_buff 机制）
+ *
+ * 仅窃取玩家持有的正面增益，按此列表顺序优先级查找。
+ *
+ * @see src/modules/combat/composables/useBossMechanics.ts applyMechanicEffect steal_buff 分支
+ */
+export const BOSS_STEALABLE_BUFF_TYPES = [
+  'attack_up', 'defense_up', 'shield', 'regen', 'speed_up',
+] as const;
+
 // ==================== 被动技能参数 ====================
 
 /**

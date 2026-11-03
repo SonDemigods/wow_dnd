@@ -48,25 +48,25 @@ export type BossIntroEffect = 'darken' | 'shake' | 'flame' | 'freeze' | 'lightni
  * 机制按 `intervalTurns` 间隔自动触发，丰富 Boss 战的策略深度。
  *
  * - `summon_minions`：召唤小怪
- * - `summon_elite`：召唤精英怪
+ * - `summon_elite`：召唤精英怪（属性强化的召唤物）
  * - `damage_shield`：伤害护盾
  * - `invulnerable`：无敌
- * - `reflect_damage`：反弹伤害（已实现）
- * - `enrage`：狂暴（提升攻击力，已实现）
- * - `aoe_attack`：范围攻击（已实现）
- * - `charge_attack`：冲锋攻击【预留未实现：仅置 charging 标记，combat 层未消费】
- * - `stun_player`：眩晕玩家【预留未实现：执行器空转，combat 层未施加控制】
- * - `silence_player`：沉默玩家【预留未实现：执行器空转，combat 层未施加控制】
- * - `debuff_aura`：减益光环【预留未实现：仅置 debuffAura 标记，combat 层未应用】
- * - `arena_hazard`：场地危险（环境伤害）【预留未实现：执行器空转，UI 特效未接入】
- * - `healing_zone`：治疗区域【预留未实现：仅置 healingZone 标记，combat 层未应用】
- * - `split`：分裂【预留未实现：执行器空转，combat 层未实现】
- * - `revive`：复活（已实现）
- * - `steal_buff`：偷取增益【预留未实现：执行器空转，combat 层未实现】
- * - `counter_stance`：反击姿态（已实现）
+ * - `reflect_damage`：反弹伤害
+ * - `enrage`：狂暴（提升攻击力）
+ * - `aoe_attack`：范围攻击
+ * - `charge_attack`：冲锋攻击（蓄力后下次攻击倍率放大）
+ * - `stun_player`：眩晕玩家
+ * - `silence_player`：沉默玩家
+ * - `debuff_aura`：减益光环
+ * - `arena_hazard`：场地危险（环境伤害）
+ * - `healing_zone`：治疗区域
+ * - `split`：分裂（生成 Boss 复制体）
+ * - `revive`：复活
+ * - `steal_buff`：偷取增益（窃取玩家增益并据为己有）
+ * - `counter_stance`：反击姿态
  *
- * P15-023：标注"预留未实现"的机制执行器仅置标记或空转，配置后无实际战斗效果；
- * 保留其类型定义是为兼容 admin 已存配置的反序列化，请勿删除。
+ * 2026-11：全部 17 种机制均已实现 combat 层消费方（useBossMechanics.applyMechanicEffect
+ * 与 useEnemyAction.enemyAction），配置后均有实际战斗效果。
  *
  * @see BossMechanic.type 每个机制实例需指定一个机制类型
  * @see BossPhase.mechanics Boss 阶段通过机制列表配置战斗行为
@@ -289,11 +289,11 @@ export interface BossRuntimeState {
   pendingSummons?: number;
   /** 下次攻击是否为 AOE（aoe_attack 机制标记，攻击后由 combat store 清除） */
   aoeNextAttack?: boolean;
-  /** 待召唤精英怪标记（summon_elite 机制标记） */
+  /** 待召唤精英怪标记（summon_elite 机制设置，由 useBossMechanics.applyMechanicEffect 消费） */
   pendingEliteSummons?: boolean;
   /** 无敌标记（invulnerable 机制设置，期间免疫所有伤害） */
   invulnerable?: boolean;
-  /** 蓄力标记（charge_attack 机制设置，下回合释放蓄力攻击） */
+  /** 蓄力标记（charge_attack 机制设置，由 useEnemyAction.enemyAction 消费：置位后下一次攻击倍率放大） */
   charging?: boolean;
   /** 减益光环类型（debuff_aura 机制设置，如 'attack_down' 表示降低攻击力） */
   debuffAura?: string;
