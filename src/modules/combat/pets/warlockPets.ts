@@ -64,8 +64,6 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
       }
     ],
     cost: 1,
-    soulShardCost: 1,
-    focusCost: 0,
     duration: 0,
     owner: 'warlock',
     resourceType: 'soul_shard'
@@ -120,8 +118,6 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
       }
     ],
     cost: 1,
-    soulShardCost: 1,
-    focusCost: 0,
     duration: 0,
     owner: 'warlock',
     resourceType: 'soul_shard'
@@ -175,8 +171,6 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
       }
     ],
     cost: 2,
-    soulShardCost: 2,
-    focusCost: 0,
     duration: 0,
     owner: 'warlock',
     resourceType: 'soul_shard'
@@ -231,8 +225,6 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
       }
     ],
     cost: 2,
-    soulShardCost: 2,
-    focusCost: 0,
     duration: 0,
     owner: 'warlock',
     resourceType: 'soul_shard'
@@ -288,8 +280,6 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
       }
     ],
     cost: 3,
-    soulShardCost: 3,
-    focusCost: 0,
     duration: 10,
     owner: 'warlock',
     resourceType: 'soul_shard'

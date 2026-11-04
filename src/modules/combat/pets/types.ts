@@ -187,10 +187,6 @@ export interface PetDefinition {
   duration: number;
   owner: PetOwner;
   resourceType: 'soul_shard' | 'focus';
-  /** @deprecated R-1 迁移期兼容字段，界面切换到 cost 后移除 */
-  soulShardCost: number;
-  /** @deprecated R-1 迁移期兼容字段，界面切换到 cost 后移除 */
-  focusCost: number;
 }
 
 /**

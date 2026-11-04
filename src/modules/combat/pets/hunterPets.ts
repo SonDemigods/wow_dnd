@@ -64,8 +64,6 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
       }
     ],
     cost: 30,
-    focusCost: 30,
-    soulShardCost: 0,
     duration: 0,
     owner: 'hunter',
     resourceType: 'focus'
@@ -119,8 +117,6 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
       }
     ],
     cost: 30,
-    focusCost: 30,
-    soulShardCost: 0,
     duration: 0,
     owner: 'hunter',
     resourceType: 'focus'
@@ -176,8 +172,6 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
       }
     ],
     cost: 40,
-    focusCost: 40,
-    soulShardCost: 0,
     duration: 0,
     owner: 'hunter',
     resourceType: 'focus'
@@ -231,8 +225,6 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
       }
     ],
     cost: 40,
-    focusCost: 40,
-    soulShardCost: 0,
     duration: 0,
     owner: 'hunter',
     resourceType: 'focus'
@@ -285,8 +277,6 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
       }
     ],
     cost: 80,
-    focusCost: 80,
-    soulShardCost: 0,
     duration: 8,
     owner: 'hunter',
     resourceType: 'focus'
