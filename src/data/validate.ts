@@ -318,11 +318,14 @@ export function validateSkillBuffs(): number {
 export function validateTalentData(): number {
   const errors: string[] = [];
   const validEffectTypes: ReadonlySet<string> = new Set([
-    'stat_bonus', 'damage_multiplier', 'damage_reduction',
+    'stat_bonus', 'damage_multiplier', 'damage_reduction', 'stat_modifier',
     'healing_multiplier', 'resource_bonus', 'skill_enhance', 'unlock_pet',
+    // T1-3 新增机制型效果
+    'cooldown_reduction', 'resource_cost_reduction', 'proc', 'active_unlock',
   ]);
   // 禁用效果类型（违反 2.1 合规约束）：crit_bonus / hp_multiplier / special / mana_max
   // P9-062 修复：补充遗漏的 mana_max 到 bannedEffectTypes
+  // T0-2/T1-2：special 已删除；crit_bonus 已退役（由 stat_modifier 承载暴击语义），保留禁用校验防误配
   const bannedEffectTypes: ReadonlySet<string> = new Set(['crit_bonus', 'hp_multiplier', 'special', 'mana_max']);
   let validCount = 0;
 
@@ -369,8 +372,8 @@ export function validateTalentData(): number {
           treeValid = false;
           continue;
         }
-        // stat_bonus / resource_bonus：需 stat 字段
-        if ((et === 'stat_bonus' || et === 'resource_bonus') && !('stat' in effect)) {
+        // stat_bonus / resource_bonus / stat_modifier：需 stat 字段
+        if ((et === 'stat_bonus' || et === 'resource_bonus' || et === 'stat_modifier') && !('stat' in effect)) {
           errors.push(`天赋 ${talent.id} 的 ${et} 效果缺少 stat 字段`);
           treeValid = false;
         }
@@ -378,6 +381,35 @@ export function validateTalentData(): number {
         if (et === 'skill_enhance' && !('targetSkill' in effect)) {
           errors.push(`天赋 ${talent.id} 的 skill_enhance 效果缺少 targetSkill 字段`);
           treeValid = false;
+        }
+        // T1-3：proc 需完整触发字段；active_unlock 需 skillId
+        if (et === 'proc') {
+          const p = effect as Record<string, unknown>;
+          if (p.trigger === undefined || p.chance === undefined || p.effectType === undefined
+            || p.value === undefined || p.turns === undefined || p.target === undefined) {
+            errors.push(`天赋 ${talent.id} 的 proc 效果缺少必填字段（trigger/chance/effectType/value/turns/target）`);
+            treeValid = false;
+          } else if (typeof p.chance === 'number' && (p.chance <= 0 || p.chance > 1)) {
+            // T4-1：proc 概率值域（0~1 小数）
+            errors.push(`天赋 ${talent.id} 的 proc chance=${p.chance} 越界（应为 0~1 小数）`);
+            treeValid = false;
+          } else if (typeof p.turns === 'number' && p.turns < 1) {
+            errors.push(`天赋 ${talent.id} 的 proc turns=${p.turns} 非法（应 >= 1）`);
+            treeValid = false;
+          }
+        }
+        if (et === 'active_unlock' && !('skillId' in effect)) {
+          errors.push(`天赋 ${talent.id} 的 active_unlock 效果缺少 skillId 字段`);
+          treeValid = false;
+        }
+        // T4-1：百分比类效果单级值域上限（防止配置失控，0.5 = 每级 50%）
+        if (['damage_multiplier', 'damage_reduction', 'healing_multiplier',
+          'cooldown_reduction', 'resource_cost_reduction'].includes(et)) {
+          const v = (effect as { valuePerRank?: unknown }).valuePerRank;
+          if (typeof v === 'number' && (v <= 0 || v > 0.5)) {
+            errors.push(`天赋 ${talent.id} 的 ${et} valuePerRank=${v} 越界（应为 0~0.5）`);
+            treeValid = false;
+          }
         }
       }
     }
