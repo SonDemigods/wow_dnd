@@ -5,12 +5,36 @@
     </div>
     <div class="pet-info">
       <div class="pet-header">
-        <span class="pet-name">{{ petName }}</span>
-        <span v-if="durationText" class="pet-duration">{{ durationText }}</span>
+        <span class="pet-name">
+          {{ petName }}
+          <span class="pet-level">Lv.{{ pet.level }}</span>
+        </span>
+        <span class="pet-meta">
+          <span
+            v-if="affinity !== undefined"
+            class="pet-affinity"
+            :title="`亲密度 ${affinity}（宠物属性 +${Math.round((affinityMultiplier - 1) * 100)}%）`"
+          >♥{{ affinity }}</span>
+          <span v-if="durationText" class="pet-duration">{{ durationText }}</span>
+        </span>
       </div>
       <div class="pet-hp-track" :class="{ 'hp-flash': flashRed }">
         <div class="pet-hp-fill" :style="{ width: hpPercent + '%' }"></div>
         <div class="pet-hp-text">{{ petHp }}/{{ petMaxHp }}</div>
+      </div>
+      <!-- P3-2：效果与技能冷却状态 -->
+      <div v-if="effectChips.length || cooldownChips.length" class="pet-chips">
+        <span
+          v-for="chip in effectChips"
+          :key="chip.id"
+          :class="['pet-chip', chip.isBuff ? 'chip-buff' : 'chip-debuff']"
+        >{{ chip.label }}</span>
+        <span
+          v-for="chip in cooldownChips"
+          :key="chip.id"
+          class="pet-chip chip-cooldown"
+          :title="`${chip.name} 冷却中`"
+        >{{ chip.name }}·{{ chip.cd }}</span>
       </div>
     </div>
   </div>
@@ -18,18 +42,23 @@
 
 <script setup lang="ts">
 /**
- * @fileoverview 宠物 HP 条组件（P3-156）
- * @description 战斗 UI 中展示召唤物的紧凑型血条，包含头像、名称、HP 进度条和持续时间。
- *              受伤时闪红动画，死亡时灰化并显示"宠物阵亡"字样。
+ * @fileoverview 宠物 HP 条组件（P3-156 + P3-2 增强）
+ * @description 战斗 UI 中展示召唤物的紧凑型血条，包含头像、名称、等级、亲密度、
+ *              HP 进度条、持续时间、身上效果与技能冷却。受伤时闪红动画，死亡时灰化。
  */
 import { computed, ref, watch, onUnmounted } from 'vue';
 import BaseIcon from '@/components/common/BaseIcon.vue';
 import { FALLBACK_ICON } from '@/config/icons';
-import type { PetInstance } from '@/modules/combat/pets';
+import { useSkillDisplay } from '@/composables/useSkillDisplay';
+import { PET_BUFF_EFFECT_TYPES, getAffinityMultiplier, type PetInstance } from '@/modules/combat/pets';
 
 const props = defineProps<{
   pet: PetInstance;
+  /** 亲密度（P3-2，来自宠物养成数据；未传时不显示） */
+  affinity?: number;
 }>();
+
+const { getEffectTypeName } = useSkillDisplay();
 
 const petName = computed(() => props.pet.name);
 const petIcon = computed(() => {
@@ -67,6 +96,27 @@ const durationText = computed(() => {
   }
   return '';
 });
+
+/** 亲密度属性系数（P3-2 提示用） */
+const affinityMultiplier = computed(() =>
+  props.affinity !== undefined ? getAffinityMultiplier(props.affinity) : 1
+);
+
+/** 身上效果（P3-2）：名称 + 剩余回合，按增益/减益着色 */
+const effectChips = computed(() =>
+  props.pet.effects.effects.map(e => ({
+    id: e.id,
+    label: `${getEffectTypeName(e.type)}${e.remainingTurns > 0 ? `·${e.remainingTurns}` : ''}`,
+    isBuff: PET_BUFF_EFFECT_TYPES.has(e.type),
+  }))
+);
+
+/** 技能冷却（P3-2）：仅展示冷却中的技能 */
+const cooldownChips = computed(() =>
+  props.pet.skills
+    .filter(s => (props.pet.skillCooldowns[s.id] ?? 0) > 0)
+    .map(s => ({ id: s.id, name: s.name, cd: props.pet.skillCooldowns[s.id] }))
+);
 
 // 受伤闪红动画：HP 下降时触发
 const flashRed = ref(false);
@@ -136,6 +186,65 @@ onUnmounted(() => {
   color: @color-dim-gray;
   flex-shrink: 0;
   margin-left: @spacing-xs;
+}
+
+/* P3-2：等级与亲密度标识 */
+.pet-level {
+  font-size: 10px;
+  color: @color-dim-gray;
+  font-weight: @font-weight-normal;
+  margin-left: 3px;
+}
+
+.pet-meta {
+  display: flex;
+  align-items: center;
+  gap: @spacing-xs;
+  flex-shrink: 0;
+}
+
+.pet-affinity {
+  font-size: 10px;
+  color: #f472b6;
+  flex-shrink: 0;
+  cursor: help;
+}
+
+/* P3-2：效果与技能冷却状态条 */
+.pet-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 2px;
+}
+
+.pet-chip {
+  font-size: 9px;
+  line-height: 1.2;
+  padding: 0 4px;
+  border-radius: @radius-xs;
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &.chip-buff {
+    color: #4ade80;
+    background: rgba(74, 222, 128, 0.12);
+    border: 1px solid rgba(74, 222, 128, 0.25);
+  }
+
+  &.chip-debuff {
+    color: #f87171;
+    background: rgba(248, 113, 113, 0.12);
+    border: 1px solid rgba(248, 113, 113, 0.25);
+  }
+
+  &.chip-cooldown {
+    color: #93c5fd;
+    background: rgba(147, 197, 253, 0.1);
+    border: 1px solid rgba(147, 197, 253, 0.2);
+  }
 }
 
 .pet-hp-track {

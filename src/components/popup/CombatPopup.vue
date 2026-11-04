@@ -106,7 +106,33 @@
               :resource-system="sys"
             />
             <!-- P3-156：宠物 HP 条（仅当有激活的召唤物时显示） -->
-            <PetHpBar v-if="combatStore.hasActivePet && combatStore.activePet" :pet="combatStore.activePet" />
+            <PetHpBar v-if="combatStore.hasActivePet && combatStore.activePet" :pet="combatStore.activePet" :affinity="petAffinity" />
+            <!-- P3-1：宠物指令面板（姿态/锁定目标/指令技能） -->
+            <div v-if="hasActivePet" class="pet-command-bar">
+              <button
+                v-for="s in petStanceOptions"
+                :key="s.id"
+                :class="['pet-cmd-btn', { 'cmd-active': petStore.stance === s.id }]"
+                :title="s.tips"
+                :disabled="!canAct"
+                @click="petStore.setStance(s.id)"
+              >{{ s.label }}</button>
+              <button
+                class="pet-cmd-btn"
+                :disabled="!canAct || !currentTarget"
+                title="宠物持续攻击当前选中的敌人"
+                @click="lockPetTarget"
+              >锁敌</button>
+              <select
+                class="pet-cmd-select"
+                :disabled="!canAct"
+                :value="petStore.commandSkill ?? ''"
+                @change="onPetSkillCommand"
+              >
+                <option value="">技能·自动</option>
+                <option v-for="s in activePetSkillOptions" :key="s.id" :value="s.id">{{ s.name }}</option>
+              </select>
+            </div>
             <!-- Buff/Debuff 效果指示器 -->
             <template v-if="combatStore.playerEffects.effects.length > 0">
               <div class="effects-indicator">
@@ -275,6 +301,7 @@ import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import { errorHandler } from '@/services/ErrorHandler';
 import { useToast } from '@/composables/useToast';
 import { useCombatStore } from '@/modules/combat';
+import { usePetStore } from '@/modules/combat/pets';
 import { ResourceSystemFactory } from '@/modules/combat/resources';
 import { useCharacterStore } from '@/modules/character';
 import { useSkillStore } from '@/modules/skill';
@@ -566,11 +593,21 @@ const hasConsumables = computed(() => itemMenuEntries.value.length > 0);
 
 // ==================== P3-156：宠物系统 UI 辅助 ====================
 
+/** 宠物 Store（P3-2：读取养成数据/亲密度） */
+const petStore = usePetStore();
+
 /** 当前职业是否为宠物职业（术士或猎人） */
 const isPetClass = computed(() => characterStore.classId === 'warlock' || characterStore.classId === 'hunter');
 
 /** 当前是否有激活的宠物 */
 const hasActivePet = computed(() => !!combatStore.hasActivePet);
+
+/** 当前宠物亲密度（P3-2：养成数据，供 PetHpBar 展示属性加成） */
+const petAffinity = computed(() => {
+  const pet = combatStore.activePet;
+  if (!pet) return undefined;
+  return petStore.growth[pet.petId]?.affinity ?? 0;
+});
 
 /** 已解锁的宠物列表（供 PetSummonPopup 展示，术士/猎人通用） */
 const unlockedWarlockPets = computed(() => combatStore.unlockedPets || []);
@@ -597,6 +634,32 @@ function openPetSummonModal(): void {
   if (!canAct.value) return;
   showPetSummonModal.value = true;
   eventBus.emit(GameEvents.UI_CLICK, { source: 'combat_pet_summon_btn' });
+}
+
+// ==================== P3-1：宠物指令面板 ====================
+
+/** 宠物姿态选项 */
+const petStanceOptions = [
+  { id: 'active' as const, label: '主动', tips: '按宠物习性自主选择目标并攻击' },
+  { id: 'defensive' as const, label: '防御', tips: '护卫主人，优先攻击正在攻击你的敌人' },
+  { id: 'passive' as const, label: '被动', tips: '不主动行动，仅响应指令' },
+];
+
+/** 当前宠物可指令的技能列表 */
+const activePetSkillOptions = computed(() => combatStore.activePet?.skills ?? []);
+
+/** 锁定目标：宠物持续攻击当前选中敌人 */
+function lockPetTarget(): void {
+  const target = currentTarget.value;
+  if (!target) return;
+  petStore.setCommandTarget(target.id);
+  eventBus.emit(GameEvents.UI_CLICK, { source: 'combat_pet_lock_target_btn' });
+}
+
+/** 指令技能选择（空值 = 取消指令，恢复自动） */
+function onPetSkillCommand(e: Event): void {
+  const value = (e.target as HTMLSelectElement).value;
+  petStore.setCommandSkill(value || null);
 }
 
 /** 处理宠物召唤 */
@@ -1211,6 +1274,55 @@ onUnmounted(() => {
 .skip-btn:hover:not(:disabled) { border-color: @log-system; background: rgba(251, 191, 36, 0.15); }
 .flee-btn:hover:not(:disabled) { border-color: @color-dodge; background: rgba(136, 136, 136, 0.15); }
 .pet-btn:hover:not(:disabled) { border-color: @log-pet; background: rgba(74, 222, 128, 0.15); }
+
+/* P3-1：宠物指令面板 */
+.pet-command-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 2px 0 4px;
+}
+
+.pet-cmd-btn {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: @radius-xs;
+  border: 1px solid rgba(74, 222, 128, 0.25);
+  background: rgba(0, 0, 0, 0.35);
+  color: #a7f3d0;
+  cursor: pointer;
+  transition: all 0.2s ease;
+
+  &:hover:not(:disabled) {
+    border-color: @log-pet;
+    background: rgba(74, 222, 128, 0.15);
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  &.cmd-active {
+    border-color: @log-pet;
+    background: rgba(74, 222, 128, 0.28);
+    color: #fff;
+  }
+}
+
+.pet-cmd-select {
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: @radius-xs;
+  border: 1px solid rgba(74, 222, 128, 0.25);
+  background: rgba(0, 0, 0, 0.35);
+  color: #a7f3d0;
+  max-width: 96px;
+
+  &:disabled {
+    opacity: 0.45;
+  }
+}
 
 .skill-btn {
   border-color: @skill-purple;
