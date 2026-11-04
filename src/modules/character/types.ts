@@ -403,6 +403,8 @@ export interface Character {
   mountBonusApplied?: Partial<Stats>;
   /** 天赋分配状态：key 为天赋 ID，value 为当前等级 */
   talentAllocations?: Record<string, number>;
+  /** 宠物数据（P2-2：随角色存档持久化，宠物系统为猎人/术士专属） */
+  petData?: CharacterPetData;
   /** 角色创建时间戳（毫秒），持久化用，不在 UI 中展示 */
   createdTime?: number;
 }
@@ -670,6 +672,25 @@ export interface ClassStorage {
 }
 
 /**
+ * 角色宠物数据（P2-2：宠物系统为猎人/术士专属，随角色存档持久化）
+ *
+ * 解除宠物解锁对天赋重建的单依赖：解锁列表与养成进度直接随存档读写，
+ * 天赋 unlock_pet 仅作为解锁来源之一在战斗开始时补充同步。
+ *
+ * 结构与 combat/pets 的 PetGrowthMap 结构性兼容（TS 结构化类型，无跨模块依赖）。
+ *
+ * @property {string[]} unlockedPets - 已解锁宠物类型列表
+ * @property {Record<string, { exp: number; bonusLevel: number; affinity: number }>} growth -
+ *   养成数据（经验/额外等级/亲密度），key 为宠物类型
+ * @property {string | null} [lastPetType] - 最近召唤（参战）的宠物
+ */
+export interface CharacterPetData {
+  unlockedPets: string[];
+  growth: Record<string, { exp: number; bonusLevel: number; affinity: number }>;
+  lastPetType?: string | null;
+}
+
+/**
  * 角色数据存储格式
  *
  * 角色完整数据在 IndexedDB `char_data` 表中的存储格式。
@@ -710,6 +731,7 @@ export interface ClassStorage {
  * @see toStorageFormat Character → CharacterDataStorage 转换
  * @see fromStorageFormat CharacterDataStorage → Character 转换
  */
+
 export interface CharacterDataStorage {
   characterId: string;
   name: string;
@@ -744,6 +766,8 @@ export interface CharacterDataStorage {
   mountBonusApplied?: Partial<Stats>;
   /** 天赋分配状态（可选，旧存档缺失时迁移为空对象） */
   talentAllocations?: Record<string, number>;
+  /** 宠物数据（P2-2，可选，旧存档缺失时迁移为空养成/无解锁） */
+  petData?: CharacterPetData;
   createdTime: number;
   lastPlayedTime: number;
   updatedAt: number;

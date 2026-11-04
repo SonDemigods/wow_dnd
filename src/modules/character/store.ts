@@ -5,8 +5,8 @@
  * Action 负责编排：调用 Service 纯函数 → 更新 Store 状态 → 调用 DB 持久化 → 通知其他模块。
  */
 import { defineStore } from 'pinia';
-import { ref, computed } from 'vue';
-import type { Character, CharacterListItem, Stats, Attributes, FactionType, RaceType, ClassType, FactionData, RaceData, ClassData, CreateCharacterParams, StatSource } from './types';
+import { ref, computed, shallowRef } from 'vue';
+import type { Character, CharacterListItem, CharacterPetData, Stats, Attributes, FactionType, RaceType, ClassType, FactionData, RaceData, ClassData, CreateCharacterParams, StatSource } from './types';
 import { characterDbService } from './db';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { useBaseStore } from '@/modules/base/store';
@@ -191,13 +191,30 @@ export const useCharacterStore = defineStore('character', () => {
 
   // ==================== 持久化辅助方法 ====================
 
+  /**
+   * 宠物数据提供器（P2-2：由 GameBootstrap 注入 combat/pets 的导出函数）
+   *
+   * 避免 character → combat 反向依赖；未注入时回退 character.petData（读档往返兜底）。
+   */
+  const petDataProvider = shallowRef<(() => CharacterPetData | null) | null>(null);
+
+  /** 注入宠物数据提供器（GameBootstrap 初始化时调用，dispose 时传 null 清理） */
+  function setPetDataProvider(fn: (() => CharacterPetData | null) | null): void {
+    petDataProvider.value = fn;
+  }
+
   /** 保存角色数据到数据库（saveCharacterData 已包含列表字段，无需单独更新列表项） */
   async function persistCharacter(): Promise<void> {
     if (!currentCharacterId.value || !character.value) return;
     // P3-108 修复：添加 try-catch，持久化失败时上报错误但不抛出异常（fire-and-forget 模式）
     // 避免 IndexedDB 异常中断业务流程，参考 inventory/store.ts 的 persistInventory 实现
     try {
-      const storage = characterDbService.toStorageFormat(currentCharacterId.value, character.value, bonusStats.value);
+      const storage = characterDbService.toStorageFormat(
+        currentCharacterId.value,
+        character.value,
+        bonusStats.value,
+        petDataProvider.value?.() ?? undefined
+      );
       await characterDbService.saveCharacterData(storage);
     } catch (err) {
       errorReporter.report(err, 'manual', {
@@ -1180,6 +1197,7 @@ export const useCharacterStore = defineStore('character', () => {
     applyBonus,
     removeBonus,
     persistCharacter,
+    setPetDataProvider,
     // 四层属性 Action
     applyPotionBonus,
     allocateStat,

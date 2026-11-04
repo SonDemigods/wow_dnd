@@ -397,6 +397,36 @@ describe('CharacterDbService - 角色数据层（fake-indexeddb 真实 CRUD）',
       expect(restored.mountChoices).toEqual(original.mountChoices);
     });
 
+    it('toStorageFormat：petData 提供器数据写入存储格式（P2-2）', () => {
+      const character = makeCharacter();
+      const petData = {
+        unlockedPets: ['imp', 'voidwalker'],
+        growth: { imp: { exp: 50, bonusLevel: 1, affinity: 20 } },
+        lastPetType: 'imp',
+      };
+      const storage = characterDbService.toStorageFormat('char-pet', character, {}, petData);
+      expect(storage.petData).toEqual(petData);
+    });
+
+    it('fromStorageFormat：旧存档缺失 petData 时迁移为空养成/无解锁（P2-2）', () => {
+      const storage = characterDbService.toStorageFormat('char-old', makeCharacter(), {});
+      delete storage.petData;
+      const character = characterDbService.fromStorageFormat(storage);
+      expect(character.petData).toEqual({ unlockedPets: [], growth: {} });
+    });
+
+    it('toStorageFormat → fromStorageFormat：petData 往返一致（P2-2）', () => {
+      const petData = {
+        unlockedPets: ['wolf', 'bear'],
+        growth: { wolf: { exp: 30, bonusLevel: 2, affinity: 55 } },
+        lastPetType: 'wolf',
+      };
+      const original = makeCharacter({ petData });
+      const storage = characterDbService.toStorageFormat('char-pet-rt', original, {});
+      const restored = characterDbService.fromStorageFormat(storage);
+      expect(restored.petData).toEqual(petData);
+    });
+
     it('toStorageFormat → fromStorageFormat：mountChoices 含选择时往返一致', () => {
       // 模拟混合流（plan §8.5 极端均衡流）：5 档分散选择
       const original = makeCharacter({
