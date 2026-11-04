@@ -90,9 +90,9 @@
 | FR-CHAR-022 | 每个角色数据完全独立，包括属性、进度、物品、任务等                      | 多角色系统   |
 | FR-CHAR-023 | 支持退出当前角色返回角色选择界面                               | 多角色系统   |
 | FR-CHAR-024 | 支持 characterList 缓存所有角色概要信息                    | 多角色系统   |
-| FR-CHAR-025 | 天赋点数分配（每 2 级获得 1 点）                           | 天赋系统    |
-| FR-CHAR-026 | 天赋树层级解锁（tier2 需 3 点、tier3 需 6 点）              | 天赋系统    |
-| FR-CHAR-027 | 天赋效果聚合计算（属性加成/伤害倍率/减伤/暴击/资源/技能增强）             | 天赋系统    |
+| FR-CHAR-025 | 天赋点数分配（10 级起每级 2 点，洗点消耗金币）                    | 天赋系统    |
+| FR-CHAR-026 | 天赋树层级解锁（全树累计阈值 + 前置链双规则）                      | 天赋系统    |
+| FR-CHAR-027 | 天赋效果聚合计算（属性/伤害分型/减伤/战斗修正/资源/技能增强/触发/冷却/消耗） | 天赋系统    |
 | FR-CHAR-028 | 导出/导入存档、修复基础数据（委托 data 模块）                    | 存档系统    |
 
 ### 非功能需求
@@ -502,21 +502,40 @@ export type ResourceStatKey = `${ResourceType}_max`;
 
 /** 天赋效果类型枚举 */
 export type TalentEffectType =
-  | 'stat_bonus'
-  | 'damage_multiplier'
-  | 'damage_reduction'
-  | 'crit_bonus'
-  | 'resource_bonus'
-  | 'skill_enhance'
-  | 'healing_multiplier'
-  | 'hp_multiplier'
-  | 'special';
+  | 'stat_bonus'               // 属性加成（stat 限定 keyof Stats）
+  | 'damage_multiplier'        // 伤害倍率（可选 damageType 限定物理/魔法，缺省为全类型）
+  | 'damage_reduction'         // 伤害减免
+  | 'stat_modifier'            // 战斗属性修正（crit_chance/crit_damage_multiplier，与被动同口径）
+  | 'resource_bonus'           // 资源上限加成
+  | 'skill_enhance'            // 技能增强
+  | 'healing_multiplier'       // 治疗倍率
+  | 'unlock_pet'               // 解锁宠物（一次性）
+  | 'cooldown_reduction'       // 技能冷却缩减
+  | 'resource_cost_reduction'  // 资源消耗减免
+  | 'proc'                     // 触发效果（一次性配置）
+  | 'active_unlock';           // 解锁主动技能（一次性）
 
 /** 基础属性加成效果（stat_bonus，stat 限定为 keyof Stats） */
 export interface StatBonusEffect {
   type: 'stat_bonus';
   stat: keyof Stats;
   valuePerRank: number;
+}
+
+/** 伤害倍率效果（damage_multiplier，damageType 缺省为全类型池，指定则进分型池） */
+export interface DamageMultiplierEffect {
+  type: 'damage_multiplier';
+  damageType?: DamageType;
+  valuePerRank: number;
+  description?: string;
+}
+
+/** 战斗属性修正效果（stat_modifier，与被动 stat_modifier 同名同构） */
+export interface StatModifierEffect {
+  type: 'stat_modifier';
+  stat: 'crit_chance' | 'crit_damage_multiplier';
+  valuePerRank: number;
+  description?: string;
 }
 
 /** 资源上限加成效果（resource_bonus，stat 限定为 ResourceStatKey） */
@@ -533,16 +552,46 @@ export interface SkillEnhanceEffect {
   valuePerRank: number;
 }
 
-/** 特殊效果（special，目前无消费方，仅为兼容保留） */
-export interface SpecialEffect {
-  type: 'special';
+/** 解锁宠物效果（unlock_pet，一次性解锁，不参与数值累加） */
+export interface UnlockPetEffect {
+  type: 'unlock_pet';
+  petType: PetType;
+}
+
+/** 冷却缩减效果（cooldown_reduction） */
+export interface CooldownReductionEffect {
+  type: 'cooldown_reduction';
   valuePerRank: number;
   description?: string;
 }
 
-/** 无 stat 字段的数值累加效果（damage_multiplier/damage_reduction/crit_bonus/healing_multiplier/hp_multiplier） */
+/** 资源消耗减免效果（resource_cost_reduction） */
+export interface ResourceCostReductionEffect {
+  type: 'resource_cost_reduction';
+  valuePerRank: number;
+  description?: string;
+}
+
+/** 触发效果（proc：命中/暴击/受击时按概率施加 combat/effects 效果，配置 maxRank 应为 1） */
+export interface ProcEffect {
+  type: 'proc';
+  trigger: 'on_hit' | 'on_crit' | 'on_damaged';
+  chance: number;
+  effectType: EffectType;
+  value: number;
+  turns: number;
+  target: 'enemy' | 'self';
+}
+
+/** 解锁主动技能效果（active_unlock，一次性解锁语义） */
+export interface ActiveUnlockEffect {
+  type: 'active_unlock';
+  skillId: string;
+}
+
+/** 无 stat 字段的数值累加效果 */
 export interface SimpleMultiplierEffect {
-  type: 'damage_multiplier' | 'damage_reduction' | 'crit_bonus' | 'healing_multiplier' | 'hp_multiplier';
+  type: 'damage_reduction' | 'healing_multiplier';
   valuePerRank: number;
   description?: string;
 }
@@ -550,9 +599,15 @@ export interface SimpleMultiplierEffect {
 /** 天赋效果可辨识联合类型（P3-139 修复：stat 字段编译期收窄，消除 'hp_max' 等非法属性键） */
 export type TalentEffect =
   | StatBonusEffect
+  | DamageMultiplierEffect
+  | StatModifierEffect
   | ResourceBonusEffect
   | SkillEnhanceEffect
-  | SpecialEffect
+  | UnlockPetEffect
+  | CooldownReductionEffect
+  | ResourceCostReductionEffect
+  | ProcEffect
+  | ActiveUnlockEffect
   | SimpleMultiplierEffect;
 
 /** 天赋节点接口 */
@@ -561,7 +616,8 @@ export interface Talent {
   name: string;
   description: string;
   icon: string;
-  tier: 1 | 2 | 3;
+  tier: 1 | 2 | 3 | 4 | 5 | 6;
+  col?: 1 | 2 | 3;
   maxRank: number;
   requires?: string[];
   effects: TalentEffect[];
@@ -587,14 +643,16 @@ export interface TalentState {
   availablePoints: number;
 }
 
-/** 天赋点数获取规则配置 */
+/** 天赋点数获取规则配置（10 级起每级 2 点，20 级满级 22 点） */
 export const TALENT_POINT_RULES = {
-  pointsPerLevel: 2,       // 每 2 级获得 1 点天赋点
-  basePoints: 0,           // 等级 1 时初始点数
-  maxPointsPerTalent: 5,   // 单个天赋最大可分配点数
-  tier2Requirement: 3,     // 解锁第 2 层天赋所需该系投入点数
-  tier3Requirement: 6,     // 解锁第 3 层天赋所需该系投入点数
+  pointsStartLevel: 10,       // 天赋点数起始等级
+  pointsPerLevelFrom: 2,      // 起始等级后每级获得的天赋点数
+  rowUnlockRequirements: [0, 3, 6, 9, 12, 15] as const, // 行解锁（全树累计投入阈值）
+  maxPointsPerTalent: 2,      // 单个天赋最大可分配点数
 } as const;
+
+/** 职业推荐加点列（主列 + 副列点满 = 22 点） */
+export const RECOMMENDED_COLUMNS: Record<ClassType, readonly [number, number]>;
 
 /** 计算角色在指定等级时应拥有的总天赋点数 */
 export function calculateTotalTalentPoints(level: number): number;
@@ -605,25 +663,37 @@ export function calculateTotalTalentPoints(level: number): number;
 ```typescript
 /** 天赋效果聚合结果（按效果类型分组累加，供战斗系统查询） */
 export interface TalentEffectSummary {
-  /** 属性加成（stat_bonus），key 为属性键，value 为总加成值 */
-  statBonuses: Record<string, number>;
-  /** 伤害倍率总和（damage_multiplier） */
-  damageMultiplier: number;
-  /** 伤害减免总和（damage_reduction） */
-  damageReduction: number;
-  /** 暴击率加成总和（crit_bonus） */
-  critBonus: number;
-  /** 资源加成（resource_bonus），key 为资源键，value 为总加成值 */
-  resourceBonuses: Record<string, number>;
-  /** 治疗倍率总和（healing_multiplier，P2-75 新增），如 0.24 表示治疗量提升 24% */
-  healingMultiplier: number;
-  /** 生命上限倍率总和（hp_multiplier，P3-139 新增），如 0.15 表示生命上限提升 15% */
-  hpMultiplier: number;
-  /** 特殊效果列表（special） */
-  specialEffects: Array<{ description: string; value: number }>;
-  /** 技能增强列表（skill_enhance） */
-  skillEnhancements: Array<{ skillId: string; value: number }>;
+  statBonuses: Record<string, number>;             // stat_bonus 属性加成
+  damageMultiplier: number;                        // 全类型伤害倍率池（damage_multiplier 未限定 damageType）
+  physicalDamageMultiplier: number;                // 物理伤害分型池（T1-1）
+  magicalDamageMultiplier: number;                 // 魔法伤害分型池（T1-1）
+  petDamageMultiplier: number;                     // 宠物分支伤害倍率（P1-1）
+  damageReduction: number;                         // 伤害减免
+  statModifiers: Array<{ stat: string; value: number }>; // 战斗属性修正（T1-2，与被动同构）
+  resourceBonuses: Record<string, number>;         // 资源上限加成
+  healingMultiplier: number;                       // 治疗倍率
+  skillEnhancements: Array<{ skillId: string; value: number }>; // 技能增强
+  unlockedPets: string[];                          // 解锁宠物列表
+  cooldownReduction: number;                       // 技能冷却缩减（T1-3）
+  resourceCostReduction: number;                   // 资源消耗减免（T1-3）
+  procs: ProcEffect[];                             // 触发效果列表（T1-3）
+  unlockedSkills: string[];                        // 解锁主动技能列表（T1-3）
 }
+
+/** 按伤害类型取天赋倍率（全类型池 + 该类型分型池，T1-1） */
+export function getDamageMultiplierByType(
+  summary: TalentEffectSummary, damageType: DamageType
+): number;
+
+/** 天赋效果展示条目（T1-4：文本与配置数值同源） */
+export interface TalentEffectDisplay {
+  label: string;       // 效果类型标签
+  currentText: string; // 当前等级数值描述（rank=0 为空）
+  nextText: string;    // 下一级数值描述（满级为空）
+}
+
+/** 生成天赋节点的效果展示列表（T1-4） */
+export function describeTalentEffects(talent: Talent, rank: number): TalentEffectDisplay[];
 ```
 
 ### 天赋系统 Store 接口（useTalentStore）
@@ -644,18 +714,24 @@ export const useTalentStore = defineStore('talent', () => {
   const statBonuses: ComputedRef<Partial<Stats>>;
 
   // 生命周期
-  function initialize(classId: string, level: number, savedAllocations?: TalentAllocation): void;
-  function reset(): void;
+  function initialize(classId: string, level: number, savedAllocations?: TalentAllocation): Promise<void>;
+  function reset(): Promise<void>;
   function updateLevel(level: number): void;
 
   // 操作
-  function learn(talentId: string): boolean;
-  function resetAllAllocations(): void;
+  function learn(talentId: string): Promise<boolean>;
+  function unlearn(talentId: string): Promise<boolean>;
+  function resetAllAllocations(): Promise<void>;     // 洗点（消耗金币，等级×10，不足抛错）
+  function getResetCost(): number;                   // 洗点成本查询
+  function applyRecommendedBuild(): Promise<number>; // 一键推荐加点，返回投入点数
 
   // 查询
   function canLearn(talentId: string): boolean;
+  function getLearnReason(talentId: string): string; // 不可学习的具体原因
+  function canUnlearn(talentId: string): boolean;
   function getTalentRank(talentId: string): number;
   function getTreeSpentPoints(treeId: string): number;
+  function getColPoints(col: number): number;
 });
 ```
 
