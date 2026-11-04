@@ -11,6 +11,10 @@
         <div class="pet-resource-info">
           <span class="resource-label">{{ resourceName }}</span>
           <span class="resource-value">{{ currentResource }} / {{ maxResource }}</span>
+          <!-- P2-3：宠物图鉴入口 -->
+          <button class="codex-entry-btn" @click="showCodex = true">
+            <BaseIcon name="game-icons:book-cover" :size="12" /> 图鉴
+          </button>
         </div>
         <div
           v-for="pet in unlockedPets"
@@ -49,6 +53,13 @@
         </button>
       </div>
     </div>
+    <!-- P2-3：宠物图鉴弹窗 -->
+    <PetCodexPopup
+      :visible="showCodex"
+      :unlocked-ids="unlockedIds"
+      :class-id="classId ?? ''"
+      @close="showCodex = false"
+    />
   </div>
 </template>
 
@@ -60,7 +71,9 @@
  *              术士/猎人共用，根据资源类型切换显示。
  */
 import BaseIcon from '@/components/common/BaseIcon.vue';
+import PetCodexPopup from '@/components/popup/PetCodexPopup.vue';
 import { COMMON_ICONS } from '@/config/icons';
+import { ref, computed } from 'vue';
 import type { Pet, PetType } from '@/modules/combat/pets';
 
 const props = defineProps<{
@@ -76,7 +89,15 @@ const props = defineProps<{
   hasActivePet: boolean;
   /** 当前激活宠物的类型 ID（用于标记 active 状态） */
   activePetId?: PetType | null;
+  /** 当前角色职业 ID（P2-3：图鉴标记非本职业宠物） */
+  classId?: string;
 }>();
+
+/** P2-3：宠物图鉴弹窗显示状态 */
+const showCodex = ref(false);
+
+/** 已解锁宠物 ID 列表（图鉴收集状态） */
+const unlockedIds = computed(() => props.unlockedPets.map(p => p.id));
 
 const emit = defineEmits<{
   (e: 'summon', petType: PetType): void;
@@ -84,9 +105,9 @@ const emit = defineEmits<{
   (e: 'close'): void;
 }>();
 
-/** 获取宠物的资源消耗量（通用，支持术士和猎人） */
+/** 获取宠物的资源消耗量（R-1：统一 cost 字段） */
 function getPetCost(pet: Pet): number {
-  return pet.resourceType === 'soul_shard' ? pet.soulShardCost : pet.focusCost;
+  return pet.cost;
 }
 
 /** 获取宠物召唤消耗文本 */
@@ -204,6 +225,25 @@ function handleClose(): void {
     font-size: @font-sm;
     color: #4ade80;
     font-weight: @font-weight-bold;
+  }
+
+  /* P2-3：宠物图鉴入口 */
+  .codex-entry-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: @font-xs;
+    color: #a78bfa;
+    background: rgba(167, 139, 250, 0.1);
+    border: 1px solid rgba(167, 139, 250, 0.2);
+    border-radius: @radius-xs;
+    padding: 2px 8px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+
+    &:hover {
+      background: rgba(167, 139, 250, 0.2);
+    }
   }
 }
 

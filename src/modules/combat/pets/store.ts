@@ -6,6 +6,8 @@
  */
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef } from 'vue';
+// P3-3：演出反馈信号（召唤/阵亡/可重新召唤）
+import { eventBus, GameEvents } from '@/modules/bus';
 import type { PetInstance, PetSkill, PetSystemState, Pet, PetType, PetOwner, PetGrowthMap, PetStance } from './types';
 // P2-2：角色存档宠物数据（结构性类型，character 模块定义，仅类型导入无运行时依赖）
 import type { CharacterPetData } from '@/modules/character/types';
@@ -29,14 +31,14 @@ import {
   unlockPet as unlockPetFn,
   lockPet as lockPetFn,
   getPetDefinition,
-  getPetResourceCost,
+  getSummonablePetDefinitions,
   getGrowth,
   getPetLevel,
   gainPetExp,
   changePetAffinity,
 } from './service';
-import { WARLOCK_PETS, getSummonablePets } from './warlockPets';
-import { HUNTER_PETS, getSummonableHunterPets } from './hunterPets';
+import { WARLOCK_PETS } from './warlockPets';
+import { HUNTER_PETS } from './hunterPets';
 
 /**
  * 术士召唤系统 Store
@@ -365,9 +367,11 @@ export const usePetStore = defineStore('warlock-pets', () => {
     lastParticipated.value = petType;
 
     const resourceName = petDef.resourceType === 'soul_shard' ? '灵魂碎片' : '集中值';
-    const cost = getPetResourceCost(petDef);
+    const cost = petDef.cost;
     // P14-208 修复：日志改为"需消耗"而非"消耗"，因为资源扣除由调用方负责
     log(`召唤了 ${petDef.name}（Lv.${petLevel}）！需消耗 ${cost} 个${resourceName}`);
+    // P3-3：召唤演出反馈信号
+    eventBus.emit(GameEvents.PET_SUMMONED, { name: petDef.name });
     return true;
   }
 
@@ -407,6 +411,8 @@ export const usePetStore = defineStore('warlock-pets', () => {
         growth.value, pet.petId, -PET_SUMMON_CONFIG.affinityLossOnDeath
       );
       log(`${pet.name} 死亡！${PET_SUMMON_CONFIG.resummonCooldownTurns} 回合后可重新召唤（亲密度 -${PET_SUMMON_CONFIG.affinityLossOnDeath}）`);
+      // P3-3：阵亡演出反馈信号
+      eventBus.emit(GameEvents.PET_DIED, { name: pet.name });
     }
   }
 
@@ -479,17 +485,16 @@ export const usePetStore = defineStore('warlock-pets', () => {
     // P1-3：重召冷却归零时提示可重新召唤（复活/重召反馈）
     if (prevCooldown > 0 && state.value.resummonCooldown === 0) {
       log('宠物已可以重新召唤');
+      // P3-3：可重新召唤演出反馈信号
+      eventBus.emit(GameEvents.PET_RESUMMON_READY, null);
     }
   }
 
   /**
-   * 获取可召唤的宠物列表（根据当前资源数量）
+   * 获取可召唤的宠物列表（根据当前资源数量，R-1 统一查询）
    */
   function getSummonable(resourceAmount: number): Pet[] {
-    const summonable = currentOwner.value === 'warlock'
-      ? getSummonablePets(resourceAmount)
-      : getSummonableHunterPets(resourceAmount);
-    return summonable.filter(pet =>
+    return getSummonablePetDefinitions(currentOwner.value, resourceAmount).filter(pet =>
       state.value.unlockedPets.includes(pet.id)
     );
   }

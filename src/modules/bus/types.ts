@@ -74,6 +74,11 @@ export enum GameEvents {
   COMBAT_CRITICAL_HIT = 'combat_critical_hit',
   COMBAT_DODGE = 'combat_dodge',
 
+  // ==================== 宠物（P3-3 演出反馈） ====================
+  PET_SUMMONED = 'pet_summoned',
+  PET_DIED = 'pet_died',
+  PET_RESUMMON_READY = 'pet_resummon_ready',
+
   // ==================== 探索 ====================
   EXPLORATION_START = 'exploration_start',
   EXPLORATION_END = 'exploration_end',
@@ -175,6 +180,10 @@ export interface GameEventPayloadMap {
   [GameEvents.COMBAT_DEAL_DAMAGE]: { amount: number; damageType: 'physical' | 'magic'; targetName: string; actorType?: 'player' | 'enemy' };
   [GameEvents.COMBAT_CAST_HEAL]: { amount: number; healType: 'health' | 'mana' | 'buff' | 'debuff'; targetName: string };
   [GameEvents.COMBAT_CRITICAL_HIT]: { amount: number; damageType: 'physical' | 'magic'; targetName: string; actorType: 'player' | 'enemy' | 'pet' };
+  // P3-3：宠物演出反馈信号（召唤/阵亡/可重新召唤）
+  [GameEvents.PET_SUMMONED]: { name: string };
+  [GameEvents.PET_DIED]: { name: string };
+  [GameEvents.PET_RESUMMON_READY]: null;
   [GameEvents.COMBAT_DODGE]: { attackerName: string; dodgerName: string; dodgerType: 'player' | 'enemy' };
   [GameEvents.EXPLORATION_START]: { characterId: string | null; areaId?: string };
   [GameEvents.EXPLORATION_END]: { characterId: string | null };

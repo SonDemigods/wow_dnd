@@ -28,6 +28,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { WARLOCK_PETS, DEFAULT_UNLOCKED_PETS } from '@/modules/combat/pets/warlockPets';
 import { HUNTER_PETS, DEFAULT_UNLOCKED_HUNTER_PETS } from '@/modules/combat/pets/hunterPets';
 import { usePetStore } from '@/modules/combat/pets/store';
+import { eventBus, GameEvents } from '@/modules/bus';
 import { createTestPinia } from '../../utils/setup';
 
 describe('usePetStore 宠物召唤 Store', () => {
@@ -363,6 +364,55 @@ describe('usePetStore 宠物召唤 Store', () => {
       const skill = store.petTakeAction(); // 冷却中 → AI 选择
       expect(skill?.id).not.toBe('fire_shield');
       expect(store.commandSkill).toBe('fire_shield');
+    });
+  });
+
+  // ============================================================
+  // P3-3：演出反馈信号
+  // ============================================================
+
+  describe('P3-3：演出反馈信号', () => {
+    beforeEach(() => {
+      store.initialize(10);
+    });
+
+    it('召唤成功广播 PET_SUMMONED', () => {
+      const spy = vi.fn();
+      eventBus.on(GameEvents.PET_SUMMONED, spy);
+      store.summon('imp', 10);
+      expect(spy).toHaveBeenCalledWith({ name: '小鬼' });
+      eventBus.off(GameEvents.PET_SUMMONED, spy);
+    });
+
+    it('阵亡广播 PET_DIED', () => {
+      store.summon('imp', 10);
+      const spy = vi.fn();
+      eventBus.on(GameEvents.PET_DIED, spy);
+      store.takeDamage(store.activePet!.maxHp);
+      expect(spy).toHaveBeenCalledWith({ name: '小鬼' });
+      eventBus.off(GameEvents.PET_DIED, spy);
+    });
+
+    it('重召冷却归零广播 PET_RESUMMON_READY', () => {
+      store.summon('imp', 10);
+      store.takeDamage(store.activePet!.maxHp); // 阵亡 → 冷却 3 回合
+      const spy = vi.fn();
+      eventBus.on(GameEvents.PET_RESUMMON_READY, spy);
+      store.tickTurn();
+      store.tickTurn();
+      store.tickTurn();
+      expect(spy).toHaveBeenCalled();
+      eventBus.off(GameEvents.PET_RESUMMON_READY, spy);
+    });
+
+    it('未阵亡的正常回合不广播 PET_RESUMMON_READY', () => {
+      store.summon('imp', 10);
+      const spy = vi.fn();
+      eventBus.on(GameEvents.PET_RESUMMON_READY, spy);
+      store.tickTurn();
+      store.tickTurn();
+      expect(spy).not.toHaveBeenCalled();
+      eventBus.off(GameEvents.PET_RESUMMON_READY, spy);
     });
   });
 

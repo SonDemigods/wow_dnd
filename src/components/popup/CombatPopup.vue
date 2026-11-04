@@ -106,7 +106,8 @@
               :resource-system="sys"
             />
             <!-- P3-156：宠物 HP 条（仅当有激活的召唤物时显示） -->
-            <PetHpBar v-if="combatStore.hasActivePet && combatStore.activePet" :pet="combatStore.activePet" :affinity="petAffinity" />
+            <div :class="['pet-unit', petFx]">
+              <PetHpBar v-if="combatStore.hasActivePet && combatStore.activePet" :pet="combatStore.activePet" :affinity="petAffinity" />
             <!-- P3-1：宠物指令面板（姿态/锁定目标/指令技能） -->
             <div v-if="hasActivePet" class="pet-command-bar">
               <button
@@ -132,6 +133,7 @@
                 <option value="">技能·自动</option>
                 <option v-for="s in activePetSkillOptions" :key="s.id" :value="s.id">{{ s.name }}</option>
               </select>
+            </div>
             </div>
             <!-- Buff/Debuff 效果指示器 -->
             <template v-if="combatStore.playerEffects.effects.length > 0">
@@ -171,7 +173,7 @@
             <BaseIcon name="sword-clash" gradient="physical" :size="16" /> 普通攻击
           </button>
           <!-- P3-156：召唤宠物按钮（仅术士显示） -->
-          <button v-if="isPetClass" class="action-btn pet-btn" @click="openPetSummonModal" :disabled="!canAct">
+          <button v-if="isPetClass" :class="['action-btn', 'pet-btn', petBtnFx]" @click="openPetSummonModal" :disabled="!canAct">
             <BaseIcon name="game-icons:imp" gradient="buff" :size="16" /> {{ hasActivePet ? '宠物' : '召唤' }}
           </button>
           <button class="action-btn item-btn" @click="openItemModal" :disabled="!canAct || !hasConsumables">
@@ -284,6 +286,7 @@
       :resource-name="petResourceName"
       :has-active-pet="!!combatStore.hasActivePet"
       :active-pet-id="combatStore.activePet?.petId ?? null"
+      :class-id="characterStore.classId"
       @summon="handlePetSummon"
       @dismiss="handlePetDismiss"
       @close="showPetSummonModal = false"
@@ -662,6 +665,45 @@ function onPetSkillCommand(e: Event): void {
   petStore.setCommandSkill(value || null);
 }
 
+// ==================== P3-3：宠物演出反馈 ====================
+
+/** 宠物区域演出动效类（召唤弹出） */
+const petFx = ref('');
+/** 召唤按钮演出动效类（阵亡警示/可重召脉冲） */
+const petBtnFx = ref('');
+let petFxTimer: ReturnType<typeof setTimeout> | null = null;
+let petBtnFxTimer: ReturnType<typeof setTimeout> | null = null;
+
+function triggerPetFx(cls: string, duration = 900): void {
+  petFx.value = cls;
+  if (petFxTimer) clearTimeout(petFxTimer);
+  petFxTimer = setTimeout(() => { petFx.value = ''; }, duration);
+}
+
+function triggerPetBtnFx(cls: string, duration = 900): void {
+  petBtnFx.value = cls;
+  if (petBtnFxTimer) clearTimeout(petBtnFxTimer);
+  petBtnFxTimer = setTimeout(() => { petBtnFx.value = ''; }, duration);
+}
+
+/** 召唤成功：宠物区弹出动效 + 提示 */
+function onPetSummoned(data: { name: string }): void {
+  triggerPetFx('pet-fx-summon');
+  useToast().show({ message: `${data.name} 加入战斗`, type: 'success' });
+}
+
+/** 阵亡：召唤按钮红闪警示 + 提示 */
+function onPetDied(data: { name: string }): void {
+  triggerPetBtnFx('pet-btn-fx-death');
+  useToast().show({ message: `${data.name} 阵亡`, type: 'warning' });
+}
+
+/** 重召冷却结束：召唤按钮绿色脉冲 + 提示 */
+function onPetResummonReady(): void {
+  triggerPetBtnFx('pet-btn-fx-ready');
+  useToast().show({ message: '宠物已可以重新召唤', type: 'info' });
+}
+
 /** 处理宠物召唤 */
 function handlePetSummon(petType: import('@/modules/combat/pets').PetType): void {
   const result = combatStore.summonPet(petType);
@@ -965,6 +1007,10 @@ onMounted(async () => {
   eventBus.on(GameEvents.COMBAT_DODGE, onDodge);
   eventBus.on(GameEvents.COMBAT_BOSS_INTRO, onBossIntro);
   eventBus.on(GameEvents.COMBAT_BOSS_PHASE, onBossPhase);
+  // P3-3：宠物演出反馈信号
+  eventBus.on(GameEvents.PET_SUMMONED, onPetSummoned);
+  eventBus.on(GameEvents.PET_DIED, onPetDied);
+  eventBus.on(GameEvents.PET_RESUMMON_READY, onPetResummonReady);
   // P9-105 修复：改 async + await skillsStore.initialize + try-catch
   try {
     // 确保技能 Store 已初始化（上方监听已生效，此处的异步加载不阻塞事件接收）
@@ -984,6 +1030,13 @@ onUnmounted(() => {
   eventBus.off(GameEvents.COMBAT_DODGE, onDodge);
   eventBus.off(GameEvents.COMBAT_BOSS_INTRO, onBossIntro);
   eventBus.off(GameEvents.COMBAT_BOSS_PHASE, onBossPhase);
+  // P3-3：宠物演出反馈信号
+  eventBus.off(GameEvents.PET_SUMMONED, onPetSummoned);
+  eventBus.off(GameEvents.PET_DIED, onPetDied);
+  eventBus.off(GameEvents.PET_RESUMMON_READY, onPetResummonReady);
+  // P3-3：清理宠物演出动效定时器
+  if (petFxTimer) clearTimeout(petFxTimer);
+  if (petBtnFxTimer) clearTimeout(petBtnFxTimer);
   // 清理自动关闭定时器（来自 useCombatAutoClose）
   clearAutoCloseTimer();
   // 清理所有未触发的动画定时器，防止卸载后访问响应式状态
@@ -1322,6 +1375,42 @@ onUnmounted(() => {
   &:disabled {
     opacity: 0.45;
   }
+}
+
+/* P3-3：宠物演出反馈动效 */
+.pet-unit {
+  transition: filter 0.3s ease;
+
+  &.pet-fx-summon {
+    animation: pet-summon-anim 0.9s ease;
+  }
+}
+
+@keyframes pet-summon-anim {
+  0% { transform: scale(0.85); filter: brightness(2); }
+  40% { transform: scale(1.04); filter: brightness(1.4); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+
+.pet-btn {
+  &.pet-btn-fx-death {
+    animation: pet-btn-death-anim 0.9s ease;
+  }
+
+  &.pet-btn-fx-ready {
+    animation: pet-btn-ready-anim 0.9s ease;
+  }
+}
+
+@keyframes pet-btn-death-anim {
+  0%, 100% { box-shadow: none; transform: translateX(0); }
+  20%, 60% { border-color: #f87171; box-shadow: 0 0 10px rgba(248, 113, 113, 0.7); transform: translateX(-2px); }
+  40%, 80% { border-color: #f87171; box-shadow: 0 0 10px rgba(248, 113, 113, 0.7); transform: translateX(2px); }
+}
+
+@keyframes pet-btn-ready-anim {
+  0%, 100% { box-shadow: none; }
+  50% { border-color: #4ade80; box-shadow: 0 0 12px rgba(74, 222, 128, 0.8); }
 }
 
 .skill-btn {

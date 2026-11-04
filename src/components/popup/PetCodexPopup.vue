@@ -1,0 +1,329 @@
+<template>
+  <div v-if="visible" class="pet-codex-overlay" @click.self="handleClose">
+    <div class="pet-codex-modal">
+      <div class="pet-codex-header">
+        <span class="pet-codex-title">宠物图鉴</span>
+        <span class="pet-codex-progress">已收集 {{ unlockedIds.length }} / {{ total }}</span>
+        <button class="codex-close" @click="handleClose">
+          <BaseIcon :name="COMMON_ICONS.cancel" :size="16" />
+        </button>
+      </div>
+      <div class="pet-codex-body">
+        <div v-for="group in groups" :key="group.owner" class="codex-group">
+          <div :class="['codex-group-title', { 'group-foreign': group.owner !== currentOwner }]">
+            {{ group.label }}
+          </div>
+          <div
+            v-for="pet in group.pets"
+            :key="pet.id"
+            :class="['codex-pet-card', { 'codex-foreign': group.owner !== currentOwner }]"
+          >
+            <div class="codex-pet-icon"><BaseIcon :name="pet.icon" :size="26" /></div>
+            <div class="codex-pet-info">
+              <div class="codex-pet-name">
+                {{ pet.name }}
+                <span v-if="group.owner !== currentOwner" class="codex-foreign-tag">非本职业</span>
+                <span :class="['codex-badge', { 'badge-unlocked': isUnlocked(pet.id) }]">
+                  {{ isUnlocked(pet.id) ? '已解锁' : '未解锁' }}
+                </span>
+              </div>
+              <div class="codex-pet-desc">{{ pet.description }}</div>
+              <div class="codex-pet-stats">
+                <span class="codex-stat-item">HP {{ pet.attributes.baseHp }}</span>
+                <span class="codex-stat-item">攻击 {{ pet.attributes.baseDamage }}</span>
+                <span class="codex-stat-item">防御 {{ pet.attributes.baseDefense }}</span>
+                <span class="codex-stat-item">速度 {{ pet.attributes.baseSpeed }}</span>
+                <span class="codex-ai-tag">{{ aiLabels[pet.aiBehavior] }}</span>
+              </div>
+              <div class="codex-pet-skills">
+                <span
+                  v-for="skill in pet.skills"
+                  :key="skill.id"
+                  class="codex-skill-tag"
+                  :title="skill.description"
+                >{{ skill.name }}</span>
+              </div>
+            </div>
+            <div class="codex-pet-cost">
+              <span class="codex-cost-badge">{{ getCostText(pet) }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+/**
+ * @fileoverview 宠物图鉴弹窗组件（P2-3）
+ * @description 收集/查看全部宠物：按职业分组展示术士恶魔与猎人野兽，
+ *              含属性、技能、AI 行为与收集状态；非本职业宠物标记角标。
+ *              展示型组件，宠物静态数据直接读取，收集状态经 props 传入。
+ */
+import { computed } from 'vue';
+import BaseIcon from '@/components/common/BaseIcon.vue';
+import { COMMON_ICONS } from '@/config/icons';
+import { WARLOCK_PETS, HUNTER_PETS, type Pet, type PetOwner } from '@/modules/combat/pets';
+
+const props = defineProps<{
+  /** 是否显示弹窗 */
+  visible: boolean;
+  /** 已解锁的宠物类型 ID 列表（收集状态） */
+  unlockedIds: string[];
+  /** 当前角色职业 ID（用于标记非本职业宠物） */
+  classId: string;
+}>();
+
+const emit = defineEmits<{
+  (e: 'close'): void;
+}>();
+
+/** AI 行为中文标签 */
+const aiLabels: Record<string, string> = {
+  aggressive: '激进',
+  defensive: '防御',
+  caster: '施法',
+  controller: '控制',
+  support: '辅助',
+};
+
+/** 分组展示（术士恶魔 / 猎人野兽） */
+const groups = computed(() => [
+  { owner: 'warlock' as PetOwner, label: '术士恶魔', pets: Object.values(WARLOCK_PETS) as Pet[] },
+  { owner: 'hunter' as PetOwner, label: '猎人野兽', pets: Object.values(HUNTER_PETS) as Pet[] },
+]);
+
+/** 当前角色对应的宠物职业 */
+const currentOwner = computed<PetOwner>(() => (props.classId === 'hunter' ? 'hunter' : 'warlock'));
+
+/** 全部宠物数量 */
+const total = computed(() => Object.keys(WARLOCK_PETS).length + Object.keys(HUNTER_PETS).length);
+
+/** 收集状态 */
+function isUnlocked(petId: string): boolean {
+  return props.unlockedIds.includes(petId);
+}
+
+/** 获取宠物的资源消耗文本（R-1：统一 cost 字段） */
+function getCostText(pet: Pet): string {
+  return pet.resourceType === 'soul_shard' ? `${pet.cost} 灵魂碎片` : `${pet.cost} 集中值`;
+}
+
+/** 关闭弹窗 */
+function handleClose(): void {
+  emit('close');
+}
+</script>
+
+<style lang="less" scoped>
+.pet-codex-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  background: rgba(0, 0, 0, 0.75);
+  z-index: @z-item-modal;
+  .flex-center();
+  animation: fadeIn 0.2s ease;
+}
+
+.pet-codex-modal {
+  width: 90%;
+  max-width: 560px;
+  max-height: 82vh;
+  background: linear-gradient(135deg, rgba(30, 30, 45, 0.98), rgba(20, 20, 30, 0.98));
+  border-radius: @radius-md;
+  border: 1px solid rgba(167, 139, 250, 0.25);
+  box-shadow: 0 8px 32px @overlay-mid, 0 0 16px rgba(167, 139, 250, 0.1);
+  .flex-col();
+  overflow: hidden;
+}
+
+.pet-codex-header {
+  display: flex;
+  align-items: center;
+  gap: @spacing-sm;
+  padding: 12px 16px;
+  border-bottom: 1px solid @white-08;
+}
+
+.pet-codex-title {
+  font-size: @font-base;
+  font-weight: @font-weight-bold;
+  color: #a78bfa;
+}
+
+.pet-codex-progress {
+  flex: 1;
+  font-size: @font-xs;
+  color: @color-mid-gray;
+}
+
+.codex-close {
+  background: none;
+  border: none;
+  color: @color-mid-gray;
+  cursor: pointer;
+  padding: 4px;
+  .flex-center();
+  transition: color 0.2s ease;
+
+  &:hover {
+    color: #fff;
+  }
+}
+
+.pet-codex-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 16px;
+}
+
+.codex-group {
+  margin-bottom: 16px;
+}
+
+.codex-group-title {
+  font-size: @font-sm;
+  font-weight: @font-weight-bold;
+  color: #a78bfa;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+
+  &.group-foreign {
+    color: @color-mid-gray;
+  }
+}
+
+.codex-pet-card {
+  display: flex;
+  align-items: flex-start;
+  gap: @spacing-md;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  background: @white-03;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: @radius-sm;
+
+  &.codex-foreign {
+    opacity: 0.55;
+    filter: grayscale(0.4);
+  }
+}
+
+.codex-pet-icon {
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  .flex-center();
+  color: #a78bfa;
+  background: rgba(167, 139, 250, 0.1);
+  border-radius: @radius-sm;
+}
+
+.codex-pet-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.codex-pet-name {
+  font-size: @font-sm;
+  font-weight: @font-weight-bold;
+  color: #e0e0e0;
+  margin-bottom: 2px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.codex-foreign-tag {
+  font-size: 9px;
+  color: @color-dim-gray;
+  background: @overlay-light;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 0 5px;
+  border-radius: @radius-xs;
+  font-weight: @font-weight-normal;
+}
+
+.codex-badge {
+  font-size: 9px;
+  padding: 0 6px;
+  border-radius: @radius-xs;
+  color: @color-dim-gray;
+  background: @overlay-light;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-weight: @font-weight-normal;
+
+  &.badge-unlocked {
+    color: #4ade80;
+    background: rgba(74, 222, 128, 0.1);
+    border-color: rgba(74, 222, 128, 0.25);
+  }
+}
+
+.codex-pet-desc {
+  font-size: @font-xs;
+  color: @color-mid-gray;
+  margin-bottom: 4px;
+  line-height: 1.4;
+}
+
+.codex-pet-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 4px;
+
+  .codex-stat-item {
+    font-size: 10px;
+    color: @color-dim-gray;
+    background: @overlay-light;
+    padding: 1px 6px;
+    border-radius: @radius-xs;
+  }
+}
+
+.codex-ai-tag {
+  font-size: 10px;
+  color: #93c5fd;
+  background: rgba(147, 197, 253, 0.1);
+  border: 1px solid rgba(147, 197, 253, 0.2);
+  padding: 1px 6px;
+  border-radius: @radius-xs;
+}
+
+.codex-pet-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+
+  .codex-skill-tag {
+    font-size: 10px;
+    color: #a78bfa;
+    background: rgba(167, 139, 250, 0.1);
+    padding: 1px 6px;
+    border-radius: @radius-xs;
+    border: 1px solid rgba(167, 139, 250, 0.15);
+    cursor: help;
+  }
+}
+
+.codex-pet-cost {
+  flex-shrink: 0;
+  .flex-center();
+}
+
+.codex-cost-badge {
+  font-size: @font-xs;
+  color: #a78bfa;
+  background: rgba(167, 139, 250, 0.1);
+  padding: 4px 8px;
+  border-radius: @radius-sm;
+  border: 1px solid rgba(167, 139, 250, 0.2);
+}
+</style>
