@@ -16,6 +16,7 @@ export type {
   PetSkill,
   PetSkillEffect,
   PetSkillDispel,
+  PetDefinition,
   WarlockPet,
   HunterPet,
   Pet,
@@ -73,6 +74,9 @@ export {
   getPetDefinition,
   getPetResourceCost,
   getDefaultUnlockedPets,
+  // R-1：统一宠物查询（合并原术士/猎人分叉查询）
+  getAllPetDefinitions,
+  getSummonablePetDefinitions,
   // P1-1：宠物属性与职业强关联
   getPetDamageType,
   calculatePetOwnerAttackBonus,

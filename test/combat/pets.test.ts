@@ -124,7 +124,7 @@ describe('WARLOCK_PETS 召唤物数据', () => {
     const pet = WARLOCK_PETS.imp;
 
     it('消耗 1 灵魂碎片', () => {
-      expect(pet.soulShardCost).toBe(1);
+      expect(pet.cost).toBe(1);
     });
 
     it('永久存在（duration=0）', () => {
@@ -149,7 +149,7 @@ describe('WARLOCK_PETS 召唤物数据', () => {
     const pet = WARLOCK_PETS.voidwalker;
 
     it('消耗 1 灵魂碎片', () => {
-      expect(pet.soulShardCost).toBe(1);
+      expect(pet.cost).toBe(1);
     });
 
     it('AI 行为为 defensive（坦克）', () => {
@@ -166,7 +166,7 @@ describe('WARLOCK_PETS 召唤物数据', () => {
     const pet = WARLOCK_PETS.succubus;
 
     it('消耗 2 灵魂碎片', () => {
-      expect(pet.soulShardCost).toBe(2);
+      expect(pet.cost).toBe(2);
     });
 
     it('AI 行为为 controller', () => {
@@ -182,7 +182,7 @@ describe('WARLOCK_PETS 召唤物数据', () => {
     const pet = WARLOCK_PETS.felhunter;
 
     it('消耗 2 灵魂碎片', () => {
-      expect(pet.soulShardCost).toBe(2);
+      expect(pet.cost).toBe(2);
     });
 
     it('AI 行为为 support', () => {
@@ -198,7 +198,7 @@ describe('WARLOCK_PETS 召唤物数据', () => {
     const pet = WARLOCK_PETS.doomguard;
 
     it('消耗 3 灵魂碎片（最贵）', () => {
-      expect(pet.soulShardCost).toBe(3);
+      expect(pet.cost).toBe(3);
     });
 
     it('限时 10 回合', () => {

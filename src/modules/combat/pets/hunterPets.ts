@@ -63,7 +63,9 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         priority: 8
       }
     ],
+    cost: 30,
     focusCost: 30,
+    soulShardCost: 0,
     duration: 0,
     owner: 'hunter',
     resourceType: 'focus'
@@ -116,7 +118,9 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         effects: [{ type: 'defense_up', value: 30, turns: 3, target: 'self' }]
       }
     ],
+    cost: 30,
     focusCost: 30,
+    soulShardCost: 0,
     duration: 0,
     owner: 'hunter',
     resourceType: 'focus'
@@ -171,7 +175,9 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         priority: 9
       }
     ],
+    cost: 40,
     focusCost: 40,
+    soulShardCost: 0,
     duration: 0,
     owner: 'hunter',
     resourceType: 'focus'
@@ -224,7 +230,9 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         effects: [{ type: 'attack_down', value: 15, turns: 2, target: 'enemy' }]
       }
     ],
+    cost: 40,
     focusCost: 40,
+    soulShardCost: 0,
     duration: 0,
     owner: 'hunter',
     resourceType: 'focus'
@@ -276,7 +284,9 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         effects: [{ type: 'attack_down', value: 20, turns: 2, target: 'enemy' }]
       }
     ],
+    cost: 80,
     focusCost: 80,
+    soulShardCost: 0,
     duration: 8,
     owner: 'hunter',
     resourceType: 'focus'
@@ -311,5 +321,5 @@ export function getAllHunterPets(): HunterPet[] {
  * @returns 可召唤的猎人宠物列表
  */
 export function getSummonableHunterPets(focus: number): HunterPet[] {
-  return Object.values(HUNTER_PETS).filter(pet => pet.focusCost <= focus);
+  return Object.values(HUNTER_PETS).filter(pet => pet.cost <= focus);
 }

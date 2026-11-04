@@ -158,72 +158,50 @@ export interface PetSkill {
 }
 
 /**
- * 术士召唤物定义接口
+ * 统一宠物定义接口（R-1：合并原术士/猎人两套定义）
  *
- * @property {WarlockPetType} id - 召唤物 ID
- * @property {string} name - 召唤物名称
- * @property {string} icon - 召唤物图标（Iconify 格式）
- * @property {string} description - 召唤物描述
- * @property {PetAIBehavior} aiBehavior - AI 行为类型
- * @property {PetBaseAttributes} attributes - 基础属性
- * @property {PetSkill[]} skills - 可用技能列表
- * @property {number} soulShardCost - 召唤所需灵魂碎片
- * @property {number} duration - 持续回合数（0 表示永久，直到被解散或死亡）
- * @property {PetOwner} owner - 所有者职业（术士固定为 'warlock'）
- * @property {'soul_shard'} resourceType - 资源类型（术士固定为灵魂碎片）
- */
-export interface WarlockPet {
-  id: WarlockPetType;
-  name: string;
-  icon: string;
-  description: string;
-  aiBehavior: PetAIBehavior;
-  attributes: PetBaseAttributes;
-  skills: PetSkill[];
-  soulShardCost: number;
-  duration: number;
-  owner: PetOwner;
-  resourceType: 'soul_shard';
-}
-
-/**
- * 猎人野兽宠物定义接口（P3-156 扩展）
+ * 消耗字段合并为单一 `cost`，数量语义由 `resourceType` 决定
+ * （`soul_shard`=灵魂碎片、`focus`=集中值），消除双字段分支。
  *
- * 与 WarlockPet 结构类似，但消耗集中值（focus）而非灵魂碎片。
- *
- * @property {HunterPetType} id - 宠物 ID
+ * @property {PetType} id - 宠物 ID
  * @property {string} name - 宠物名称
- * @property {string} icon - 宠物图标
+ * @property {string} icon - 宠物图标（Iconify 格式）
  * @property {string} description - 宠物描述
  * @property {PetAIBehavior} aiBehavior - AI 行为类型
  * @property {PetBaseAttributes} attributes - 基础属性
  * @property {PetSkill[]} skills - 可用技能列表
- * @property {number} focusCost - 召唤所需集中值
- * @property {number} duration - 持续回合数（0 表示永久）
- * @property {PetOwner} owner - 所有者职业（猎人固定为 'hunter'）
- * @property {'focus'} resourceType - 资源类型（猎人固定为集中值）
+ * @property {number} cost - 召唤资源消耗（语义由 resourceType 决定）
+ * @property {number} duration - 持续回合数（0 表示永久，直到被解散或死亡）
+ * @property {PetOwner} owner - 所有者职业（'warlock' 或 'hunter'）
+ * @property {'soul_shard' | 'focus'} resourceType - 资源类型
  */
-export interface HunterPet {
-  id: HunterPetType;
+export interface PetDefinition {
+  id: PetType;
   name: string;
   icon: string;
   description: string;
   aiBehavior: PetAIBehavior;
   attributes: PetBaseAttributes;
   skills: PetSkill[];
-  focusCost: number;
+  cost: number;
   duration: number;
   owner: PetOwner;
-  resourceType: 'focus';
+  resourceType: 'soul_shard' | 'focus';
+  /** @deprecated R-1 迁移期兼容字段，界面切换到 cost 后移除 */
+  soulShardCost: number;
+  /** @deprecated R-1 迁移期兼容字段，界面切换到 cost 后移除 */
+  focusCost: number;
 }
 
 /**
- * 通用宠物定义联合类型（术士 + 猎人）
- *
- * 在需要同时处理两种宠物的场景中使用（如 PetSummonPopup 通用 UI）。
- * 使用时通过 `owner` 字段进行类型收窄。
+ * 通用宠物定义类型（术士 + 猎人，R-1 起为统一 PetDefinition）
  */
-export type Pet = WarlockPet | HunterPet;
+export type Pet = PetDefinition;
+
+/** 兼容别名（R-1 迁移期保留，等价于 PetDefinition） */
+export type WarlockPet = PetDefinition;
+/** 兼容别名（R-1 迁移期保留，等价于 PetDefinition） */
+export type HunterPet = PetDefinition;
 
 // ============================================================================
 // 召唤物运行时状态接口

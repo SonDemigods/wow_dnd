@@ -66,7 +66,7 @@ describe('hunterPets 数据完整性', () => {
       expect(pet.attributes).toBeDefined();
       expect(pet.skills).toBeInstanceOf(Array);
       expect(pet.skills.length).toBeGreaterThanOrEqual(3);
-      expect(pet.focusCost).toBeGreaterThan(0);
+      expect(pet.cost).toBeGreaterThan(0);
       expect(pet.duration).toBeGreaterThanOrEqual(0);
       // P3-156 扩展字段
       expect(pet.owner).toBe('hunter');
@@ -101,12 +101,12 @@ describe('hunterPets 数据完整性', () => {
   });
 
   it('集中值消耗与宠物强度成正比（魔暴龙最高）', () => {
-    expect(HUNTER_PETS.devilsaur.focusCost).toBe(80);
-    expect(HUNTER_PETS.devilsaur.focusCost).toBeGreaterThan(HUNTER_PETS.wolf.focusCost);
-    expect(HUNTER_PETS.wolf.focusCost).toBe(30);
-    expect(HUNTER_PETS.bear.focusCost).toBe(30);
-    expect(HUNTER_PETS.cat.focusCost).toBe(40);
-    expect(HUNTER_PETS.boar.focusCost).toBe(40);
+    expect(HUNTER_PETS.devilsaur.cost).toBe(80);
+    expect(HUNTER_PETS.devilsaur.cost).toBeGreaterThan(HUNTER_PETS.wolf.cost);
+    expect(HUNTER_PETS.wolf.cost).toBe(30);
+    expect(HUNTER_PETS.bear.cost).toBe(30);
+    expect(HUNTER_PETS.cat.cost).toBe(40);
+    expect(HUNTER_PETS.boar.cost).toBe(40);
   });
 
   it('DEFAULT_UNLOCKED_HUNTER_PETS 默认解锁狼和熊', () => {
@@ -162,12 +162,12 @@ describe('service 通用函数（getPetDefinition / getPetResourceCost）', () =
     expect(pet.name).toBe('荒野之狼');
   });
 
-  it('getPetResourceCost 对术士宠物返回 soulShardCost', () => {
+  it('getPetResourceCost 对术士宠物返回统一 cost（R-1）', () => {
     const pet = getPetDefinition('imp');
     expect(getPetResourceCost(pet)).toBe(1);
   });
 
-  it('getPetResourceCost 对猎人宠物返回 focusCost', () => {
+  it('getPetResourceCost 对猎人宠物返回统一 cost（R-1）', () => {
     const pet = getPetDefinition('wolf');
     expect(getPetResourceCost(pet)).toBe(30);
     const devilsaur = getPetDefinition('devilsaur');

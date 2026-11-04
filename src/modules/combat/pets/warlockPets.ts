@@ -63,7 +63,9 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         effects: [{ type: 'regen', value: 8, turns: 3, target: 'owner' }]
       }
     ],
+    cost: 1,
     soulShardCost: 1,
+    focusCost: 0,
     duration: 0,
     owner: 'warlock',
     resourceType: 'soul_shard'
@@ -117,7 +119,9 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         effects: [{ type: 'defense_up', value: 30, turns: 4, target: 'self' }]
       }
     ],
+    cost: 1,
     soulShardCost: 1,
+    focusCost: 0,
     duration: 0,
     owner: 'warlock',
     resourceType: 'soul_shard'
@@ -170,7 +174,9 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         effects: [{ type: 'speed_down', value: 20, turns: 2, target: 'enemy' }]
       }
     ],
+    cost: 2,
     soulShardCost: 2,
+    focusCost: 0,
     duration: 0,
     owner: 'warlock',
     resourceType: 'soul_shard'
@@ -224,7 +230,9 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         dispel: { target: 'enemy', count: 1, kind: 'buff' }
       }
     ],
+    cost: 2,
     soulShardCost: 2,
+    focusCost: 0,
     duration: 0,
     owner: 'warlock',
     resourceType: 'soul_shard'
@@ -279,7 +287,9 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         ]
       }
     ],
+    cost: 3,
     soulShardCost: 3,
+    focusCost: 0,
     duration: 10,
     owner: 'warlock',
     resourceType: 'soul_shard'
@@ -314,5 +324,5 @@ export function getAllPets(): WarlockPet[] {
  * @returns 可召唤的召唤物列表
  */
 export function getSummonablePets(soulShards: number): WarlockPet[] {
-  return Object.values(WARLOCK_PETS).filter(pet => pet.soulShardCost <= soulShards);
+  return Object.values(WARLOCK_PETS).filter(pet => pet.cost <= soulShards);
 }

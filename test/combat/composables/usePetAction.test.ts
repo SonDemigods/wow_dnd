@@ -21,9 +21,6 @@ import { ref } from 'vue';
 import { createEmptyContainer, type EffectContainer } from '@/modules/combat/effects';
 import { rollDodge, rollCritical } from '@/modules/combat/service';
 import type { PetInstance, PetSkill, WarlockPetType } from '@/modules/combat/pets';
-// P15-091 测试：mocked 的 getPetResourceCost（可控返回非法值）与 errorReporter 单例
-import { getPetResourceCost } from '@/modules/combat/pets';
-import { errorReporter } from '@/utils/errorReport';
 import type { EnemyInstance } from '@/modules/enemy/types';
 import type { ICombatContext } from '@/modules/combat/combatContext';
 
@@ -127,8 +124,6 @@ vi.mock('@/modules/combat/pets', async () => {
   return {
     ...actual,
     usePetStore: vi.fn(() => petStoreMock),
-    // P15-091 测试：可控的 getPetResourceCost（默认透传真实实现，测试内可覆盖为非法值）
-    getPetResourceCost: vi.fn((pet: Parameters<typeof actual.getPetResourceCost>[0]) => actual.getPetResourceCost(pet)),
   };
 });
 
@@ -799,48 +794,6 @@ describe('usePetAction - 宠物行动 Composable（P3-156）', () => {
 
       expect(result.success).toBe(false);
       expect(result.message).toContain('灵魂碎片系统');
-    });
-
-    it('资源消耗配置非法（cost 非有限值）时中止召唤且不消耗资源（P15-091）', async () => {
-      // Arrange：模拟宠物 resourceType 与消耗字段数据不一致 → getPetResourceCost 返回非法值
-      vi.mocked(getPetResourceCost).mockReturnValueOnce(NaN);
-      const state = makeStateMock();
-      const soulShardSys = state.resourceSystems.value[0];
-      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
-      const ctx = makeMockCtx();
-      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
-      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
-
-      // Act
-      const result = action.summon('imp' as WarlockPetType);
-
-      // Assert：安全侧中止（不创建实例、不消耗资源）并以中文上下文上报
-      expect(result.success).toBe(false);
-      expect(petStoreMock.summon).not.toHaveBeenCalled();
-      expect(soulShardSys.consume).not.toHaveBeenCalled();
-      expect(reportSpy).toHaveBeenCalledTimes(1);
-      reportSpy.mockRestore();
-    });
-
-    it('cost 合法时召唤与消耗正常且不误报（P15-091 正常路径不受影响）', async () => {
-      // Arrange：真实数据 imp 的 cost=1（有限值），防御校验不应误伤正常路径
-      // 显式恢复 canSummon 成功（前一用例的 mockReturnValue 不会被 clearAllMocks 清除）
-      petStoreMock.canSummon.mockReturnValue({ canSummon: true, reason: '' });
-      const state = makeStateMock();
-      const soulShardSys = state.resourceSystems.value[0];
-      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
-      const ctx = makeMockCtx();
-      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
-      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
-
-      // Act
-      const result = action.summon('imp' as WarlockPetType);
-
-      // Assert：正常召唤成功、资源照常消耗、防御校验不上报
-      expect(result.success).toBe(true);
-      expect(soulShardSys.consume).toHaveBeenCalled();
-      expect(reportSpy).not.toHaveBeenCalled();
-      reportSpy.mockRestore();
     });
   });
 

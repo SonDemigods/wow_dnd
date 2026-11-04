@@ -17,8 +17,8 @@ import type {
   HunterPetType,
 } from './types';
 import { PET_SUMMON_CONFIG } from './types';
-import { DEFAULT_UNLOCKED_PETS, getPetByType } from './warlockPets';
-import { DEFAULT_UNLOCKED_HUNTER_PETS, getHunterPetByType } from './hunterPets';
+import { WARLOCK_PETS, DEFAULT_UNLOCKED_PETS, getPetByType } from './warlockPets';
+import { HUNTER_PETS, DEFAULT_UNLOCKED_HUNTER_PETS, getHunterPetByType } from './hunterPets';
 import type { Stats } from '@/modules/character/types';
 import type { Attributes } from '@/modules/character/types';
 import { generateId } from '@/utils/db-helpers';
@@ -43,16 +43,32 @@ export function getPetDefinition(petType: PetType): Pet {
 }
 
 /**
- * 获取宠物的资源消耗量（通用版）
+ * 获取宠物的资源消耗量（R-1：统一 cost 字段）
  *
  * @param pet - 宠物定义
- * @returns 资源消耗数量
+ * @returns 资源消耗数量（语义由 resourceType 决定）
  */
 export function getPetResourceCost(pet: Pet): number {
-  if (pet.resourceType === 'soul_shard') {
-    return pet.soulShardCost;
-  }
-  return pet.focusCost;
+  return pet.cost;
+}
+
+/**
+ * 获取全部宠物定义（R-1：合并原 getAllPets / getAllHunterPets）
+ *
+ * @param owner - 所有者职业
+ */
+export function getAllPetDefinitions(owner: PetOwner): Pet[] {
+  return owner === 'warlock' ? Object.values(WARLOCK_PETS) : Object.values(HUNTER_PETS);
+}
+
+/**
+ * 按资源数量筛选可召唤宠物（R-1：合并原 getSummonablePets / getSummonableHunterPets）
+ *
+ * @param owner - 所有者职业
+ * @param resourceAmount - 当前资源数量（灵魂碎片或集中值）
+ */
+export function getSummonablePetDefinitions(owner: PetOwner, resourceAmount: number): Pet[] {
+  return getAllPetDefinitions(owner).filter(pet => pet.cost <= resourceAmount);
 }
 
 /**
@@ -222,7 +238,7 @@ export function canSummonPet(
 
   // 3. 检查资源是否足够
   const pet = getPetDefinition(petType);
-  const cost = getPetResourceCost(pet);
+  const cost = pet.cost;
   if (resourceAmount < cost) {
     const resourceName = pet.resourceType === 'soul_shard' ? '灵魂碎片' : '集中值';
     return {
@@ -735,5 +751,5 @@ export function getActivePetDefinition(state: PetSystemState): Pet | null {
  */
 export function getActivePetSoulShardCost(state: PetSystemState): number {
   const def = getActivePetDefinition(state);
-  return def ? getPetResourceCost(def) : 0;
+  return def ? def.cost : 0;
 }
