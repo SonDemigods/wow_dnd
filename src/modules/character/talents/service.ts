@@ -153,6 +153,14 @@ export interface TalentEffectSummary {
   statBonuses: Record<string, number>;
   /** 伤害倍率总和（damage_multiplier） */
   damageMultiplier: number;
+  /**
+   * 宠物分支伤害倍率总和（P1-1：宠物属性与职业强关联）
+   *
+   * 仅宠物专属分支（猎人野兽掌握 hunter_beast / 术士恶魔学识 warlock_demon）
+   * 的 damage_multiplier 计入此字段，供宠物伤害计算使用；
+   * 其他分支（射击/生存/痛苦/毁灭等）只强化主人自身，不影响宠物。
+   */
+  petDamageMultiplier: number;
   /** 伤害减免总和（damage_reduction） */
   damageReduction: number;
   /** 暴击率加成总和（crit_bonus） */
@@ -177,6 +185,7 @@ export function createEmptyEffectSummary(): TalentEffectSummary {
   return {
     statBonuses: {},
     damageMultiplier: 0,
+    petDamageMultiplier: 0,
     damageReduction: 0,
     critBonus: 0,
     resourceBonuses: {},
@@ -189,6 +198,21 @@ export function createEmptyEffectSummary(): TalentEffectSummary {
 }
 
 /**
+ * 宠物伤害天赋分支前缀（P1-1：宠物伤害倍率与主人职业强关联）
+ *
+ * 仅猎人野兽掌握（hunter_beast_*）/ 术士恶魔学识（warlock_demon_*）分支的
+ * damage_multiplier 对宠物生效，其他分支只强化主人自身。
+ */
+const PET_DAMAGE_TALENT_PREFIXES = ['hunter_beast_', 'warlock_demon_'];
+
+/**
+ * 判断天赋是否属于宠物伤害分支（P1-1）
+ */
+function isPetDamageTalent(talentId: string): boolean {
+  return PET_DAMAGE_TALENT_PREFIXES.some(prefix => talentId.startsWith(prefix));
+}
+
+/**
  * 累加单个天赋效果到聚合结果
  *
  * P3-139 修复：基于可辨识联合类型，TS 自动收窄每个 case 的 effect 形状，
@@ -197,8 +221,9 @@ export function createEmptyEffectSummary(): TalentEffectSummary {
  * @param summary - 聚合结果对象（会被修改）
  * @param effect - 天赋效果
  * @param rank - 当前天赋等级
+ * @param talentId - 天赋 ID（P1-1：判断是否属于宠物伤害分支）
  */
-function accumulateEffect(summary: TalentEffectSummary, effect: TalentEffect, rank: number): void {
+function accumulateEffect(summary: TalentEffectSummary, effect: TalentEffect, rank: number, talentId: string): void {
   if (rank <= 0) return;
 
   // P3-156 新增：unlock_pet 是一次性解锁效果，不参与数值累加，
@@ -222,6 +247,10 @@ function accumulateEffect(summary: TalentEffectSummary, effect: TalentEffect, ra
     }
     case 'damage_multiplier':
       summary.damageMultiplier += totalValue;
+      // P1-1：宠物专属分支（hunter_beast/warlock_demon）的伤害倍率单独聚合，供宠物伤害使用
+      if (isPetDamageTalent(talentId)) {
+        summary.petDamageMultiplier += totalValue;
+      }
       break;
     case 'damage_reduction':
       summary.damageReduction += totalValue;
@@ -279,7 +308,7 @@ export function calculateTalentEffects(
       if (rank <= 0) continue;
 
       for (const effect of talent.effects) {
-        accumulateEffect(summary, effect, rank);
+        accumulateEffect(summary, effect, rank, talent.id);
       }
     }
   }

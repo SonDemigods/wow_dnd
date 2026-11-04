@@ -402,6 +402,8 @@ describe('talents/service - 天赋纯函数服务层', () => {
         specialEffects: [],
         skillEnhancements: [],
         unlockedPets: [],
+        // P1-1：宠物分支伤害倍率聚合字段
+        petDamageMultiplier: 0,
       });
     });
 
@@ -496,6 +498,75 @@ describe('talents/service - 天赋纯函数服务层', () => {
       vi.mocked(getTalentTreesByClassId).mockReturnValue([tree]);
       const summary = calculateTalentEffects('warrior', { t1: 3 });
       expect(summary.damageMultiplier).toBeCloseTo(0.3);
+    });
+
+    it('petDamageMultiplier：hunter_beast 分支的 damage_multiplier 单独聚合（P1-1）', () => {
+      const tree = makeTree({
+        talents: [
+          makeTalent({
+            id: 'hunter_beast_t3',
+            effects: [makeEffect({ type: 'damage_multiplier', valuePerRank: 0.08 })],
+          }),
+        ],
+      });
+      vi.mocked(getTalentTreesByClassId).mockReturnValue([tree]);
+      const summary = calculateTalentEffects('hunter', { hunter_beast_t3: 2 });
+      expect(summary.petDamageMultiplier).toBeCloseTo(0.16);
+      // 全局聚合同样累加（供玩家自身伤害使用）
+      expect(summary.damageMultiplier).toBeCloseTo(0.16);
+    });
+
+    it('petDamageMultiplier：warlock_demon 分支同样聚合（P1-1）', () => {
+      const tree = makeTree({
+        talents: [
+          makeTalent({
+            id: 'warlock_demon_t3',
+            effects: [makeEffect({ type: 'damage_multiplier', valuePerRank: 0.09 })],
+          }),
+        ],
+      });
+      vi.mocked(getTalentTreesByClassId).mockReturnValue([tree]);
+      const summary = calculateTalentEffects('warlock', { warlock_demon_t3: 1 });
+      expect(summary.petDamageMultiplier).toBeCloseTo(0.09);
+    });
+
+    it('petDamageMultiplier：非宠物分支不计入（P1-1 职业强关联）', () => {
+      const tree = makeTree({
+        talents: [
+          makeTalent({
+            id: 'hunter_marks_t2',
+            effects: [makeEffect({ type: 'damage_multiplier', valuePerRank: 0.08 })],
+          }),
+          makeTalent({
+            id: 'warlock_dest_t1',
+            effects: [makeEffect({ type: 'damage_multiplier', valuePerRank: 0.06 })],
+          }),
+        ],
+      });
+      vi.mocked(getTalentTreesByClassId).mockReturnValue([tree]);
+      const summary = calculateTalentEffects('hunter', { hunter_marks_t2: 2, warlock_dest_t1: 1 });
+      // 仅全局聚合累加，宠物倍率保持 0
+      expect(summary.damageMultiplier).toBeCloseTo(0.22);
+      expect(summary.petDamageMultiplier).toBe(0);
+    });
+
+    it('petDamageMultiplier：宠物分支与非宠物分支混合累加（P1-1）', () => {
+      const tree = makeTree({
+        talents: [
+          makeTalent({
+            id: 'hunter_beast_t3',
+            effects: [makeEffect({ type: 'damage_multiplier', valuePerRank: 0.08 })],
+          }),
+          makeTalent({
+            id: 'hunter_marks_t2',
+            effects: [makeEffect({ type: 'damage_multiplier', valuePerRank: 0.08 })],
+          }),
+        ],
+      });
+      vi.mocked(getTalentTreesByClassId).mockReturnValue([tree]);
+      const summary = calculateTalentEffects('hunter', { hunter_beast_t3: 1, hunter_marks_t2: 1 });
+      expect(summary.damageMultiplier).toBeCloseTo(0.16);
+      expect(summary.petDamageMultiplier).toBeCloseTo(0.08);
     });
 
     it('damage_reduction 累加', () => {

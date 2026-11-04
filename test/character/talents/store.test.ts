@@ -186,6 +186,7 @@ describe('useTalentStore - 天赋 Store', () => {
       expect(store.effectSummary).toEqual({
         statBonuses: {},
         damageMultiplier: 0,
+        petDamageMultiplier: 0,
         damageReduction: 0,
         critBonus: 0,
         resourceBonuses: {},

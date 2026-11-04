@@ -365,12 +365,12 @@ export function useCombatAnimations(options: UseCombatAnimationsOptions) {
     amount: number;
     damageType: string;
     targetName: string;
-    actorType: 'player' | 'enemy';
+    actorType: 'player' | 'enemy' | 'pet';
     enemyId?: string;
   }): void {
     if (options.isUnmounted.value) return;
-    // 震动目标：玩家暴击震敌人，敌人暴击震玩家
-    const shakeTarget = data.actorType === 'player' ? 'enemy' : 'player';
+    // 震动目标：玩家/宠物暴击震敌人，敌人暴击震玩家
+    const shakeTarget = data.actorType === 'enemy' ? 'player' : 'enemy';
     // P14-205 修复：玩家暴击时 enemyId 为 undefined 不应 shake（无目标元素，会误震玩家方）
     if (shakeTarget === 'enemy' && !data.enemyId) {
       triggerScreenFlash('crit');

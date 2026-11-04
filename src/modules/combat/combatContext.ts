@@ -88,6 +88,11 @@ export interface ICombatQuery {
   /** 天赋域（只读）：来自 useTalentStore 的效果聚合 */
   talent: {
     readonly damageMultiplier: number;
+    /**
+     * P1-1：宠物分支伤害倍率（hunter_beast/warlock_demon 分支的 damage_multiplier 之和）。
+     * 可选属性，既有 mock 上下文无需同步补齐（宠物侧按 ?? 0 兜底）。
+     */
+    readonly petDamageMultiplier?: number;
     readonly damageReduction: number;
     readonly resourceBonuses: Record<string, number>;
     readonly skillEnhancements: Array<{ skillId: string; value: number }>;
@@ -287,6 +292,8 @@ export function createCombatContext(): ICombatContext {
     talent: {
       // P8-006 修复：所有 getter 复用顶部已创建的 talentStore，避免重复调用 useTalentStore()
       get damageMultiplier() { return talentStore.effectSummary.damageMultiplier; },
+      // P1-1：宠物分支伤害倍率（hunter_beast/warlock_demon）
+      get petDamageMultiplier() { return talentStore.effectSummary.petDamageMultiplier; },
       get damageReduction() { return talentStore.effectSummary.damageReduction; },
       get resourceBonuses() { return talentStore.effectSummary.resourceBonuses; },
       get skillEnhancements() { return talentStore.effectSummary.skillEnhancements; },

@@ -109,6 +109,7 @@ export const useTalentStore = defineStore('talent', () => {
       return {
         statBonuses: {},
         damageMultiplier: 0,
+        petDamageMultiplier: 0,
         damageReduction: 0,
         critBonus: 0,
         resourceBonuses: {},
