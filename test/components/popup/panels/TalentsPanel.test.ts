@@ -1,9 +1,10 @@
 /**
- * @fileoverview TalentPopup 天赋弹窗组件单元测试（P15-985 补充）
+ * @fileoverview TalentsPanel 天赋面板内容组件单元测试
  *
- * 覆盖 TalentPopup.vue 的"重置天赋"确认流程：
+ * 覆盖 TalentsPanel.vue 的"重置天赋"确认流程（P15-985 语义，
+ * 随 TalentPopup.vue 死代码删除自 TalentPopup.test.ts 迁移而来）：
  * 1. P15-985：resetAllAllocations 失败（reject）时不得提示"已重置"，
- *    需给出中文失败提示（原实现未 await 假成功 + unhandled rejection）
+ *    需给出中文失败提示（避免假成功 + unhandled rejection）
  * 2. P15-985：resetAllAllocations 成功后才提示"已重置所有天赋分配"
  *
  * 遵循 code_rule：
@@ -13,9 +14,9 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
-import TalentPopup from '@/components/popup/TalentPopup.vue';
+import TalentsPanel from '@/components/popup/panels/TalentsPanel.vue';
 import { useTalentStore } from '@/modules/character/talents';
-import { createStubPinia } from '../../utils/setup';
+import { createStubPinia } from '../../../utils/setup';
 
 vi.mock('@iconify/vue', async () => {
   const { defineComponent, h } = await import('vue');
@@ -35,7 +36,7 @@ vi.mock('@iconify/vue', async () => {
   };
 });
 
-describe('TalentPopup 天赋弹窗组件', () => {
+describe('TalentsPanel 天赋面板内容组件', () => {
   beforeEach(() => {
     vi.useRealTimers();
   });
@@ -52,14 +53,13 @@ describe('TalentPopup 天赋弹窗组件', () => {
   }
 
   // P15-985 修复：重置为 async，失败不得假报"已重置"
-  describe('P15-985 重置天赋 await 化', () => {
-    it('P15-985：resetAllAllocations 拒绝时不提示"已重置"，给出失败提示', async () => {
+  describe('重置天赋 await 化（P15-985）', () => {
+    it('resetAllAllocations 拒绝时不提示"已重置"，给出失败提示', async () => {
       // Arrange：重置操作模拟持久化失败
       const { pinia, talentStore } = setupAllocated();
       vi.mocked(talentStore.resetAllAllocations).mockRejectedValue(new Error('模拟持久化失败'));
 
-      const wrapper = mount(TalentPopup, {
-        props: { visible: true },
+      const wrapper = mount(TalentsPanel, {
         global: { plugins: [pinia] },
       });
 
@@ -70,21 +70,20 @@ describe('TalentPopup 天赋弹窗组件', () => {
       await resetBtn.trigger('click');
       await flushPromises();
 
-      // Assert：只见失败提示，不见"已重置"；重置操作确实被发起一次
+      // Assert：只见失败提示（T3-3：展示具体失败原因），不见"已重置"；重置操作确实被发起一次
       const toast = wrapper.find('.talent-toast');
       expect(toast.exists()).toBe(true);
-      expect(toast.text()).toContain('重置天赋失败');
+      expect(toast.text()).toContain('模拟持久化失败');
       expect(toast.text()).not.toContain('已重置');
       expect(talentStore.resetAllAllocations).toHaveBeenCalledTimes(1);
     });
 
-    it('P15-985：resetAllAllocations 成功后才提示"已重置所有天赋分配"', async () => {
+    it('resetAllAllocations 成功后才提示"已重置所有天赋分配"', async () => {
       // Arrange：重置操作成功
       const { pinia, talentStore } = setupAllocated();
       vi.mocked(talentStore.resetAllAllocations).mockResolvedValue(undefined);
 
-      const wrapper = mount(TalentPopup, {
-        props: { visible: true },
+      const wrapper = mount(TalentsPanel, {
         global: { plugins: [pinia] },
       });
 

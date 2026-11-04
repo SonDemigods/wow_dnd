@@ -242,7 +242,7 @@ wow_dnd/
     │   │   ├── RiskIndicator.vue   # 风险指示器
     │   │   ├── MenuBadge.vue       # 菜单角标组件
     │   │   └── PetHpBar.vue        # 宠物血条组件
-    │   ├── popup/                # 弹窗组件（18 个 + panels/ 8 个面板子组件）
+    │   ├── popup/                # 弹窗组件（17 个 + panels/ 8 个面板子组件）
     │   │   ├── CharacterInfoPopup.vue # 角色详情弹窗（分段：概览/属性/装备/坐骑）
     │   │   ├── InventoryPopup.vue     # 背包弹窗（搜索/筛选/排序）
     │   │   ├── CombatPopup.vue        # 战斗界面弹窗
@@ -251,7 +251,6 @@ wow_dnd/
     │   │   ├── ShopPopup.vue          # 商店交易弹窗
     │   │   ├── QuestBoardPopup.vue    # 任务板弹窗
     │   │   ├── AdventureLogPopup.vue  # 冒险日志弹窗
-    │   │   ├── TalentPopup.vue        # 天赋分配弹窗（网状 UI）
     │   │   ├── PetSummonPopup.vue     # 宠物召唤弹窗
     │   │   ├── ArchiveManagerPopup.vue # 存档管理弹窗（备份/导入）
     │   │   ├── MultiOptionEventPopup.vue # 多选项事件弹窗
