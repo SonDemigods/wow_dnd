@@ -81,6 +81,17 @@ describe('hunterPets 数据完整性', () => {
     }
   });
 
+  it('全部非伤害技能均配置效果或驱散，无"假技能"（P0-2/P0-5）', () => {
+    for (const pet of Object.values(HUNTER_PETS)) {
+      for (const skill of pet.skills) {
+        if (skill.damageMultiplier <= 0) {
+          const hasEffects = (skill.effects?.length ?? 0) > 0 || skill.dispel !== undefined;
+          expect(hasEffects, `${pet.name}·${skill.name} 缺少效果配置`).toBe(true);
+        }
+      }
+    }
+  });
+
   it('魔暴龙为限时宠物（duration > 0），其余为永久', () => {
     expect(HUNTER_PETS.devilsaur.duration).toBeGreaterThan(0);
     expect(HUNTER_PETS.wolf.duration).toBe(0);

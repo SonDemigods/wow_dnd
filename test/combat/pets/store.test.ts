@@ -157,6 +157,215 @@ describe('usePetStore 宠物召唤 Store', () => {
     });
   });
 
+  describe('clear（P1-2 非宠物职业门禁）', () => {
+    it('清空全部宠物状态且不生成默认解锁', () => {
+      store.initialize(5, undefined, 'hunter');
+      store.unlockPet('cat');
+      store.summon('wolf', 100);
+
+      store.clear();
+
+      expect(store.activePet).toBeNull();
+      expect(store.state.unlockedPets).toEqual([]);
+      expect(store.hasActivePet).toBe(false);
+    });
+
+    it('清空日志回调与等级', () => {
+      const logFn = vi.fn();
+      store.initialize(5, logFn);
+      store.clear();
+      const ok = store.summon('imp', 10);
+      expect(ok).toBe(false);
+      expect(logFn).not.toHaveBeenCalled();
+      expect(store.currentLevel).toBe(1);
+    });
+
+    it('clear 后可正常 initialize 恢复宠物职业状态', () => {
+      store.clear();
+      store.initialize(3, undefined, 'hunter');
+      expect(store.currentOwner).toBe('hunter');
+      expect(store.state.unlockedPets).toEqual(['wolf', 'bear']);
+    });
+  });
+
+  // ============================================================
+  // P2-1：养成（经验/亲密度）
+  // ============================================================
+
+  describe('P2-1：养成（经验/亲密度）', () => {
+    beforeEach(() => {
+      store.initialize(10);
+    });
+
+    it('onCombatEnd 胜利：参战宠物获得经验与亲密度', () => {
+      store.summon('imp', 10);
+      store.onCombatEnd(200, true);
+      const growth = store.growth.imp;
+      expect(growth.exp).toBe(100); // 200 × expGainRatio(0.5)
+      expect(growth.affinity).toBe(1);
+    });
+
+    it('onCombatEnd 失败：参战宠物不获得经验与亲密度', () => {
+      store.summon('imp', 10);
+      store.onCombatEnd(200, false);
+      // 失败场不产生养成记录（视为全 0）
+      const growth = store.growth.imp ?? { exp: 0, bonusLevel: 0, affinity: 0 };
+      expect(growth.exp).toBe(0);
+      expect(growth.affinity).toBe(0);
+    });
+
+    it('onCombatEnd：未参战的已解锁宠物亲密度衰减', () => {
+      store.summon('imp', 10);
+      store.onCombatEnd(200, true);
+      // voidwalker 已解锁但未参战 → 衰减至 0（下限）
+      expect(store.growth.voidwalker?.affinity ?? 0).toBe(0);
+
+      store.growth.voidwalker = { exp: 0, bonusLevel: 0, affinity: 10 };
+      store.onCombatEnd(200, true);
+      expect(store.growth.voidwalker.affinity).toBe(9);
+    });
+
+    it('阵亡损失亲密度（死亡衰减）', () => {
+      store.summon('imp', 10);
+      store.growth.imp = { exp: 0, bonusLevel: 0, affinity: 20 };
+      store.takeDamage(store.activePet!.maxHp);
+      expect(store.growth.imp.affinity).toBe(15);
+    });
+
+    it('宠物等级 = 主人等级 + 额外养成等级（打破等级恒等于主人等级）', () => {
+      store.growth.imp = { exp: 299, bonusLevel: 1, affinity: 0 };
+      store.summon('imp', 10);
+      expect(store.activePet?.level).toBe(11);
+    });
+
+    it('亲密度系数影响召唤属性（满亲密度 maxHp 提升 20%）', () => {
+      const impLevel10Hp = store.canSummon('imp', 10).canSummon; // 触发读取无副作用
+      expect(impLevel10Hp).toBe(true);
+      store.growth.imp = { exp: 0, bonusLevel: 0, affinity: 100 };
+      store.summon('imp', 10);
+      // imp level 10：baseHp 30 × (1+0.06×9) = 37 → ×1.2 = 44
+      expect(store.activePet?.maxHp).toBe(Math.floor(30 * (1 + 0.06 * 9) * 1.2));
+    });
+
+    it('growth 为长线数据，reset 后保留', () => {
+      store.growth.imp = { exp: 50, bonusLevel: 2, affinity: 30 };
+      store.reset();
+      expect(store.growth.imp).toEqual({ exp: 50, bonusLevel: 2, affinity: 30 });
+    });
+
+    it('setGrowth 加载外部养成数据（P2-2 持久化恢复）', () => {
+      store.setGrowth({ imp: { exp: 10, bonusLevel: 1, affinity: 5 } });
+      expect(store.growth.imp).toEqual({ exp: 10, bonusLevel: 1, affinity: 5 });
+    });
+  });
+
+  // ============================================================
+  // P2-2：宠物数据持久化（exportPetData / importPetData）
+  // ============================================================
+
+  describe('P2-2：宠物数据持久化', () => {
+    it('exportPetData 导出解锁列表、养成数据与最近宠物', () => {
+      store.initialize(10);
+      store.summon('imp', 10);
+      store.onCombatEnd(200, true);
+      const data = store.exportPetData();
+      expect(data.unlockedPets).toEqual(['imp', 'voidwalker']);
+      expect(data.growth.imp).toEqual({ exp: 100, bonusLevel: 0, affinity: 1 });
+      expect(data.lastPetType).toBe('imp');
+    });
+
+    it('exportPetData 导出深拷贝（不受后续变更影响）', () => {
+      store.initialize(10);
+      store.summon('imp', 10);
+      store.onCombatEnd(200, true);
+      const data = store.exportPetData();
+      store.onCombatEnd(200, true);
+      expect(data.growth.imp).toEqual({ exp: 100, bonusLevel: 0, affinity: 1 });
+    });
+
+    it('importPetData 恢复养成与解锁（解除对天赋重建的单依赖）', () => {
+      store.importPetData({
+        unlockedPets: ['wolf', 'bear', 'cat'],
+        growth: { cat: { exp: 10, bonusLevel: 1, affinity: 40 } },
+        lastPetType: 'cat',
+      });
+      expect(store.state.unlockedPets).toEqual(expect.arrayContaining(['wolf', 'bear', 'cat']));
+      expect(store.growth.cat).toEqual({ exp: 10, bonusLevel: 1, affinity: 40 });
+    });
+
+    it('importPetData 空数据不改动现有状态', () => {
+      store.initialize(5);
+      store.importPetData(null);
+      expect(store.state.unlockedPets).toEqual(['imp', 'voidwalker']);
+      expect(store.growth).toEqual({});
+    });
+
+    it('exportPetData → importPetData 往返一致', () => {
+      store.initialize(10);
+      store.summon('imp', 10);
+      store.onCombatEnd(500, true);
+      const data = store.exportPetData();
+
+      createTestPinia();
+      const fresh = usePetStore();
+      fresh.importPetData(data);
+      expect(fresh.exportPetData()).toEqual(data);
+    });
+  });
+
+  // ============================================================
+  // P3-1：宠物指令（姿态/目标/技能）
+  // ============================================================
+
+  describe('P3-1：宠物指令', () => {
+    beforeEach(() => {
+      store.initialize(10);
+    });
+
+    it('setStance 切换姿态并写日志', () => {
+      const logFn = vi.fn();
+      store.setLogCallback(logFn);
+      store.setStance('defensive');
+      expect(store.stance).toBe('defensive');
+      expect(logFn.mock.calls.some(c => String(c[0]).includes('防御'))).toBe(true);
+    });
+
+    it('setCommandTarget / setCommandSkill 写入指令', () => {
+      store.setCommandTarget('e1');
+      store.setCommandSkill('firebolt');
+      expect(store.commandTarget).toBe('e1');
+      expect(store.commandSkill).toBe('firebolt');
+    });
+
+    it('initialize 重置姿态与指令（每场战斗独立）', () => {
+      store.setStance('passive');
+      store.setCommandTarget('e1');
+      store.setCommandSkill('firebolt');
+      store.initialize(10);
+      expect(store.stance).toBe('active');
+      expect(store.commandTarget).toBeNull();
+      expect(store.commandSkill).toBeNull();
+    });
+
+    it('petTakeAction：指令技能就绪时优先使用并自动清除指令', () => {
+      store.summon('imp', 10);
+      store.setCommandSkill('fire_shield');
+      const skill = store.petTakeAction();
+      expect(skill?.id).toBe('fire_shield');
+      expect(store.commandSkill).toBeNull();
+    });
+
+    it('petTakeAction：指令技能冷却中时保持指令并按 AI 行动', () => {
+      store.summon('imp', 10);
+      store.setCommandSkill('fire_shield');
+      store.petTakeAction(); // 第一次使用 fire_shield（进入冷却）
+      store.setCommandSkill('fire_shield'); // 再次指令同一技能
+      const skill = store.petTakeAction(); // 冷却中 → AI 选择
+      expect(skill?.id).not.toBe('fire_shield');
+      expect(store.commandSkill).toBe('fire_shield');
+    });
+  });
+
   describe('setLogCallback', () => {
     it('注入日志回调后 summon 会调用', () => {
       const logFn = vi.fn();
@@ -246,6 +455,15 @@ describe('usePetStore 宠物召唤 Store', () => {
       const result = store.canSummon('voidwalker', 10);
       expect(result.canSummon).toBe(false);
       expect(result.reason).toContain('已有激活');
+    });
+
+    it('重召冷却期间返回 canSummon=false（P1-3）', () => {
+      // 召唤后击杀进入冷却
+      store.summon('imp', 10);
+      store.takeDamage(store.activePet!.maxHp);
+      const result = store.canSummon('imp', 10);
+      expect(result.canSummon).toBe(false);
+      expect(result.reason).toContain('重新召唤');
     });
   });
 
@@ -345,6 +563,16 @@ describe('usePetStore 宠物召唤 Store', () => {
       expect(store.hasActivePet).toBe(false);
     });
 
+    it('死亡后进入重召冷却并写日志提示（P1-3）', () => {
+      const logFn = vi.fn();
+      store.setLogCallback(logFn);
+      store.takeDamage(store.activePet!.maxHp);
+      expect(store.state.resummonCooldown).toBe(3);
+      // 日志提示冷却回合
+      const messages = logFn.mock.calls.map(c => c[0] as string);
+      expect(messages.some(m => m.includes('重新召唤'))).toBe(true);
+    });
+
     it('无激活宠物时无副作用', () => {
       store.dismiss();
       store.takeDamage(50);
@@ -420,6 +648,37 @@ describe('usePetStore 宠物召唤 Store', () => {
     it('无激活宠物时无副作用', () => {
       store.tickTurn();
       expect(store.activePet).toBeNull();
+    });
+
+    it('死亡后 tickTurn 推进重召冷却，归零时日志提示可重新召唤（P1-3）', () => {
+      const logFn = vi.fn();
+      store.setLogCallback(logFn);
+      store.summon('imp', 10);
+      store.takeDamage(store.activePet!.maxHp); // 死亡 → 冷却 3
+      expect(store.state.resummonCooldown).toBe(3);
+
+      store.tickTurn();
+      store.tickTurn();
+      expect(store.state.resummonCooldown).toBe(1);
+      store.tickTurn(); // 归零
+      expect(store.state.resummonCooldown).toBe(0);
+
+      const messages = logFn.mock.calls.map(c => c[0] as string);
+      expect(messages.some(m => m.includes('可以重新召唤'))).toBe(true);
+    });
+
+    it('冷却结束后可重新召唤满血宠物（P1-3 禁止死亡即免费满血重召）', () => {
+      store.summon('imp', 10);
+      store.takeDamage(store.activePet!.maxHp);
+      // 冷却期间召唤失败
+      expect(store.summon('imp', 10)).toBe(false);
+      expect(store.activePet).toBeNull();
+      // 冷却推进 3 回合后可召唤
+      store.tickTurn();
+      store.tickTurn();
+      store.tickTurn();
+      expect(store.summon('imp', 10)).toBe(true);
+      expect(store.hasActivePet).toBe(true);
     });
   });
 

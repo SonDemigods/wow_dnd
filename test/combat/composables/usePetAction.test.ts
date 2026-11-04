@@ -19,7 +19,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ref } from 'vue';
 import { createEmptyContainer, type EffectContainer } from '@/modules/combat/effects';
-import { rollDodge } from '@/modules/combat/service';
+import { rollDodge, rollCritical } from '@/modules/combat/service';
 import type { PetInstance, PetSkill, WarlockPetType } from '@/modules/combat/pets';
 // P15-091 测试：mocked 的 getPetResourceCost（可控返回非法值）与 errorReporter 单例
 import { getPetResourceCost } from '@/modules/combat/pets';
@@ -39,6 +39,44 @@ const petSkillBuff: PetSkill = {
   damageMultiplier: 0, cooldown: 3, priority: 5,
 };
 
+// ==================== P0-2：带效果的技能 fixture ====================
+
+/** 控制技能：对敌人施加眩晕（无伤害） */
+const petSkillStun: PetSkill = {
+  id: 'seduction', name: '魅惑', description: '', category: 'control',
+  damageMultiplier: 0, cooldown: 4, priority: 9,
+  effects: [{ type: 'stun', value: 0, turns: 2, target: 'enemy' }],
+};
+
+/** 主人增益：为主人施加护盾 */
+const petSkillOwnerShield: PetSkill = {
+  id: 'blood_shield', name: '契约之盾', description: '', category: 'buff',
+  damageMultiplier: 0, cooldown: 3, priority: 5,
+  effects: [{ type: 'shield', value: 25, turns: 3, target: 'owner' }],
+};
+
+/** 自身增益：提升宠物自身防御 */
+const petSkillSelfBuff: PetSkill = {
+  id: 'thick_hide', name: '厚皮', description: '', category: 'buff',
+  damageMultiplier: 0, cooldown: 4, priority: 7,
+  effects: [{ type: 'defense_up', value: 30, turns: 3, target: 'self' }],
+};
+
+/** 伤害+控制：冲撞（0.8 伤害 + 眩晕 1 回合） */
+const petSkillCharge: PetSkill = {
+  id: 'charge', name: '冲撞', description: '', category: 'control',
+  damageMultiplier: 0.8, cooldown: 3, priority: 10,
+  effects: [{ type: 'stun', value: 0, turns: 1, target: 'enemy' }],
+};
+
+/** 驱散+回复：吞噬魔法（驱散敌方 1 个增益 + 自身持续恢复） */
+const petSkillDevour: PetSkill = {
+  id: 'devour_magic', name: '吞噬魔法', description: '', category: 'debuff',
+  damageMultiplier: 0, cooldown: 2, priority: 9,
+  effects: [{ type: 'regen', value: 10, turns: 2, target: 'self' }],
+  dispel: { target: 'enemy', count: 1, kind: 'buff' },
+};
+
 function makePetInstance(overrides: Partial<PetInstance> = {}): PetInstance {
   return {
     instanceId: 'pet_001',
@@ -55,6 +93,8 @@ function makePetInstance(overrides: Partial<PetInstance> = {}): PetInstance {
     aiBehavior: 'caster',
     durationRemaining: 0,
     skillCooldowns: {},
+    effects: createEmptyContainer(),
+    owner: 'warlock',
     ...overrides,
   };
 }
@@ -67,6 +107,7 @@ const petStoreMock = {
   activePet: null as PetInstance | null,
   petTakeAction: vi.fn((): PetSkill | null => petSkillAttack),
   takeDamage: vi.fn(),
+  heal: vi.fn(),
   tickTurn: vi.fn(),
   canSummon: vi.fn(() => ({ canSummon: true, reason: '' })),
   summon: vi.fn(() => true),
@@ -75,6 +116,10 @@ const petStoreMock = {
   // P9-068 修复：测试更新 — 补充 petStore 接口完整字段
   unlockPet: vi.fn(),
   reset: vi.fn(),
+  // P3-1：姿态与指令（usePetAction 读取）
+  stance: 'active' as string,
+  commandTarget: null as string | null,
+  commandSkill: null as string | null,
 };
 
 vi.mock('@/modules/combat/pets', async () => {
@@ -87,7 +132,7 @@ vi.mock('@/modules/combat/pets', async () => {
   };
 });
 
-// mock rollDodge（控制闪避判定）
+// mock rollDodge / rollCritical（控制闪避与暴击判定，真实实现返回 boolean）
 vi.mock('@/modules/combat/service', () => ({
   rollDodge: vi.fn(() => false),
   generateBattleLogId: vi.fn(() => 'log-id'),
@@ -95,7 +140,7 @@ vi.mock('@/modules/combat/service', () => ({
   generateCombatId: vi.fn(() => 'combat-1'),
   calculateFleeChance: vi.fn(() => 0.5),
   rollFleeSuccess: vi.fn(() => true),
-  rollCritical: vi.fn(() => ({ isCrit: false, multiplier: 1 })),
+  rollCritical: vi.fn(() => false),
 }));
 
 // mock processDamagePipeline（控制伤害管线结果）
@@ -148,7 +193,12 @@ function makeStateMock(enemies: EnemyInstance[] = [], target: EnemyInstance | nu
     hasBossEnemy: ref(false),
     playerEffects: ref<EffectContainer>(createEmptyContainer()),
     enemyEffects: ref<Record<string, EffectContainer>>({}),
-    effectRegistry: { reduceSum: vi.fn(() => 0), reduceMultiplier: vi.fn(() => 1) },
+    effectRegistry: {
+      reduceSum: vi.fn(() => 0),
+      reduceMultiplier: vi.fn(() => 1),
+      tickAll: vi.fn(() => ({ expiredIds: [], dotDamage: 0, regenAmount: 0 })),
+      get: vi.fn(() => undefined),
+    },
     resourceSystems: ref([
       { type: 'soul_shard', currentValue: 3, hasEnough: vi.fn(() => true), consume: vi.fn(() => true) },
     ]),
@@ -206,7 +256,12 @@ describe('usePetAction - 宠物行动 Composable（P3-156）', () => {
     petStoreMock.activePet = null;
     pipeResultMock.finalDamage = 15;
     vi.mocked(rollDodge).mockReturnValue(false);
+    vi.mocked(rollCritical).mockReturnValue(false);
     petStoreMock.petTakeAction.mockReturnValue(petSkillAttack);
+    // P3-1：重置姿态与指令
+    petStoreMock.stance = 'active';
+    petStoreMock.commandTarget = null;
+    petStoreMock.commandSkill = null;
   });
 
   // -------------------- petTakeTurn --------------------
@@ -330,6 +385,379 @@ describe('usePetAction - 宠物行动 Composable（P3-156）', () => {
     });
   });
 
+  // -------------------- createPetEffectContext（P0-1） --------------------
+
+  describe('createPetEffectContext：宠物效果上下文（P0-1）', () => {
+    it("ownerType 为 'pet'，携带宠物属性与生命", async () => {
+      const pet = makePetInstance();
+      const state = makeStateMock();
+      const ctx = makeMockCtx();
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+
+      const effectCtx = action.createPetEffectContext(pet);
+
+      expect(effectCtx.ownerType).toBe('pet');
+      expect(effectCtx.ownerId).toBe('pet_001');
+      expect(effectCtx.baseStats.physicalAttack).toBe(pet.damage);
+      expect(effectCtx.baseStats.magicAttack).toBe(pet.damage);
+      expect(effectCtx.currentHp).toBe(pet.hp);
+      expect(effectCtx.maxHp).toBe(pet.maxHp);
+    });
+  });
+
+  // -------------------- P0-1：宠物效果容器接入管线 --------------------
+
+  describe('P0-1：宠物效果容器接入', () => {
+    it('宠物攻击时将 pet.effects 作为攻击方效果容器传入伤害管线', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const { processDamagePipeline } = await import('@/modules/combat/effects');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      expect(vi.mocked(processDamagePipeline)).toHaveBeenCalledWith(
+        expect.anything(),
+        pet.effects,
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        // P1-1：术士宠物伤害类型为 magical（原硬编码 'physical'）
+        'magical',
+        expect.any(Number),
+        undefined,
+        undefined,
+      );
+    });
+
+    it('petTickTurn 推进宠物效果：DOT 伤害作用于宠物', async () => {
+      const pet = makePetInstance();
+      pet.effects.effects.push({
+        id: 'fx1', type: 'poison', remainingTurns: 2, value: 4, source: 'enemy', sourceName: '中毒',
+      });
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const state = makeStateMock();
+      vi.mocked(state.effectRegistry.tickAll).mockReturnValue({
+        expiredIds: [], dotDamage: 4, regenAmount: 0,
+      });
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTickTurn();
+
+      expect(state.effectRegistry.tickAll).toHaveBeenCalledWith(pet.effects, expect.objectContaining({ ownerType: 'pet' }));
+      expect(petStoreMock.takeDamage).toHaveBeenCalledWith(4);
+      expect(petStoreMock.tickTurn).toHaveBeenCalled();
+    });
+
+    it('petTickTurn 推进宠物效果：regen 恢复宠物生命', async () => {
+      const pet = makePetInstance();
+      pet.effects.effects.push({
+        id: 'fx2', type: 'regen', remainingTurns: 2, value: 6, source: 'skill', sourceName: '恢复',
+      });
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const state = makeStateMock();
+      vi.mocked(state.effectRegistry.tickAll).mockReturnValue({
+        expiredIds: [], dotDamage: 0, regenAmount: 6,
+      });
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTickTurn();
+
+      expect(petStoreMock.heal).toHaveBeenCalledWith(6);
+      expect(petStoreMock.takeDamage).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------- P0-2：技能效果落地 --------------------
+
+  describe('P0-2：技能效果落地', () => {
+    it('控制技能对敌人施加眩晕效果（写入 enemyEffects）', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      petStoreMock.petTakeAction.mockReturnValue(petSkillStun);
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      const applied = state.enemyEffects.value['e1']?.effects ?? [];
+      expect(applied).toHaveLength(1);
+      expect(applied[0].type).toBe('stun');
+      expect(applied[0].remainingTurns).toBe(2);
+      expect(ctx.enemy.takeDamage).not.toHaveBeenCalled();
+    });
+
+    it('主人增益技能为主人施加护盾（写入 playerEffects）', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      petStoreMock.petTakeAction.mockReturnValue(petSkillOwnerShield);
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      const applied = state.playerEffects.value.effects;
+      expect(applied).toHaveLength(1);
+      expect(applied[0].type).toBe('shield');
+      expect(applied[0].value).toBe(25);
+    });
+
+    it('自身增益技能为宠物施加防御提升（写入 pet.effects）', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      petStoreMock.petTakeAction.mockReturnValue(petSkillSelfBuff);
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      const applied = pet.effects.effects;
+      expect(applied).toHaveLength(1);
+      expect(applied[0].type).toBe('defense_up');
+      expect(applied[0].value).toBe(30);
+    });
+
+    it('伤害+控制技能同时造成伤害并施加效果', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      petStoreMock.petTakeAction.mockReturnValue(petSkillCharge);
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      expect(ctx.enemy.takeDamage).toHaveBeenCalled();
+      const applied = state.enemyEffects.value['e1']?.effects ?? [];
+      expect(applied).toHaveLength(1);
+      expect(applied[0].type).toBe('stun');
+      expect(applied[0].remainingTurns).toBe(1);
+    });
+
+    it('驱散技能移除敌方 1 个增益并为自身施加回复', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      petStoreMock.petTakeAction.mockReturnValue(petSkillDevour);
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      // Arrange：敌方带 1 个增益（attack_up）
+      state.enemyEffects.value['e1'] = {
+        effects: [{ id: 'fx_buff', type: 'attack_up', remainingTurns: 3, value: 10, source: 'skill', sourceName: '强化' }],
+      };
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      // 敌方增益被驱散
+      expect(state.enemyEffects.value['e1'].effects).toHaveLength(0);
+      // 自身获得 regen
+      expect(pet.effects.effects).toHaveLength(1);
+      expect(pet.effects.effects[0].type).toBe('regen');
+    });
+  });
+
+  // -------------------- P1-1：宠物属性与职业强关联 --------------------
+
+  describe('P1-1：宠物属性与职业强关联', () => {
+    it("猎人宠物伤害类型为 'physical'", async () => {
+      const pet = makePetInstance({ owner: 'hunter' });
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const { processDamagePipeline } = await import('@/modules/combat/effects');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      expect(vi.mocked(processDamagePipeline)).toHaveBeenCalledWith(
+        expect.anything(),
+        pet.effects,
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        'physical',
+        expect.any(Number),
+        undefined,
+        undefined,
+      );
+    });
+
+    it('术士宠物攻击力继承主人魔法攻击（20%）', async () => {
+      const pet = makePetInstance(); // owner=warlock，damage=15，firebolt 倍率 1.0
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx(); // magicAttack=15 → 继承 floor(15×0.2)=3
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const { processDamagePipeline } = await import('@/modules/combat/effects');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      expect(vi.mocked(processDamagePipeline)).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        Math.floor((pet.damage + 3) * 1.0),
+        undefined,
+        undefined,
+      );
+    });
+
+    it('猎人宠物攻击力继承主人物理攻击（20%）', async () => {
+      const pet = makePetInstance({ owner: 'hunter', damage: 15 });
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx(); // physicalAttack=20 → 继承 floor(20×0.2)=4
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const { processDamagePipeline } = await import('@/modules/combat/effects');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      expect(vi.mocked(processDamagePipeline)).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        Math.floor((15 + 4) * 1.0),
+        undefined,
+        undefined,
+      );
+    });
+
+    it('天赋 petDamageMultiplier 对宠物伤害生效（hunter_beast/warlock_demon 分支）', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx({
+        talent: {
+          damageMultiplier: 0.5, // 全局聚合不应再作用于宠物
+          petDamageMultiplier: 0.1,
+          damageReduction: 0, resourceBonuses: {}, skillEnhancements: [], unlockedPets: [],
+        },
+      } as never);
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      // 管线 finalDamage=15，仅乘宠物分支倍率 1.1（忽略全局 0.5）
+      expect(ctx.enemy.takeDamage).toHaveBeenCalledWith('e1', Math.floor(15 * 1.1));
+    });
+
+    it('宠物暴击率来源：术士受智力影响（int=10 → 5%）', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      expect(rollCritical).toHaveBeenCalledWith(0.05);
+    });
+
+    it('宠物暴击率来源：猎人受敏捷影响（dex=20 → 10%）', async () => {
+      const pet = makePetInstance({ owner: 'hunter' });
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx();
+      (ctx.character.effectiveStats as { dex: number }).dex = 20;
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      expect(rollCritical).toHaveBeenCalledWith(0.1);
+    });
+
+    it('暴击时伤害 ×1.5 且日志标记 isCrit', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx();
+      vi.mocked(rollCritical).mockReturnValue(true);
+      const logMock = makeLogMock();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, logMock, ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      // 管线 finalDamage=15 → 暴击 floor(15×1.5)=22
+      expect(ctx.enemy.takeDamage).toHaveBeenCalledWith('e1', 22);
+      expect(logMock.addCombatLog).toHaveBeenCalledWith(
+        expect.objectContaining({ isCrit: true, damage: 22 }),
+      );
+    });
+
+    it('非伤害技能不进行暴击判定', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      petStoreMock.petTakeAction.mockReturnValue(petSkillBuff);
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      expect(rollCritical).not.toHaveBeenCalled();
+    });
+  });
+
   // -------------------- summon --------------------
 
   describe('summon：召唤宠物（资源消耗闭环）', () => {
@@ -445,29 +873,100 @@ describe('usePetAction - 宠物行动 Composable（P3-156）', () => {
 
   // -------------------- selectPetTarget --------------------
 
-  describe('selectPetTarget：目标选择', () => {
-    it('优先选择玩家当前目标', async () => {
-      const target = makeEnemy({ id: 'e_target', name: '目标敌人' });
-      const other = makeEnemy({ id: 'e_other', name: '其他敌人' });
-      const state = makeStateMock([target, other], target);
+  describe('selectPetTarget：P0-4 AI 目标选择', () => {
+    it('aggressive：选择生命最低的敌人', async () => {
+      const pet = makePetInstance({ aiBehavior: 'aggressive' });
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const weak = makeEnemy({ id: 'e_weak', hp: 20 });
+      const strong = makeEnemy({ id: 'e_strong', hp: 80 });
+      const state = makeStateMock([strong, weak], strong);
       const ctx = makeMockCtx();
+
       const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
       const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
-      const selected = action.selectPetTarget();
 
-      expect(selected?.id).toBe('e_target');
+      expect(action.selectPetTarget()?.id).toBe('e_weak');
     });
 
-    it('无当前目标时回退到第一个存活敌人', async () => {
-      const e1 = makeEnemy({ id: 'e1' });
-      const e2 = makeEnemy({ id: 'e2' });
-      const state = makeStateMock([e1, e2], null);
+    it('caster：选择生命最高的敌人', async () => {
+      const pet = makePetInstance({ aiBehavior: 'caster' });
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const weak = makeEnemy({ id: 'e_weak', hp: 20 });
+      const strong = makeEnemy({ id: 'e_strong', hp: 80 });
+      const state = makeStateMock([weak, strong], null);
       const ctx = makeMockCtx();
+
       const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
       const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
-      const selected = action.selectPetTarget();
 
-      expect(selected?.id).toBe('e1');
+      expect(action.selectPetTarget()?.id).toBe('e_strong');
+    });
+
+    it('defensive：优先攻击最近攻击主人的敌人', async () => {
+      const pet = makePetInstance({ aiBehavior: 'defensive' });
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const e1 = makeEnemy({ id: 'e1' });
+      const e2 = makeEnemy({ id: 'e2' });
+      const state = makeStateMock([e1, e2], e1);
+      // Arrange：e2 最近对玩家造成过伤害
+      state.combatLogs.value = [
+        { actorType: 'enemy', actorId: 'e2', targetType: 'player', damage: 10 },
+      ] as never;
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+
+      expect(action.selectPetTarget()?.id).toBe('e2');
+    });
+
+    it('controller：优先选择敌方施法者（magical）', async () => {
+      const pet = makePetInstance({ aiBehavior: 'controller' });
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const melee = makeEnemy({ id: 'e_melee', attackType: 'physical' });
+      const mage = makeEnemy({ id: 'e_mage', attackType: 'magical' });
+      const state = makeStateMock([melee, mage], melee);
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+
+      expect(action.selectPetTarget()?.id).toBe('e_mage');
+    });
+
+    it('support：优先选择敌方施法者', async () => {
+      const pet = makePetInstance({ aiBehavior: 'support' });
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const melee = makeEnemy({ id: 'e_melee', attackType: 'physical' });
+      const mage = makeEnemy({ id: 'e_mage', attackType: 'magical' });
+      const state = makeStateMock([melee, mage], melee);
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+
+      expect(action.selectPetTarget()?.id).toBe('e_mage');
+    });
+
+    it('策略无匹配目标时回退玩家当前目标', async () => {
+      const pet = makePetInstance({ aiBehavior: 'controller' });
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      // 无施法者敌人 → 回退 currentTarget
+      const melee1 = makeEnemy({ id: 'e1', attackType: 'physical' });
+      const melee2 = makeEnemy({ id: 'e2', attackType: 'physical' });
+      const state = makeStateMock([melee1, melee2], melee2);
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+
+      expect(action.selectPetTarget()?.id).toBe('e2');
     });
 
     it('无存活敌人时返回 null', async () => {
@@ -478,6 +977,80 @@ describe('usePetAction - 宠物行动 Composable（P3-156）', () => {
       const selected = action.selectPetTarget();
 
       expect(selected).toBeNull();
+    });
+  });
+
+  // -------------------- P3-1：指令与姿态 --------------------
+
+  describe('P3-1：指令与姿态', () => {
+    it('指令目标优先于 AI 策略（持续集火指定敌人）', async () => {
+      const pet = makePetInstance({ aiBehavior: 'aggressive' });
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      petStoreMock.commandTarget = 'e_strong';
+      const weak = makeEnemy({ id: 'e_weak', hp: 20 });
+      const strong = makeEnemy({ id: 'e_strong', hp: 80 });
+      const state = makeStateMock([weak, strong], weak);
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+
+      // aggressive 策略本应选 e_weak，指令目标覆盖为 e_strong
+      expect(action.selectPetTarget()?.id).toBe('e_strong');
+    });
+
+    it('防御姿态强制护卫策略（优先攻击最近攻击主人的敌人）', async () => {
+      const pet = makePetInstance({ aiBehavior: 'aggressive' });
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      petStoreMock.stance = 'defensive';
+      const e1 = makeEnemy({ id: 'e1' });
+      const e2 = makeEnemy({ id: 'e2' });
+      const state = makeStateMock([e1, e2], e1);
+      state.combatLogs.value = [
+        { actorType: 'enemy', actorId: 'e2', targetType: 'player', damage: 10 },
+      ] as never;
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+
+      expect(action.selectPetTarget()?.id).toBe('e2');
+    });
+
+    it('被动姿态无指令时待命（不选技能不攻击）', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      petStoreMock.stance = 'passive';
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      expect(petStoreMock.petTakeAction).not.toHaveBeenCalled();
+      expect(ctx.enemy.takeDamage).not.toHaveBeenCalled();
+    });
+
+    it('被动姿态带指令目标时正常行动', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      petStoreMock.stance = 'passive';
+      petStoreMock.commandTarget = 'e1';
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx();
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      expect(petStoreMock.petTakeAction).toHaveBeenCalled();
     });
   });
 });

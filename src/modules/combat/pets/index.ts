@@ -9,19 +9,24 @@ export type {
   WarlockPetType,
   HunterPetType,
   PetOwner,
+  PetStance,
   PetType,
   PetAIBehavior,
   PetBaseAttributes,
   PetSkill,
+  PetSkillEffect,
+  PetSkillDispel,
   WarlockPet,
   HunterPet,
   Pet,
   PetInstance,
   PetSystemState,
+  PetGrowth,
+  PetGrowthMap,
 } from './types';
 
 // 常量
-export { PET_SUMMON_CONFIG, PET_AI_TARGET_PRIORITY } from './types';
+export { PET_SUMMON_CONFIG, PET_AI_TARGET_PRIORITY, PET_BUFF_EFFECT_TYPES } from './types';
 
 // 术士宠物数据
 export {
@@ -68,6 +73,19 @@ export {
   getPetDefinition,
   getPetResourceCost,
   getDefaultUnlockedPets,
+  // P1-1：宠物属性与职业强关联
+  getPetDamageType,
+  calculatePetOwnerAttackBonus,
+  calculatePetCritChance,
+  // P1-3：死亡惩罚（重召冷却）
+  petDied,
+  // P2-1：养成纯函数
+  getGrowth,
+  petExpToNextLevel,
+  gainPetExp,
+  changePetAffinity,
+  getAffinityMultiplier,
+  getPetLevel,
 } from './service';
 
 // Store

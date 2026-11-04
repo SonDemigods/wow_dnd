@@ -43,22 +43,36 @@ import {
   tickPetTurn,
   getActivePetDefinition,
   getActivePetSoulShardCost,
+  getPetDamageType,
+  calculatePetCritChance,
+  calculatePetOwnerAttackBonus,
+  petDied,
+  getGrowth,
+  petExpToNextLevel,
+  gainPetExp,
+  changePetAffinity,
+  getAffinityMultiplier,
+  getPetLevel,
 } from '@/modules/combat/pets/service';
 import { PET_SUMMON_CONFIG } from '@/modules/combat/pets/types';
 import type {
   PetInstance,
   PetSystemState,
+  PetType,
+  PetGrowth,
   WarlockPetType,
   PetSkill,
 } from '@/modules/combat/pets/types';
+import { getPetDefinition } from '@/modules/combat/pets/service';
+import { ENEMY_LEVEL_SCALE_COEFFICIENT } from '@/config/combat';
 
 // ============================================================
 // PET_SUMMON_CONFIG 常量
 // ============================================================
 
 describe('PET_SUMMON_CONFIG 常量', () => {
-  it('hpGrowthPerLevel 为 0.05（每级 +5%）', () => {
-    expect(PET_SUMMON_CONFIG.hpGrowthPerLevel).toBe(0.05);
+  it('hpGrowthPerLevel 为 0.06（每级 +6%，P1-4 对齐敌人伤害成长曲线）', () => {
+    expect(PET_SUMMON_CONFIG.hpGrowthPerLevel).toBe(0.06);
   });
 
   it('damageGrowthPerLevel 为 0.03（每级 +3%）', () => {
@@ -75,6 +89,22 @@ describe('PET_SUMMON_CONFIG 常量', () => {
 
   it('instanceIdPrefix 为 "pet_"', () => {
     expect(PET_SUMMON_CONFIG.instanceIdPrefix).toBe('pet_');
+  });
+
+  it('ownerAttackInheritRatio 为 0.2（主人攻强继承比例）', () => {
+    expect(PET_SUMMON_CONFIG.ownerAttackInheritRatio).toBe(0.2);
+  });
+
+  it('critStatCoefficient 为 0.5（宠物暴击率系数）', () => {
+    expect(PET_SUMMON_CONFIG.critStatCoefficient).toBe(0.5);
+  });
+
+  it('critChanceCap 为 50（宠物暴击率上限百分比）', () => {
+    expect(PET_SUMMON_CONFIG.critChanceCap).toBe(50);
+  });
+
+  it('resummonCooldownTurns 为 3（P1-3 重召冷却回合数）', () => {
+    expect(PET_SUMMON_CONFIG.resummonCooldownTurns).toBe(3);
   });
 });
 
@@ -270,11 +300,10 @@ describe('calculatePetAttributes 等级加成', () => {
     expect(attrs.speed).toBe(base.baseSpeed);
   });
 
-  it('level=2 时 life +5%（levelBonus=1）', () => {
+  it('level=2 时 life 按 hpGrowthPerLevel 增长（levelBonus=1）', () => {
     const attrs = calculatePetAttributes('imp', 2);
     const base = WARLOCK_PETS.imp.attributes;
-    // maxHp = floor(30 * (1 + 0.05 * 1)) = floor(31.5) = 31
-    expect(attrs.maxHp).toBe(Math.floor(base.baseHp * 1.05));
+    expect(attrs.maxHp).toBe(Math.floor(base.baseHp * (1 + PET_SUMMON_CONFIG.hpGrowthPerLevel)));
   });
 
   it('level=10 时 damage +27%（levelBonus=9）', () => {
@@ -309,6 +338,129 @@ describe('calculatePetAttributes 等级加成', () => {
     const voidwalker = calculatePetAttributes('voidwalker', 1);
     expect(voidwalker.maxHp).toBeGreaterThan(imp.maxHp);
     expect(imp.damage).toBeGreaterThan(voidwalker.damage);
+  });
+});
+
+// ============================================================
+// P1-4：成长曲线校准（对照玩家/敌人成长曲线）
+// ============================================================
+
+describe('P1-4：成长曲线校准', () => {
+  // 对照模型（与 enemy/service.generateEnemyStats 同口径）：
+  // - 敌人曲线：伤害/生命均按 levelScale = 1 + (level-1) × ENEMY_LEVEL_SCALE_COEFFICIENT（+6%/级）缩放
+  // - 主人模型：每级 POINTS_PER_LEVEL(3) 点全投主属性（str/int 每点 +2 攻击），攻击属性 +6/级；
+  //   宠物经 ownerAttackInheritRatio(20%) 继承主人攻强（P1-1）
+  const levelScale = (level: number) => 1 + (level - 1) * ENEMY_LEVEL_SCALE_COEFFICIENT;
+  const modeledOwnerAttack = (level: number) => 30 + 6 * (level - 1);
+
+  /** 宠物单次技能伤害（含主人攻强继承，取首个伤害技能） */
+  function petHitDamage(petType: PetType, level: number): number {
+    const pet = createPetInstance(petType, level);
+    const skill = getPetDefinition(petType).skills.find(s => s.damageMultiplier > 0)!;
+    const attackBonus = Math.floor(
+      modeledOwnerAttack(level) * PET_SUMMON_CONFIG.ownerAttackInheritRatio
+    );
+    return calculatePetSkillDamage(pet, skill, attackBonus);
+  }
+
+  it('宠物输出占比随等级不下降（伤害/敌人生命 比值 L20 ≥ L1 × 0.95）', () => {
+    // 敌人生命基准：maxHp=25 的普通怪（mob_gnoll）按 levelScale 缩放
+    const ratio1 = petHitDamage('imp', 1) / (25 * levelScale(1));
+    const ratio20 = petHitDamage('imp', 20) / (25 * levelScale(20));
+    expect(ratio20).toBeGreaterThanOrEqual(ratio1 * 0.95);
+
+    const tankRatio1 = petHitDamage('voidwalker', 1) / (25 * levelScale(1));
+    const tankRatio20 = petHitDamage('voidwalker', 20) / (25 * levelScale(20));
+    expect(tankRatio20).toBeGreaterThanOrEqual(tankRatio1 * 0.95);
+  });
+
+  it('宠物承伤回合数随等级不下降（生命/敌人单次伤害 比值 L20 ≥ L1 × 0.95）', () => {
+    // 敌人单次平均伤害：伤害范围均值 7（mob_gnoll [4,8]）按 levelScale 缩放
+    const enemyHit = (level: number) => 7 * levelScale(level);
+    for (const petType of ['voidwalker', 'imp'] as PetType[]) {
+      const ratio1 = calculatePetAttributes(petType, 1).maxHp / enemyHit(1);
+      const ratio20 = calculatePetAttributes(petType, 20).maxHp / enemyHit(20);
+      expect(ratio20).toBeGreaterThanOrEqual(ratio1 * 0.95);
+    }
+  });
+
+  it('基础伤害成长保持 0.03，避免与主人攻强继承双重叠加超模', () => {
+    // P1-4 校准结论：伤害成长由主人攻强继承（P1-1）锚定职业成长线，
+    // 基础系数不再上调；hpGrowthPerLevel 对齐敌人伤害成长（0.06）
+    expect(PET_SUMMON_CONFIG.damageGrowthPerLevel).toBe(0.03);
+    expect(PET_SUMMON_CONFIG.hpGrowthPerLevel).toBe(0.06);
+  });
+});
+
+// ============================================================
+// P2-1：宠物养成（经验/亲密度）
+// ============================================================
+
+describe('P2-1：宠物养成纯函数', () => {
+  it('getGrowth 无记录时返回默认养成数据', () => {
+    const g = getGrowth({}, 'imp');
+    expect(g).toEqual({ exp: 0, bonusLevel: 0, affinity: 0 });
+  });
+
+  it('petExpToNextLevel = expPerLevelBase × 宠物等级', () => {
+    expect(petExpToNextLevel(1)).toBe(PET_SUMMON_CONFIG.expPerLevelBase);
+    expect(petExpToNextLevel(10)).toBe(PET_SUMMON_CONFIG.expPerLevelBase * 10);
+  });
+
+  it('gainPetExp 累加经验但未达阈值不升级', () => {
+    const next = gainPetExp({}, 'imp', 100, 10);
+    expect(next.imp.exp).toBe(100);
+    expect(next.imp.bonusLevel).toBe(0);
+  });
+
+  it('gainPetExp 达到阈值时升级并结转经验', () => {
+    // 主人等级 10，阈值 = 30 × 10 = 300
+    const next = gainPetExp({}, 'imp', 350, 10);
+    expect(next.imp.bonusLevel).toBe(1);
+    expect(next.imp.exp).toBe(50);
+  });
+
+  it('gainPetExp 多次升级', () => {
+    const next = gainPetExp({}, 'imp', 700, 10);
+    expect(next.imp.bonusLevel).toBe(2);
+    expect(next.imp.exp).toBe(70); // 700 - 300（10级阈值）- 330（11级阈值）
+  });
+
+  it('gainPetExp 额外等级不超过 bonusLevelCap', () => {
+    const next = gainPetExp({}, 'imp', 999999, 10);
+    expect(next.imp.bonusLevel).toBe(PET_SUMMON_CONFIG.bonusLevelCap);
+  });
+
+  it('changePetAffinity 增减并 clamp 到 [0, 100]', () => {
+    let map = changePetAffinity({}, 'imp', 30);
+    expect(map.imp.affinity).toBe(30);
+    map = changePetAffinity(map, 'imp', -50);
+    expect(map.imp.affinity).toBe(0);
+    map = changePetAffinity(map, 'imp', 999);
+    expect(map.imp.affinity).toBe(PET_SUMMON_CONFIG.affinityMax);
+  });
+
+  it('getAffinityMultiplier：0 亲密度系数为 1，满亲密度为 1.2', () => {
+    expect(getAffinityMultiplier(0)).toBe(1);
+    expect(getAffinityMultiplier(100)).toBeCloseTo(1.2);
+  });
+
+  it('getPetLevel = 主人等级 + bonusLevel', () => {
+    const map = gainPetExp({}, 'imp', 350, 10);
+    expect(getPetLevel(map, 'imp', 10)).toBe(11);
+    expect(getPetLevel(map, 'voidwalker', 10)).toBe(10);
+  });
+
+  it('calculatePetAttributes：亲密度系数作用于生命/伤害/防御（不影响速度）', () => {
+    const growth: PetGrowth = { exp: 0, bonusLevel: 0, affinity: 100 };
+    // level=1 无等级成长：属性 = 基础值 × 亲密度系数（1 + 100×0.002 = 1.2）
+    const imp = calculatePetAttributes('imp', 1, growth);
+    expect(imp.maxHp).toBe(Math.floor(WARLOCK_PETS.imp.attributes.baseHp * 1.2));
+    expect(imp.damage).toBe(Math.floor(WARLOCK_PETS.imp.attributes.baseDamage * 1.2));
+    const voidwalker = calculatePetAttributes('voidwalker', 1, growth);
+    expect(voidwalker.defense).toBe(Math.floor(WARLOCK_PETS.voidwalker.attributes.baseDefense * 1.2));
+    // 速度不受亲密度影响
+    expect(imp.speed).toBe(WARLOCK_PETS.imp.attributes.baseSpeed);
   });
 });
 
@@ -360,6 +512,28 @@ describe('createPetInstance 实例创建', () => {
     expect(instance.skills).toEqual(WARLOCK_PETS.imp.skills);
   });
 
+  it('effects 初始化为空效果容器（P0-1）', () => {
+    const instance = createPetInstance('imp', 1);
+    expect(instance.effects).toEqual({ effects: [] });
+  });
+
+  it('全部非伤害技能均配置效果或驱散，无"假技能"（P0-2/P0-5）', () => {
+    for (const pet of Object.values(WARLOCK_PETS)) {
+      for (const skill of pet.skills) {
+        if (skill.damageMultiplier <= 0) {
+          const hasEffects = (skill.effects?.length ?? 0) > 0 || skill.dispel !== undefined;
+          expect(hasEffects, `${pet.name}·${skill.name} 缺少效果配置`).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('不同实例不共享效果容器引用（P0-1）', () => {
+    const a = createPetInstance('imp', 1);
+    const b = createPetInstance('imp', 1);
+    expect(a.effects).not.toBe(b.effects);
+  });
+
   it('instanceId 唯一', () => {
     const a = createPetInstance('imp', 1);
     const b = createPetInstance('imp', 1);
@@ -398,6 +572,7 @@ describe('canSummonPet 召唤校验', () => {
     const state: PetSystemState = {
       activePet: createPetInstance('imp', 1),
       unlockedPets: ['imp', 'voidwalker'],
+      resummonCooldown: 0,
     };
     const result = canSummonPet('voidwalker', state, 5);
     expect(result.canSummon).toBe(false);
@@ -408,6 +583,7 @@ describe('canSummonPet 召唤校验', () => {
     const state: PetSystemState = {
       activePet: null,
       unlockedPets: ['imp', 'voidwalker', 'succubus', 'felhunter', 'doomguard'],
+      resummonCooldown: 0,
     };
     expect(canSummonPet('doomguard', state, 2).canSummon).toBe(false);
     expect(canSummonPet('doomguard', state, 3).canSummon).toBe(true);
@@ -419,6 +595,7 @@ describe('canDismissPet 解散校验', () => {
     const state: PetSystemState = {
       activePet: createPetInstance('imp', 1),
       unlockedPets: ['imp'],
+      resummonCooldown: 0,
     };
     expect(canDismissPet(state).canDismiss).toBe(true);
   });
@@ -428,6 +605,68 @@ describe('canDismissPet 解散校验', () => {
     const result = canDismissPet(state);
     expect(result.canDismiss).toBe(false);
     expect(result.reason).toContain('没有激活');
+  });
+});
+
+// ============================================================
+// P1-3：死亡惩罚（重召冷却）
+// ============================================================
+
+describe('canSummonPet 重召冷却校验（P1-3）', () => {
+  it('冷却期间不可召唤，提示剩余回合', () => {
+    const state: PetSystemState = {
+      activePet: null,
+      unlockedPets: ['imp', 'voidwalker'],
+      resummonCooldown: 2,
+    };
+    const result = canSummonPet('imp', state, 5);
+    expect(result.canSummon).toBe(false);
+    expect(result.reason).toContain('重新召唤');
+    expect(result.reason).toContain('2');
+  });
+
+  it('冷却归零后可正常召唤', () => {
+    const state = createInitialPetState();
+    expect(canSummonPet('imp', state, 5).canSummon).toBe(true);
+  });
+
+  it('冷却校验优先于资源校验', () => {
+    const state: PetSystemState = {
+      activePet: null,
+      unlockedPets: ['imp', 'voidwalker'],
+      resummonCooldown: 1,
+    };
+    // 资源为 0 也应报冷却而非资源不足
+    const result = canSummonPet('imp', state, 0);
+    expect(result.canSummon).toBe(false);
+    expect(result.reason).toContain('重新召唤');
+  });
+});
+
+describe('petDied 阵亡进入重召冷却（P1-3）', () => {
+  it('清空 activePet 并进入重召冷却', () => {
+    const pet = createPetInstance('imp', 1);
+    const state: PetSystemState = {
+      activePet: damagePet(pet, 9999),
+      unlockedPets: ['imp'],
+      resummonCooldown: 0,
+    };
+    const result = petDied(state);
+    expect(result.activePet).toBeNull();
+    expect(result.resummonCooldown).toBe(PET_SUMMON_CONFIG.resummonCooldownTurns);
+  });
+
+  it('保留 unlockedPets 且不修改原状态', () => {
+    const pet = createPetInstance('imp', 1);
+    const state: PetSystemState = {
+      activePet: pet,
+      unlockedPets: ['imp', 'voidwalker'],
+      resummonCooldown: 0,
+    };
+    const result = petDied(state);
+    expect(result.unlockedPets).toEqual(['imp', 'voidwalker']);
+    expect(state.activePet).not.toBeNull();
+    expect(state.resummonCooldown).toBe(0);
   });
 });
 
@@ -462,6 +701,7 @@ describe('dismissPet 解散', () => {
     const state: PetSystemState = {
       activePet: createPetInstance('imp', 1),
       unlockedPets: ['imp'],
+      resummonCooldown: 0,
     };
     const newState = dismissPet(state);
     expect(newState.activePet).toBeNull();
@@ -471,6 +711,7 @@ describe('dismissPet 解散', () => {
     const state: PetSystemState = {
       activePet: createPetInstance('imp', 1),
       unlockedPets: ['imp'],
+      resummonCooldown: 0,
     };
     dismissPet(state);
     expect(state.activePet).not.toBeNull();
@@ -498,6 +739,72 @@ describe('calculatePetSkillDamage 技能伤害', () => {
     const pet = createPetInstance('imp', 1);
     const buffSkill = WARLOCK_PETS.imp.skills.find(s => s.damageMultiplier === 0)!;
     expect(calculatePetSkillDamage(pet, buffSkill)).toBe(0);
+  });
+
+  it('attackBonus 计入攻击力后再乘技能倍率（P1-1 主人攻强继承）', () => {
+    const pet = createPetInstance('imp', 1);
+    const skill = WARLOCK_PETS.imp.skills[0]; // firebolt, 1.0
+    expect(calculatePetSkillDamage(pet, skill, 7)).toBe(Math.floor((pet.damage + 7) * 1.0));
+  });
+
+  it('attackBonus 与技能倍率同时生效（P1-1）', () => {
+    const pet = createPetInstance('doomguard', 1);
+    const skill = WARLOCK_PETS.doomguard.skills[0]; // rain_of_fire, 1.5
+    expect(calculatePetSkillDamage(pet, skill, 10)).toBe(Math.floor((pet.damage + 10) * 1.5));
+  });
+});
+
+// ============================================================
+// P1-1：宠物属性与职业强关联
+// ============================================================
+
+describe('getPetDamageType 伤害类型分流（P1-1）', () => {
+  it("猎人宠物伤害类型为 'physical'", () => {
+    expect(getPetDamageType('hunter')).toBe('physical');
+  });
+
+  it("术士宠物伤害类型为 'magical'", () => {
+    expect(getPetDamageType('warlock')).toBe('magical');
+  });
+});
+
+describe('calculatePetOwnerAttackBonus 主人攻强继承（P1-1）', () => {
+  const ownerStats = { physicalAttack: 40, magicAttack: 25, physicalDefense: 10, magicDefense: 8, critChance: 5, dodgeChance: 3, healBonus: 0, maxHp: 100, maxMana: 50 };
+
+  it('猎人宠物继承主人物理攻击 × 继承比例', () => {
+    expect(calculatePetOwnerAttackBonus('hunter', ownerStats)).toBe(Math.floor(40 * PET_SUMMON_CONFIG.ownerAttackInheritRatio));
+  });
+
+  it('术士宠物继承主人魔法攻击 × 继承比例', () => {
+    expect(calculatePetOwnerAttackBonus('warlock', ownerStats)).toBe(Math.floor(25 * PET_SUMMON_CONFIG.ownerAttackInheritRatio));
+  });
+
+  it('向下取整', () => {
+    const attrs = { ...ownerStats, magicAttack: 27 };
+    expect(calculatePetOwnerAttackBonus('warlock', attrs)).toBe(Math.floor(27 * 0.2));
+  });
+});
+
+describe('calculatePetCritChance 宠物暴击率（P1-1）', () => {
+  it('猎人宠物暴击率受主人敏捷影响', () => {
+    const stats = { str: 10, dex: 20, con: 10, int: 5, wis: 10, cha: 10 };
+    expect(calculatePetCritChance('hunter', stats)).toBe(Math.floor(20 * PET_SUMMON_CONFIG.critStatCoefficient));
+  });
+
+  it('术士宠物暴击率受主人智力影响', () => {
+    const stats = { str: 10, dex: 20, con: 10, int: 30, wis: 10, cha: 10 };
+    expect(calculatePetCritChance('warlock', stats)).toBe(Math.floor(30 * PET_SUMMON_CONFIG.critStatCoefficient));
+  });
+
+  it('暴击率上限为 critChanceCap', () => {
+    const stats = { str: 10, dex: 200, con: 10, int: 200, wis: 10, cha: 10 };
+    expect(calculatePetCritChance('hunter', stats)).toBe(PET_SUMMON_CONFIG.critChanceCap);
+    expect(calculatePetCritChance('warlock', stats)).toBe(PET_SUMMON_CONFIG.critChanceCap);
+  });
+
+  it('主属性为 0 时暴击率为 0', () => {
+    const stats = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
+    expect(calculatePetCritChance('hunter', stats)).toBe(0);
   });
 });
 
@@ -779,6 +1086,7 @@ describe('tickPetTurn 回合推进', () => {
     const state: PetSystemState = {
       activePet: deadPet,
       unlockedPets: ['imp'],
+      resummonCooldown: 0,
     };
     const result = tickPetTurn(state);
     expect(result.activePet).toBeNull();
@@ -790,6 +1098,7 @@ describe('tickPetTurn 回合推进', () => {
     const state: PetSystemState = {
       activePet: onCooldown,
       unlockedPets: ['imp'],
+      resummonCooldown: 0,
     };
     const result = tickPetTurn(state);
     expect(result.activePet?.skillCooldowns['fire_shield']).toBe(2);
@@ -800,6 +1109,7 @@ describe('tickPetTurn 回合推进', () => {
     const state: PetSystemState = {
       activePet: pet,
       unlockedPets: ['imp'],
+      resummonCooldown: 0,
     };
     const result = tickPetTurn(state);
     expect(result.activePet?.durationRemaining).toBe(0);
@@ -810,6 +1120,7 @@ describe('tickPetTurn 回合推进', () => {
     const state: PetSystemState = {
       activePet: pet,
       unlockedPets: ['doomguard'],
+      resummonCooldown: 0,
     };
     const result = tickPetTurn(state);
     expect(result.activePet?.durationRemaining).toBe(9);
@@ -822,9 +1133,55 @@ describe('tickPetTurn 回合推进', () => {
     const state: PetSystemState = {
       activePet: almostExpired,
       unlockedPets: ['doomguard'],
+      resummonCooldown: 0,
     };
     const result = tickPetTurn(state);
     expect(result.activePet).toBeNull();
+  });
+
+  it('召唤物死亡时进入重召冷却（P1-3）', () => {
+    const pet = createPetInstance('imp', 1);
+    const deadPet = damagePet(pet, 9999);
+    const state: PetSystemState = {
+      activePet: deadPet,
+      unlockedPets: ['imp'],
+      resummonCooldown: 0,
+    };
+    const result = tickPetTurn(state);
+    expect(result.resummonCooldown).toBe(PET_SUMMON_CONFIG.resummonCooldownTurns);
+  });
+
+  it('持续时间到期不进入重召冷却（P1-3）', () => {
+    const pet = createPetInstance('doomguard', 1);
+    const almostExpired: PetInstance = { ...pet, durationRemaining: 1 };
+    const state: PetSystemState = {
+      activePet: almostExpired,
+      unlockedPets: ['doomguard'],
+      resummonCooldown: 0,
+    };
+    const result = tickPetTurn(state);
+    expect(result.resummonCooldown).toBe(0);
+  });
+
+  it('无激活宠物时推进重召冷却（P1-3）', () => {
+    const state: PetSystemState = {
+      activePet: null,
+      unlockedPets: ['imp'],
+      resummonCooldown: 3,
+    };
+    const result = tickPetTurn(state);
+    expect(result.resummonCooldown).toBe(2);
+  });
+
+  it('重召冷却不会减到负数（P1-3）', () => {
+    const state: PetSystemState = {
+      activePet: null,
+      unlockedPets: ['imp'],
+      resummonCooldown: 0,
+    };
+    const result = tickPetTurn(state);
+    expect(result.resummonCooldown).toBe(0);
+    expect(result).toBe(state);
   });
 
   it('不修改原状态', () => {
@@ -832,6 +1189,7 @@ describe('tickPetTurn 回合推进', () => {
     const state: PetSystemState = {
       activePet: pet,
       unlockedPets: ['doomguard'],
+      resummonCooldown: 0,
     };
     tickPetTurn(state);
     expect(state.activePet?.durationRemaining).toBe(10);
@@ -852,6 +1210,7 @@ describe('getActivePetDefinition', () => {
     const state: PetSystemState = {
       activePet: createPetInstance('imp', 1),
       unlockedPets: ['imp'],
+      resummonCooldown: 0,
     };
     expect(getActivePetDefinition(state)).toBe(WARLOCK_PETS.imp);
   });
@@ -867,6 +1226,7 @@ describe('getActivePetSoulShardCost', () => {
     const state: PetSystemState = {
       activePet: createPetInstance('imp', 1),
       unlockedPets: ['imp'],
+      resummonCooldown: 0,
     };
     expect(getActivePetSoulShardCost(state)).toBe(1);
   });
@@ -875,6 +1235,7 @@ describe('getActivePetSoulShardCost', () => {
     const state: PetSystemState = {
       activePet: createPetInstance('doomguard', 1),
       unlockedPets: ['doomguard'],
+      resummonCooldown: 0,
     };
     expect(getActivePetSoulShardCost(state)).toBe(3);
   });

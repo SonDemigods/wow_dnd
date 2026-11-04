@@ -50,7 +50,8 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'buff',
         damageMultiplier: 0,
         cooldown: 3,
-        priority: 6
+        priority: 6,
+        effects: [{ type: 'attack_up', value: 15, turns: 2, target: 'owner' }]
       },
       {
         id: 'savage_bite',
@@ -101,7 +102,8 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'debuff',
         damageMultiplier: 0.5,
         cooldown: 2,
-        priority: 10
+        priority: 10,
+        effects: [{ type: 'taunt', value: 0, turns: 2, target: 'enemy' }]
       },
       {
         id: 'thick_hide',
@@ -110,7 +112,8 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'buff',
         damageMultiplier: 0,
         cooldown: 4,
-        priority: 7
+        priority: 7,
+        effects: [{ type: 'defense_up', value: 30, turns: 3, target: 'self' }]
       }
     ],
     focusCost: 30,
@@ -152,7 +155,11 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'buff',
         damageMultiplier: 0,
         cooldown: 3,
-        priority: 7
+        priority: 7,
+        effects: [
+          { type: 'attack_up', value: 15, turns: 2, target: 'self' },
+          { type: 'speed_up', value: 20, turns: 2, target: 'self' }
+        ]
       },
       {
         id: 'rip_and_tear',
@@ -203,7 +210,8 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'control',
         damageMultiplier: 0.8,
         cooldown: 3,
-        priority: 10
+        priority: 10,
+        effects: [{ type: 'stun', value: 0, turns: 1, target: 'enemy' }]
       },
       {
         id: 'intimidating_presence',
@@ -212,7 +220,8 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'debuff',
         damageMultiplier: 0,
         cooldown: 2,
-        priority: 6
+        priority: 6,
+        effects: [{ type: 'attack_down', value: 15, turns: 2, target: 'enemy' }]
       }
     ],
     focusCost: 40,
@@ -263,7 +272,8 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'debuff',
         damageMultiplier: 0,
         cooldown: 4,
-        priority: 7
+        priority: 7,
+        effects: [{ type: 'attack_down', value: 20, turns: 2, target: 'enemy' }]
       }
     ],
     focusCost: 80,

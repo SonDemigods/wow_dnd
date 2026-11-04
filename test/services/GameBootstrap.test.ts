@@ -44,6 +44,10 @@ const hoisted = vi.hoisted(() => ({
   talentClearPetCallbacksMock: vi.fn(),
   unlockPetMock: vi.fn(),
   lockPetMock: vi.fn(),
+  // P2-2：宠物数据持久化桥接（importPetData 读档恢复 / exportPetData 提供器）
+  petImportPetDataMock: vi.fn(),
+  petExportPetDataMock: vi.fn(() => ({ unlockedPets: [], growth: {} })),
+  characterSetPetDataProviderMock: vi.fn(),
 }));
 
 const logInitMock = vi.fn().mockResolvedValue(undefined);
@@ -166,7 +170,10 @@ vi.mock('@/utils/errorReport', () => ({
   errorReporter: { report: hoisted.errorReportMock },
 }));
 vi.mock('@/modules/character/store', () => ({
-  useCharacterStore: () => ({ getCharacterData: hoisted.getCharacterDataMock }),
+  useCharacterStore: () => ({
+    getCharacterData: hoisted.getCharacterDataMock,
+    setPetDataProvider: hoisted.characterSetPetDataProviderMock,
+  }),
 }));
 vi.mock('@/modules/character/talents', () => ({
   useTalentStore: () => ({
@@ -176,7 +183,12 @@ vi.mock('@/modules/character/talents', () => ({
   }),
 }));
 vi.mock('@/modules/combat/pets', () => ({
-  usePetStore: () => ({ unlockPet: hoisted.unlockPetMock, lockPet: hoisted.lockPetMock }),
+  usePetStore: () => ({
+    unlockPet: hoisted.unlockPetMock,
+    lockPet: hoisted.lockPetMock,
+    importPetData: hoisted.petImportPetDataMock,
+    exportPetData: hoisted.petExportPetDataMock,
+  }),
 }));
 
 import { gameBootstrap } from '@/services/GameBootstrap';
@@ -210,6 +222,9 @@ describe('GameBootstrap 游戏初始化编排服务', () => {
       hoisted.talentClearPetCallbacksMock,
       hoisted.unlockPetMock,
       hoisted.lockPetMock,
+      hoisted.petImportPetDataMock,
+      hoisted.petExportPetDataMock,
+      hoisted.characterSetPetDataProviderMock,
     ].forEach(m => m.mockClear());
     // P15-956：默认无角色数据（对应"未选中角色/角色数据缺失"场景），
     // 需要覆盖天赋树初始化分支的用例在用例内自行 mockReturnValue
@@ -437,6 +452,27 @@ describe('GameBootstrap 游戏初始化编排服务', () => {
       expect(hoisted.unlockPetMock).toHaveBeenCalledWith('wolf');
       expect(hoisted.lockPetMock).toHaveBeenCalledWith('wolf');
     });
+
+    it('P2-2：宠物数据随存档恢复并注入持久化提供器', async () => {
+      // Arrange：存档带宠物数据
+      const petData = {
+        unlockedPets: ['wolf'],
+        growth: { wolf: { exp: 5, bonusLevel: 1, affinity: 9 } },
+        lastPetType: 'wolf',
+      };
+      hoisted.getCharacterDataMock.mockReturnValue({
+        classId: 'hunter', level: 10, talentAllocations: {}, petData,
+      });
+
+      // Act
+      await gameBootstrap.initialize('char_1');
+
+      // Assert：读档恢复 + 提供器注入（提供器返回 exportPetData 的结果）
+      expect(hoisted.petImportPetDataMock).toHaveBeenCalledWith(petData);
+      expect(hoisted.characterSetPetDataProviderMock).toHaveBeenCalledTimes(1);
+      const provider = hoisted.characterSetPetDataProviderMock.mock.calls[0][0];
+      expect(provider()).toEqual({ unlockedPets: [], growth: {} });
+    });
   });
 
   describe('dispose：清理资源', () => {
@@ -446,6 +482,11 @@ describe('GameBootstrap 游戏初始化编排服务', () => {
 
       // Assert
       expect(explorationDisposeMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('P2-2：清理宠物数据提供器（传 null）', () => {
+      gameBootstrap.dispose();
+      expect(hoisted.characterSetPetDataProviderMock).toHaveBeenCalledWith(null);
     });
 
     it('调用 combat store 的 dispose（清理战斗定时器）', () => {

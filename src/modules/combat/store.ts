@@ -86,7 +86,8 @@ export const useCombatStore = defineStore('combat', () => {
   const pet = usePetAction(state, log, ctx, boss, petStore);
 
   // 6. 敌人行动层（注入 passive 以便在玩家受伤时触发 onDamaged 被动）
-  const enemy = useEnemyAction(state, log, ctx, passive);
+  // P0-3：注入宠物接口（嘲讽目标选择 + 宠物承伤）
+  const enemy = useEnemyAction(state, log, ctx, passive, pet);
 
   // P14-307：套装触发效果钩子层（on_hit/on_kill/on_turn_start/passive 四时机接入）
   // 依赖 ctx.equipment.activeSetBonuses 与 state.resourceSystems，均为惰性读取
@@ -262,6 +263,10 @@ export const useCombatStore = defineStore('combat', () => {
         });
       }
 
+      // P2-1：宠物养成结算（胜利获得经验/亲密度，未参战宠物亲密度衰减）。
+      // 放在 cleanup/reset 之前，此时 activePet 与 unlockedPets 仍在
+      pet.petStore.onCombatEnd(result === 'victory' ? totalExp : 0, result === 'victory');
+
       // P2-46 修复：await saveLogs，避免 dispose/角色切换时日志写入丢失
       // P3-174：forceAll=true 保存全部剩余日志
       await log.saveLogs(true);
@@ -408,30 +413,35 @@ export const useCombatStore = defineStore('combat', () => {
     passive.onCombatStart();
 
     // P3-156：初始化宠物系统（术士/猎人战斗循环接入）
-    // 根据职业 classId 决定加载哪套宠物数据；非宠物职业 initialize 也安全：
-    // P9-108 修复：仅 hunter 使用 hunter 宠物，术士(warlock)使用 warlock 宠物，
-    // 其余非宠物职业仍需初始化（重置状态），petStore.initialize 内部通过 hasActivePet 守卫跳过
-    const petOwner: PetOwner = ctx.character.classId === 'hunter' ? 'hunter' : 'warlock';
-    // petStore.initialize 的 logCallback 签名为 (message: string) => void，
-    // 而 addCombatLog 接收完整 CombatLog 对象，此处包装为系统日志写入
-    pet.petStore.initialize(
-      ctx.character.level,
-      (msg: string) => log.addCombatLog({
-        actorType: 'system', actorId: 'system', actorName: '系统',
-        eventType: 'combat_event', isCrit: false, isDodge: false,
-        message: msg,
-      }),
-      petOwner,
-    );
+    // P1-2：宠物职业门禁收紧——宠物系统为猎人/术士专属，非宠物职业不初始化宠物系统、
+    // 不生成任何宠物状态（替换原 classId==='hunter'?'hunter':'warlock' 的 'warlock' 兜底），
+    // 仅清空残留状态，防止角色切换后上一职业的宠物残留并进入先攻顺序
+    const petClassId = ctx.character.classId;
+    if (petClassId === 'hunter' || petClassId === 'warlock') {
+      const petOwner: PetOwner = petClassId === 'hunter' ? 'hunter' : 'warlock';
+      // petStore.initialize 的 logCallback 签名为 (message: string) => void，
+      // 而 addCombatLog 接收完整 CombatLog 对象，此处包装为系统日志写入
+      pet.petStore.initialize(
+        ctx.character.level,
+        (msg: string) => log.addCombatLog({
+          actorType: 'system', actorId: 'system', actorName: '系统',
+          eventType: 'combat_event', isCrit: false, isDodge: false,
+          message: msg,
+        }),
+        petOwner,
+      );
 
-    // P3-156 M4-2：从天赋系统同步宠物解锁状态
-    // hunter_beast T4-T6 天赋通过 unlock_pet 效果解锁猎豹/野猪/魔暴龙，
-    // 此处在战斗开始时从 effectSummary.unlockedPets 重新同步，确保状态一致
-    // （天赋可能在非战斗时学习，petStore.initialize 会重置状态，需重新应用）
-    // P3-172：通过 ctx.talent.unlockedPets 访问，替代直接 import useTalentStore
-    const talentStore = ctx.talent;
-    for (const petType of talentStore.unlockedPets) {
-      pet.petStore.unlockPet(petType as PetType);
+      // P3-156 M4-2：从天赋系统同步宠物解锁状态
+      // hunter_beast T4-T6 天赋通过 unlock_pet 效果解锁猎豹/野猪/魔暴龙，
+      // 此处在战斗开始时从 effectSummary.unlockedPets 重新同步，确保状态一致
+      // （天赋可能在非战斗时学习，petStore.initialize 会重置状态，需重新应用）
+      // P3-172：通过 ctx.talent.unlockedPets 访问，替代直接 import useTalentStore
+      const talentStore = ctx.talent;
+      for (const petType of talentStore.unlockedPets) {
+        pet.petStore.unlockPet(petType as PetType);
+      }
+    } else {
+      pet.petStore.clear();
     }
 
     boss.initBossFeatures(enemiesData);

@@ -172,6 +172,10 @@ export class GameBootstrapService {
         (petType: string) => petStore.unlockPet(petType as PetType),
         (petType: string) => petStore.lockPet(petType as PetType),
       );
+      // P2-2：宠物数据随角色存档持久化——读档恢复（解锁/养成/最近宠物），
+      // 并注入数据提供器供 persistCharacter 写档，解除对天赋重建的单依赖
+      petStore.importPetData(charData.petData);
+      characterStore.setPetDataProvider(() => petStore.exportPetData());
     } else {
       // P15-956 修复：角色数据缺失原先没有 else 分支也不上报，产出的会话既无天赋树
       // 也未注入宠物天赋链路（setPetCallbacks），talent 侧异常表现（宠物无法解锁/加成缺失）不可观测。
@@ -272,6 +276,10 @@ export class GameBootstrapService {
     // dispose 亦在 GameMain 卸载（含角色未登出的临时卸载）时触发，若在此重复调用 reset，
     // 会出现"同一份 stat_bonus 被扣除两次"的负向加成，故此处只清除回调引用，不重复 reset。
     useTalentStore().clearPetCallbacks();
+
+    // P2-2：清除宠物数据提供器，与 initialize 中的 setPetDataProvider 配对，
+    // 避免角色切换后持久化读到旧 petStore 的宠物数据
+    useCharacterStore().setPetDataProvider(null);
   }
 }
 

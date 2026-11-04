@@ -49,16 +49,18 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         category: 'buff',
         damageMultiplier: 0,
         cooldown: 3,
-        priority: 5
+        priority: 5,
+        effects: [{ type: 'shield', value: 25, turns: 3, target: 'owner' }]
       },
       {
         id: 'blood_pact',
         name: '血之契约',
-        description: '提升主人的生命值上限',
+        description: '以血之契约为主人持续恢复生命值',
         category: 'buff',
         damageMultiplier: 0,
         cooldown: 5,
-        priority: 3
+        priority: 3,
+        effects: [{ type: 'regen', value: 8, turns: 3, target: 'owner' }]
       }
     ],
     soulShardCost: 1,
@@ -91,7 +93,8 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         category: 'debuff',
         damageMultiplier: 0.5,
         cooldown: 2,
-        priority: 10
+        priority: 10,
+        effects: [{ type: 'taunt', value: 0, turns: 2, target: 'enemy' }]
       },
       {
         id: 'suffering',
@@ -100,7 +103,8 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         category: 'attack',
         damageMultiplier: 0.8,
         cooldown: 1,
-        priority: 8
+        priority: 8,
+        effects: [{ type: 'attack_down', value: 10, turns: 2, target: 'enemy' }]
       },
       {
         id: 'shadow_bulwark',
@@ -109,7 +113,8 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         category: 'buff',
         damageMultiplier: 0,
         cooldown: 4,
-        priority: 6
+        priority: 6,
+        effects: [{ type: 'defense_up', value: 30, turns: 4, target: 'self' }]
       }
     ],
     soulShardCost: 1,
@@ -151,7 +156,8 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         category: 'control',
         damageMultiplier: 0,
         cooldown: 4,
-        priority: 9
+        priority: 9,
+        effects: [{ type: 'stun', value: 0, turns: 2, target: 'enemy' }]
       },
       {
         id: 'whiplash',
@@ -160,7 +166,8 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         category: 'debuff',
         damageMultiplier: 0.6,
         cooldown: 2,
-        priority: 6
+        priority: 6,
+        effects: [{ type: 'speed_down', value: 20, turns: 2, target: 'enemy' }]
       }
     ],
     soulShardCost: 2,
@@ -202,7 +209,8 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         category: 'control',
         damageMultiplier: 0,
         cooldown: 3,
-        priority: 10
+        priority: 10,
+        effects: [{ type: 'silence', value: 0, turns: 3, target: 'enemy' }]
       },
       {
         id: 'devour_magic',
@@ -211,7 +219,9 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         category: 'debuff',
         damageMultiplier: 0,
         cooldown: 2,
-        priority: 9
+        priority: 9,
+        effects: [{ type: 'regen', value: 10, turns: 2, target: 'self' }],
+        dispel: { target: 'enemy', count: 1, kind: 'buff' }
       }
     ],
     soulShardCost: 2,
@@ -262,7 +272,11 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         category: 'debuff',
         damageMultiplier: 0,
         cooldown: 4,
-        priority: 7
+        priority: 7,
+        effects: [
+          { type: 'attack_down', value: 15, turns: 2, target: 'enemy' },
+          { type: 'defense_down', value: 15, turns: 2, target: 'enemy' }
+        ]
       }
     ],
     soulShardCost: 3,

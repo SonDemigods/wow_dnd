@@ -139,6 +139,7 @@ import { useQuestStore } from '@/modules/quest/store';
 import { useSkillStore } from '@/modules/skill/store';
 import { useEnemyStore } from '@/modules/enemy/store';
 import { useCombatStore } from '@/modules/combat/store';
+import { usePetStore } from '@/modules/combat/pets';
 
 // ==================== 测试数据构造 helper ====================
 
@@ -481,6 +482,44 @@ describe('useCombatStore - 战斗 Store', () => {
     it('currentTarget：无敌人时返回 null', async () => {
       const store = useCombatStore();
       expect(store.currentTarget).toBeNull();
+    });
+  });
+
+  // -------------------- P1-2：宠物职业门禁 --------------------
+  describe('P1-2：宠物职业门禁（宠物系统为猎人/术士专属）', () => {
+    it("猎人职业：以 'hunter' 初始化宠物系统并解锁猎人默认宠物", async () => {
+      vi.mocked(useCharacterStore).mockReturnValue({ ...createCharStub(), classId: 'hunter' } as never);
+      const petStore = usePetStore();
+      const store = useCombatStore();
+      await store.startCombat([makeEnemy()]);
+
+      expect(petStore.currentOwner).toBe('hunter');
+      expect(petStore.state.unlockedPets).toEqual(['wolf', 'bear']);
+    });
+
+    it("术士职业：以 'warlock' 初始化宠物系统", async () => {
+      vi.mocked(useCharacterStore).mockReturnValue({ ...createCharStub(), classId: 'warlock' } as never);
+      const petStore = usePetStore();
+      const store = useCombatStore();
+      await store.startCombat([makeEnemy()]);
+
+      expect(petStore.currentOwner).toBe('warlock');
+      expect(petStore.state.unlockedPets).toEqual(['imp', 'voidwalker']);
+    });
+
+    it('非宠物职业（战士）：不初始化宠物系统且清空残留状态，不生成默认解锁', async () => {
+      const petStore = usePetStore();
+      // 预置残留状态（模拟上一角色为术士）
+      petStore.initialize(5);
+      petStore.unlockPet('succubus');
+      const initSpy = vi.spyOn(petStore, 'initialize');
+
+      const store = useCombatStore();
+      await store.startCombat([makeEnemy()]);
+
+      expect(initSpy).not.toHaveBeenCalled();
+      expect(petStore.state.unlockedPets).toEqual([]);
+      expect(petStore.hasActivePet).toBe(false);
     });
   });
 

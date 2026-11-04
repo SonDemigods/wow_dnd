@@ -6,24 +6,34 @@
  */
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef } from 'vue';
-import type { PetInstance, PetSkill, PetSystemState, Pet, PetType, PetOwner } from './types';
+import type { PetInstance, PetSkill, PetSystemState, Pet, PetType, PetOwner, PetGrowthMap, PetStance } from './types';
+// P2-2：角色存档宠物数据（结构性类型，character 模块定义，仅类型导入无运行时依赖）
+import type { CharacterPetData } from '@/modules/character/types';
+import { PET_SUMMON_CONFIG } from './types';
 import {
   canSummonPet,
   canDismissPet,
   createInitialPetState,
   damagePet,
+  healPet,
   dismissPet,
   getActivePetDefinition,
   getActivePetSoulShardCost,
   isPetDead,
+  isSkillReady,
   selectPetAction,
   setSkillCooldown,
   summonPet,
   tickPetTurn,
+  petDied,
   unlockPet as unlockPetFn,
   lockPet as lockPetFn,
   getPetDefinition,
   getPetResourceCost,
+  getGrowth,
+  getPetLevel,
+  gainPetExp,
+  changePetAffinity,
 } from './service';
 import { WARLOCK_PETS, getSummonablePets } from './warlockPets';
 import { HUNTER_PETS, getSummonableHunterPets } from './hunterPets';
@@ -49,6 +59,25 @@ export const usePetStore = defineStore('warlock-pets', () => {
   const currentLevel = ref<number>(1);
   /** 当前所有者职业（决定加载哪套宠物数据） */
   const currentOwner = ref<PetOwner>('warlock');
+  /**
+   * 宠物养成数据（P2-1：经验/额外等级/亲密度，长线数据）
+   *
+   * 战斗结束（reset）不清空；P2-2 随角色存档持久化。
+   */
+  const growth = ref<PetGrowthMap>({});
+  /** 本场战斗参战过的宠物（P2-1：不参战衰减判定） */
+  const lastParticipated = ref<PetType | null>(null);
+  /**
+   * 宠物姿态（P3-1：指令面板）
+   *
+   * active=按 AI 策略行动，defensive=护卫主人，passive=仅指令驱动。
+   * 每场战斗开始（initialize）重置为主动。
+   */
+  const stance = ref<PetStance>('active');
+  /** 指令攻击目标（P3-1：敌人 ID，目标存活期间持续集火） */
+  const commandTarget = ref<string | null>(null);
+  /** 指令技能（P3-1：技能 ID，就绪后立即使用并清除指令） */
+  const commandSkill = ref<string | null>(null);
   /** 战斗日志回调（由战斗 Store 注入） */
   // P1-12 修复：函数引用不需要深度响应式，改用 shallowRef 避免不必要的响应式追踪
   const logCallback = shallowRef<((message: string) => void) | null>(null);
@@ -142,6 +171,11 @@ export const usePetStore = defineStore('warlock-pets', () => {
       }
     }
     currentLevel.value = level;
+    lastParticipated.value = null;
+    // P3-1：每场战斗重置姿态与指令
+    stance.value = 'active';
+    commandTarget.value = null;
+    commandSkill.value = null;
     if (logFn) logCallback.value = logFn;
   }
 
@@ -160,6 +194,19 @@ export const usePetStore = defineStore('warlock-pets', () => {
   }
 
   /**
+   * 清空宠物状态（P1-2：非宠物职业门禁）
+   *
+   * 非猎人/术士职业战斗开始时不初始化宠物系统、不生成任何宠物状态
+   * （无默认解锁列表），仅清空残留状态，防止角色切换后上一职业的宠物
+   * 残留并进入先攻顺序。宠物职业请使用 initialize。
+   */
+  function clear(): void {
+    state.value = { activePet: null, unlockedPets: [], resummonCooldown: 0 };
+    currentLevel.value = 1;
+    logCallback.value = null;
+  }
+
+  /**
    * 设置战斗日志回调
    */
   function setLogCallback(logFn: (message: string) => void): void {
@@ -171,6 +218,107 @@ export const usePetStore = defineStore('warlock-pets', () => {
    */
   function updateLevel(level: number): void {
     currentLevel.value = level;
+  }
+
+  /**
+   * 加载宠物养成数据（P2-2：随角色存档恢复）
+   */
+  function setGrowth(data: PetGrowthMap): void {
+    growth.value = { ...data };
+  }
+
+  /**
+   * 切换宠物姿态（P3-1：指令面板）
+   */
+  function setStance(next: PetStance): void {
+    stance.value = next;
+    const names: Record<PetStance, string> = { active: '主动', defensive: '防御', passive: '被动' };
+    log(`宠物姿态切换为${names[next]}`);
+  }
+
+  /**
+   * 设置指令攻击目标（P3-1：目标存活期间持续集火；传 null 取消指令）
+   */
+  function setCommandTarget(enemyId: string | null): void {
+    commandTarget.value = enemyId;
+    log(enemyId ? '宠物指令：锁定攻击目标' : '宠物指令：取消锁定目标');
+  }
+
+  /**
+   * 设置指令技能（P3-1：技能就绪后立即使用并自动清除指令；传 null 取消）
+   */
+  function setCommandSkill(skillId: string | null): void {
+    commandSkill.value = skillId;
+    if (skillId) {
+      const pet = state.value.activePet;
+      const skill = pet?.skills.find(s => s.id === skillId);
+      log(`宠物指令：准备使用${skill?.name ?? skillId}`);
+    } else {
+      log('宠物指令：取消技能指令');
+    }
+  }
+
+  /**
+   * 导出宠物数据供角色存档持久化（P2-2）
+   *
+   * 由 GameBootstrap 注入到 characterStore.setPetDataProvider，
+   * 随 persistCharacter 一并写入 CharacterDataStorage.petData。
+   */
+  function exportPetData(): CharacterPetData {
+    return {
+      unlockedPets: [...state.value.unlockedPets],
+      growth: JSON.parse(JSON.stringify(growth.value)) as PetGrowthMap,
+      lastPetType: lastParticipated.value,
+    };
+  }
+
+  /**
+   * 从角色存档恢复宠物数据（P2-2：解除对天赋重建的单依赖）
+   *
+   * 解锁列表与养成数据直接来自存档；天赋 unlock_pet 仍在战斗开始时补充同步。
+   *
+   * @param data - 存档宠物数据（旧存档缺失时为空，不改动现有状态）
+   */
+  function importPetData(data?: CharacterPetData | null): void {
+    if (!data) return;
+    growth.value = { ...(data.growth ?? {}) };
+    for (const petType of data.unlockedPets ?? []) {
+      if (!state.value.unlockedPets.includes(petType as PetType)) {
+        state.value = unlockPetFn(state.value, petType as PetType);
+      }
+    }
+    lastParticipated.value = (data.lastPetType as PetType | null) ?? null;
+  }
+
+  /**
+   * 战斗结算钩子（P2-1：养成结算）
+   *
+   * - 胜利且宠物参战：获得战斗经验 × expGainRatio，亲密度 +affinityGainPerWin
+   * - 未参战的已解锁宠物：亲密度 -affinityDecayUnused（不参战衰减）
+   *
+   * @param battleExp - 本场战斗获得的经验总量
+   * @param won - 是否战斗胜利
+   */
+  function onCombatEnd(battleExp: number, won: boolean): void {
+    const active = state.value.activePet;
+    const participated = active?.petId ?? lastParticipated.value;
+
+    if (won && active) {
+      const expGain = Math.floor(battleExp * PET_SUMMON_CONFIG.expGainRatio);
+      growth.value = gainPetExp(growth.value, active.petId, expGain, currentLevel.value);
+      growth.value = changePetAffinity(
+        growth.value, active.petId, PET_SUMMON_CONFIG.affinityGainPerWin
+      );
+      log(`${active.name} 获得 ${expGain} 点经验，亲密度 +${PET_SUMMON_CONFIG.affinityGainPerWin}`);
+    }
+
+    // 不参战衰减：已解锁但本场未参战（含阵亡后离场）的宠物亲密度下降
+    for (const petType of state.value.unlockedPets) {
+      if (petType === participated) continue;
+      growth.value = changePetAffinity(
+        growth.value, petType, -PET_SUMMON_CONFIG.affinityDecayUnused
+      );
+    }
   }
 
   /**
@@ -210,13 +358,16 @@ export const usePetStore = defineStore('warlock-pets', () => {
     }
 
     const petDef = getPetDefinition(petType);
-    const newState = summonPet(state.value, petType, currentLevel.value);
+    // P2-1：宠物等级 = 主人等级 + 额外养成等级，属性含亲密度系数
+    const petLevel = getPetLevel(growth.value, petType, currentLevel.value);
+    const newState = summonPet(state.value, petType, petLevel, getGrowth(growth.value, petType));
     updateState(newState);
+    lastParticipated.value = petType;
 
     const resourceName = petDef.resourceType === 'soul_shard' ? '灵魂碎片' : '集中值';
     const cost = getPetResourceCost(petDef);
     // P14-208 修复：日志改为"需消耗"而非"消耗"，因为资源扣除由调用方负责
-    log(`召唤了 ${petDef.name}！需消耗 ${cost} 个${resourceName}`);
+    log(`召唤了 ${petDef.name}（Lv.${petLevel}）！需消耗 ${cost} 个${resourceName}`);
     return true;
   }
 
@@ -248,11 +399,26 @@ export const usePetStore = defineStore('warlock-pets', () => {
 
     log(`${pet.name} 受到 ${damage} 点伤害`);
 
-    // 检查死亡
+    // 检查死亡（P1-3：死亡进入重召冷却，禁止死亡即免费满血重召）
     if (isPetDead(newPet)) {
-      log(`${pet.name} 死亡！`);
-      updateActivePet(null);
+      updateState(petDied(state.value));
+      // P2-1：阵亡衰减亲密度（死亡惩罚的养成侧补充）
+      growth.value = changePetAffinity(
+        growth.value, pet.petId, -PET_SUMMON_CONFIG.affinityLossOnDeath
+      );
+      log(`${pet.name} 死亡！${PET_SUMMON_CONFIG.resummonCooldownTurns} 回合后可重新召唤（亲密度 -${PET_SUMMON_CONFIG.affinityLossOnDeath}）`);
     }
+  }
+
+  /**
+   * 宠物恢复生命（P0-1：regen 等回复效果作用于宠物）
+   *
+   * @param amount - 治疗量
+   */
+  function heal(amount: number): void {
+    if (state.value.activePet === null) return;
+    const pet = state.value.activePet;
+    updateActivePet(healPet(pet, amount));
   }
 
   /**
@@ -266,7 +432,19 @@ export const usePetStore = defineStore('warlock-pets', () => {
   function petTakeAction(): PetSkill | null {
     if (state.value.activePet === null) return null;
     const pet = state.value.activePet;
-    const skill = selectPetAction(pet);
+
+    // P3-1：指令技能优先——就绪时立即使用并自动清除指令；
+    // 未就绪（冷却中）时保持指令并按 AI 正常行动
+    const commanded = commandSkill.value
+      ? pet.skills.find(s => s.id === commandSkill.value)
+      : undefined;
+    let skill: PetSkill;
+    if (commanded && isSkillReady(pet, commanded.id)) {
+      skill = commanded;
+      commandSkill.value = null;
+    } else {
+      skill = selectPetAction(pet);
+    }
 
     // 设置技能冷却（如果是真实技能，非默认攻击）
     if (skill.id !== 'basic_attack') {
@@ -286,6 +464,7 @@ export const usePetStore = defineStore('warlock-pets', () => {
    */
   function tickTurn(): void {
     const oldPet = state.value.activePet;
+    const prevCooldown = state.value.resummonCooldown;
     updateState(tickPetTurn(state.value));
 
     // 检测召唤物是否因持续到期而被清理
@@ -295,6 +474,11 @@ export const usePetStore = defineStore('warlock-pets', () => {
       if (oldPet.hp > 0 && oldPet.durationRemaining <= 1) {
         log(`${oldPet.name} 的召唤时间结束，返回了扭曲虚空`);
       }
+    }
+
+    // P1-3：重召冷却归零时提示可重新召唤（复活/重召反馈）
+    if (prevCooldown > 0 && state.value.resummonCooldown === 0) {
+      log('宠物已可以重新召唤');
     }
   }
 
@@ -315,6 +499,10 @@ export const usePetStore = defineStore('warlock-pets', () => {
     state,
     currentLevel,
     currentOwner,
+    growth,
+    stance,
+    commandTarget,
+    commandSkill,
     // 计算属性
     activePet,
     hasActivePet,
@@ -325,14 +513,23 @@ export const usePetStore = defineStore('warlock-pets', () => {
     // Actions
     initialize,
     reset,
+    clear,
     setLogCallback,
     updateLevel,
+    setGrowth,
+    exportPetData,
+    importPetData,
+    onCombatEnd,
+    setStance,
+    setCommandTarget,
+    setCommandSkill,
     unlockPet,
     lockPet,
     canSummon,
     summon,
     dismiss,
     takeDamage,
+    heal,
     petTakeAction,
     tickTurn,
     getSummonable,
