@@ -654,6 +654,9 @@ export const TALENT_POINT_RULES = {
 /** 职业推荐加点列（主列 + 副列点满 = 22 点） */
 export const RECOMMENDED_COLUMNS: Record<ClassType, readonly [number, number]>;
 
+/** 天赋 ID 迁移映射（配置版本化迁移：存档恢复时旧 ID 自动转换为新 ID） */
+export const TALENT_ID_MIGRATIONS: Readonly<Record<string, string>>;
+
 /** 计算角色在指定等级时应拥有的总天赋点数 */
 export function calculateTotalTalentPoints(level: number): number;
 ```
@@ -704,6 +707,7 @@ export const useTalentStore = defineStore('talent', () => {
   const allocations: Ref<TalentAllocation>;
   const currentClassId: Ref<string>;
   const currentLevel: Ref<number>;
+  const presets: Ref<TalentAllocation[]>;   // 构筑预设（随存档持久化）
 
   // 计算属性
   const spentPoints: ComputedRef<number>;
@@ -724,6 +728,9 @@ export const useTalentStore = defineStore('talent', () => {
   function resetAllAllocations(): Promise<void>;     // 洗点（消耗金币，等级×10，不足抛错）
   function getResetCost(): number;                   // 洗点成本查询
   function applyRecommendedBuild(): Promise<number>; // 一键推荐加点，返回投入点数
+  function savePreset(): Promise<number>;            // 保存当前构筑为预设（上限 5 个）
+  function applyPreset(index: number): Promise<void>; // 应用预设（洗点重排）
+  function removePreset(index: number): Promise<void>; // 删除预设
 
   // 查询
   function canLearn(talentId: string): boolean;
