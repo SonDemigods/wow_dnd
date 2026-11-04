@@ -41,3 +41,12 @@ export const silenceHandler: EffectHandler = {
     return ['skill'];
   },
 };
+
+/**
+ * taunt — 嘲讽：标记型效果，施加在敌人效果容器上（source=宠物），
+ * 使该敌人强制攻击嘲讽来源的宠物。无数值钩子，目标选择由
+ * useEnemyAction.selectEnemyAttackTarget 消费 hasEffect(container, 'taunt')。
+ */
+export const tauntHandler: EffectHandler = {
+  type: 'taunt',
+};

@@ -570,6 +570,13 @@ export const CONSOLE_KILL_DAMAGE = 99999;
 export const PET_CHOMP_RATIO = 1.5;
 
 /**
+ * 敌人攻击宠物的基础概率（P0-3）
+ *
+ * 无嘲讽时敌人以此概率转火宠物；带嘲讽（taunt）效果时强制攻击宠物。
+ */
+export const ENEMY_ATTACK_PET_CHANCE = 0.3;
+
+/**
  * 战斗胜利后弹窗自动关闭延迟（秒）
  *
  * 战斗结果为 victory 时延迟该秒数后自动关闭结果弹窗。

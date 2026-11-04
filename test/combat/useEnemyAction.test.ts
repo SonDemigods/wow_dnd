@@ -21,7 +21,8 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ref } from 'vue';
-import { useEnemyAction } from '@/modules/combat/composables/useEnemyAction';
+import { useEnemyAction, injectAiRng } from '@/modules/combat/composables/useEnemyAction';
+import { createRngFromFn, defaultRng } from '@/utils/rng';
 import { createEmptyContainer, processDamagePipeline, type EffectContainer } from '@/modules/combat/effects';
 import { rollCritical, rollDodge } from '@/modules/combat/service';
 import { eventBus, GameEvents } from '@/modules/bus';
@@ -200,6 +201,36 @@ function makePassiveMock() {
   } as never;
 }
 
+// ==================== P0-3：敌人攻击宠物 ====================
+
+/** P0-3：宠物目标 mock（useEnemyAction 所需的最小宠物接口） */
+function makePetTargetMock(overrides: Record<string, unknown> = {}) {
+  return {
+    petStore: {
+      hasActivePet: true,
+      activePet: {
+        instanceId: 'pet-1', name: '小鬼', hp: 30, maxHp: 30,
+        damage: 15, defense: 2, speed: 12,
+        effects: createEmptyContainer(),
+      },
+    },
+    createPetEffectContext: vi.fn((p: { instanceId: string; hp: number; maxHp: number; damage: number; defense: number; speed: number }) => ({
+      ownerId: p.instanceId, ownerType: 'pet',
+      baseStats: { speed: 12, physicalAttack: 15, physicalDefense: 2, magicAttack: 15, magicDefense: 2 },
+      currentHp: p.hp, maxHp: p.maxHp,
+    })),
+    petTakeDamage: vi.fn(),
+    ...overrides,
+  };
+}
+
+/** P0-3：嘲讽效果 fixture（挂在敌人效果容器上） */
+function makeTauntContainer(): EffectContainer {
+  return {
+    effects: [{ id: 'fx_taunt', type: 'taunt', remainingTurns: 2, value: 0, source: 'skill', sourceName: '折磨' }],
+  };
+}
+
 // ==================== 测试用例 ====================
 
 describe('useEnemyAction - 敌人行动 Composable', () => {
@@ -212,6 +243,8 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
     vi.mocked(rollDodge).mockReturnValue(false);
     // P15-701：显式重置 rollCritical，默认不暴击
     vi.mocked(rollCritical).mockReturnValue(false);
+    // P0-3：重置 AI RNG，防止模块级注入状态泄漏到其他用例
+    injectAiRng(defaultRng);
   });
 
   // -------------------- getStrategy --------------------
@@ -1333,6 +1366,8 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
     });
 
     it('charging 未置位时走普通攻击（原始伤害不放大）', () => {
+      // P0-5：注入确定性 RNG（bool 恒 false），排除 BalancedStrategy 10% defend 概率导致的偶发失败
+      injectAiRng(createRngFromFn(() => 0.99));
       const state = makeStateMock();
       const log = makeLogMock();
       const ctx = makeMockCtx();
@@ -1383,6 +1418,122 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
 
       const lastLog = log.addCombatLog.mock.calls[log.addCombatLog.mock.calls.length - 1][0] as Record<string, unknown>;
       expect(lastLog.message).toContain('发动蓄力攻击');
+    });
+  });
+
+  // -------------------- P0-3：嘲讽与敌人攻击宠物 --------------------
+
+  describe('P0-3：敌人攻击目标选择（selectEnemyAttackTarget）', () => {
+    it('敌人带嘲讽且宠物存活时选择宠物为目标', () => {
+      const state = makeStateMock();
+      state.enemyEffects.value['e1'] = makeTauntContainer();
+      const action = useEnemyAction(state, makeLogMock(), makeMockCtx(), undefined, makePetTargetMock());
+
+      expect(action.selectEnemyAttackTarget(makeEnemy({ id: 'e1' }))).toBe('pet');
+    });
+
+    it('嘲讽存在但宠物不在场时回落玩家', () => {
+      const state = makeStateMock();
+      state.enemyEffects.value['e1'] = makeTauntContainer();
+      const petMock = makePetTargetMock({ petStore: { hasActivePet: false, activePet: null } });
+      const action = useEnemyAction(state, makeLogMock(), makeMockCtx(), undefined, petMock);
+
+      expect(action.selectEnemyAttackTarget(makeEnemy({ id: 'e1' }))).toBe('player');
+    });
+
+    it('无嘲讽时按概率（<30%）攻击宠物', () => {
+      injectAiRng(createRngFromFn(() => 0.1));
+      const state = makeStateMock();
+      const action = useEnemyAction(state, makeLogMock(), makeMockCtx(), undefined, makePetTargetMock());
+
+      expect(action.selectEnemyAttackTarget(makeEnemy({ id: 'e1' }))).toBe('pet');
+    });
+
+    it('无嘲讽时大概率（≥30%）攻击玩家', () => {
+      injectAiRng(createRngFromFn(() => 0.9));
+      const state = makeStateMock();
+      const action = useEnemyAction(state, makeLogMock(), makeMockCtx(), undefined, makePetTargetMock());
+
+      expect(action.selectEnemyAttackTarget(makeEnemy({ id: 'e1' }))).toBe('player');
+    });
+
+    it('无宠物模块注入时始终攻击玩家', () => {
+      const state = makeStateMock();
+      state.enemyEffects.value['e1'] = makeTauntContainer();
+      const action = useEnemyAction(state, makeLogMock(), makeMockCtx());
+
+      expect(action.selectEnemyAttackTarget(makeEnemy({ id: 'e1' }))).toBe('player');
+    });
+  });
+
+  describe('P0-3：敌人攻击宠物（applyEnemyDamageToPet）', () => {
+    it('嘲讽时普攻伤害打到宠物而非玩家', () => {
+      const state = makeStateMock();
+      state.enemyEffects.value['e1'] = makeTauntContainer();
+      const log = makeLogMock();
+      const ctx = makeMockCtx();
+      ctx.enemy.calculateDamage.mockReturnValue(10);
+      const petMock = makePetTargetMock();
+      const action = useEnemyAction(state, log, ctx, undefined, petMock);
+
+      action.enemyBasicAttack(makeEnemy({ id: 'e1' }));
+
+      expect(petMock.petTakeDamage).toHaveBeenCalled();
+      expect(ctx.character.takeDamage).not.toHaveBeenCalled();
+    });
+
+    it('宠物伤害走伤害管线（pet 为 defender）并记录宠物受击日志', () => {
+      const state = makeStateMock();
+      state.enemyEffects.value['e1'] = makeTauntContainer();
+      const log = makeLogMock();
+      const ctx = makeMockCtx();
+      ctx.enemy.calculateDamage.mockReturnValue(10);
+      const petMock = makePetTargetMock();
+      const action = useEnemyAction(state, log, ctx, undefined, petMock);
+
+      action.enemyBasicAttack(makeEnemy({ id: 'e1', name: '史莱姆' }));
+
+      // 管线以 pet.effects 为防御方容器（第 3 个参数）
+      expect(vi.mocked(processDamagePipeline)).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        petMock.petStore.activePet!.effects,
+        expect.anything(),
+        expect.objectContaining({ ownerType: 'pet' }),
+        'physical',
+        expect.any(Number),
+      );
+      // 宠物受击日志（targetType='pet'）
+      const petLogs = (log.addCombatLog.mock.calls as Array<[Record<string, unknown>]>)
+        .filter(([entry]) => entry.targetType === 'pet');
+      expect(petLogs.length).toBeGreaterThan(0);
+    });
+
+    it('无嘲讽且概率判定为玩家时不伤害宠物', () => {
+      injectAiRng(createRngFromFn(() => 0.9));
+      const state = makeStateMock();
+      const ctx = makeMockCtx();
+      ctx.enemy.calculateDamage.mockReturnValue(10);
+      const petMock = makePetTargetMock();
+      const action = useEnemyAction(state, makeLogMock(), ctx, undefined, petMock);
+
+      action.enemyBasicAttack(makeEnemy({ id: 'e1' }));
+
+      expect(petMock.petTakeDamage).not.toHaveBeenCalled();
+      expect(ctx.character.takeDamage).toHaveBeenCalled();
+    });
+
+    it('技能攻击同样尊重嘲讽目标', () => {
+      const state = makeStateMock();
+      state.enemyEffects.value['e1'] = makeTauntContainer();
+      const ctx = makeMockCtx();
+      const petMock = makePetTargetMock();
+      const action = useEnemyAction(state, makeLogMock(), ctx, undefined, petMock);
+
+      action.enemyAttackWithSkill(10, { id: 'sk1', name: '撞击' }, makeEnemy({ id: 'e1' }));
+
+      expect(petMock.petTakeDamage).toHaveBeenCalled();
+      expect(ctx.character.takeDamage).not.toHaveBeenCalled();
     });
   });
 });

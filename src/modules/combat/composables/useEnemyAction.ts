@@ -28,8 +28,24 @@ import {
 import type { useCombatState } from './useCombatState';
 import type { useCombatLog } from './useCombatLog';
 import type { usePassiveSkills } from './usePassiveSkills';
+import type { PetInstance } from '../pets';
+import { ENEMY_ATTACK_PET_CHANCE } from '@/config/combat';
 // P15-033：未知 buff/debuff 效果类型中文上报
 import { errorReporter } from '@/utils/errorReport';
+
+/**
+ * P0-3：敌人攻击宠物所需的最小宠物接口（由 usePetAction 注入）
+ *
+ * 仅依赖目标选择与承伤所需的三个成员，避免 useEnemyAction 反向依赖宠物 Store。
+ */
+export interface EnemyPetTarget {
+  petStore: {
+    hasActivePet: boolean;
+    activePet: PetInstance | null;
+  };
+  createPetEffectContext(pet: PetInstance): import('../effects').EffectContext;
+  petTakeDamage(damage: number): void;
+}
 
 /**
  * 根据敌人技能 type 字段映射到伤害类型
@@ -96,7 +112,9 @@ export function useEnemyAction(
   log: ReturnType<typeof useCombatLog>,
   // ARCH-6：需完整上下文（读 character.name/attributes/hp/maxHp、enemy.calculateDamage/getAvailableSkills/getEnemyById、skill.getSkill；写 character.takeDamage、enemy.takeDamage/useSkill）
   ctx: ICombatContext,
-  passive?: ReturnType<typeof usePassiveSkills>
+  passive?: ReturnType<typeof usePassiveSkills>,
+  // P0-3：注入宠物接口（可选），供目标选择与宠物承伤使用
+  pet?: EnemyPetTarget
 ) {
   const { addCombatLog, createPlayerEffectContext, createEnemyEffectContext } = log;
   const { playerEffects, enemyEffects, effectRegistry, resourceSystems } = state;
@@ -401,6 +419,76 @@ export function useEnemyAction(
     return { actualDamage: finalDamage, shieldAbsorbed };
   }
 
+  // ==================== P0-3：嘲讽与宠物承伤 ====================
+
+  /**
+   * 选择敌人攻击目标（P0-3）
+   *
+   * 规则：
+   * 1. 未注入宠物系统或宠物不在场 → 'player'
+   * 2. 敌人效果容器带 `taunt`（嘲讽）且宠物存活 → 'pet'（强制）
+   * 3. 无嘲讽时按 ENEMY_ATTACK_PET_CHANCE 概率转火宠物
+   */
+  function selectEnemyAttackTarget(e: EnemyInstance): 'player' | 'pet' {
+    if (!pet?.petStore.hasActivePet || !pet.petStore.activePet) return 'player';
+    const container = enemyEffects.value[e.id];
+    if (container && hasEffect(container, 'taunt')) return 'pet';
+    return enemyRollRng.bool(ENEMY_ATTACK_PET_CHANCE) ? 'pet' : 'player';
+  }
+
+  /**
+   * 对宠物造成伤害（P0-3）
+   *
+   * 走 processDamagePipeline（宠物为 defender，含防御/护盾/易伤修正），
+   * 不吃玩家被动减伤/形态减伤（那是玩家专属），暴击倍率与玩家侧同口径。
+   */
+  function applyEnemyDamageToPet(
+    e: EnemyInstance,
+    rawDamage: number,
+    skill?: { id: string; name: string },
+    damageType: DamageType = 'physical',
+    isCrit = false
+  ): { actualDamage: number; shieldAbsorbed: number } {
+    const activePet = pet?.petStore.activePet;
+    if (!pet || !activePet) return { actualDamage: 0, shieldAbsorbed: 0 };
+
+    const attackerCtx = createEnemyEffectContext(e);
+    const defenderCtx = pet.createPetEffectContext(activePet);
+
+    const pipeResult = processDamagePipeline(
+      effectRegistry,
+      enemyEffects.value[e.id] || createEmptyContainer(),
+      activePet.effects,
+      attackerCtx,
+      defenderCtx,
+      damageType,
+      rawDamage
+    );
+
+    const actualDamage = isCrit
+      ? Math.floor(pipeResult.finalDamage * CRIT_DAMAGE_MULTIPLIER)
+      : pipeResult.finalDamage;
+
+    pet.petTakeDamage(actualDamage);
+
+    addCombatLog({
+      actorType: 'enemy',
+      actorId: e.id,
+      actorName: e.name,
+      eventType: skill ? 'combat_skill_cast' : 'combat_damage',
+      targetType: 'pet',
+      targetId: activePet.instanceId,
+      targetName: activePet.name,
+      ...(skill ? { skillId: skill.id, skillName: skill.name } : {}),
+      damage: actualDamage,
+      isCrit,
+      isDodge: false,
+      message: `${e.name}${skill ? ' 使用 ' + skill.name : ''}${isCrit ? ' 暴击！' : ''}对 ${activePet.name} 造成 ${actualDamage} 点伤害！`
+    });
+
+    return { actualDamage, shieldAbsorbed: pipeResult.absorbed };
+  }
+
   /**
    * 敌人普通攻击（内部方法）
    *
@@ -411,6 +499,20 @@ export function useEnemyAction(
   function enemyBasicAttack(e: EnemyInstance): CombatActionResult {
     // P3-169：calculateDamage 不再接受 defense 参数，防御由 pipeline 处理
     const damage = ctx.enemy.calculateDamage(e);
+    const damageType: DamageType = e.attackType === 'magical' ? 'magical' : 'physical';
+
+    // P0-3：嘲讽/概率目标选择，宠物目标走宠物承伤管线（宠物不参与闪避判定）
+    if (selectEnemyAttackTarget(e) === 'pet') {
+      const isPetCrit = rollCritical(toCritProbability(e.critChance), enemyRollRng);
+      const { actualDamage } = applyEnemyDamageToPet(e, damage, undefined, damageType, isPetCrit);
+      return {
+        success: true,
+        type: 'attack',
+        damage: actualDamage,
+        isCrit: isPetCrit,
+        message: `${e.name} 对你的宠物造成 ${actualDamage} 点伤害！`
+      };
+    }
 
     // 检查玩家闪避
     const dodgeChance = ctx.character.attributes.dodgeChance / 100;
@@ -444,8 +546,6 @@ export function useEnemyAction(
       };
     }
 
-    // P3-169：根据敌人攻击类型传入正确的 damageType
-    const damageType: DamageType = e.attackType === 'magical' ? 'magical' : 'physical';
     // P15-701 修复：普攻读取敌人 critChance 做暴击判定（闪避未成立才判定，与玩家侧一致），
     // 命中暴击时由 applyEnemyDamageToPlayer 统一应用倍率并记录 isCrit
     const isCrit = rollCritical(toCritProbability(e.critChance), enemyRollRng);
@@ -469,6 +569,20 @@ export function useEnemyAction(
    * @param e - 执行攻击的敌人
    */
   function enemyAttackWithSkill(damage: number, skill: { id: string; name: string; type?: string }, e: EnemyInstance): CombatActionResult {
+    // P0-3：嘲讽/概率目标选择，技能攻击同样尊重宠物目标
+    if (selectEnemyAttackTarget(e) === 'pet') {
+      const damageType = mapSkillTypeToDamageType(skill.type);
+      const isPetCrit = rollCritical(toCritProbability(e.critChance), enemyRollRng);
+      const { actualDamage } = applyEnemyDamageToPet(e, damage, skill, damageType, isPetCrit);
+      return {
+        success: true,
+        type: 'skill',
+        damage: actualDamage,
+        isCrit: isPetCrit,
+        message: `${e.name} 使用 ${skill.name}，对你的宠物造成 ${actualDamage} 点伤害！`
+      };
+    }
+
     // 检查玩家闪避
     const dodgeChance = ctx.character.attributes.dodgeChance / 100;
     const isDodge = rollDodge(dodgeChance);
@@ -740,6 +854,8 @@ export function useEnemyAction(
 
   return {
     applyEnemyDamageToPlayer,
+    applyEnemyDamageToPet,
+    selectEnemyAttackTarget,
     enemyBasicAttack,
     enemyAttackWithSkill,
     enemyAction,

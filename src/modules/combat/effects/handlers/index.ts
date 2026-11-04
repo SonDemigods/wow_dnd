@@ -9,7 +9,7 @@ import { defenseUpHandler, defenseDownHandler, vulnerableHandler, defendStanceHa
 import { speedUpHandler, speedDownHandler } from './speedMod';
 import { regenHandler } from './regen';
 import { poisonHandler, burnHandler } from './dot';
-import { stunHandler, freezeHandler, silenceHandler } from './control';
+import { stunHandler, freezeHandler, silenceHandler, tauntHandler } from './control';
 import { shieldHandler } from './shield';
 
 /** 所有内置效果处理器 */
@@ -18,7 +18,7 @@ export { defenseUpHandler, defenseDownHandler, vulnerableHandler, defendStanceHa
 export { speedUpHandler, speedDownHandler } from './speedMod';
 export { regenHandler } from './regen';
 export { poisonHandler, burnHandler } from './dot';
-export { stunHandler, freezeHandler, silenceHandler } from './control';
+export { stunHandler, freezeHandler, silenceHandler, tauntHandler } from './control';
 export { shieldHandler } from './shield';
 
 /**
@@ -33,6 +33,8 @@ export function createDefaultRegistry(registry: EffectHandlerRegistry): void {
     stunHandler,
     freezeHandler,
     silenceHandler,
+    // 嘲讽（P0-3）
+    tauntHandler,
     // 护盾
     shieldHandler,
     // 攻击修正

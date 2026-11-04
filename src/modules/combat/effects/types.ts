@@ -37,8 +37,8 @@ export interface EffectContainer {
 export interface EffectContext {
   /** 效果持有者 ID */
   ownerId: string;
-  /** 持有者类型 */
-  ownerType: 'player' | 'enemy';
+  /** 持有者类型（P0-1：新增 'pet'，宠物为独立战斗单位） */
+  ownerType: 'player' | 'enemy' | 'pet';
   /** 持有者基础属性 */
   baseStats: {
     physicalAttack: number;

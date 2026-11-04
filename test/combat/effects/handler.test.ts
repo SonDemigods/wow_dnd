@@ -128,13 +128,14 @@ describe('EffectHandlerRegistry 注册表 API', () => {
     expect(registry.registeredCount).toBe(2);
   });
 
-  it('createDefaultRegistry 注册全部 15 种内置处理器', () => {
+  it('createDefaultRegistry 注册全部 16 种内置处理器（P0-3 含 taunt）', () => {
     createDefaultRegistry(registry);
-    expect(registry.registeredCount).toBe(15);
+    expect(registry.registeredCount).toBe(16);
     const allTypes: EffectType[] = [
       'poison', 'burn', 'stun', 'freeze', 'silence',
       'shield', 'attack_up', 'attack_down', 'defense_up', 'defense_down',
       'vulnerable', 'speed_up', 'speed_down', 'regen', 'defend_stance',
+      'taunt',
     ];
     for (const t of allTypes) {
       expect(registry.get(t)).toBeDefined();

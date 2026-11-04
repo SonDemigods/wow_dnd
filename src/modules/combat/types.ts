@@ -217,7 +217,7 @@ export interface CombatLog {
   actorId: string;
   actorName: string;
   eventType: CombatEventType;
-  targetType?: 'player' | 'enemy';
+  targetType?: 'player' | 'enemy' | 'pet';
   targetId?: string;
   targetName?: string;
   skillId?: string;

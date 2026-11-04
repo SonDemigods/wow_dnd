@@ -22,13 +22,14 @@ export type EffectType =
   | 'regen'        // 恢复：每回合回血
   | 'vulnerable'   // 易伤：受到的伤害增加
   | 'thorn'        // 反伤：反弹受到的伤害
+  | 'taunt'        // 嘲讽：强制敌人攻击嘲讽来源的宠物（P0-3）
   | 'defend_stance'; // P15-018：敌方防御姿态（独立于 buff 的 defense_up，避免抢单例槽互污 value）
 
 /** P4-022 修复：EffectType 值集合，供运行时校验使用 */
 const EFFECT_TYPE_VALUES: ReadonlySet<string> = new Set([
   'poison', 'burn', 'stun', 'freeze', 'silence', 'shield',
   'attack_up', 'attack_down', 'defense_up', 'defense_down',
-  'speed_up', 'speed_down', 'regen', 'vulnerable', 'thorn',
+  'speed_up', 'speed_down', 'regen', 'vulnerable', 'thorn', 'taunt',
   'defend_stance',
 ]);
 
