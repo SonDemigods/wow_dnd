@@ -12,11 +12,16 @@ import type { ItemRarity } from '@/modules/item/types';
 /** 普通怪物每次击杀的掉落触发概率 */
 export const MONSTER_DROP_CHANCE = 0.15;
 
-/** 掉落类别权重（掉落触发时按权重随机选择类别） */
+/** 掉落类别权重（掉落触发时按权重随机选择类别）
+ *
+ * P17-009：装备权重 15→30（装备掉率 2.25%→4.5%/杀），
+ * 降低装备获取对商店的依赖、增强掉落正反馈；消耗品相应 60→45，材料保持 25。
+ * 与商店价格曲线的统一标定留待经济重平衡统一处理。
+ */
 export const DROP_CATEGORY_WEIGHTS = {
-  consumable: 60,
+  consumable: 45,
   material: 25,
-  equipment: 15,
+  equipment: 30,
 } as const;
 
 /** 稀有度等级分段 */

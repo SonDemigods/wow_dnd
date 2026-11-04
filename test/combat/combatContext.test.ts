@@ -69,7 +69,8 @@ vi.mock('@/modules/quest/store', () => ({ useQuestStore: () => questStub }));
 vi.mock('@/modules/log/store', () => ({ useLogStore: () => logStub }));
 vi.mock('@/modules/inventory/store', () => ({ useInventoryStore: () => inventoryStub }));
 
-import { createCombatContext } from '@/modules/combat/combatContext';
+import { createCombatContext, talentDamageMultiplier } from '@/modules/combat/combatContext';
+import { TALENT_DAMAGE_MULTIPLIER_MAX } from '@/config/combat';
 
 describe('combatContext - 战斗上下文工厂（A2 读写分离）', () => {
   beforeEach(() => {
@@ -290,5 +291,30 @@ describe('combatContext - 战斗上下文工厂（A2 读写分离）', () => {
       expect(inventoryStub.addItem).toHaveBeenCalledWith('potion-1', 5);
       expect(result).toBe(1);
     });
+  });
+});
+
+// ==================== talentDamageMultiplier（P17-008） ====================
+
+describe('talentDamageMultiplier：天赋伤害倍率合计与钳制（P17-008）', () => {
+  it('全类型池与分型池相加', () => {
+    const value = talentDamageMultiplier(
+      { damageMultiplier: 0.2, physicalDamageMultiplier: 0.1, magicalDamageMultiplier: 0 },
+      'physical',
+    );
+    expect(value).toBeCloseTo(0.3);
+  });
+
+  it('合计超过 TALENT_DAMAGE_MULTIPLIER_MAX 时钳制到上限', () => {
+    const value = talentDamageMultiplier(
+      { damageMultiplier: 0.4, physicalDamageMultiplier: 0.3, magicalDamageMultiplier: 0.3 },
+      'physical',
+    );
+    expect(value).toBe(TALENT_DAMAGE_MULTIPLIER_MAX);
+  });
+
+  it('mock 缺分型池时按 0 兜底（与细分前行为一致）', () => {
+    const value = talentDamageMultiplier({ damageMultiplier: 0.12 } as never, 'magical');
+    expect(value).toBeCloseTo(0.12);
   });
 });

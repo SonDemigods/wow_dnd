@@ -212,6 +212,28 @@ export const DAMAGE_TAKEN_MOD_MIN = 0.1;
  */
 export const VULNERABLE_DAMAGE_COEFFICIENT = 1.5;
 
+// ==================== 天赋乘区上限（P17-008） ====================
+
+/**
+ * 玩家天赋伤害倍率合计上限（全类型池 + 伤害类型分型池）
+ *
+ * P17-008：天赋伤害倍率为加性叠加且原无上限——单列多个节点（0.08~0.15/级 ×2 级）
+ * 可叠出 +67%，跨列构筑近 +100%，伤害乘区膨胀。设置合计上限锚定乘区；
+ * 本常量为可调标定旋钮，P17-012 数值重平衡时统一调标。
+ *
+ * @see src/modules/combat/combatContext.ts talentDamageMultiplier
+ */
+export const TALENT_DAMAGE_MULTIPLIER_MAX = 0.5;
+
+/**
+ * 宠物天赋伤害倍率上限（hunter_beast / warlock_demon 专属分支）
+ *
+ * P17-008：与玩家侧同口径锚定，防宠物乘区膨胀。
+ *
+ * @see src/modules/combat/composables/usePetAction.ts
+ */
+export const TALENT_PET_DAMAGE_MULTIPLIER_MAX = 0.5;
+
 // ==================== AOE 伤害参数 ====================
 
 /**

@@ -36,6 +36,7 @@ import { useFormStore } from '@/modules/combat/forms';
 import { useEquipmentStore } from '@/modules/equipment';
 import type { SetProgress } from '@/modules/equipment/setService';
 import type { DamageType } from '@/modules/combat/effects/types';
+import { TALENT_DAMAGE_MULTIPLIER_MAX } from '@/config/combat';
 import type { ProcEffect } from '@/modules/character/talents/types';
 
 /**
@@ -369,6 +370,8 @@ export function createCombatContext(): ICombatContext {
  * 语义：全类型池（damageMultiplier）+ 该伤害类型分型池。
  * mock 上下文未提供分型池时按 0 兜底，行为与细分前一致。
  *
+ * P17-008：合计值钳制在 TALENT_DAMAGE_MULTIPLIER_MAX 内，防止加性叠加导致伤害乘区膨胀。
+ *
  * @param talent - 天赋域（ICombatQuery['talent'] 或等价 mock）
  * @param damageType - 伤害类型
  * @returns 总伤害倍率加成（如 0.12 = +12%）
@@ -380,5 +383,5 @@ export function talentDamageMultiplier(
   const typed = damageType === 'physical'
     ? (talent.physicalDamageMultiplier ?? 0)
     : (talent.magicalDamageMultiplier ?? 0);
-  return talent.damageMultiplier + typed;
+  return Math.min(talent.damageMultiplier + typed, TALENT_DAMAGE_MULTIPLIER_MAX);
 }

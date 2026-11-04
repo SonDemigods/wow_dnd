@@ -15,7 +15,7 @@ import type { CombatLog } from '../types';
 import type { EnemyInstance } from '@/modules/enemy';
 import type { ICombatContext } from '../combatContext';
 import { rollDodge, rollCritical } from '../service';
-import { CRIT_DAMAGE_MULTIPLIER } from '@/config/combat';
+import { CRIT_DAMAGE_MULTIPLIER, TALENT_PET_DAMAGE_MULTIPLIER_MAX } from '@/config/combat';
 import { eventBus, GameEvents } from '../../bus';
 import {
   processDamagePipeline,
@@ -348,7 +348,8 @@ export function usePetAction(
 
     // P1-1：宠物分支天赋（hunter_beast/warlock_demon）伤害倍率 + P12-006 形态 damageMultiplier
     // 职业强关联：仅宠物专属分支的 damage_multiplier 对宠物生效，全局聚合只强化主人自身
-    const petTalentDmgMult = ctx.talent.petDamageMultiplier ?? 0;
+    // P17-008：宠物天赋倍率钳制上限，与玩家侧 talentDamageMultiplier 同口径防乘区膨胀
+    const petTalentDmgMult = Math.min(ctx.talent.petDamageMultiplier ?? 0, TALENT_PET_DAMAGE_MULTIPLIER_MAX);
     const formDmgMult = ctx.form.damageMultiplier;
     const combinedMult = (petTalentDmgMult > 0 ? 1 + petTalentDmgMult : 1) * formDmgMult;
 

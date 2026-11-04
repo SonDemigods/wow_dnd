@@ -279,6 +279,25 @@ describe('usePetAction - 宠物行动 Composable（P3-156）', () => {
       expect(logMock.addCombatLog).toHaveBeenCalled();
     });
 
+    it('宠物天赋伤害倍率超上限时钳制（P17-008）', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      // petDamageMultiplier 5.0 远超上限，钳制到 0.5 → 伤害 = floor(15 × 1.5) = 22
+      const ctx = makeMockCtx({
+        talent: { damageMultiplier: 0, damageReduction: 0, resourceBonuses: {}, skillEnhancements: [], unlockedPets: [], petDamageMultiplier: 5 },
+      } as never);
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      // 未钳制时为 floor(15 × 6) = 90；钳制后 22
+      expect(ctx.enemy.takeDamage).toHaveBeenCalledWith('e1', 22);
+    });
+
     it('敌人闪避时不造成伤害', async () => {
       const pet = makePetInstance();
       petStoreMock.hasActivePet = true;

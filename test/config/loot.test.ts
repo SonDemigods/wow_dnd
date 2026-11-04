@@ -26,6 +26,12 @@ describe('掉落系统配置', () => {
       expect(DROP_CATEGORY_WEIGHTS.material).toBeGreaterThan(0);
       expect(DROP_CATEGORY_WEIGHTS.equipment).toBeGreaterThan(0);
     });
+
+    it('P17-009：装备掉率不低于 4%/杀（不依赖商店也能获得装备）', () => {
+      const total = DROP_CATEGORY_WEIGHTS.consumable + DROP_CATEGORY_WEIGHTS.material + DROP_CATEGORY_WEIGHTS.equipment;
+      const equipmentDropRate = MONSTER_DROP_CHANCE * (DROP_CATEGORY_WEIGHTS.equipment / total);
+      expect(equipmentDropRate).toBeGreaterThanOrEqual(0.04);
+    });
   });
 
   describe('RARITY_WEIGHTS_BY_BRACKET', () => {
