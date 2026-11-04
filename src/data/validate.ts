@@ -384,7 +384,7 @@ export function validateTalentData(): number {
         }
         // T1-3：proc 需完整触发字段；active_unlock 需 skillId
         if (et === 'proc') {
-          const p = effect as Record<string, unknown>;
+          const p = effect as unknown as Record<string, unknown>;
           if (p.trigger === undefined || p.chance === undefined || p.effectType === undefined
             || p.value === undefined || p.turns === undefined || p.target === undefined) {
             errors.push(`天赋 ${talent.id} 的 proc 效果缺少必填字段（trigger/chance/effectType/value/turns/target）`);
