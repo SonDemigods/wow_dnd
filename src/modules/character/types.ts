@@ -403,6 +403,8 @@ export interface Character {
   mountBonusApplied?: Partial<Stats>;
   /** 天赋分配状态：key 为天赋 ID，value 为当前等级 */
   talentAllocations?: Record<string, number>;
+  /** 天赋构筑预设列表（T3-2b） */
+  talentPresets?: Record<string, number>[];
   /** 宠物数据（P2-2：随角色存档持久化，宠物系统为猎人/术士专属） */
   petData?: CharacterPetData;
   /** 角色创建时间戳（毫秒），持久化用，不在 UI 中展示 */
@@ -766,6 +768,8 @@ export interface CharacterDataStorage {
   mountBonusApplied?: Partial<Stats>;
   /** 天赋分配状态（可选，旧存档缺失时迁移为空对象） */
   talentAllocations?: Record<string, number>;
+  /** 天赋构筑预设列表（T3-2b，可选，旧存档缺失时迁移为空列表） */
+  talentPresets?: Record<string, number>[];
   /** 宠物数据（P2-2，可选，旧存档缺失时迁移为空养成/无解锁） */
   petData?: CharacterPetData;
   createdTime: number;

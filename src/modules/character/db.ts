@@ -62,6 +62,7 @@ export class CharacterDbService {
         // P15-962：坐骑固化加成快照为坐骑详情的组成部分，列表字段更新时同样需保留，避免被覆盖丢失
         mountBonusApplied: existing?.mountBonusApplied ?? {},
         talentAllocations: existing?.talentAllocations ?? {},
+        talentPresets: existing?.talentPresets ?? [],
         createdTime: character.createdTime,
         lastPlayedTime: character.lastPlayedTime,
         updatedAt: Date.now()
@@ -188,6 +189,8 @@ export class CharacterDbService {
       // P15-962：上次实际固化的坐骑加成快照，重算/卸下时以此为扣除基准（缺失时 store 回退重算）
       mountBonusApplied: character.mountBonusApplied ?? {},
       talentAllocations: character.talentAllocations ?? {},
+      // T3-2b：天赋构筑预设（旧存档缺失时迁移为空列表）
+      talentPresets: character.talentPresets ?? [],
       // P2-2：宠物数据（提供器 > 运行时角色数据 > 空默认），旧存档无字段时由读取侧迁移
       petData: petData ?? character.petData ?? { unlockedPets: [], growth: {} },
       createdTime: character.createdTime ?? Date.now(), // 兜底：createdTime 为可选字段
@@ -268,6 +271,8 @@ export class CharacterDbService {
       mountBonusApplied: storage.mountBonusApplied,
       // 天赋分配：旧存档缺失时迁移为空对象
       talentAllocations: storage.talentAllocations ?? {},
+      // T3-2b：天赋构筑预设（可选，旧存档缺失时迁移为空列表）
+      talentPresets: storage.talentPresets ?? [],
       // P2-2：宠物数据（可选，旧存档缺失时迁移为空养成/无解锁）
       petData: storage.petData ?? { unlockedPets: [], growth: {} },
       // P1-16 修复：保留 createdTime，避免重新加载角色时被 Date.now() 覆盖

@@ -8,7 +8,7 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import type { TalentAllocation } from './types';
-import { calculateTotalTalentPoints, RECOMMENDED_COLUMNS } from './types';
+import { calculateTotalTalentPoints, RECOMMENDED_COLUMNS, TALENT_ID_MIGRATIONS } from './types';
 import {
   canLearnTalent,
   learnTalent,
@@ -82,6 +82,12 @@ export const useTalentStore = defineStore('talent', () => {
 
   /** 角色等级缓存（用于计算总点数） */
   const currentLevel = ref<number>(1);
+
+  /** 构筑预设列表（T3-2b：随角色存档持久化） */
+  const presets = ref<TalentAllocation[]>([]);
+
+  /** 预设数量上限（防存档膨胀） */
+  const MAX_PRESETS = 5;
 
   // ==================== 计算属性 ====================
 
@@ -157,6 +163,19 @@ export const useTalentStore = defineStore('talent', () => {
     // 超档等级会原样进入 statBonuses → stat_bonus 按超档算进 bonusStats，
     // 而 P9-006 之后 initialize 只对齐 diff 基线不重施加加成，虚高值永不自愈。
     if (savedAllocations) {
+      // T4-1：配置版本化迁移——先按 TALENT_ID_MIGRATIONS 将旧 ID 等级迁移到新 ID，
+      // 已删除且无映射的天赋由下方过滤回收（点数自动退还），不再静默丢失。
+      const migrated: TalentAllocation = {};
+      const migratedKeys: string[] = [];
+      for (const [key, value] of Object.entries(savedAllocations)) {
+        const targetId = TALENT_ID_MIGRATIONS[key] ?? key;
+        if (targetId !== key) migratedKeys.push(`${key}→${targetId}`);
+        migrated[targetId] = (migrated[targetId] || 0) + value;
+      }
+      if (migratedKeys.length > 0) {
+        console.warn(`[TalentStore] 存档天赋 ID 已按迁移映射转换：${migratedKeys.join(', ')}`);
+      }
+
       const maxRankMap = new Map<string, number>();
       const trees = configCache.getTalentTreesByClassId(classId);
       for (const tree of trees) {
@@ -166,7 +185,7 @@ export const useTalentStore = defineStore('talent', () => {
       }
       const filtered: TalentAllocation = {};
       const clamped: string[] = [];
-      for (const [key, value] of Object.entries(savedAllocations)) {
+      for (const [key, value] of Object.entries(migrated)) {
         const maxRank = maxRankMap.get(key);
         if (maxRank === undefined) continue;
         const safeRank = Math.min(Math.max(0, Math.floor(value) || 0), maxRank);
@@ -190,6 +209,10 @@ export const useTalentStore = defineStore('talent', () => {
     // P9-007 修复：重置 lastAppliedStats 避免上一角色的基线残留影响 delta 计算。
     lastAppliedStats = {};
     lastAppliedStats = { ...statBonuses.value };
+
+    // T3-2b：从存档恢复构筑预设（角色数据已由 DB 加载，此处读取运行时字段）
+    const charData = useCharacterStore().getCharacterData();
+    presets.value = charData?.talentPresets ? [...charData.talentPresets] : [];
   }
 
   /**
@@ -212,6 +235,8 @@ export const useTalentStore = defineStore('talent', () => {
     allocations.value = {};
     currentClassId.value = '';
     currentLevel.value = 1;
+    // T3-2b：退出角色时清空构筑预设，避免残留到下一角色
+    presets.value = [];
   }
 
   /**
@@ -427,6 +452,62 @@ export const useTalentStore = defineStore('talent', () => {
     await syncAllocationsToCharacter();
   }
 
+  // ==================== Action：构筑预设（T3-2b） ====================
+
+  /**
+   * 同步构筑预设到角色数据（持久化）
+   */
+  async function syncPresetsToCharacter(): Promise<void> {
+    const characterStore = useCharacterStore();
+    const char = characterStore.getCharacterData();
+    if (char) {
+      characterStore.character = { ...char, talentPresets: presets.value.map(p => ({ ...p })) };
+      await characterStore.persistCharacter();
+    }
+  }
+
+  /**
+   * 保存当前分配为构筑预设（T3-2b）
+   *
+   * @returns 保存后的预设数量；当前无分配或已达上限（MAX_PRESETS）时返回 -1
+   */
+  async function savePreset(): Promise<number> {
+    if (spentPoints.value <= 0 || presets.value.length >= MAX_PRESETS) return -1;
+    presets.value = [...presets.value, { ...allocations.value }];
+    await syncPresetsToCharacter();
+    return presets.value.length;
+  }
+
+  /**
+   * 应用构筑预设（T3-2b）：洗点后按预设逐点重排
+   *
+   * 复用洗点收费（resetAllAllocations，金币不足抛错）；
+   * 预设中已失效的天赋（配置变更）由 learn 校验自动跳过。
+   *
+   * @param index - 预设下标
+   */
+  async function applyPreset(index: number): Promise<void> {
+    const preset = presets.value[index];
+    if (!preset) throw new Error('构筑预设不存在');
+    await resetAllAllocations();
+    for (const [talentId, rank] of Object.entries(preset)) {
+      for (let i = 0; i < rank && availablePoints.value > 0; i++) {
+        await learn(talentId);
+      }
+    }
+  }
+
+  /**
+   * 删除构筑预设（T3-2b）
+   *
+   * @param index - 预设下标
+   */
+  async function removePreset(index: number): Promise<void> {
+    if (!presets.value[index]) return;
+    presets.value = presets.value.filter((_, i) => i !== index);
+    await syncPresetsToCharacter();
+  }
+
   // ==================== Action：推荐加点（T3-2） ====================
 
   /**
@@ -623,6 +704,8 @@ export const useTalentStore = defineStore('talent', () => {
     allocations,
     currentClassId,
     currentLevel,
+    // T3-2b：构筑预设
+    presets,
 
     // 计算属性
     spentPoints,
@@ -650,6 +733,10 @@ export const useTalentStore = defineStore('talent', () => {
     getResetCost,
     // T3-2：推荐加点
     applyRecommendedBuild,
+    // T3-2b：构筑预设
+    savePreset,
+    applyPreset,
+    removePreset,
 
     // 查询
     canLearn,

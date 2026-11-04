@@ -389,3 +389,12 @@ export function calculateTotalTalentPoints(level: number): number {
   if (level < TALENT_POINT_RULES.pointsStartLevel) return 0;
   return (level - TALENT_POINT_RULES.pointsStartLevel + 1) * TALENT_POINT_RULES.pointsPerLevelFrom;
 }
+
+/**
+ * 天赋 ID 迁移映射（T4-1：配置版本化迁移）
+ *
+ * key 为历史天赋 ID，value 为当前 ID。存档恢复时自动将旧 ID 等级迁移到新 ID；
+ * 已删除且不在映射表中的天赋会被过滤（点数自动退还到可用点数）。
+ * 天赋改名/重构时在此登记映射，替代静默回收，避免玩家点数凭空消失。
+ */
+export const TALENT_ID_MIGRATIONS: Readonly<Record<string, string>> = {};

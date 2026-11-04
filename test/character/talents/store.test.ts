@@ -39,6 +39,15 @@ vi.mock('@/modules/character/talents/service', () => ({
   getTalentStatBonuses: vi.fn(),
 }));
 
+/** T4-1：mock types 的 ID 迁移映射（legacy_talent → t1），其余导出保持真实 */
+vi.mock('@/modules/character/talents/types', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/modules/character/talents/types')>();
+  return {
+    ...actual,
+    TALENT_ID_MIGRATIONS: { legacy_talent: 't1' } as Readonly<Record<string, string>>,
+  };
+});
+
 /** mock 配置缓存层（替代原 @/data/config_class_talents mock） */
 const getTalentTreesByClassIdMock = vi.fn<(classId: string) => TalentTree[]>();
 const getTalentByIdMock = vi.fn<(talentId: string) => { talent: TalentTree['talents'][number]; tree: TalentTree } | undefined>();
@@ -253,6 +262,40 @@ describe('useTalentStore - 天赋 Store', () => {
       expect(saved.t1).toBe(2);
     });
 
+    it('T4-1：存档旧 ID 按迁移映射转换为新 ID', async () => {
+      // Arrange：树含 t1（maxRank 2），迁移映射 legacy_talent → t1（见顶部 types mock）
+      getTalentTreesByClassIdMock.mockReturnValue([{
+        id: 'warrior', name: '战士', classId: 'warrior', icon: 'i', description: 'd',
+        talents: [{ id: 't1', name: 'a', description: '', icon: '', tier: 1, col: 1, maxRank: 2, effects: [] }],
+      }]);
+      const store = useTalentStore();
+
+      // Act
+      await store.initialize('warrior', 10, { legacy_talent: 2 });
+
+      // Assert：旧 ID 等级迁移到新 ID
+      expect(store.allocations).toEqual({ t1: 2 });
+    });
+
+    it('T4-1：已删除且无映射的天赋被过滤，点数自动退还', async () => {
+      getTalentTreesByClassIdMock.mockReturnValue([{
+        id: 'warrior', name: '战士', classId: 'warrior', icon: 'i', description: 'd',
+        talents: [{ id: 't1', name: 'a', description: '', icon: '', tier: 1, col: 1, maxRank: 2, effects: [] }],
+      }]);
+      vi.mocked(calculateSpentPoints).mockImplementation(alloc =>
+        Object.values(alloc).reduce((s: number, v) => s + (v as number), 0)
+      );
+      const store = useTalentStore();
+
+      // legacy_talent 迁移到 t1（2 点），ghost_talent 无映射且树中不存在（1 点退还）
+      await store.initialize('warrior', 10, { legacy_talent: 2, ghost_talent: 1 });
+
+      expect(store.allocations).toEqual({ t1: 2 });
+      // 10 级共 2 点，t1 已投 2 点（ghost 的 1 点已退还，不影响 spentPoints）
+      expect(store.spentPoints).toBe(2);
+      expect(store.availablePoints).toBe(0);
+    });
+
     // P9-006/007 修复：initialize 不应调用 applyBonus/removeBonus（bonusStats 已从 DB 恢复），
     // 仅对齐 diff 基线，防止重复施加
     it('initialize 不重复 applyBonus（对齐基线）', async () => {
@@ -442,6 +485,89 @@ describe('useTalentStore - 天赋 Store', () => {
     it('未初始化时返回 0', async () => {
       const store = useTalentStore();
       expect(await store.applyRecommendedBuild()).toBe(0);
+    });
+  });
+
+  // -------------------- Action: 构筑预设（T3-2b） --------------------
+  describe('Action: 构筑预设', () => {
+    beforeEach(() => {
+      mockCharacterStore.spendGold.mockResolvedValue(true as never);
+      vi.mocked(canLearnTalent).mockReturnValue({ canLearn: true, reason: '' });
+      vi.mocked(learnTalent).mockImplementation((alloc, id) => ({ ...alloc, [id]: (alloc[id] || 0) + 1 }));
+      vi.mocked(resetAllocations).mockReturnValue({});
+      vi.mocked(calculateSpentPoints).mockImplementation(alloc =>
+        Object.values(alloc).reduce((s: number, v) => s + (v as number), 0)
+      );
+    });
+
+    it('savePreset：保存当前分配为预设并持久化', async () => {
+      const store = useTalentStore();
+      await store.initialize('warrior', 10);
+      store.$patch({ allocations: { t1: 2 } });
+
+      const count = await store.savePreset();
+
+      expect(count).toBe(1);
+      expect(store.presets).toEqual([{ t1: 2 }]);
+      expect(mockCharacterStore.persistCharacter).toHaveBeenCalled();
+    });
+
+    it('savePreset：当前无分配时返回 -1', async () => {
+      const store = useTalentStore();
+      await store.initialize('warrior', 10);
+      expect(await store.savePreset()).toBe(-1);
+      expect(store.presets).toEqual([]);
+    });
+
+    it('savePreset：超过 5 个上限返回 -1', async () => {
+      const store = useTalentStore();
+      await store.initialize('warrior', 10);
+      store.$patch({
+        allocations: { t1: 1 },
+        presets: [{ t1: 1 }, { t1: 1 }, { t1: 1 }, { t1: 1 }, { t1: 1 }],
+      });
+
+      expect(await store.savePreset()).toBe(-1);
+      expect(store.presets).toHaveLength(5);
+    });
+
+    it('applyPreset：洗点扣费后按预设逐点重排', async () => {
+      const store = useTalentStore();
+      await store.initialize('warrior', 11); // 11 级 → 4 点
+      store.$patch({ presets: [{ t1: 2, t2: 2 }] });
+
+      await store.applyPreset(0);
+
+      expect(mockCharacterStore.spendGold).toHaveBeenCalled();
+      expect(store.allocations).toEqual({ t1: 2, t2: 2 });
+    });
+
+    it('applyPreset：预设不存在时抛错', async () => {
+      const store = useTalentStore();
+      await store.initialize('warrior', 10);
+      await expect(store.applyPreset(3)).rejects.toThrow('构筑预设不存在');
+    });
+
+    it('removePreset：删除指定预设并持久化', async () => {
+      const store = useTalentStore();
+      await store.initialize('warrior', 10);
+      store.$patch({ presets: [{ t1: 1 }, { t2: 1 }] });
+
+      await store.removePreset(0);
+
+      expect(store.presets).toEqual([{ t2: 1 }]);
+      expect(mockCharacterStore.persistCharacter).toHaveBeenCalled();
+    });
+
+    it('initialize：从存档恢复构筑预设', async () => {
+      mockCharacterStore.getCharacterData.mockReturnValueOnce({
+        name: 'test', classId: 'warrior', level: 10, talentAllocations: {}, talentPresets: [{ t1: 2 }],
+      } as never);
+      const store = useTalentStore();
+
+      await store.initialize('warrior', 10);
+
+      expect(store.presets).toEqual([{ t1: 2 }]);
     });
   });
 
