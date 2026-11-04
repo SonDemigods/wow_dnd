@@ -12,6 +12,14 @@
         <span class="points-total">{{ talentStore.totalPoints }}</span>
       </div>
       <div class="header-actions">
+        <!-- T3-2b：保存当前构筑为方案 -->
+        <button
+          class="save-preset-btn"
+          :disabled="talentStore.spentPoints === 0"
+          @click="savePreset"
+        >
+          保存方案
+        </button>
         <!-- T3-2：一键推荐加点 -->
         <button
           class="recommend-btn"
@@ -108,6 +116,21 @@
     </div>
     <div class="talent-detail empty" v-else>
       <span>点击天赋节点查看详情，左键学习，右键取消</span>
+    </div>
+
+    <!-- T3-2b：构筑预设（点击应用，右键删除） -->
+    <div class="preset-bar" v-if="talentStore.presets.length > 0">
+      <span class="preset-label">方案</span>
+      <span
+        v-for="(preset, i) in talentStore.presets"
+        :key="i"
+        class="preset-chip"
+        title="点击应用（消耗洗点费用），右键删除"
+        @click="applyPreset(i)"
+        @contextmenu.prevent="removePreset(i)"
+      >
+        方案 {{ i + 1 }}（{{ presetPointCount(preset) }} 点）
+      </span>
     </div>
 
     <!-- T3-1：构筑效果总览 -->
@@ -346,6 +369,40 @@ async function applyRecommended(): Promise<void> {
     console.error('[TalentsPanel] applyRecommended 推荐加点失败:', e);
     showToast('推荐加点失败，请重试');
   }
+}
+
+// ==================== T3-2b：构筑预设 ====================
+
+/** 预设点数合计 */
+function presetPointCount(preset: Record<string, number>): number {
+  return Object.values(preset).reduce((s, v) => s + v, 0);
+}
+
+/** 保存当前构筑为方案 */
+async function savePreset(): Promise<void> {
+  const count = await talentStore.savePreset();
+  if (count < 0) {
+    showToast(talentStore.spentPoints <= 0 ? '当前没有已分配的点数' : '方案数量已达上限（5 个）');
+    return;
+  }
+  showToast(`已保存方案（共 ${count} 个）`);
+}
+
+/** 应用方案（洗点重排，消耗洗点费用） */
+async function applyPreset(index: number): Promise<void> {
+  try {
+    await talentStore.applyPreset(index);
+    showToast(`已应用方案 ${index + 1}`);
+  } catch (e) {
+    console.error('[TalentsPanel] applyPreset 应用方案失败:', e);
+    showToast(e instanceof Error ? e.message : '应用方案失败，请重试');
+  }
+}
+
+/** 删除方案（右键） */
+async function removePreset(index: number): Promise<void> {
+  await talentStore.removePreset(index);
+  showToast(`已删除方案 ${index + 1}`);
 }
 
 async function confirmReset(): Promise<void> {
@@ -743,5 +800,54 @@ watch(() => talentStore.allocations, () => {
 .recommend-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+/* T3-2b：构筑预设 */
+.save-preset-btn {
+  padding: 4px 12px;
+  background: rgba(100, 200, 120, 0.18);
+  color: #7ddea0;
+  border: 1px solid #7ddea0;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.save-preset-btn:hover:not(:disabled) {
+  background: rgba(100, 200, 120, 0.32);
+}
+
+.save-preset-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.preset-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 12px;
+  background: rgba(0, 0, 0, 0.3);
+  border-radius: 6px;
+}
+
+.preset-label {
+  font-size: 12px;
+  color: #888;
+}
+
+.preset-chip {
+  padding: 2px 10px;
+  border-radius: 10px;
+  background: rgba(125, 222, 160, 0.12);
+  border: 1px solid rgba(125, 222, 160, 0.4);
+  color: #7ddea0;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.preset-chip:hover {
+  background: rgba(125, 222, 160, 0.28);
 }
 </style>
