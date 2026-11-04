@@ -10,7 +10,7 @@
  * 暴击判定统一使用 helpers/critCalc.ts（QA-12）。
  */
 import type { CombatActionResult, CombatResult } from '../types';
-import type { ICombatContext } from '../combatContext';
+import { talentDamageMultiplier, type ICombatContext } from '../combatContext';
 import { eventBus, GameEvents } from '@/modules/bus';
 import {
   processDamagePipeline,
@@ -121,7 +121,11 @@ export function usePlayerItem(
         const damageType: DamageType = type === 'magic_damage' ? 'magical' : 'physical';
 
         // P3-146：读取 stat_modifier 类被动（传 target.id 支持 target_hp 条件评估）
-        const statModifiers = passive.getStatModifiers(target.id);
+        // T1-2：并入天赋 stat_modifier（暴击率/暴击伤害等，与被动同口径）
+        const statModifiers = [
+          ...passive.getStatModifiers(target.id),
+          ...(ctx.talent.statModifiers ?? []),
+        ];
 
         const pipeResult = processDamagePipeline(
           effectRegistry,
@@ -138,8 +142,8 @@ export function usePlayerItem(
         // 暴击判定
         // P3-146：传入 statModifiers 让 crit_chance / crit_damage_multiplier 生效
         const { isCrit, multiplier: critMultiplier } = rollPlayerCrit(ctx.character.attributes, undefined, statModifiers);
-        // 天赋 damage_multiplier 加成 + P12-006 形态 damageMultiplier
-        const talentDmgMult = ctx.talent.damageMultiplier;
+        // T1-1：天赋伤害倍率按伤害类型取值（物品按 damageType）+ P12-006 形态 damageMultiplier
+        const talentDmgMult = talentDamageMultiplier(ctx.talent, damageType);
         const formDmgMult = ctx.form.damageMultiplier;
         const combinedMult = (talentDmgMult > 0 ? 1 + talentDmgMult : 1) * formDmgMult;
         const preCritDmg = Math.floor(pipeResult.finalDamage * combinedMult);

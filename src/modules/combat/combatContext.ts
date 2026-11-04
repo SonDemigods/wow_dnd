@@ -35,6 +35,8 @@ import { useFormStore } from '@/modules/combat/forms';
 // P14-307：套装触发效果接入（读取 activeSetBonuses，SetProgress[]）
 import { useEquipmentStore } from '@/modules/equipment';
 import type { SetProgress } from '@/modules/equipment/setService';
+import type { DamageType } from '@/modules/combat/effects/types';
+import type { ProcEffect } from '@/modules/character/talents/types';
 
 /**
  * 战斗只读查询接口（A2 拆分）
@@ -87,13 +89,44 @@ export interface ICombatQuery {
 
   /** 天赋域（只读）：来自 useTalentStore 的效果聚合 */
   talent: {
+    /** 全类型伤害倍率（damage_multiplier 未限定 damageType 的全类型池） */
     readonly damageMultiplier: number;
+    /**
+     * T1-1：物理伤害分型池（damage_multiplier 限定 damageType: 'physical'）。
+     * 可选属性，既有 mock 上下文无需同步补齐（消费侧按 ?? 0 兜底）。
+     */
+    readonly physicalDamageMultiplier?: number;
+    /**
+     * T1-1：魔法伤害分型池（damage_multiplier 限定 damageType: 'magical'）。
+     * 可选属性，既有 mock 上下文无需同步补齐（消费侧按 ?? 0 兜底）。
+     */
+    readonly magicalDamageMultiplier?: number;
     /**
      * P1-1：宠物分支伤害倍率（hunter_beast/warlock_demon 分支的 damage_multiplier 之和）。
      * 可选属性，既有 mock 上下文无需同步补齐（宠物侧按 ?? 0 兜底）。
      */
     readonly petDamageMultiplier?: number;
     readonly damageReduction: number;
+    /**
+     * T1-2：天赋战斗属性修正（stat_modifier 聚合，与被动 getStatModifiers 同构）。
+     * 可选属性，既有 mock 上下文无需同步补齐（消费侧按 ?? [] 兜底）。
+     */
+    readonly statModifiers?: ReadonlyArray<{ stat: string; value: number }>;
+    /**
+     * T1-3：技能冷却缩减（cooldown_reduction 聚合，0~1 小数）。
+     * 可选属性，既有 mock 上下文无需同步补齐（消费侧按 ?? 0 兜底）。
+     */
+    readonly cooldownReduction?: number;
+    /**
+     * T1-3：资源消耗减免（resource_cost_reduction 聚合，0~1 小数）。
+     * 可选属性，既有 mock 上下文无需同步补齐（消费侧按 ?? 0 兜底）。
+     */
+    readonly resourceCostReduction?: number;
+    /**
+     * T1-3：天赋触发效果列表（proc），命中/暴击/受击时按概率施加。
+     * 可选属性，既有 mock 上下文无需同步补齐（消费侧按 ?? [] 兜底）。
+     */
+    readonly procs?: ReadonlyArray<ProcEffect>;
     readonly resourceBonuses: Record<string, number>;
     readonly skillEnhancements: Array<{ skillId: string; value: number }>;
     /** P3-172：已解锁宠物列表（替代 store.ts 直接 import useTalentStore） */
@@ -292,9 +325,19 @@ export function createCombatContext(): ICombatContext {
     talent: {
       // P8-006 修复：所有 getter 复用顶部已创建的 talentStore，避免重复调用 useTalentStore()
       get damageMultiplier() { return talentStore.effectSummary.damageMultiplier; },
+      // T1-1：伤害倍率分型池（physical/magical）
+      get physicalDamageMultiplier() { return talentStore.effectSummary.physicalDamageMultiplier; },
+      get magicalDamageMultiplier() { return talentStore.effectSummary.magicalDamageMultiplier; },
       // P1-1：宠物分支伤害倍率（hunter_beast/warlock_demon）
       get petDamageMultiplier() { return talentStore.effectSummary.petDamageMultiplier; },
       get damageReduction() { return talentStore.effectSummary.damageReduction; },
+      // T1-2：天赋战斗属性修正（并入伤害管线/暴击判定的 statModifiers 通道）
+      get statModifiers() { return talentStore.effectSummary.statModifiers; },
+      // T1-3：冷却缩减与资源消耗减免
+      get cooldownReduction() { return talentStore.effectSummary.cooldownReduction; },
+      get resourceCostReduction() { return talentStore.effectSummary.resourceCostReduction; },
+      // T1-3：天赋触发效果（proc）
+      get procs() { return talentStore.effectSummary.procs; },
       get resourceBonuses() { return talentStore.effectSummary.resourceBonuses; },
       get skillEnhancements() { return talentStore.effectSummary.skillEnhancements; },
       get unlockedPets() { return talentStore.effectSummary.unlockedPets; },
@@ -318,4 +361,24 @@ export function createCombatContext(): ICombatContext {
       },
     },
   };
+}
+
+/**
+ * 计算天赋对指定伤害类型的总伤害倍率（T1-1）
+ *
+ * 语义：全类型池（damageMultiplier）+ 该伤害类型分型池。
+ * mock 上下文未提供分型池时按 0 兜底，行为与细分前一致。
+ *
+ * @param talent - 天赋域（ICombatQuery['talent'] 或等价 mock）
+ * @param damageType - 伤害类型
+ * @returns 总伤害倍率加成（如 0.12 = +12%）
+ */
+export function talentDamageMultiplier(
+  talent: Pick<ICombatQuery['talent'], 'damageMultiplier' | 'physicalDamageMultiplier' | 'magicalDamageMultiplier'>,
+  damageType: DamageType
+): number {
+  const typed = damageType === 'physical'
+    ? (talent.physicalDamageMultiplier ?? 0)
+    : (talent.magicalDamageMultiplier ?? 0);
+  return talent.damageMultiplier + typed;
 }

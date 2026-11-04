@@ -15,7 +15,8 @@
  */
 import type { CombatActionResult, CombatResult } from '../types';
 import type { EnemyInstance } from '@/modules/enemy';
-import type { ICombatContext } from '../combatContext';
+import { talentDamageMultiplier, type ICombatContext } from '../combatContext';
+import { triggerTalentProcs } from './helpers/talentProc';
 import { eventBus, GameEvents } from '@/modules/bus';
 import {
   rollDodge,
@@ -207,7 +208,11 @@ export function usePlayerAction(
 
     // P3-146：读取 stat_modifier 类被动（如法师奥术精通 +10% 魔攻、猎手精准 +8% 暴击率）
     // 传 target.id 支持 target_hp 条件评估（如战士斩杀本能：目标低血时增伤）
-    const statModifiers = passive.getStatModifiers(target.id);
+    // T1-2：并入天赋 stat_modifier（暴击率/暴击伤害等，与被动同口径）
+    const statModifiers = [
+      ...passive.getStatModifiers(target.id),
+      ...(ctx.talent.statModifiers ?? []),
+    ];
 
     // 使用新管线计算伤害
     const pipeResult = processDamagePipeline(
@@ -225,13 +230,35 @@ export function usePlayerAction(
     // 暴击判定（在管线之后应用）
     // P3-146：传入 statModifiers 让 crit_chance / crit_damage_multiplier 生效
     const { isCrit, multiplier: critMultiplier } = rollPlayerCrit(ctx.character.attributes, undefined, statModifiers);
-    // 天赋 damage_multiplier 加成（通过 ctx.talent 统一访问，保持测试隔离）
-    // P12-006 修复：叠加形态 damageMultiplier（德鲁伊变形）
-    const talentDmgMult = ctx.talent.damageMultiplier;
+    // T1-1：天赋伤害倍率按伤害类型取值（普攻固定 physical）+ P12-006 形态 damageMultiplier（德鲁伊变形）
+    const talentDmgMult = talentDamageMultiplier(ctx.talent, 'physical');
     const formDmgMult = ctx.form.damageMultiplier;
     const combinedMult = (talentDmgMult > 0 ? 1 + talentDmgMult : 1) * formDmgMult;
     const preCritDamage = Math.floor(pipeResult.finalDamage * combinedMult);
     const finalDamage = Math.floor(preCritDamage * critMultiplier);
+
+    // T1-3：天赋 proc 触发（普攻命中后按概率施加，暴击额外判定 on_crit）
+    const procs = ctx.talent.procs ?? [];
+    if (procs.length > 0) {
+      const procContainers = {
+        self: { container: playerEffects.value, ctx: attackerCtx },
+        enemy: { container: enemyEffects.value[target.id] || createEmptyContainer(), ctx: defenderCtx },
+      };
+      const triggeredProcs = triggerTalentProcs(effectRegistry, procs, 'on_hit', procContainers);
+      if (isCrit) {
+        triggeredProcs.push(...triggerTalentProcs(effectRegistry, procs, 'on_crit', procContainers));
+      }
+      for (const p of triggeredProcs) {
+        addCombatLog({
+          actorType: 'player', actorId: 'player', actorName: ctx.character.name,
+          eventType: 'passive_effect', isCrit: false, isDodge: false,
+          targetType: p.target === 'enemy' ? 'enemy' : 'player',
+          targetId: p.target === 'enemy' ? target.id : 'player',
+          targetName: p.target === 'enemy' ? target.name : ctx.character.name,
+          message: `天赋触发：${p.effectType}`,
+        });
+      }
+    }
 
     // 造成伤害
     // BIZ-6：应用 BOSS 防御机制（无敌/护盾）

@@ -14,7 +14,8 @@
  */
 import type { CombatActionResult, AoeHitInfo, CombatResult } from '../types';
 import type { EnemyInstance } from '@/modules/enemy';
-import type { ICombatContext } from '../combatContext';
+import { talentDamageMultiplier, type ICombatContext } from '../combatContext';
+import { triggerTalentProcs } from './helpers/talentProc';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { PLAYER_AOE_DAMAGE_PENALTY, HEAL_BONUS_DIVISOR, PET_CHOMP_RATIO } from '@/config/combat';
 import {
@@ -161,8 +162,9 @@ export function usePlayerSkill(
 
     // BIZ-10：消耗专属资源（MP 已由 castSkill 内部消耗）
     // P14-010 修复：委托共享辅助函数
+    // T1-3：按天赋资源消耗减免折减（与 castSkill 校验同口径）
     if (skill) {
-      consumeSkillResourceBySystems(resourceSystems.value, skill);
+      consumeSkillResourceBySystems(resourceSystems.value, skill, ctx.talent.resourceCostReduction ?? 0);
     }
 
     // 终结技：消耗全部副资源（castSkill 已用 consumedAmount 计算缩放伤害）
@@ -266,8 +268,10 @@ export function usePlayerSkill(
         for (const e of livingEnemies) {
           // P3-146：读取 stat_modifier 类被动，按目标独立评估含 target_hp 条件的被动（如斩杀本能）
           // P14-307：融合套装 passive 修正（crit_chance / bonus_magic_damage_percent）
+          // T1-2：并入天赋 stat_modifier（暴击率/暴击伤害等，与被动同口径）
           const statModifiers = [
             ...passive.getStatModifiers(e.id),
+            ...(ctx.talent.statModifiers ?? []),
             ...setBonusHooks?.getPassiveStatModifiers() ?? [],
           ];
           // AOE 惩罚在管线前应用，与攻防修正独立计算
@@ -286,12 +290,24 @@ export function usePlayerSkill(
           // BIZ-4：暴击判定（每个敌人独立判定，与 playerAttack 保持一致）
           // P3-146：传入 statModifiers 让 crit_chance / crit_damage_multiplier 生效
           const { isCrit, multiplier: critMultiplier } = rollPlayerCrit(ctx.character.attributes, undefined, statModifiers);
-          // 天赋 damage_multiplier 加成 + P12-006 形态 damageMultiplier
-          const talentDmgMult = ctx.talent.damageMultiplier;
+          // T1-1：天赋伤害倍率按伤害类型取值（AOE 按技能 damageType）+ P12-006 形态 damageMultiplier
+          const talentDmgMult = talentDamageMultiplier(ctx.talent, damageType);
           const formDmgMult = ctx.form.damageMultiplier;
           const combinedMult = (talentDmgMult > 0 ? 1 + talentDmgMult : 1) * formDmgMult;
           const preCritDmg = Math.floor(pipeResult.finalDamage * combinedMult);
           const aoeDamage = Math.floor(preCritDmg * critMultiplier);
+          // T1-3：天赋 proc 触发（AOE 逐目标判定 on_hit/on_crit，触发日志从简避免刷屏）
+          const procs = ctx.talent.procs ?? [];
+          if (procs.length > 0) {
+            const procContainers = {
+              self: { container: playerEffects.value, ctx: createPlayerEffectContext() },
+              enemy: { container: enemyEffects.value[e.id] || createEmptyContainer(), ctx: createEnemyEffectContext(e) },
+            };
+            triggerTalentProcs(effectRegistry, procs, 'on_hit', procContainers);
+            if (isCrit) {
+              triggerTalentProcs(effectRegistry, procs, 'on_crit', procContainers);
+            }
+          }
           // BIZ-6：应用 BOSS 防御机制（无敌/护盾）
           const { damage: actualAoeDamage } = boss.applyBossDefenseMechanics(e, aoeDamage);
           if (actualAoeDamage > 0) {
@@ -391,8 +407,10 @@ export function usePlayerSkill(
 
         // P3-146：读取 stat_modifier 类被动（传 target.id 支持 target_hp 条件评估）
         // P14-307：融合套装 passive 修正（crit_chance / bonus_magic_damage_percent）
+        // T1-2：并入天赋 stat_modifier（暴击率/暴击伤害等，与被动同口径）
         const statModifiers = [
           ...passive.getStatModifiers(target.id),
+          ...(ctx.talent.statModifiers ?? []),
           ...setBonusHooks?.getPassiveStatModifiers() ?? [],
         ];
 
@@ -411,13 +429,35 @@ export function usePlayerSkill(
         // BIZ-4：暴击判定（与 playerAttack 保持一致）
         // P3-146：传入 statModifiers 让 crit_chance / crit_damage_multiplier 生效
         const { isCrit, multiplier: critMultiplier } = rollPlayerCrit(ctx.character.attributes, undefined, statModifiers);
-        // 天赋 damage_multiplier 加成 + P12-006 形态 damageMultiplier
-        const talentDmgMult = ctx.talent.damageMultiplier;
+        // T1-1：天赋伤害倍率按伤害类型取值（单体按技能 damageType）+ P12-006 形态 damageMultiplier
+        const talentDmgMult = talentDamageMultiplier(ctx.talent, damageType);
         const formDmgMult = ctx.form.damageMultiplier;
         const combinedMult = (talentDmgMult > 0 ? 1 + talentDmgMult : 1) * formDmgMult;
         const preCritDmg = Math.floor(pipeResult.finalDamage * combinedMult);
         const skillDamage = Math.floor(preCritDmg * critMultiplier);
 
+        // T1-3：天赋 proc 触发（单体技能命中后按概率施加，暴击额外判定 on_crit）
+        const procs = ctx.talent.procs ?? [];
+        if (procs.length > 0) {
+          const procContainers = {
+            self: { container: playerEffects.value, ctx: createPlayerEffectContext() },
+            enemy: { container: enemyEffects.value[target.id] || createEmptyContainer(), ctx: createEnemyEffectContext(target) },
+          };
+          const triggeredProcs = triggerTalentProcs(effectRegistry, procs, 'on_hit', procContainers);
+          if (isCrit) {
+            triggeredProcs.push(...triggerTalentProcs(effectRegistry, procs, 'on_crit', procContainers));
+          }
+          for (const p of triggeredProcs) {
+            addCombatLog({
+              actorType: 'player', actorId: 'player', actorName: ctx.character.name,
+              eventType: 'passive_effect', isCrit: false, isDodge: false,
+              targetType: p.target === 'enemy' ? 'enemy' : 'player',
+              targetId: p.target === 'enemy' ? target.id : 'player',
+              targetName: p.target === 'enemy' ? target.name : ctx.character.name,
+              message: `天赋触发：${p.effectType}`,
+            });
+          }
+        }
         // BIZ-6：应用 BOSS 防御机制（无敌/护盾）
         const { damage: actualSkillDamage } = boss.applyBossDefenseMechanics(target, skillDamage);
         let isDead = false;
@@ -617,19 +657,21 @@ export function usePlayerSkill(
       // P5-001 修复：mana_restore 也设置 heal 字段以进入此分支并结束回合
       const isManaRestore = result.type === 'mana_restore';
       // P14-307：治疗判定融合套装 passive 修正（crit_chance）
+      // T1-2：并入天赋 stat_modifier（暴击率/暴击伤害等，与被动同口径）
       const statModifiers = [
         ...passive.getStatModifiers(),
+        ...(ctx.talent.statModifiers ?? []),
         ...setBonusHooks?.getPassiveStatModifiers() ?? [],
       ];
       const healBonus = ctx.character.attributes.healBonus ?? 0;
       // P14-307：套装治疗加成（加性小数 0.10 = +10%，转换为百分点与 healBonus 同口径）
       const setHealBonus = (setBonusHooks?.setBonusModifiers.value.healBonus ?? 0) * 100;
       const { isCrit: healCrit, multiplier: healCritMultiplier } = rollPlayerCrit(ctx.character.attributes, undefined, statModifiers);
-      // P4-017：天赋 damageMultiplier 对治疗生效（与伤害对齐）+ P12-006 形态 damageMultiplier
-      const talentDmgMult = ctx.talent.damageMultiplier;
+      // T1-1（升级方案）：回退 P4-017 —— 治疗不再吃天赋伤害倍率，
+      // 治疗加成走 healing_multiplier 专乘区（castSkill 的 health_restore 分支已应用）；
+      // P12-006：形态 damageMultiplier 仍对治疗生效（德鲁伊树形态）
       const formDmgMult = ctx.form.damageMultiplier;
-      const combinedHealMult = (talentDmgMult > 0 ? 1 + talentDmgMult : 1) * formDmgMult;
-      const preHeal = Math.floor(result.heal * combinedHealMult);
+      const preHeal = Math.floor(result.heal * formDmgMult);
       const finalHeal = Math.floor(preHeal * (1 + (healBonus + setHealBonus) / HEAL_BONUS_DIVISOR) * healCritMultiplier);
       // mana_restore 的 MP 已在 castSkill 中恢复，此处仅对 health_restore 调用 receiveHeal
       if (!isManaRestore) {

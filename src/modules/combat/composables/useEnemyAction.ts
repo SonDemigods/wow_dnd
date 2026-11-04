@@ -9,6 +9,7 @@ import type { EnemyInstance } from '../../enemy/types';
 import type { BattleContext, IAiStrategy } from '../ai/types';
 import type { AiStrategyType } from '../../enemy/types';
 import type { ICombatContext } from '../combatContext';
+import { triggerTalentProcs } from './helpers/talentProc';
 import { eventBus, GameEvents } from '../../bus';
 import { rollCritical, rollDodge } from '../service';
 import { AggressiveStrategy, DefensiveStrategy, BalancedStrategy, BossPhaseStrategy } from '../ai/strategies';
@@ -338,6 +339,16 @@ export function useEnemyAction(
 
     // 扣血
     ctx.character.takeDamage(finalDamage);
+
+    // T1-3：天赋 proc 触发（玩家受击后按概率施加，如受击护体/反制）
+    const procs = ctx.talent.procs ?? [];
+    if (procs.length > 0 && finalDamage > 0) {
+      const procContainers = {
+        self: { container: playerEffects.value, ctx: defenderCtx },
+        enemy: { container: enemyEffects.value[e.id] || createEmptyContainer(), ctx: attackerCtx },
+      };
+      triggerTalentProcs(effectRegistry, procs, 'on_damaged', procContainers);
+    }
 
     // 玩家受伤时触发资源系统 onDamaged 钩子（如战士怒气获取）
     // P5-022 修复：用 finalDamage（含被动减伤后）而非 actualDamage，避免伤害降为 0 仍触发受伤反馈

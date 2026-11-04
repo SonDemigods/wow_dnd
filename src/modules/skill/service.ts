@@ -309,6 +309,8 @@ export interface CanCastSkillOptions {
   isSilenced?: boolean;
   currentCooldown?: number;
   hasEnoughResource?: (resourceType: string, cost: number) => boolean;
+  /** T1-3：资源消耗减免比例（0~1 小数，来自天赋 resource_cost_reduction），校验按折后消耗 */
+  mpCostReduction?: number;
 }
 
 /**
@@ -350,8 +352,9 @@ export function canCastSkill(
     return { canCast: false, reason: '技能冷却中' };
   }
 
-  // 3. 法力值校验（P2-76：mpCost 可选，undefined 视为 0）
-  if (opts.currentMana < (skill.mpCost ?? 0)) {
+  // 3. 法力值校验（P2-76：mpCost 可选，undefined 视为 0；T1-3：按资源减免折后消耗校验，与实际扣除同口径）
+  const effectiveMpCost = Math.ceil((skill.mpCost ?? 0) * (1 - (opts.mpCostReduction ?? 0)));
+  if (opts.currentMana < effectiveMpCost) {
     return { canCast: false, reason: '法力不足' };
   }
 
@@ -361,7 +364,9 @@ export function canCastSkill(
     skill.resourceCost !== undefined &&
     opts.hasEnoughResource
   ) {
-    if (!opts.hasEnoughResource(skill.resourceType, skill.resourceCost)) {
+    // T1-3：专属资源消耗同样按减免折减（与实际消耗同口径）
+    const effectiveResourceCost = Math.ceil(skill.resourceCost * (1 - (opts.mpCostReduction ?? 0)));
+    if (!opts.hasEnoughResource(skill.resourceType, effectiveResourceCost)) {
       return { canCast: false, reason: '资源不足' };
     }
   }

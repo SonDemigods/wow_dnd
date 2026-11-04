@@ -18,13 +18,16 @@ interface SkillResourceFields {
  *
  * @param systems - 当前战斗的资源系统列表
  * @param skill - 技能数据（含可选 resourceType/resourceCost）
+ * @param costReduction - T1-3：资源消耗减免比例（0~1 小数），按折后消耗校验
  * @returns 是否有足够资源施放（无专属资源配置时恒为 true）
  */
-export function hasEnoughSkillResource(systems: ResourceSystem[], skill: SkillResourceFields): boolean {
+export function hasEnoughSkillResource(systems: ResourceSystem[], skill: SkillResourceFields, costReduction = 0): boolean {
   const { resourceType, resourceCost } = skill;
   if (!resourceType || !resourceCost) return true;
   const sys = systems.find(s => s.type === resourceType);
-  return sys ? sys.hasEnough(resourceCost) : true;
+  // T1-3：与实际消耗同口径（ceil 取整，减免后至少 1 点时按配置值非零保底）
+  const effectiveCost = Math.ceil(resourceCost * (1 - costReduction));
+  return sys ? sys.hasEnough(effectiveCost) : true;
 }
 
 /**
@@ -32,11 +35,14 @@ export function hasEnoughSkillResource(systems: ResourceSystem[], skill: SkillRe
  *
  * @param systems - 当前战斗的资源系统列表
  * @param skill - 技能数据（含可选 resourceType/resourceCost）
+ * @param costReduction - T1-3：资源消耗减免比例（0~1 小数），按折后消耗扣除
  * @returns 是否消耗成功（无专属资源配置时恒为 true）
  */
-export function consumeSkillResourceBySystems(systems: ResourceSystem[], skill: SkillResourceFields): boolean {
+export function consumeSkillResourceBySystems(systems: ResourceSystem[], skill: SkillResourceFields, costReduction = 0): boolean {
   const { resourceType, resourceCost } = skill;
   if (!resourceType || !resourceCost) return true;
   const sys = systems.find(s => s.type === resourceType);
-  return sys ? sys.consume(resourceCost) : true;
+  // T1-3：与校验同口径的折后消耗
+  const effectiveCost = Math.ceil(resourceCost * (1 - costReduction));
+  return sys ? sys.consume(effectiveCost) : true;
 }

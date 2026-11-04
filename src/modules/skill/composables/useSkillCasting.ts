@@ -68,10 +68,15 @@ export function useSkillCasting(state: SkillState) {
       return { success: false, skillId, type: 'physical_damage', message: '未加载角色，无法施放技能' };
     }
 
+    // T1-3：天赋冷却缩减/资源消耗减免聚合（冷却与消耗折减、解锁技能放行共用）
+    const talentStore = useTalentStore();
+    const { cooldownReduction, resourceCostReduction, unlockedSkills } = talentStore.effectSummary;
+
     // P15-423 修复：补 unlockLevel 门禁，判断口径与 canUseSkill 完全一致。
     // 原实现只在 UI 侧 canUseSkill 校验解锁等级，直接调用 castSkill 的程序路径
     // （战斗层 / 控制台命令 / 脚本）可越级施放尚未解锁的技能。
-    if (skill.unlockLevel > characterStore.level) {
+    // T1-3：active_unlock 天赋解锁的技能绕过等级门禁（天赋解锁即视为可施放）。
+    if (skill.unlockLevel > characterStore.level && !unlockedSkills.includes(skillId)) {
       return {
         success: false, skillId, type: skill.type,
         message: `角色等级不足，需要 ${skill.unlockLevel} 级才能施放`
@@ -86,6 +91,7 @@ export function useSkillCasting(state: SkillState) {
       currentMana: charData.mana,
       currentCooldown: getCooldownRemaining(skillId),
       hasEnoughResource: resourceChecker ?? undefined,
+      mpCostReduction: resourceCostReduction,
     });
     if (!castCheck.canCast) {
       return { success: false, skillId, type: skill.type, message: castCheck.reason };
@@ -98,7 +104,8 @@ export function useSkillCasting(state: SkillState) {
       };
     }
 
-    const mpCost = skill.mpCost ?? 0;
+    // T1-3：资源消耗减免折减 MP 消耗（与 canCastSkill 校验同口径，ceil 保证不为负溢利）
+    const mpCost = Math.ceil((skill.mpCost ?? 0) * (1 - resourceCostReduction));
     if (mpCost > 0) {
       await characterStore.changeMp(-mpCost);
     }
@@ -112,7 +119,6 @@ export function useSkillCasting(state: SkillState) {
     switch (skill.type) {
       case 'physical_damage':
       case 'magic_damage': {
-        const talentStore = useTalentStore();
         const enhanceValue = talentStore.effectSummary.skillEnhancements
           .filter(e => e.skillId === skill.id)
           .reduce((sum, e) => sum + e.value, 0);
@@ -122,7 +128,6 @@ export function useSkillCasting(state: SkillState) {
         break;
       }
       case 'health_restore': {
-        const talentStore = useTalentStore();
         const healingMultiplier = talentStore.effectSummary.healingMultiplier;
         heal = healingMultiplier > 0
           ? Math.floor(damageValue * (1 + healingMultiplier))
@@ -162,7 +167,9 @@ export function useSkillCasting(state: SkillState) {
     // 施法当回合的回合结束也会先递减一次，故写入 N+1 才能实际封锁 N 个完整自身回合。
     // 敌人侧（enemy recordCooldown）采用同一 +1 补偿，两侧冷却语义一致。
     if (skill.cooldown && skill.cooldown > 0) {
-      cooldowns.value[skillId] = skill.cooldown + 1;
+      // T1-3：天赋冷却缩减折减封锁回合数（四舍五入取整，至少保留 1 个完整封锁回合）
+      const reducedCooldown = Math.max(1, Math.round(skill.cooldown * (1 - cooldownReduction)));
+      cooldowns.value[skillId] = reducedCooldown + 1;
     }
 
     return { success: true, skillId, type: skill.type, damage, heal, appliedEffects, message: `使用了 ${skill.name}` };
@@ -173,16 +180,20 @@ export function useSkillCasting(state: SkillState) {
     if (!skill) return false;
 
     const characterStore = useCharacterStore();
-    if (skill.unlockLevel > characterStore.level) return false;
+    // T1-3：active_unlock 天赋解锁的技能绕过等级门禁（与 castSkill 同口径）
+    const { resourceCostReduction, unlockedSkills } = useTalentStore().effectSummary;
+    if (skill.unlockLevel > characterStore.level && !unlockedSkills.includes(skillId)) return false;
 
     const charData = characterStore.getCharacterData();
     if (!charData) return false;
     // P10-024 修复：传入冷却状态，与 castSkill 中的校验保持一致
     // P15-411 修复：同步传入资源判定，避免 UI 可用性与实际可施放状态不一致
+    // T1-3：同步资源消耗减免，避免 UI 可用性与实际消耗口径不一致
     if (!canCastSkill(skill, {
       currentMana: charData.mana,
       currentCooldown: getCooldownRemaining(skillId),
       hasEnoughResource: resourceChecker ?? undefined,
+      mpCostReduction: resourceCostReduction,
     }).canCast) return false;
 
     return !isOnCooldown(skillId);
