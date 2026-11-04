@@ -1226,15 +1226,18 @@ usePetAction.ts 战斗桥接（技能效果落地/伤害管线/目标选择/召�
 
 ### 宠物定义（warlockPets.ts / hunterPets.ts）
 
-- 通用联合类型 `Pet = WarlockPet | HunterPet`，按 `owner`/`resourceType` 收窄；消耗字段不同
-  （`soulShardCost` / `focusCost`），由 `getPetResourceCost` 统一读取。
+- R-1 后统一为 `PetDefinition`（`Pet` 等价别名，`WarlockPet`/`HunterPet` 保留为兼容别名）：
+  消耗合并为单一 `cost` 字段，数量语义由 `resourceType`（`soul_shard`/`focus`）决定，
+  消除双消耗字段分支与 P15-091 运行时一致性校验。
 - `DEFAULT_UNLOCKED_PETS = ['imp', 'voidwalker']`，`DEFAULT_UNLOCKED_HUNTER_PETS = ['wolf', 'bear']`；
   其余宠物经天赋 `unlock_pet` 解锁（hunter_beast T4-T6 解锁猎豹/野猪/魔暴龙）。
 - 每种宠物含 `aiBehavior` 与技能表；坦克宠（voidwalker/bear）嘲讽技能（torment/growl）挂 `taunt` 效果。
 
 ### 服务层纯函数（pets/service.ts）
 
-**定义查询**：`getPetDefinition` / `getPetResourceCost` / `getDefaultUnlockedPets`。
+**定义查询**：`getPetDefinition` / `getPetResourceCost`（R-1 起为 `pet.cost` 的兼容访问器）/
+`getDefaultUnlockedPets` / `getAllPetDefinitions(owner)` / `getSummonablePetDefinitions(owner, amount)`
+（R-1：合并原术士/猎人分叉查询）。
 
 **属性计算**：
 - `calculatePetAttributes(petType, level, growth?)` = 基础值 ×(1 + 成长系数×(level-1)) × 亲密度系数；
@@ -1329,7 +1332,11 @@ usePetAction.ts 战斗桥接（技能效果落地/伤害管线/目标选择/召�
   身上效果 chips（按增益/减益着色）+ 技能冷却 chips。
 - `CombatPopup.vue` 宠物指令面板（P3-1）：姿态切换（主动/防御/被动）、锁敌（集火当前选中敌人）、
   指令技能下拉（自动/指定技能）。
-- `PetSummonPopup.vue`：召唤列表（解锁与资源过滤）。
+- `PetSummonPopup.vue`：召唤列表（解锁与资源过滤），内嵌图鉴入口。
+- `PetCodexPopup.vue`（P2-3 宠物图鉴）：按职业分组展示全部宠物的属性、技能、AI 行为与收集状态，
+  非本职业宠物标记角标。
+- 演出反馈（P3-3）：`PET_SUMMONED`/`PET_DIED`/`PET_RESUMMON_READY` 事件驱动
+  召唤弹出动效、阵亡红闪警示、可重召绿色脉冲与 toast 提示。
 
 ### 关键设计决策
 
