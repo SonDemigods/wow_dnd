@@ -949,6 +949,37 @@ describe('generateMultiOptionEvent 多选项事件模板覆盖（全模板）', 
     // Assert
     expect(result.choices[0].effect.type).toBe('heal');
   });
+
+  it('祭坛模板"献祭生命"选项附带真实扣血代价（P17-007）', () => {
+    // Arrange：Math.floor(0 * 4) = 0 → 祭坛模板
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    // Act
+    const result = generateMultiOptionEvent(5);
+    // Assert：风险选项 cost 扣血（lv*3+5），安全选项无 cost
+    expect(result.choices[0].cost).toEqual({ type: 'damage', amount: 20 });
+    expect(result.choices[1].cost).toBeUndefined();
+  });
+
+  it('宝箱守卫"强行开启"按概率附带受伤代价（P17-007）', () => {
+    // Arrange：第一次（选模板）0.25 → 宝箱守卫；第二次（cost 概率）0.2 < 0.5 → 受伤
+    const randomSpy = vi.spyOn(Math, 'random');
+    randomSpy.mockReturnValueOnce(0.25).mockReturnValueOnce(0.2);
+    // Act
+    const result = generateMultiOptionEvent(5);
+    // Assert：cost 扣血（lv*4+6），安全选项无 cost
+    expect(result.choices[0].cost).toEqual({ type: 'damage', amount: 26 });
+    expect(result.choices[1].cost).toBeUndefined();
+  });
+
+  it('宝箱守卫"强行开启"未触发受伤时无 cost（P17-007）', () => {
+    // Arrange：第二次 0.8 >= 0.5 → 免伤
+    const randomSpy = vi.spyOn(Math, 'random');
+    randomSpy.mockReturnValueOnce(0.25).mockReturnValueOnce(0.8);
+    // Act
+    const result = generateMultiOptionEvent(5);
+    // Assert：风险选项如实无代价（"可能受伤"语义）
+    expect(result.choices[0].cost).toBeUndefined();
+  });
 });
 
 describe('generateGrid 边界分支覆盖', () => {

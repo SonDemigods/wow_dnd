@@ -34,7 +34,7 @@ import {
 } from './service';
 import { VISION_RANGE, BOSS_SEAL_REQUIRED_CELLS } from '@/config/exploration';
 import { getAreaEventTemplates } from '@/data/config_area_events';
-import { dispatchCellEvent, applyEventEffect } from './events';
+import { dispatchCellEvent, applyEventEffect, type ExplorationContext } from './events';
 
 /** P5-014 修复：新区域默认已访问格子数（起点+商店+任务板+营地） */
 /** P14-501 修复：placeFixedEvents 标记 4 格 visited=true，此处须与之一致 */
@@ -914,21 +914,26 @@ export const useExplorationStore = defineStore('exploration', () => {
   /** applyEventChoice 的无守卫内部实现（P15-982 拆出，仅由守卫包装调用） */
   async function settleEventChoice(choice: EventChoice): Promise<void> {
     const characterStore = useCharacterStore();
-    const { type, amount } = choice.effect;
+    const handlerCtx: ExplorationContext = {
+      characterStore,
+      inventoryStore: useInventoryStore(),
+      areaConfig: getAreaConfig(),
+      uiCallbacks: uiCallbacks.value,
+      characterId: currentCharacterId.value
+    };
 
-    // 通过效果处理器注册表分发（ARCH-11 修复）
-    // P2 TS-6 修复：参数类型已使用 EventChoice，effect.type 已是 RandomEventEffectType，消除断言
-    const shouldHandleDeath = await applyEventEffect(
-      type,
-      {
-        characterStore,
-        inventoryStore: useInventoryStore(),
-        areaConfig: getAreaConfig(),
-        uiCallbacks: uiCallbacks.value,
-        characterId: currentCharacterId.value
-      },
-      amount
-    );
+    // P17-007 修复：先结算选项代价（风险，如"献祭生命"的扣血），
+    // 代价致死时不再发放收益（原实现只结算收益，风险选项无风险）
+    let shouldHandleDeath = false;
+    if (choice.cost) {
+      shouldHandleDeath = await applyEventEffect(choice.cost.type, handlerCtx, choice.cost.amount);
+    }
+    if (!shouldHandleDeath) {
+      // 通过效果处理器注册表分发（ARCH-11 修复）
+      // P2 TS-6 修复：参数类型已使用 EventChoice，effect.type 已是 RandomEventEffectType，消除断言
+      const { type, amount } = choice.effect;
+      shouldHandleDeath = await applyEventEffect(type, handlerCtx, amount);
+    }
 
     // P5-013 修复：玩家做出选择后，标记当前格子为已完成
     // P9-036 修复：优先使用 pendingEventCell 精确定位事件格，替代全网格搜索

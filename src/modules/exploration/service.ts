@@ -392,21 +392,23 @@ export function generateRandomEvent(
  */
 const multiOptionEventTemplates: Array<(areaLevel: number, rng: Rng) => MultiOptionEventResult> = [
   // 神秘祭坛：献祭 HP 换取经验，或直接离开
+  // P17-007 修复："献祭生命"选项补真实扣血代价（原仅发经验，风险选项无风险）
   (lv) => ({
     message: '发现一座古老祭坛，表面泛着幽幽蓝光',
     icon: 'game-icons:star-altar',
     choices: [
-      { label: '触碰祭坛（献祭生命换取经验）', icon: 'game-icons:bleeding-heart', effect: { type: 'exp', amount: lv * 15 + 20 } },
+      { label: '触碰祭坛（献祭生命换取经验）', icon: 'game-icons:bleeding-heart', effect: { type: 'exp', amount: lv * 15 + 20 }, cost: { type: 'damage', amount: lv * 3 + 5 } },
       // P6-106 修复：安全离开不应回血，改为无效果（amount: 0）
       { label: '安全离开', icon: 'game-icons:walk', effect: { type: 'heal', amount: 0 } },
     ],
   }),
   // 宝箱守卫：战斗风险 vs 高额金币
-  (lv) => ({
+  // P17-007 修复："强行开启（可能受伤）"补 50% 概率受伤代价（原仅发金币）
+  (lv, rng) => ({
     message: '路边宝箱散发着诱人光芒，但隐约听到守护兽的呼吸声',
     icon: 'game-icons:treasure-map',
     choices: [
-      { label: '强行开启（可能受伤但金币更多）', icon: 'game-icons:two-coins', effect: { type: 'gold', amount: lv * 12 + 25 } },
+      { label: '强行开启（可能受伤但金币更多）', icon: 'game-icons:two-coins', effect: { type: 'gold', amount: lv * 12 + 25 }, cost: rng.bool(0.5) ? { type: 'damage', amount: lv * 4 + 6 } : undefined },
       { label: '悄悄拿走少量金币', icon: 'game-icons:coins', effect: { type: 'gold', amount: lv * 4 + 5 } },
     ],
   }),

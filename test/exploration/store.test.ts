@@ -852,6 +852,46 @@ describe('useExplorationStore - 探索 Store', () => {
       expect(applyEventEffect).toHaveBeenCalledTimes(1);
       expect(mocks.logStore.addLogEntry).toHaveBeenCalledTimes(1);
     });
+
+    // P17-007：选项代价（风险）先于收益结算
+    it('带 cost 的选项先结算代价再结算收益（P17-007）', async () => {
+      // Arrange：记录调用顺序
+      const callOrder: string[] = [];
+      vi.mocked(applyEventEffect).mockImplementation(async (type) => {
+        callOrder.push(type);
+        return false;
+      });
+      const store = useExplorationStore();
+
+      // Act
+      await store.applyEventChoice({
+        label: '触碰祭坛（献祭生命换取经验）',
+        effect: { type: 'exp', amount: 30 },
+        cost: { type: 'damage', amount: 10 },
+      });
+
+      // Assert：damage（代价）先于 exp（收益）
+      expect(callOrder).toEqual(['damage', 'exp']);
+    });
+
+    // P17-007：代价致死时不再发放收益
+    it('cost 致死时不发放收益，直接触发 handleDeath（P17-007）', async () => {
+      // Arrange：cost 的 damage 结算返回死亡
+      vi.mocked(applyEventEffect).mockResolvedValueOnce(true);
+      const store = useExplorationStore();
+
+      // Act
+      await store.applyEventChoice({
+        label: '触碰祭坛（献祭生命换取经验）',
+        effect: { type: 'exp', amount: 30 },
+        cost: { type: 'damage', amount: 999 },
+      });
+
+      // Assert：仅结算 cost，收益未发放，死亡流程触发
+      expect(applyEventEffect).toHaveBeenCalledTimes(1);
+      expect(applyEventEffect).toHaveBeenCalledWith('damage', expect.anything(), 999);
+      expect(mocks.characterStore.handleDeath).toHaveBeenCalled();
+    });
   });
 
   // -------------------- Actions：多选项事件 pending 守卫（P15-611） --------------------

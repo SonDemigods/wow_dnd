@@ -297,11 +297,14 @@ export type AreaEventTemplate = (areaLevel: number) => RandomEventResult;
  * @property {string} label - 选项文本（如 "饮下泉水"）
  * @property {string} [icon] - 选项图标（Iconify 格式）
  * @property {{ type: RandomEventEffectType; amount: number }} effect - 选择后产生的效果
+ * @property {{ type: RandomEventEffectType; amount: number }} [cost] - P17-007：选项代价（风险），
+ *   先于 effect 结算（如"献祭生命换取经验"的扣血），代价致死时不再发放收益
  */
 export interface EventChoice {
   label: string;
   icon?: string;
   effect: { type: RandomEventEffectType; amount: number };
+  cost?: { type: RandomEventEffectType; amount: number };
 }
 
 /**
