@@ -5,9 +5,10 @@
  *              天赋树数据通过 configCache 从 DB 加载，调用方需确保缓存已就绪。
  * @module character/talents
  */
-import type { Talent, TalentTree, TalentAllocation, TalentEffect } from './types';
+import type { Talent, TalentTree, TalentAllocation, TalentEffect, ProcEffect } from './types';
 import { TALENT_POINT_RULES, calculateTotalTalentPoints } from './types';
 import { configCache } from '@/modules/config';
+import type { DamageType } from '@/modules/combat/effects/types';
 import type { Stats } from '../types';
 
 // ============================================================
@@ -151,8 +152,12 @@ export function canLearnTalent(
 export interface TalentEffectSummary {
   /** 属性加成（stat_bonus），key 为属性键，value 为总加成值 */
   statBonuses: Record<string, number>;
-  /** 伤害倍率总和（damage_multiplier） */
+  /** 伤害倍率总和（damage_multiplier 未限定 damageType 的"全类型池"，T1-1） */
   damageMultiplier: number;
+  /** 物理伤害倍率总和（damage_multiplier 限定 damageType: 'physical' 的分型池，T1-1） */
+  physicalDamageMultiplier: number;
+  /** 魔法伤害倍率总和（damage_multiplier 限定 damageType: 'magical' 的分型池，T1-1） */
+  magicalDamageMultiplier: number;
   /**
    * 宠物分支伤害倍率总和（P1-1：宠物属性与职业强关联）
    *
@@ -163,19 +168,31 @@ export interface TalentEffectSummary {
   petDamageMultiplier: number;
   /** 伤害减免总和（damage_reduction） */
   damageReduction: number;
-  /** 暴击率加成总和（crit_bonus） */
-  critBonus: number;
+  /**
+   * 战斗属性修正列表（stat_modifier，T1-2 新增）
+   *
+   * 与被动 getStatModifiers() 同构（StatModifierEntry），消费方并入
+   * 伤害管线与暴击判定的 statModifiers 通道。
+   */
+  statModifiers: Array<{ stat: string; value: number }>;
   /** 资源加成（resource_bonus），key 为资源键，value 为总加成值 */
   resourceBonuses: Record<string, number>;
   /** 治疗倍率总和（healing_multiplier，P2-75 新增），如 0.24 表示治疗量提升 24% */
   healingMultiplier: number;
   // P9-083 修复：hp_multiplier 为死代码（天赋效果类型已移除），hpMultiplier 字段移除
-  /** 特殊效果列表（special） */
-  specialEffects: Array<{ description: string; value: number }>;
+  // T0-2 清理：special 为死代码（效果类型已移除），specialEffects 字段移除
   /** 技能增强列表（skill_enhance） */
   skillEnhancements: Array<{ skillId: string; value: number }>;
   /** 已解锁宠物列表（unlock_pet，P3-156 新增），记录所有通过天赋解锁的宠物类型 ID */
   unlockedPets: string[];
+  /** 冷却缩减总和（cooldown_reduction，T1-3 新增），如 0.1 = 技能冷却 -10% */
+  cooldownReduction: number;
+  /** 资源消耗减免总和（resource_cost_reduction，T1-3 新增），如 0.1 = 消耗 -10% */
+  resourceCostReduction: number;
+  /** 触发效果列表（proc，T1-3 新增），战斗中命中/暴击/受击时按概率施加 */
+  procs: ProcEffect[];
+  /** 已解锁主动技能列表（active_unlock，T1-3 新增），记录通过天赋解锁的技能 ID */
+  unlockedSkills: string[];
 }
 
 /**
@@ -185,15 +202,21 @@ export function createEmptyEffectSummary(): TalentEffectSummary {
   return {
     statBonuses: {},
     damageMultiplier: 0,
+    physicalDamageMultiplier: 0,
+    magicalDamageMultiplier: 0,
     petDamageMultiplier: 0,
     damageReduction: 0,
-    critBonus: 0,
+    statModifiers: [],
     resourceBonuses: {},
     healingMultiplier: 0,
     // P9-083 修复：hpMultiplier 字段移除（死代码）
-    specialEffects: [],
+    // T0-2 清理：specialEffects 字段移除（special 效果类型为死代码）
     skillEnhancements: [],
-    unlockedPets: []
+    unlockedPets: [],
+    cooldownReduction: 0,
+    resourceCostReduction: 0,
+    procs: [],
+    unlockedSkills: []
   };
 }
 
@@ -236,6 +259,21 @@ function accumulateEffect(summary: TalentEffectSummary, effect: TalentEffect, ra
     return;
   }
 
+  // T1-3 新增：proc 为一次性触发配置（chance/turns 不随等级线性叠加），
+  // 原值收集到 procs 列表，同样提前返回（ProcEffect 无 valuePerRank 字段）
+  if (effect.type === 'proc') {
+    summary.procs.push(effect);
+    return;
+  }
+
+  // T1-3 新增：active_unlock 为一次性解锁语义，收集 skillId（ActiveUnlockEffect 无 valuePerRank）
+  if (effect.type === 'active_unlock') {
+    if (!summary.unlockedSkills.includes(effect.skillId)) {
+      summary.unlockedSkills.push(effect.skillId);
+    }
+    return;
+  }
+
   const totalValue = effect.valuePerRank * rank;
 
   switch (effect.type) {
@@ -246,7 +284,14 @@ function accumulateEffect(summary: TalentEffectSummary, effect: TalentEffect, ra
       break;
     }
     case 'damage_multiplier':
-      summary.damageMultiplier += totalValue;
+      // T1-1：按 damageType 分流——缺省进全类型池，指定类型进对应分型池
+      if (effect.damageType === 'physical') {
+        summary.physicalDamageMultiplier += totalValue;
+      } else if (effect.damageType === 'magical') {
+        summary.magicalDamageMultiplier += totalValue;
+      } else {
+        summary.damageMultiplier += totalValue;
+      }
       // P1-1：宠物专属分支（hunter_beast/warlock_demon）的伤害倍率单独聚合，供宠物伤害使用
       if (isPetDamageTalent(talentId)) {
         summary.petDamageMultiplier += totalValue;
@@ -255,8 +300,9 @@ function accumulateEffect(summary: TalentEffectSummary, effect: TalentEffect, ra
     case 'damage_reduction':
       summary.damageReduction += totalValue;
       break;
-    case 'crit_bonus':
-      summary.critBonus += totalValue;
+    case 'stat_modifier':
+      // T1-2：与被动 stat_modifier 同口径，汇入 statModifiers 供伤害管线/暴击判定合并
+      summary.statModifiers.push({ stat: effect.stat, value: totalValue });
       break;
     case 'resource_bonus': {
       // effect 已收窄为 ResourceBonusEffect，stat 字段保证为 ResourceStatKey
@@ -269,13 +315,16 @@ function accumulateEffect(summary: TalentEffectSummary, effect: TalentEffect, ra
       // 供 skill/store.ts 在治疗计算中读取并应用（原 special 类型无消费方，导致天赋失效）
       summary.healingMultiplier += totalValue;
       break;
-    // P9-083 修复：hp_multiplier 为死代码（validate.ts 已禁用，配置已转为 stat_bonus(con)），移除处理分支
-    case 'special':
-      summary.specialEffects.push({
-        description: effect.description || '特殊效果',
-        value: totalValue
-      });
+    case 'cooldown_reduction':
+      // T1-3：全技能冷却缩减，消费方（useSkillCasting）折减冷却回合数
+      summary.cooldownReduction += totalValue;
       break;
+    case 'resource_cost_reduction':
+      // T1-3：资源消耗减免，消费方（useSkillCasting/combat 资源系统）折减消耗
+      summary.resourceCostReduction += totalValue;
+      break;
+    // P9-083 修复：hp_multiplier 为死代码（validate.ts 已禁用，配置已转为 stat_bonus(con)），移除处理分支
+    // T0-2 清理：special 为死代码（效果类型已移除），移除处理分支
     case 'skill_enhance':
       // effect 已收窄为 SkillEnhanceEffect，targetSkill 字段保证为 string
       summary.skillEnhancements.push({
@@ -314,6 +363,26 @@ export function calculateTalentEffects(
   }
 
   return summary;
+}
+
+/**
+ * 计算指定伤害类型的天赋伤害倍率（T1-1）
+ *
+ * 语义：全类型池（damage_multiplier 未限定 damageType）+ 该伤害类型的分型池。
+ * 旧配置（无 damageType）对所有类型生效，行为与细分前一致。
+ *
+ * @param summary - 效果聚合结果
+ * @param damageType - 伤害类型
+ * @returns 该伤害类型适用的总伤害倍率加成（如 0.12 = +12%）
+ */
+export function getDamageMultiplierByType(
+  summary: TalentEffectSummary,
+  damageType: DamageType
+): number {
+  const typed = damageType === 'physical'
+    ? summary.physicalDamageMultiplier
+    : summary.magicalDamageMultiplier;
+  return summary.damageMultiplier + typed;
 }
 
 /**
@@ -444,4 +513,137 @@ export function createInitialTalentState(level: number): {
     totalPoints: total,
     availablePoints: total
   };
+}
+
+// ============================================================
+// 天赋效果展示（T1-4：效果描述数据化）
+// ============================================================
+
+/**
+ * 天赋效果的展示条目（T1-4）
+ *
+ * 描述文本由效果值自动生成（与配置数值同源），UI 无需手写数字。
+ */
+export interface TalentEffectDisplay {
+  /** 效果类型标签（中文短语） */
+  label: string;
+  /** 当前等级的数值描述（rank=0 时为空字符串） */
+  currentText: string;
+  /** 下一级的数值描述（已达上限或一次性效果已解锁时为空字符串） */
+  nextText: string;
+}
+
+/** 基础属性中文名映射 */
+const STAT_LABELS: Record<string, string> = {
+  str: '力量', dex: '敏捷', con: '体质', int: '智力', wis: '感知', cha: '魅力',
+};
+
+/** 百分比格式化（0.05 → "5%"，0.025 → "2.5%"） */
+function formatPercent(value: number): string {
+  const pct = value * 100;
+  return Number.isInteger(pct) ? `${pct}%` : `${pct.toFixed(1)}%`;
+}
+
+/** 数值格式化（整数原样，小数保留 1 位） */
+function formatNumber(value: number): string {
+  return Number.isInteger(value) ? `${value}` : value.toFixed(1);
+}
+
+/**
+ * 生成单个效果的展示条目
+ *
+ * @param effect - 天赋效果
+ * @param rank - 当前等级
+ * @param maxRank - 有效最大等级（含 maxPointsPerTalent 钳制）
+ */
+function describeEffect(effect: TalentEffect, rank: number, maxRank: number): TalentEffectDisplay {
+  // 一次性效果（unlock_pet/proc/active_unlock）：无等级数值，展示解锁语义
+  if (effect.type === 'unlock_pet') {
+    return {
+      label: '宠物',
+      currentText: rank > 0 ? '已解锁宠物' : '',
+      nextText: rank > 0 ? '' : '解锁宠物',
+    };
+  }
+  if (effect.type === 'proc') {
+    const text = `命中时机触发：${formatPercent(effect.chance)} 概率施加 ${effect.effectType}（${effect.turns} 回合）`;
+    return {
+      label: '触发',
+      currentText: rank > 0 ? text : '',
+      nextText: rank > 0 ? '' : text,
+    };
+  }
+  if (effect.type === 'active_unlock') {
+    return {
+      label: '解锁技能',
+      currentText: rank > 0 ? `已解锁技能 ${effect.skillId}` : '',
+      nextText: rank > 0 ? '' : `解锁技能 ${effect.skillId}`,
+    };
+  }
+
+  // 数值累加效果：按 valuePerRank × 等级生成当前/下一级文本
+  const at = (r: number): string => {
+    const v = effect.valuePerRank * r;
+    switch (effect.type) {
+      case 'stat_bonus':
+        return `${STAT_LABELS[effect.stat] ?? effect.stat} +${formatNumber(v)}`;
+      case 'damage_multiplier': {
+        const prefix = effect.damageType === 'physical' ? '物理'
+          : effect.damageType === 'magical' ? '魔法' : '';
+        return `${prefix}伤害提升 ${formatPercent(v)}`;
+      }
+      case 'damage_reduction':
+        return `受到伤害减免 ${formatPercent(v)}`;
+      case 'stat_modifier':
+        return effect.stat === 'crit_chance'
+          ? `暴击率 +${formatPercent(v)}`
+          : `暴击伤害 +${formatPercent(v)}`;
+      case 'resource_bonus':
+        return `${effect.stat.replace(/_max$/, '')}上限 +${formatNumber(v)}`;
+      case 'skill_enhance':
+        return `「${effect.targetSkill}」伤害提升 ${formatPercent(v)}`;
+      case 'healing_multiplier':
+        return `治疗效果提升 ${formatPercent(v)}`;
+      case 'cooldown_reduction':
+        return `技能冷却 -${formatPercent(v)}`;
+      case 'resource_cost_reduction':
+        return `资源消耗 -${formatPercent(v)}`;
+      // 一次性效果（unlock_pet/proc/active_unlock）已在上方提前返回，此处兜底
+      default:
+        return '';
+    }
+  };
+
+  const labels: Record<string, string> = {
+    stat_bonus: '属性',
+    damage_multiplier: '伤害',
+    damage_reduction: '防御',
+    stat_modifier: '战斗属性',
+    resource_bonus: '资源',
+    skill_enhance: '技能强化',
+    healing_multiplier: '治疗',
+    cooldown_reduction: '冷却',
+    resource_cost_reduction: '消耗',
+  };
+
+  return {
+    label: labels[effect.type] ?? effect.type,
+    currentText: rank > 0 ? at(rank) : '',
+    nextText: rank >= maxRank ? '' : at(rank + 1),
+  };
+}
+
+/**
+ * 生成天赋节点的效果展示列表（T1-4）
+ *
+ * UI 详情面板直接消费：当前等级收益（currentText）与下一级收益（nextText），
+ * 文本数字与配置值同源，配置改动不再产生文案漂移。
+ *
+ * @param talent - 天赋节点
+ * @param rank - 当前已分配等级
+ * @returns 每个效果一条展示记录
+ */
+export function describeTalentEffects(talent: Talent, rank: number): TalentEffectDisplay[] {
+  const effectiveMaxRank = Math.min(talent.maxRank, TALENT_POINT_RULES.maxPointsPerTalent);
+  return talent.effects.map(effect => describeEffect(effect, rank, effectiveMaxRank));
 }

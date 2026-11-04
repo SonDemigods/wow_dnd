@@ -8,7 +8,7 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import type { TalentAllocation } from './types';
-import { calculateTotalTalentPoints } from './types';
+import { calculateTotalTalentPoints, RECOMMENDED_COLUMNS } from './types';
 import {
   canLearnTalent,
   learnTalent,
@@ -109,15 +109,23 @@ export const useTalentStore = defineStore('talent', () => {
       return {
         statBonuses: {},
         damageMultiplier: 0,
+        // T1-1：伤害倍率分型池
+        physicalDamageMultiplier: 0,
+        magicalDamageMultiplier: 0,
         petDamageMultiplier: 0,
         damageReduction: 0,
-        critBonus: 0,
+        statModifiers: [],
         resourceBonuses: {},
         healingMultiplier: 0,
         // P9-083 修复：hpMultiplier 字段移除（死代码）
-        specialEffects: [],
+        // T0-2 清理：specialEffects 字段移除（special 效果类型为死代码）
         skillEnhancements: [],
-        unlockedPets: []
+        unlockedPets: [],
+        // T1-3：机制型效果聚合字段
+        cooldownReduction: 0,
+        resourceCostReduction: 0,
+        procs: [],
+        unlockedSkills: []
       };
     }
     return calculateTalentEffects(currentClassId.value, allocations.value);
@@ -382,12 +390,30 @@ export const useTalentStore = defineStore('talent', () => {
   }
 
   /**
+   * 洗点成本（T3-3）：随等级递增（等级 × 10 金，20 级满级 200 金）
+   *
+   * @returns 重置天赋所需金币
+   */
+  function getResetCost(): number {
+    return currentLevel.value * 10;
+  }
+
+  /**
    * 重置所有天赋分配
    *
    * 清空所有已学习天赋，返还所有点数。
-   * 注意：实际游戏中可能需要消耗道具或金币，此处仅实现纯逻辑。
+   * T3-3：洗点消耗金币（随等级递增，见 getResetCost），余额不足抛错拒绝。
    */
   async function resetAllAllocations(): Promise<void> {
+    // T3-3：洗点成本校验（金币不足直接拒绝，不改动任何状态）
+    const cost = getResetCost();
+    if (cost > 0) {
+      const characterStore = useCharacterStore();
+      const spent = await characterStore.spendGold(cost);
+      if (!spent) {
+        throw new Error(`金币不足，洗点需要 ${cost} 金币`);
+      }
+    }
     // P15-100 修复：洗点前收集本次会失去的 unlock_pet 宠物解锁，清空后逐一回锁。
     // petStore.initialize 刻意保留已解锁列表、startCombat 只做 unlock 不做回锁，
     // 少了这一步猎豹/魔暴龙等天赋宠物将永久留在已解锁列表中收不回。
@@ -399,6 +425,46 @@ export const useTalentStore = defineStore('talent', () => {
     }
     await applyStatBonusesToCharacter();
     await syncAllocationsToCharacter();
+  }
+
+  // ==================== Action：推荐加点（T3-2） ====================
+
+  /**
+   * 一键应用推荐加点（T3-2）
+   *
+   * 在现有分配基础上，将剩余点数按职业推荐列（RECOMMENDED_COLUMNS）逐点投入：
+   * 按 tier 升序逐点尝试学习（learn 内部完成前置/层级/点数校验），
+   * 多轮扫描直至点数耗尽或本轮无任何新投入。
+   *
+   * @returns 本次实际投入的点数
+   */
+  async function applyRecommendedBuild(): Promise<number> {
+    if (!currentClassId.value) return 0;
+    const cols = RECOMMENDED_COLUMNS[currentClassId.value as keyof typeof RECOMMENDED_COLUMNS];
+    if (!cols) return 0;
+
+    let applied = 0;
+    // 外层轮次：低层点满后高层才可学，多轮扫描逐层推进；
+    // 一轮内无任何新投入即终止，防止死循环
+    for (let pass = 0; pass < 12 && availablePoints.value > 0; pass++) {
+      let learnedThisPass = false;
+      for (const col of cols) {
+        for (const tree of talentTrees.value) {
+          const candidates = tree.talents
+            .filter(t => (t.col || 1) === col)
+            .sort((a, b) => a.tier - b.tier);
+          for (const talent of candidates) {
+            if (availablePoints.value <= 0) break;
+            if (await learn(talent.id)) {
+              applied++;
+              learnedThisPass = true;
+            }
+          }
+        }
+      }
+      if (!learnedThisPass) break;
+    }
+    return applied;
   }
 
   // ==================== Action：取消学习天赋 ====================
@@ -468,6 +534,22 @@ export const useTalentStore = defineStore('talent', () => {
       allocations.value,
       availablePoints.value
     ).canLearn;
+  }
+
+  /**
+   * 获取天赋不可学习的具体原因（T3-1：UI 锁定原因提示）
+   *
+   * @param talentId - 天赋 ID
+   * @returns 可学习时为空字符串，否则为中文原因（如"没有可用的天赋点数"）
+   */
+  function getLearnReason(talentId: string): string {
+    if (!currentClassId.value) return '请先选择角色';
+    return canLearnTalent(
+      talentId,
+      currentClassId.value,
+      allocations.value,
+      availablePoints.value
+    ).reason;
   }
 
   /**
@@ -564,9 +646,14 @@ export const useTalentStore = defineStore('talent', () => {
     learn,
     unlearn,
     resetAllAllocations,
+    // T3-3：洗点成本查询
+    getResetCost,
+    // T3-2：推荐加点
+    applyRecommendedBuild,
 
     // 查询
     canLearn,
+    getLearnReason,
     canUnlearn,
     getTalentRank,
     getTreeSpentPoints,

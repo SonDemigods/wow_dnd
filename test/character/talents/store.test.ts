@@ -62,6 +62,7 @@ const { mockCharacterStore } = vi.hoisted(() => ({
     applyBonus: vi.fn(() => Promise.resolve()),
     removeBonus: vi.fn(() => Promise.resolve()),
     persistCharacter: vi.fn(() => Promise.resolve()),
+    spendGold: vi.fn(() => Promise.resolve(true)),
     getCharacterData: vi.fn(() => ({ name: 'test', classId: 'warrior', level: 10, talentAllocations: {} })),
     character: null as unknown,
   },
@@ -186,21 +187,31 @@ describe('useTalentStore - 天赋 Store', () => {
       expect(store.effectSummary).toEqual({
         statBonuses: {},
         damageMultiplier: 0,
+        // T1-1：伤害倍率分型池
+        physicalDamageMultiplier: 0,
+        magicalDamageMultiplier: 0,
         petDamageMultiplier: 0,
+        statModifiers: [],
         damageReduction: 0,
-        critBonus: 0,
         resourceBonuses: {},
         healingMultiplier: 0,
         // P9-083 修复：测试更新 — hpMultiplier 字段已移除（死代码）
-        specialEffects: [],
+        // T0-2 清理：specialEffects 字段已移除（special 效果类型为死代码）
         skillEnhancements: [],
         unlockedPets: [],
+        // T1-3：机制型效果聚合字段
+        cooldownReduction: 0,
+        resourceCostReduction: 0,
+        procs: [],
+        unlockedSkills: [],
       });
     });
 
     it('effectSummary：有 classId 时委托 calculateTalentEffects', () => {
       const summary = { statBonuses: { str: 2 }, damageMultiplier: 0.1, damageReduction: 0,
-        critBonus: 0, resourceBonuses: {}, healingMultiplier: 0, hpMultiplier: 0, specialEffects: [], skillEnhancements: [], unlockedPets: [] };
+        physicalDamageMultiplier: 0, magicalDamageMultiplier: 0,
+        statModifiers: [], resourceBonuses: {}, healingMultiplier: 0, skillEnhancements: [], unlockedPets: [],
+        cooldownReduction: 0, resourceCostReduction: 0, procs: [], unlockedSkills: [] };
       vi.mocked(calculateTalentEffects).mockReturnValue(summary);
       const store = useTalentStore();
       store.$patch({ currentClassId: 'warrior', allocations: { t1: 1 } });
@@ -383,16 +394,95 @@ describe('useTalentStore - 天赋 Store', () => {
       await store.initialize('warrior', 10);
       expect(store.canLearn('t1')).toBe(false);
     });
+
+    it('getLearnReason：可学习时返回空字符串，不可学习时返回原因（T3-1）', async () => {
+      vi.mocked(canLearnTalent).mockReturnValue({ canLearn: true, reason: '' });
+      const store = useTalentStore();
+      await store.initialize('warrior', 10);
+      expect(store.getLearnReason('t1')).toBe('');
+
+      vi.mocked(canLearnTalent).mockReturnValue({ canLearn: false, reason: '前置天赋未学习' });
+      expect(store.getLearnReason('t2')).toBe('前置天赋未学习');
+    });
+
+    it('getLearnReason：未初始化时返回提示语（T3-1）', () => {
+      const store = useTalentStore();
+      expect(store.getLearnReason('t1')).toBe('请先选择角色');
+    });
+  });
+
+  // -------------------- Action: applyRecommendedBuild（T3-2） --------------------
+  describe('Action: applyRecommendedBuild', () => {
+    it('按推荐列逐点学习直到点数耗尽，返回投入点数', async () => {
+      // Arrange：canLearnTalent 恒可学（点数校验由 availablePoints 内联控制）
+      vi.mocked(canLearnTalent).mockReturnValue({ canLearn: true, reason: '' });
+      vi.mocked(learnTalent).mockImplementation((alloc, id) => ({ ...alloc, [id]: (alloc[id] || 0) + 1 }));
+      vi.mocked(calculateSpentPoints).mockImplementation(alloc =>
+        Object.values(alloc).reduce((s: number, v) => s + (v as number), 0)
+      );
+      const tree: TalentTree = {
+        id: 'warrior', name: '战士', classId: 'warrior', icon: 'i', description: 'd',
+        talents: [
+          { id: 'w1', name: 'a', description: '', icon: '', tier: 1, col: 1, maxRank: 2, effects: [] },
+          { id: 'w2', name: 'b', description: '', icon: '', tier: 2, col: 1, maxRank: 2, effects: [] },
+        ],
+      };
+      getTalentTreesByClassIdMock.mockReturnValue([tree]);
+      const store = useTalentStore();
+      await store.initialize('warrior', 11); // 11 级 → 4 点可用，恰为 w1/w2 各 2 点
+
+      // Act
+      const applied = await store.applyRecommendedBuild();
+
+      // Assert：多轮扫描收敛到推荐列点满（w1/w2 各 2 点）
+      expect(applied).toBe(4);
+      expect(store.allocations).toEqual({ w1: 2, w2: 2 });
+    });
+
+    it('未初始化时返回 0', async () => {
+      const store = useTalentStore();
+      expect(await store.applyRecommendedBuild()).toBe(0);
+    });
   });
 
   // -------------------- Action: resetAllAllocations --------------------
   describe('Action: resetAllAllocations', () => {
-    it('委托 resetAllocations 清空 allocations', () => {
+    // T3-3：洗点前置扣金，默认金币充足（个别用例按需覆盖）
+    beforeEach(() => {
+      mockCharacterStore.spendGold.mockResolvedValue(true as never);
+    });
+
+    it('T3-3：洗点成本 = 等级 × 10', async () => {
+      const store = useTalentStore();
+      await store.initialize('warrior', 15);
+      expect(store.getResetCost()).toBe(150);
+    });
+
+    it('T3-3：金币不足时拒绝重置并抛错，allocations 不变', async () => {
+      mockCharacterStore.spendGold.mockResolvedValueOnce(false as never);
+      const store = useTalentStore();
+      await store.initialize('warrior', 10);
+      store.$patch({ allocations: { t1: 1 } });
+
+      await expect(store.resetAllAllocations()).rejects.toThrow('金币不足');
+      expect(store.allocations).toEqual({ t1: 1 });
+    });
+
+    it('T3-3：金币充足时按成本扣费', async () => {
+      mockCharacterStore.spendGold.mockResolvedValueOnce(true as never);
+      const store = useTalentStore();
+      await store.initialize('warrior', 10);
+
+      await store.resetAllAllocations();
+      expect(mockCharacterStore.spendGold).toHaveBeenCalledWith(100);
+    });
+    it('委托 resetAllocations 清空 allocations', async () => {
       vi.mocked(resetAllocations).mockReturnValue({});
       const store = useTalentStore();
       store.$patch({ allocations: { t1: 2, t2: 1 } });
 
-      store.resetAllAllocations();
+      // T3-3：resetAllAllocations 含前置扣金异步链，需 await
+      await store.resetAllAllocations();
 
       expect(resetAllocations).toHaveBeenCalledTimes(1);
       expect(store.allocations).toEqual({});

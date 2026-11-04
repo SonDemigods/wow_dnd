@@ -7,7 +7,7 @@
  * 3. isTierUnlocked：tier1/2/3 解锁阈值边界
  * 4. canLearnTalent：综合校验 6 个失败分支 + 成功路径
  * 5. createEmptyEffectSummary：空聚合对象形状
- * 6. calculateTalentEffects：8 种 effect 类型累加
+ * 6. calculateTalentEffects：7 种 effect 类型累加（T0-2 移除 special）
  * 7. getTalentStatBonuses：仅 stat_bonus 映射、过滤非基础属性
  * 8. calculateSpentPoints：已使用总点数
  * 9. calculateAvailablePoints：剩余点数 clamp 至 0
@@ -45,6 +45,8 @@ import {
   canLearnTalent,
   createEmptyEffectSummary,
   calculateTalentEffects,
+  getDamageMultiplierByType,
+  describeTalentEffects,
   getTalentStatBonuses,
   calculateSpentPoints,
   calculateAvailablePoints,
@@ -104,12 +106,13 @@ function makeEffect(o: Partial<TalentEffect> = {}): TalentEffect {
     stat_bonus: { stat: 'str' },
     resource_bonus: { stat: 'rage_max' },
     skill_enhance: { targetSkill: 'fireball' },
-    special: {},
+    // T1-2：crit_bonus 退役，stat_modifier 承载暴击语义（默认 crit_chance）
+    stat_modifier: { stat: 'crit_chance' },
+    proc: { trigger: 'on_hit', chance: 0.15, effectType: 'burn', value: 5, turns: 2, target: 'enemy' },
+    active_unlock: { skillId: 'fireball' },
     damage_multiplier: {},
     damage_reduction: {},
-    crit_bonus: {},
     healing_multiplier: {},
-    hp_multiplier: {},
     unlock_pet: { petType: 'cat' },
   };
   return {
@@ -394,14 +397,22 @@ describe('talents/service - 天赋纯函数服务层', () => {
       expect(summary).toEqual({
         statBonuses: {},
         damageMultiplier: 0,
+        // T1-1：伤害倍率分型池
+        physicalDamageMultiplier: 0,
+        magicalDamageMultiplier: 0,
+        statModifiers: [],
         damageReduction: 0,
-        critBonus: 0,
         resourceBonuses: {},
         healingMultiplier: 0,
         // P9-083 修复：测试更新 — hpMultiplier 字段已移除（死代码）
-        specialEffects: [],
+        // T0-2 清理：specialEffects 字段已移除（special 效果类型为死代码）
         skillEnhancements: [],
         unlockedPets: [],
+        // T1-3：机制型效果聚合字段
+        cooldownReduction: 0,
+        resourceCostReduction: 0,
+        procs: [],
+        unlockedSkills: [],
         // P1-1：宠物分支伤害倍率聚合字段
         petDamageMultiplier: 0,
       });
@@ -500,6 +511,45 @@ describe('talents/service - 天赋纯函数服务层', () => {
       expect(summary.damageMultiplier).toBeCloseTo(0.3);
     });
 
+    it('T1-1：damage_multiplier 限定 damageType 时进入分型池，不进全类型池', () => {
+      const tree = makeTree({
+        talents: [
+          makeTalent({
+            id: 't1',
+            effects: [makeEffect({ type: 'damage_multiplier', damageType: 'physical', valuePerRank: 0.05 })],
+          }),
+          makeTalent({
+            id: 't2',
+            effects: [makeEffect({ type: 'damage_multiplier', damageType: 'magical', valuePerRank: 0.04 })],
+          }),
+        ],
+      });
+      vi.mocked(getTalentTreesByClassId).mockReturnValue([tree]);
+      const summary = calculateTalentEffects('warrior', { t1: 2, t2: 2 });
+      expect(summary.physicalDamageMultiplier).toBeCloseTo(0.1);
+      expect(summary.magicalDamageMultiplier).toBeCloseTo(0.08);
+      expect(summary.damageMultiplier).toBe(0);
+    });
+
+    it('T1-1：getDamageMultiplierByType = 全类型池 + 该类型分型池', () => {
+      const tree = makeTree({
+        talents: [
+          makeTalent({
+            id: 't1',
+            effects: [makeEffect({ type: 'damage_multiplier', valuePerRank: 0.06 })],
+          }),
+          makeTalent({
+            id: 't2',
+            effects: [makeEffect({ type: 'damage_multiplier', damageType: 'physical', valuePerRank: 0.05 })],
+          }),
+        ],
+      });
+      vi.mocked(getTalentTreesByClassId).mockReturnValue([tree]);
+      const summary = calculateTalentEffects('warrior', { t1: 1, t2: 1 });
+      expect(getDamageMultiplierByType(summary, 'physical')).toBeCloseTo(0.11);
+      expect(getDamageMultiplierByType(summary, 'magical')).toBeCloseTo(0.06);
+    });
+
     it('petDamageMultiplier：hunter_beast 分支的 damage_multiplier 单独聚合（P1-1）', () => {
       const tree = makeTree({
         talents: [
@@ -583,18 +633,77 @@ describe('talents/service - 天赋纯函数服务层', () => {
       expect(summary.damageReduction).toBeCloseTo(0.1);
     });
 
-    it('crit_bonus 累加', () => {
+    it('T1-2：stat_modifier 聚合进 statModifiers（crit_chance/crit_damage_multiplier）', () => {
       const tree = makeTree({
         talents: [
           makeTalent({
             id: 't1',
-            effects: [makeEffect({ type: 'crit_bonus', valuePerRank: 0.02 })],
+            effects: [makeEffect({ type: 'stat_modifier', stat: 'crit_chance', valuePerRank: 0.02 })],
+          }),
+          makeTalent({
+            id: 't2',
+            effects: [makeEffect({ type: 'stat_modifier', stat: 'crit_damage_multiplier', valuePerRank: 0.1 })],
           }),
         ],
       });
       vi.mocked(getTalentTreesByClassId).mockReturnValue([tree]);
-      const summary = calculateTalentEffects('warrior', { t1: 4 });
-      expect(summary.critBonus).toBeCloseTo(0.08);
+      const summary = calculateTalentEffects('warrior', { t1: 3, t2: 2 });
+      expect(summary.statModifiers).toEqual([
+        { stat: 'crit_chance', value: 0.06 },
+        { stat: 'crit_damage_multiplier', value: 0.2 },
+      ]);
+    });
+
+    it('T1-3：cooldown_reduction / resource_cost_reduction 按等级累加', () => {
+      const tree = makeTree({
+        talents: [
+          makeTalent({
+            id: 't1',
+            effects: [
+              makeEffect({ type: 'cooldown_reduction', valuePerRank: 0.05 }),
+              makeEffect({ type: 'resource_cost_reduction', valuePerRank: 0.04 }),
+            ],
+          }),
+        ],
+      });
+      vi.mocked(getTalentTreesByClassId).mockReturnValue([tree]);
+      const summary = calculateTalentEffects('warrior', { t1: 2 });
+      expect(summary.cooldownReduction).toBeCloseTo(0.1);
+      expect(summary.resourceCostReduction).toBeCloseTo(0.08);
+    });
+
+    it('T1-3：proc 一次性收集（参数不随等级累乘）', () => {
+      const tree = makeTree({
+        talents: [
+          makeTalent({
+            id: 't1',
+            effects: [makeEffect({
+              type: 'proc', trigger: 'on_hit', chance: 0.15,
+              effectType: 'burn', value: 5, turns: 2, target: 'enemy',
+            })],
+          }),
+        ],
+      });
+      vi.mocked(getTalentTreesByClassId).mockReturnValue([tree]);
+      const summary = calculateTalentEffects('warrior', { t1: 2 });
+      expect(summary.procs).toHaveLength(1);
+      expect(summary.procs[0]).toMatchObject({
+        trigger: 'on_hit', chance: 0.15, effectType: 'burn', value: 5, turns: 2, target: 'enemy',
+      });
+    });
+
+    it('T1-3：active_unlock 收集 skillId（rank>0 才收集）', () => {
+      const tree = makeTree({
+        talents: [
+          makeTalent({
+            id: 't1',
+            effects: [makeEffect({ type: 'active_unlock', skillId: 'fireball' })],
+          }),
+        ],
+      });
+      vi.mocked(getTalentTreesByClassId).mockReturnValue([tree]);
+      expect(calculateTalentEffects('mage', { t1: 1 }).unlockedSkills).toEqual(['fireball']);
+      expect(calculateTalentEffects('mage', {}).unlockedSkills).toEqual([]);
     });
 
     it('resource_bonus 累加到 resourceBonuses', () => {
@@ -644,34 +753,7 @@ describe('talents/service - 天赋纯函数服务层', () => {
     });
 
     // P9-083 修复：测试更新 — hp_multiplier 效果类型已移除（死代码），删除相关测试用例
-
-    it('special 效果追加到 specialEffects 列表', () => {
-      const tree = makeTree({
-        talents: [
-          makeTalent({
-            id: 't1',
-            effects: [makeEffect({ type: 'special', valuePerRank: 1, description: '暴击触发闪电' })],
-          }),
-        ],
-      });
-      vi.mocked(getTalentTreesByClassId).mockReturnValue([tree]);
-      const summary = calculateTalentEffects('warrior', { t1: 2 });
-      expect(summary.specialEffects).toEqual([{ description: '暴击触发闪电', value: 2 }]);
-    });
-
-    it('special 缺少 description 时使用默认描述', () => {
-      const tree = makeTree({
-        talents: [
-          makeTalent({
-            id: 't1',
-            effects: [makeEffect({ type: 'special', valuePerRank: 1 })],
-          }),
-        ],
-      });
-      vi.mocked(getTalentTreesByClassId).mockReturnValue([tree]);
-      const summary = calculateTalentEffects('warrior', { t1: 1 });
-      expect(summary.specialEffects[0].description).toBe('特殊效果');
-    });
+    // T0-2 清理：special 效果类型已移除（死代码），删除相关测试用例
 
     it('skill_enhance 追加到 skillEnhancements', () => {
       const tree = makeTree({
@@ -782,6 +864,49 @@ describe('talents/service - 天赋纯函数服务层', () => {
   });
 
   // -------------------- getTalentStatBonuses --------------------
+  // -------------------- describeTalentEffects（T1-4） --------------------
+  describe('describeTalentEffects - 效果描述数据化', () => {
+    it('数值效果生成当前/下一级文本（数字与配置同源）', () => {
+      const talent = makeTalent({
+        maxRank: 2,
+        effects: [makeEffect({ type: 'stat_bonus', stat: 'str', valuePerRank: 5 })],
+      });
+      const displays = describeTalentEffects(talent, 1);
+      expect(displays).toHaveLength(1);
+      expect(displays[0]).toEqual({
+        label: '属性',
+        currentText: '力量 +5',
+        nextText: '力量 +10',
+      });
+    });
+
+    it('满级后下一级文本为空', () => {
+      const talent = makeTalent({
+        maxRank: 2,
+        effects: [makeEffect({ type: 'damage_multiplier', damageType: 'physical', valuePerRank: 0.05 })],
+      });
+      const displays = describeTalentEffects(talent, 2);
+      expect(displays[0].currentText).toBe('物理伤害提升 10%');
+      expect(displays[0].nextText).toBe('');
+    });
+
+    it('rank=0 时当前文本为空，一次性效果（proc）走解锁语义', () => {
+      const talent = makeTalent({
+        maxRank: 1,
+        effects: [
+          makeEffect({ type: 'damage_reduction', valuePerRank: 0.05 }),
+          makeEffect({ type: 'proc', trigger: 'on_hit', chance: 0.15, effectType: 'burn', value: 5, turns: 2, target: 'enemy' }),
+        ],
+      });
+      const displays = describeTalentEffects(talent, 0);
+      expect(displays[0].currentText).toBe('');
+      expect(displays[0].nextText).toBe('受到伤害减免 5%');
+      expect(displays[1].label).toBe('触发');
+      expect(displays[1].currentText).toBe('');
+      expect(displays[1].nextText).toContain('15% 概率施加 burn');
+    });
+  });
+
   describe('getTalentStatBonuses - 属性加成映射', () => {
     it('仅返回基础属性 str/dex/con/int/wis/cha', () => {
       const tree = makeTree({
