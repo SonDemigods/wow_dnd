@@ -194,6 +194,7 @@ export class SkillsDbService {
         usableBy: skill.usableBy || 'player',
         cooldown: skill.cooldown ?? 0,
         buffs: skill.buffs ?? undefined,
+        dispel: skill.dispel ?? undefined,
         resourceType: skill.resourceType ?? undefined,
         resourceCost: skill.resourceCost ?? undefined,
         // P15-420 修复：字段白名单补齐宠物联动与资源缩放字段。
@@ -244,6 +245,8 @@ export class SkillsDbService {
       cooldown: data.cooldown ?? 0,
       // buffs 浅拷贝：防止引用共享导致的意外修改
       buffs: data.buffs ? data.buffs.map(b => ({ type: b.type, value: b.value, turns: b.turns })) : undefined,
+      // P17-006：驱散配置浅拷贝透传
+      dispel: data.dispel ? { kind: data.dispel.kind, count: data.dispel.count } : undefined,
       // BIZ-11: 资源系统字段原样传递
       resourceType: data.resourceType,
       resourceCost: data.resourceCost,

@@ -193,6 +193,20 @@ describe('SkillsDbService - 技能数据层（fake-indexeddb 真实 CRUD）', ()
       expect(result!.cooldown).toBe(3);
     });
 
+    it('dispel 字段经白名单保存后读回不丢失（P17-006）', async () => {
+      // Arrange：驱散技能（含 dispel 配置）
+      const skill = makeSkill({
+        id: 'priest_dispel_magic',
+        name: '驱散',
+        dispel: { kind: 'debuff', count: 2 },
+      });
+      await skillsDbService.saveSkillTemplate(skill, 'priest');
+      // Act
+      const result = await skillsDbService.getSkillTemplate('priest_dispel_magic');
+      // Assert：P15-420 白名单教训——新字段必须进保存映射，否则读回退化丢失
+      expect(result!.dispel).toEqual({ kind: 'debuff', count: 2 });
+    });
+
     it('模板不存在时 getSkillTemplate 返回 null', async () => {
       // Arrange & Act
       const result = await skillsDbService.getSkillTemplate('non-existent');

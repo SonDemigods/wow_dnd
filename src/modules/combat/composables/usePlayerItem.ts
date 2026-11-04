@@ -122,9 +122,12 @@ export function usePlayerItem(
 
         // P3-146：读取 stat_modifier 类被动（传 target.id 支持 target_hp 条件评估）
         // T1-2：并入天赋 stat_modifier（暴击率/暴击伤害等，与被动同口径）
+        // P17-004 修复：并入套装被动修正（crit_chance / bonus_magic_damage_percent），
+        // 与技能/普攻口径一致，物品伤害不再漏套装暴击/元素加成
         const statModifiers = [
           ...passive.getStatModifiers(target.id),
           ...(ctx.talent.statModifiers ?? []),
+          ...setBonusHooks?.getPassiveStatModifiers() ?? [],
         ];
 
         const pipeResult = processDamagePipeline(

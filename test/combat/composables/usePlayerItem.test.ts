@@ -340,6 +340,24 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
 
       expect(onKill).not.toHaveBeenCalled();
     });
+
+    it('物品伤害路径消费套装 getPassiveStatModifiers（P17-004）', async () => {
+      const state = prepareKillingItemUse();
+      enemyStoreMock.takeDamage.mockReturnValue(false);
+      const getPassiveStatModifiers = vi.fn((): [] => []);
+      const hooks = {
+        onKill: vi.fn(),
+        setBonusModifiers: { value: { healBonus: 0, critBonus: 0, elementalDamageBonus: 0 } },
+        getPassiveStatModifiers,
+      } as never;
+
+      await usePlayerItem(
+        state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(), makeBossMock(), makePassiveMock(), hooks,
+      ).playerUseItem('bomb_1');
+
+      // P17-004：物品伤害路径原漏套装修正，与技能/普攻口径不一致
+      expect(getPassiveStatModifiers).toHaveBeenCalled();
+    });
   });
 
   describe('伤害型物品', () => {

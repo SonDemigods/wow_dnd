@@ -208,6 +208,8 @@ function makeHelpersMock(): SkillHelpers {
   return {
     applySkillBuffs: vi.fn(),
     applyDebuffToEnemy: vi.fn(),
+    // P17-006：驱散注入点，默认不驱散任何效果
+    applySkillDispel: vi.fn(() => 0),
   };
 }
 
@@ -567,6 +569,33 @@ describe('usePlayerSkill - 玩家技能 Composable（QA-9）', () => {
         (c: unknown[]) => c[0] === GameEvents.COMBAT_CAST_HEAL
       );
       expect(healCall).toBeUndefined();
+    });
+
+    it('buff 技能带 dispel 时调用注入的 applySkillDispel 并在消息体现驱散（P17-006）', async () => {
+      const state = makeStateMock();
+      skillStoreMock.getSkill.mockReturnValue({
+        id: 'priest_dispel_magic', name: '驱散', targetType: 'ally',
+        dispel: { kind: 'debuff', count: 2 },
+      });
+      skillStoreMock.castSkill.mockResolvedValue({
+        success: true, type: 'buff', appliedEffects: [{ type: 'defense_up', value: 15, turns: 3 }],
+      });
+      const helpers = makeHelpersMock();
+      vi.mocked(helpers.applySkillDispel).mockReturnValue(2);
+      const log = makeLogMock();
+
+      await usePlayerSkill(
+        state, log, makeMockCtx(), makeInitiativeMock(), vi.fn(), makeBossMock(), helpers, makePassiveMock(), makePetMock(),
+      ).playerSkill('priest_dispel_magic');
+
+      // 驱散先行，且技能的 dispel 配置被透传
+      expect(helpers.applySkillDispel).toHaveBeenCalledWith(
+        expect.objectContaining({ dispel: { kind: 'debuff', count: 2 } }),
+        'ally',
+      );
+      // 日志消息体现驱散数量与类别（kind=debuff → 减益）
+      const logCalls = (log.addCombatLog as unknown as ReturnType<typeof vi.fn>).mock.calls as Array<Array<{ message?: string }>>;
+      expect(logCalls.some(c => String(c[0]?.message ?? '').includes('驱散了 2 个减益'))).toBe(true);
     });
 
     it('debuff all_enemies 技能调用注入的 applyDebuffToEnemy 多次', async () => {

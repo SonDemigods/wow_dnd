@@ -1325,6 +1325,94 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
 
   // -------------------- 边界分支补充：regenAmount 时 enemy 为 null --------------------
 
+  // -------------------- singlePetTurn：宠物逐杀 onKill（P17-005） --------------------
+
+  describe('singlePetTurn：宠物击杀逐杀触发 onKill（P17-005）', () => {
+    /** 构造带激活宠物的 pet mock，击杀行为由 petTakeTurn 注入 */
+    function makePetMock(killAction: () => void) {
+      return {
+        petStore: {
+          hasActivePet: true,
+          activePet: { name: '小鬼', instanceId: 'p1' },
+        },
+        petTakeTurn: vi.fn(killAction),
+      } as never;
+    }
+
+    it('宠物击杀单个非末位敌人时逐杀触发资源/被动/套装 onKill', () => {
+      const state = makeStateMock();
+      const e1 = makeEnemy({ id: 'e1', hp: 50 });
+      const e2 = makeEnemy({ id: 'e2', hp: 50 });
+      state.enemies = computed(() => [e1, e2]);
+      state.initiativeOrder.value = ['player', 'pet', 'e1', 'e2'];
+      state.currentInitiativeIndex.value = 1;
+      const resourceOnKill = vi.fn();
+      state.resourceSystems.value = [{ onKill: resourceOnKill }];
+      const passive = makePassiveMock();
+      const setBonusOnKill = vi.fn();
+      const pet = makePetMock(() => { e1.hp = 0; });
+
+      const init = useInitiative(
+        state, makeLogMock(), makeMockCtx(), makeEnemyActionMock(), makeBossMock(), vi.fn(), passive, pet,
+        { onKill: setBonusOnKill } as never,
+      );
+      init.singlePetTurn();
+
+      // P17-005：原实现仅全场清空才触发，击杀单个敌人漏资源/被动/套装收益
+      expect(resourceOnKill).toHaveBeenCalledTimes(1);
+      expect(passive.onKill).toHaveBeenCalledTimes(1);
+      expect(setBonusOnKill).toHaveBeenCalledTimes(1);
+    });
+
+    it('宠物击杀全部敌人时触发胜利且 onKill 不重复', () => {
+      const state = makeStateMock();
+      const e1 = makeEnemy({ id: 'e1', hp: 50 });
+      state.enemies = computed(() => [e1]);
+      state.initiativeOrder.value = ['player', 'pet', 'e1'];
+      state.currentInitiativeIndex.value = 1;
+      const resourceOnKill = vi.fn();
+      state.resourceSystems.value = [{ onKill: resourceOnKill }];
+      const passive = makePassiveMock();
+      const setBonusOnKill = vi.fn();
+      const endCombat = vi.fn();
+      const pet = makePetMock(() => { e1.hp = 0; });
+
+      const init = useInitiative(
+        state, makeLogMock(), makeMockCtx(), makeEnemyActionMock(), makeBossMock(), endCombat, passive, pet,
+        { onKill: setBonusOnKill } as never,
+      );
+      init.singlePetTurn();
+
+      expect(resourceOnKill).toHaveBeenCalledTimes(1);
+      expect(passive.onKill).toHaveBeenCalledTimes(1);
+      expect(setBonusOnKill).toHaveBeenCalledTimes(1);
+      expect(endCombat).toHaveBeenCalledWith('victory');
+    });
+
+    it('宠物未击杀敌人时不触发 onKill 也不结束战斗', () => {
+      const state = makeStateMock();
+      const e1 = makeEnemy({ id: 'e1', hp: 50 });
+      state.enemies = computed(() => [e1]);
+      state.initiativeOrder.value = ['player', 'pet', 'e1'];
+      state.currentInitiativeIndex.value = 1;
+      const resourceOnKill = vi.fn();
+      state.resourceSystems.value = [{ onKill: resourceOnKill }];
+      const passive = makePassiveMock();
+      const endCombat = vi.fn();
+      const pet = makePetMock(() => { /* 不击杀 */ });
+
+      const init = useInitiative(
+        state, makeLogMock(), makeMockCtx(), makeEnemyActionMock(), makeBossMock(), endCombat, passive, pet,
+        { onKill: vi.fn() } as never,
+      );
+      init.singlePetTurn();
+
+      expect(resourceOnKill).not.toHaveBeenCalled();
+      expect(passive.onKill).not.toHaveBeenCalled();
+      expect(endCombat).not.toHaveBeenCalled();
+    });
+  });
+
   describe('边界分支补充：tick 阶段后 enemy 为 null', () => {
     it('enemy dotDamage>0 但二次查询 getEnemyById 返回 null 时不记录伤害日志', () => {
       // 覆盖 useInitiative.ts 第 205 行：if (enemy) falsy 分支

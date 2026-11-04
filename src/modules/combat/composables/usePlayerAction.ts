@@ -28,9 +28,14 @@ import {
   createEmptyContainer,
   generateEffectId,
   addEffectToContainer,
+  removeEffectFromContainer,
   type Effect,
+  type EffectContainer,
+  type EffectContext,
   type EffectType,
 } from '../effects';
+// P17-006：驱散的增益/减益分类复用宠物驱散同款口径
+import { PET_BUFF_EFFECT_TYPES } from '../pets';
 import { rollPlayerCrit } from './helpers/critCalc';
 import { usePlayerSkill } from './usePlayerSkill';
 import { usePlayerItem } from './usePlayerItem';
@@ -98,15 +103,63 @@ export function usePlayerAction(
   }
 
   /**
+   * 施放技能时执行驱散（P17-006）
+   *
+   * 与宠物技能 `skill.dispel` 同口径：按 kind 分类移除目标容器中的增益/减益效果。
+   * 目标分流：'self'/'ally' → 玩家自身容器；'all_enemies' → 全体敌人容器；其余 → 当前目标容器。
+   *
+   * @param skill - 技能数据（含可选 dispel 配置）
+   * @param targetType - 技能目标类型
+   * @returns 实际驱散的效果个数（按效果类型计）
+   */
+  function applySkillDispel(
+    skill: { name: string; dispel?: { kind: 'buff' | 'debuff'; count: number } },
+    targetType: string
+  ): number {
+    if (!skill.dispel) return 0;
+    const { kind, count } = skill.dispel;
+    const isBuffKind = kind === 'buff';
+    let removed = 0;
+
+    const dispelFrom = (container: EffectContainer, effectCtx: EffectContext): void => {
+      for (const effect of [...container.effects]) {
+        if (removed >= count) break;
+        const isBuff = PET_BUFF_EFFECT_TYPES.has(effect.type);
+        if (isBuff === isBuffKind) {
+          removeEffectFromContainer(container, effect.type, effectRegistry, effectCtx);
+          removed++;
+        }
+      }
+    };
+
+    if (targetType === 'self' || targetType === 'ally') {
+      dispelFrom(playerEffects.value, createPlayerEffectContext());
+    } else if (targetType === 'all_enemies') {
+      for (const e of aliveEnemies.value) {
+        dispelFrom(enemyEffects.value[e.id] ??= createEmptyContainer(), createEnemyEffectContext(e));
+      }
+    } else {
+      const target = currentTarget.value;
+      if (target) {
+        dispelFrom(enemyEffects.value[target.id] ??= createEmptyContainer(), createEnemyEffectContext(target));
+      }
+    }
+    return removed;
+  }
+
+  /**
    * 根据技能 buffs 配置和目标类型施加效果（用于附带效果的伤害技能）
    * @param skill - 技能数据
    * @param targetType - 目标类型
    */
   function applySkillBuffs(
-    skill: { name: string; buffs?: Array<{ type: string; value: number; turns: number }> },
+    skill: { name: string; buffs?: Array<{ type: string; value: number; turns: number }>; dispel?: { kind: 'buff' | 'debuff'; count: number } },
     targetType: string
   ): void {
     if (!skill.buffs || skill.buffs.length === 0) return;
+
+    // P17-006：驱散先行（与宠物技能同序：先驱散再施加附带效果）
+    applySkillDispel(skill, targetType);
 
     const sourceName = skill.name;
     // P6-003 修复：按单个 buff.type 逐条判断目标（self vs enemy），
@@ -209,9 +262,12 @@ export function usePlayerAction(
     // P3-146：读取 stat_modifier 类被动（如法师奥术精通 +10% 魔攻、猎手精准 +8% 暴击率）
     // 传 target.id 支持 target_hp 条件评估（如战士斩杀本能：目标低血时增伤）
     // T1-2：并入天赋 stat_modifier（暴击率/暴击伤害等，与被动同口径）
+    // P17-004 修复：并入套装被动修正（crit_chance / bonus_magic_damage_percent），
+    // 与 usePlayerSkill 三条技能路径口径一致，普攻不再漏套装暴击/元素加成
     const statModifiers = [
       ...passive.getStatModifiers(target.id),
       ...(ctx.talent.statModifiers ?? []),
+      ...setBonusHooks?.getPassiveStatModifiers() ?? [],
     ];
 
     // 使用新管线计算伤害
@@ -411,7 +467,7 @@ export function usePlayerAction(
     initiative,
     endCombat,
     boss,
-    { applySkillBuffs, applyDebuffToEnemy },
+    { applySkillBuffs, applyDebuffToEnemy, applySkillDispel },
     passive,
     pet,
     setBonusHooks,
@@ -438,5 +494,6 @@ export function usePlayerAction(
     handleLoot: lootComposable.handleLoot,
     applySkillBuffs,
     applyDebuffToEnemy,
+    applySkillDispel,
   };
 }

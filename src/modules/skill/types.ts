@@ -104,6 +104,21 @@ export interface SkillBuffEffect {
 }
 
 /**
+ * 技能驱散配置（P17-006）
+ *
+ * 施放技能时对目标效果容器执行驱散，与宠物技能的 `PetSkill.dispel` 同口径：
+ * - `kind: 'debuff'` — 净化目标的负面效果（牧师"驱散"语义）
+ * - `kind: 'buff'`   — 驱散目标的增益效果（进攻型驱散）
+ *
+ * @property {'buff' | 'debuff'} kind - 驱散的效果类别
+ * @property {number} count - 最多驱散的个数
+ */
+export interface SkillDispel {
+  kind: 'buff' | 'debuff';
+  count: number;
+}
+
+/**
  * 技能数据接口
  *
  * 完整的技能运行时对象，包含静态配置属性和动态运行时状态。
@@ -128,6 +143,7 @@ export interface SkillBuffEffect {
  * @property {'player'|'enemy'|'both'} [usableBy] - 可用角色类型限制（默认仅玩家）
  * @property {'single'|'all_enemies'|'self'|'ally'} [targetType] - 目标选择策略
  * @property {SkillBuffEffect[]} [buffs] - Buff/Debuff 效果列表（仅 buff/debuff 类型技能有意义）
+ * @property {SkillDispel} [dispel] - 驱散配置（P17-006：施放时净化目标的增益/减益效果）
  * @property {string} [resourceType] - 资源系统类型（BIZ-11：'rage'/'energy'/'combo_point' 等，扩展 mpCost 之外的消耗）
  * @property {number} [resourceCost] - 资源消耗量（与 resourceType 配合使用）
  * @property {boolean} [requiresActivePet] - P3-156：是否需要激活宠物才能施放（如 hunter_kill_command）
@@ -152,6 +168,7 @@ export interface Skill {
   usableBy?: 'player' | 'enemy' | 'both';
   targetType?: 'single' | 'all_enemies' | 'self' | 'ally';
   buffs?: SkillBuffEffect[];
+  dispel?: SkillDispel;
   resourceType?: string;
   resourceCost?: number;
   requiresActivePet?: boolean;
@@ -321,6 +338,7 @@ export interface SkillTemplateStorage {
   usableBy?: 'player' | 'enemy' | 'both';
   cooldown?: number;
   buffs?: SkillBuffEffect[];
+  dispel?: SkillDispel;
   resourceType?: string;
   resourceCost?: number;
   requiresActivePet?: boolean;

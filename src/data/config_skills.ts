@@ -1630,6 +1630,8 @@ export const CLASS_ABILITIES: { class_id: string; skills: Skill[] }[] = [
       unlockLevel: 4,
       cooldown: 2,
       targetType: 'ally',
+      // P17-006：真实驱散（净化自身至多 2 个减益），原实现仅有庇护 buff、"净化"名不副实
+      dispel: { kind: 'debuff', count: 2 },
       buffs: [{ type: 'defense_up', value: 15, turns: 3 }]
     },
     {

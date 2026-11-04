@@ -421,17 +421,28 @@ export function useInitiative(
       message: `${petInstance.name} 的回合`,
     });
 
+    // P17-005 修复：宠物逐杀触发 onKill（资源/被动/套装）。
+    // 原实现仅全场清空时触发一次，击杀单个非末位敌人漏怒气/灵魂碎片/被动/套装收益，
+    // 与玩家侧 4 条逐杀路径口径不一致。宠物击杀的 Boss 复活判定已在 usePetAction 内处理，
+    // 复活后 hp > 0 不会进入下方死亡分支。
+    const aliveBefore = new Set(
+      state.enemies.value.filter(e => e.hp > 0).map(e => e.id)
+    );
+
     // 执行宠物行动
     pet.petTakeTurn();
 
-    // 检查敌人是否全部死亡（宠物击杀触发胜利判定）
-    const allEnemiesDead = state.enemies.value.length > 0 && state.enemies.value.every(e => e.hp <= 0);
-    if (allEnemiesDead) {
-      // P13-003 修复：宠物击杀时统一触发 onKill
+    for (const e of state.enemies.value) {
+      if (e.hp > 0 || !aliveBefore.has(e.id)) continue;
       state.resourceSystems.value.forEach(sys => sys.onKill?.());
       passive?.onKill();
       // P14-307：套装 on_kill 触发效果
       setBonusHooks?.onKill((p) => defaultRng.bool(p));
+    }
+
+    // 检查敌人是否全部死亡（宠物击杀触发胜利判定）
+    const allEnemiesDead = state.enemies.value.length > 0 && state.enemies.value.every(e => e.hp <= 0);
+    if (allEnemiesDead) {
       endCombat('victory');
       return;
     }
@@ -622,6 +633,7 @@ export function useInitiative(
     advanceTurn,
     toggleCombatSpeed,
     advanceToNextUnit,
+    singlePetTurn,
     singleEnemyTurn,
     endPlayerTurn,
   };

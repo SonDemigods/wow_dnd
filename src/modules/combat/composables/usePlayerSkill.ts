@@ -55,7 +55,7 @@ import { defaultRng } from '@/utils/rng';
 export interface SkillHelpers {
   /** 施加技能附带 buff（自身增益 / 敌人减益分发） */
   applySkillBuffs: (
-    skill: { name: string; buffs?: Array<{ type: string; value: number; turns: number }> },
+    skill: { name: string; buffs?: Array<{ type: string; value: number; turns: number }>; dispel?: { kind: 'buff' | 'debuff'; count: number } },
     targetType: string,
   ) => void;
   /** 对单个敌人施加减益效果 */
@@ -64,6 +64,11 @@ export interface SkillHelpers {
     effects: Array<{ type: string; value: number; turns: number }>,
     sourceName: string,
   ) => void;
+  /** P17-006：施放技能时执行驱散，返回实际驱散个数 */
+  applySkillDispel: (
+    skill: { name: string; dispel?: { kind: 'buff' | 'debuff'; count: number } },
+    targetType: string,
+  ) => number;
 }
 
 export function usePlayerSkill(
@@ -84,7 +89,7 @@ export function usePlayerSkill(
 ) {
   const { addCombatLog, createPlayerEffectContext, createEnemyEffectContext } = log;
   const { aliveEnemies, currentTarget, playerEffects, enemyEffects, effectRegistry, resourceSystems } = state;
-  const { applySkillBuffs, applyDebuffToEnemy } = helpers;
+  const { applySkillBuffs, applyDebuffToEnemy, applySkillDispel } = helpers;
 
   /**
    * 玩家使用技能
@@ -584,6 +589,12 @@ export function usePlayerSkill(
       const effectSourceName = skill?.name || '技能';
 
       if (result.type === 'buff') {
+        // P17-006：驱散先行（净化自身/友方负面状态），再施加增益（与宠物技能同序）
+        const removedCount = skill ? applySkillDispel(skill, targetType) : 0;
+        const buffMessage = removedCount > 0
+          ? `${ctx.character.name} 使用了 ${effectSourceName}，驱散了 ${removedCount} 个${skill?.dispel?.kind === 'buff' ? '增益' : '减益'}效果！`
+          : `${ctx.character.name} 使用了 ${effectSourceName}，获得增益效果！`;
+
         // 增益技能：对玩家自身施加效果
         const playerCtx = createPlayerEffectContext();
         for (const be of result.appliedEffects) {
@@ -606,12 +617,12 @@ export function usePlayerSkill(
           actorType: 'player', actorId: 'player', actorName: ctx.character.name,
           eventType: 'combat_skill_cast', skillId, skillName: effectSourceName,
           isCrit: false, isDodge: false,
-          message: `${ctx.character.name} 使用了 ${effectSourceName}，获得增益效果！`
+          message: buffMessage
         });
 
         initiative.endPlayerTurn();
         // P11-001 修复：添加 return 防止落入末尾 P9-005 兜底重复调用 endPlayerTurn
-        return { success: true, type: 'skill', message: `${ctx.character.name} 使用了 ${effectSourceName}，获得增益效果！` };
+        return { success: true, type: 'skill', message: buffMessage };
       } else if (result.type === 'debuff') {
         // 减益技能：对敌人施加效果
         if (targetType === 'all_enemies') {

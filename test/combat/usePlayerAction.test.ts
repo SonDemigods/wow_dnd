@@ -386,7 +386,7 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
   // -------------------- 返回值结构 --------------------
 
   describe('返回值结构', () => {
-    it('返回包含 7 个方法的对象', () => {
+    it('返回包含 8 个方法的对象', () => {
       const action = usePlayerAction(
         makeStateMock(),
         makeLogMock(),
@@ -403,6 +403,7 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       expect(typeof action.handleLoot).toBe('function');
       expect(typeof action.applySkillBuffs).toBe('function');
       expect(typeof action.applyDebuffToEnemy).toBe('function');
+      expect(typeof action.applySkillDispel).toBe('function');
     });
   });
 
@@ -522,6 +523,86 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       action.playerAttack();
 
       expect(endCombat).toHaveBeenCalledWith('victory');
+    });
+    it('普攻路径消费套装 getPassiveStatModifiers（P17-004）', () => {
+      const enemy = makeEnemy({ id: 'e1', name: '史莱姆' });
+      const state = makeStateMock({ target: enemy, alive: [enemy] });
+      enemyStoreMock.takeDamage.mockReturnValue(false);
+      enemyStoreMock.getEnemyById.mockReturnValue(enemy);
+      const getPassiveStatModifiers = vi.fn((): [] => []);
+      const hooks = {
+        onKill: vi.fn(),
+        setBonusModifiers: { value: { healBonus: 0, critBonus: 0, elementalDamageBonus: 0 } },
+        getPassiveStatModifiers,
+      } as never;
+
+      const action = usePlayerAction(
+        state,
+        makeLogMock(),
+        makeMockCtx(),
+        makeInitiativeMock(),
+        vi.fn(),
+        makePassiveMock(),
+        makeBossMock(),
+        makePetMock(),
+        hooks,
+      );
+
+      action.playerAttack();
+
+      // P17-004：普攻 statModifiers 原漏套装修正，与技能三条路径口径不一致
+      expect(getPassiveStatModifiers).toHaveBeenCalled();
+    });
+  });
+
+  // -------------------- applySkillDispel（P17-006） --------------------
+
+  describe('applySkillDispel：技能驱散（P17-006）', () => {
+    it('kind=debuff 净化自身减益、保留增益，返回驱散个数', () => {
+      const state = makeStateMock();
+      state.playerEffects.value.effects.push(
+        { id: 'fx1', type: 'poison', remainingTurns: 3, value: 5, source: 'enemy', sourceName: '毒液' },
+        { id: 'fx2', type: 'defense_up', remainingTurns: 3, value: 10, source: 'skill', sourceName: '庇护' },
+      );
+      const action = usePlayerAction(
+        state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(), makePassiveMock(), makeBossMock(), makePetMock(),
+      );
+
+      const removed = action.applySkillDispel({ name: '驱散', dispel: { kind: 'debuff', count: 2 } }, 'ally');
+
+      expect(removed).toBe(1);
+      expect(state.playerEffects.value.effects.map((e: { type: string }) => e.type)).toEqual(['defense_up']);
+    });
+
+    it('kind=buff 驱散当前目标敌人的增益、保留减益', () => {
+      const enemy = makeEnemy({ id: 'e1' });
+      const state = makeStateMock({ target: enemy, alive: [enemy] });
+      state.enemyEffects.value['e1'] = createEmptyContainer();
+      state.enemyEffects.value['e1'].effects.push(
+        { id: 'fx1', type: 'attack_up', remainingTurns: 3, value: 10, source: 'skill', sourceName: '狂暴' },
+        { id: 'fx2', type: 'poison', remainingTurns: 3, value: 5, source: 'skill', sourceName: '毒' },
+      );
+      const action = usePlayerAction(
+        state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(), makePassiveMock(), makeBossMock(), makePetMock(),
+      );
+
+      const removed = action.applySkillDispel({ name: '吞噬魔法', dispel: { kind: 'buff', count: 1 } }, 'single');
+
+      expect(removed).toBe(1);
+      expect(state.enemyEffects.value['e1'].effects.map((e: { type: string }) => e.type)).toEqual(['poison']);
+    });
+
+    it('无 dispel 配置时返回 0 且不改动容器', () => {
+      const state = makeStateMock();
+      state.playerEffects.value.effects.push(
+        { id: 'fx1', type: 'poison', remainingTurns: 3, value: 5, source: 'enemy', sourceName: '毒液' },
+      );
+      const action = usePlayerAction(
+        state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(), makePassiveMock(), makeBossMock(), makePetMock(),
+      );
+
+      expect(action.applySkillDispel({ name: '普通技能' }, 'ally')).toBe(0);
+      expect(state.playerEffects.value.effects).toHaveLength(1);
     });
   });
 
