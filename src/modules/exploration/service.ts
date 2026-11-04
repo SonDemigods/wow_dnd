@@ -125,8 +125,37 @@ export function computeEventProbability(avgLevel: number): GridEventProbability 
 }
 
 /**
+ * 推算物品的区域过滤等级口径（P17-001）
+ *
+ * - 装备无自身 `level`，优先使用 `levelRequirement`
+ * - 消耗品/材料使用自身 `level`
+ * - 兜底按稀有度映射推算
+ */
+function getItemLevelForFilter(item: { level?: number; levelRequirement?: number; rarity: string }): number {
+  return item.level ?? item.levelRequirement ?? RARITY_LEVEL_MAP[item.rarity] ?? 0;
+}
+
+/**
+ * 判断物品是否进入指定区域的物品/掉落池（P17-001）
+ *
+ * - 装备：按 `[minLevel-1, maxLevel+2]` 窗口过滤，保证掉落装备与区域等级匹配
+ * - 消耗品/材料：仅按上限过滤——低级药水/材料是通用补给与任务收集物，
+ *   不应因"等级过低"在高级区绝迹（否则高级区宝箱/掉落池空转、收集任务不可完成）
+ */
+function isItemInAreaWindow(
+  item: { kind?: string; level?: number; levelRequirement?: number; rarity: string },
+  minLevel: number,
+  maxLevel: number
+): boolean {
+  const itemLevel = getItemLevelForFilter(item);
+  if (itemLevel > maxLevel + 2) return false;
+  if (item.kind === 'consumable' || item.kind === 'material') return true;
+  return itemLevel >= minLevel - 1;
+}
+
+/**
  * 根据地点等级筛选合适的物品池（纯函数）
- * @param allItems - 所有物品模板（含 level/rarity 字段的对象）
+ * @param allItems - 所有物品模板（含 kind/level/levelRequirement/rarity 字段的对象）
  * @param minLevel - 区域最低等级
  * @param maxLevel - 区域最高等级
  * @param maxPoolSize - 物品池最大数量
@@ -134,16 +163,13 @@ export function computeEventProbability(avgLevel: number): GridEventProbability 
  * @returns 筛选后的物品ID列表
  */
 export function buildItemPool(
-  allItems: Array<{ id: string; level?: number; rarity: string }>,
+  allItems: Array<{ id: string; kind?: string; level?: number; levelRequirement?: number; rarity: string }>,
   minLevel: number,
   maxLevel: number,
   maxPoolSize: number = ITEM_POOL_DEFAULT_MAX_SIZE,
   rng: Rng = defaultRng
 ): string[] {
-  const suitableItems = allItems.filter(item => {
-    const itemLevel = item.level ?? RARITY_LEVEL_MAP[item.rarity] ?? 0;
-    return itemLevel >= minLevel - 1 && itemLevel <= maxLevel + 2;
-  });
+  const suitableItems = allItems.filter(item => isItemInAreaWindow(item, minLevel, maxLevel));
   // BIZ-8：使用 Fisher-Yates 洗牌算法，避免 sort(random) 分布不均匀
   // rng.shuffle 返回新数组，不修改原数组，与原手动洗牌行为一致
   const shuffled = rng.shuffle(suitableItems);
@@ -161,8 +187,10 @@ export function buildItemPool(
  * 按等级筛选物品并分类（消耗品 / 材料 / 装备按稀有度分组），
  * 供普通怪物击杀后按稀有度权重随机掉落。
  *
- * 装备物品优先使用 `levelRequirement` 筛选（比 `RARITY_LEVEL_MAP` 更精确），
- * 解决低等级区域掉落高等级装备的问题。
+ * 等级口径统一走 `isItemInAreaWindow`（P17-001）：
+ * - 装备优先使用 `levelRequirement` 筛选（比 `RARITY_LEVEL_MAP` 更精确），
+ *   解决低等级区域掉落高等级装备的问题；
+ * - 消耗品/材料仅按上限过滤，保证高级区仍可获得补给与任务收集物。
  *
  * @param allItems - 所有物品模板
  * @param minLevel - 区域最低等级
@@ -179,9 +207,7 @@ export function buildLootPool(
   const equipmentByRarity: Record<string, string[]> = {};
 
   for (const item of allItems) {
-    // 装备优先使用 levelRequirement 筛选（比 RARITY_LEVEL_MAP 更精确）
-    const itemLevel = item.level ?? item.levelRequirement ?? RARITY_LEVEL_MAP[item.rarity] ?? 0;
-    if (itemLevel < minLevel - 1 || itemLevel > maxLevel + 2) continue;
+    if (!isItemInAreaWindow(item, minLevel, maxLevel)) continue;
 
     if (item.kind === 'consumable') {
       consumables.push(item.id);

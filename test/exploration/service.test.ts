@@ -253,6 +253,34 @@ describe('buildItemPool 物品池构建', () => {
     const pool = buildItemPool(items, 1, 5);
     expect(pool.length).toBeLessThanOrEqual(5);
   });
+
+  it('装备无 level 时使用 levelRequirement 筛选（P17-001）', () => {
+    // Arrange：装备只有 levelRequirement，高级区 [17,20] 窗口为 [16,22]
+    const items = [
+      { id: 'equip_fit', kind: 'equipment', rarity: 'rare', levelRequirement: 18 },
+      { id: 'equip_low', kind: 'equipment', rarity: 'common', levelRequirement: 5 },
+    ];
+    // Act
+    const pool = buildItemPool(items, 17, 20);
+    // Assert：按 levelRequirement 过滤，不再退回稀有度映射导致高级区宝箱池空转
+    expect(pool).toContain('equip_fit');
+    expect(pool).not.toContain('equip_low');
+  });
+
+  it('消耗品/材料不因等级过低被高级区排除（P17-001）', () => {
+    // Arrange：低级消耗品/材料是通用补给与任务收集物
+    const items = [
+      { id: 'small_potion', kind: 'consumable', rarity: 'common', level: 1 },
+      { id: 'quest_mat', kind: 'material', rarity: 'common', level: 5 },
+      { id: 'high_potion', kind: 'consumable', rarity: 'common', level: 30 },
+    ];
+    // Act
+    const pool = buildItemPool(items, 15, 20);
+    // Assert：仅按上限过滤（maxLevel+2=22）
+    expect(pool).toContain('small_potion');
+    expect(pool).toContain('quest_mat');
+    expect(pool).not.toContain('high_potion');
+  });
 });
 
 describe('buildLootPool 区域掉落池构建', () => {
@@ -290,6 +318,21 @@ describe('buildLootPool 区域掉落池构建', () => {
     const pool = buildLootPool(items as never[], 1, 5);
     expect(pool.equipmentByRarity.common).toContain('equip_low');
     expect(pool.equipmentByRarity.common).not.toContain('equip_high');
+  });
+
+  it('消耗品/材料在高级区不因等级过低被排除（P17-001）', () => {
+    // Arrange：高级区 [15,20]，低级药水/材料为通用补给与收集任务目标物
+    const items = [
+      { id: 'small_potion', kind: 'consumable', rarity: 'common', level: 1 },
+      { id: 'collect_mat', kind: 'material', rarity: 'common', level: 5 },
+      { id: 'equip_low', kind: 'equipment', rarity: 'common', levelRequirement: 5 },
+    ];
+    // Act
+    const pool = buildLootPool(items as never[], 15, 20);
+    // Assert：装备仍按等级窗口过滤，消耗品/材料不被下限排除
+    expect(pool.consumables).toContain('small_potion');
+    expect(pool.materials).toContain('collect_mat');
+    expect(pool.equipmentByRarity.common).toBeUndefined();
   });
 
   it('areaLevel 设置为 minLevel', () => {
