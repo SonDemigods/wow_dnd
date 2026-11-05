@@ -37,14 +37,14 @@ export const CLASS_TALENT_TREES: TalentTree[] = [
         effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 5 }]
       },
       {
-        id: 'warrior_fury_t1', name: '怒气掌控', description: '每级提升 15 点怒气上限',
+        id: 'warrior_fury_t1', name: '怒气掌控', description: '每级提升 10 点怒气上限，并降低 2% 资源消耗',
         icon: 'game-icons:fire', tier: 1, col: 2, maxRank: 2,
-        effects: [{ type: 'resource_bonus', stat: 'rage_max', valuePerRank: 15 }]
+        effects: [{ type: 'resource_bonus', stat: 'rage_max', valuePerRank: 10 }, { type: 'resource_cost_reduction', valuePerRank: 0.02, description: '资源消耗降低' }]
       },
       {
-        id: 'warrior_prot_t1', name: '盾牌专精', description: '每级提升 5 点体质',
+        id: 'warrior_prot_t1', name: '盾牌专精', description: '每级提升 3 点体质，并缩短 2% 技能冷却',
         icon: 'game-icons:shield', tier: 1, col: 3, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'con', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'con', valuePerRank: 3 }, { type: 'cooldown_reduction', valuePerRank: 0.02, description: '技能冷却缩短' }]
       },
       {
         id: 'warrior_arms_t2', name: '重伤', description: '每级提升 8% 物理伤害',
@@ -148,14 +148,14 @@ export const CLASS_TALENT_TREES: TalentTree[] = [
         effects: [{ type: 'stat_bonus', stat: 'wis', valuePerRank: 5 }]
       },
       {
-        id: 'paladin_prot_t1', name: '盾牌壁垒', description: '每级提升 5 点体质',
+        id: 'paladin_prot_t1', name: '盾牌壁垒', description: '每级提升 3 点体质，并缩短 2% 技能冷却',
         icon: 'game-icons:shield', tier: 1, col: 2, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'con', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'con', valuePerRank: 3 }, { type: 'cooldown_reduction', valuePerRank: 0.02, description: '技能冷却缩短' }]
       },
       {
-        id: 'paladin_ret_t1', name: '力量祝福', description: '每级提升 5 点力量',
+        id: 'paladin_ret_t1', name: '力量祝福', description: '每级提升 3 点力量，并降低 2% 资源消耗',
         icon: 'game-icons:muscle-up', tier: 1, col: 3, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 3 }, { type: 'resource_cost_reduction', valuePerRank: 0.02, description: '资源消耗降低' }]
       },
       {
         id: 'paladin_holy_t2', name: '神圣治疗', description: '每级提升 12% 治疗效果',
@@ -259,14 +259,14 @@ export const CLASS_TALENT_TREES: TalentTree[] = [
         effects: [{ type: 'stat_bonus', stat: 'dex', valuePerRank: 5 }]
       },
       {
-        id: 'hunter_marks_t1', name: '精准射击', description: '每级提升 4 点敏捷',
+        id: 'hunter_marks_t1', name: '精准射击', description: '每级提升 3 点敏捷，并缩短 2% 技能冷却',
         icon: 'game-icons:targeted', tier: 1, col: 2, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'dex', valuePerRank: 4 }]
+        effects: [{ type: 'stat_bonus', stat: 'dex', valuePerRank: 3 }, { type: 'cooldown_reduction', valuePerRank: 0.02, description: '技能冷却缩短' }]
       },
       {
-        id: 'hunter_surv_t1', name: '野外生存', description: '每级提升 5 点体质',
+        id: 'hunter_surv_t1', name: '野外生存', description: '每级提升 3 点体质，并降低 2% 资源消耗',
         icon: 'game-icons:health-normal', tier: 1, col: 3, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'con', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'con', valuePerRank: 3 }, { type: 'resource_cost_reduction', valuePerRank: 0.02, description: '资源消耗降低' }]
       },
       {
         id: 'hunter_beast_t2', name: '野性守护', description: '每级减免 3% 受到的伤害',
@@ -370,14 +370,14 @@ export const CLASS_TALENT_TREES: TalentTree[] = [
         effects: [{ type: 'stat_bonus', stat: 'dex', valuePerRank: 5 }]
       },
       {
-        id: 'rogue_combat_t1', name: '双武器', description: '每级提升 5 点敏捷',
+        id: 'rogue_combat_t1', name: '双武器', description: '每级提升 3 点敏捷，并缩短 2% 技能冷却',
         icon: 'game-icons:duality', tier: 1, col: 2, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'dex', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'dex', valuePerRank: 3 }, { type: 'cooldown_reduction', valuePerRank: 0.02, description: '技能冷却缩短' }]
       },
       {
-        id: 'rogue_sub_t1', name: '潜行', description: '每级提升 5 点敏捷',
+        id: 'rogue_sub_t1', name: '潜行', description: '每级提升 3 点敏捷，并降低 2% 资源消耗',
         icon: 'game-icons:bottled-shadow', tier: 1, col: 3, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'dex', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'dex', valuePerRank: 3 }, { type: 'resource_cost_reduction', valuePerRank: 0.02, description: '资源消耗降低' }]
       },
       {
         id: 'rogue_assn_t2', name: '致命毒药', description: '每级提升 8% 物理伤害，「毒刃」伤害提升 5%',
@@ -481,14 +481,14 @@ export const CLASS_TALENT_TREES: TalentTree[] = [
         effects: [{ type: 'stat_bonus', stat: 'wis', valuePerRank: 5 }]
       },
       {
-        id: 'priest_shadow_t1', name: '暗影形态', description: '每级提升 5 点智力',
+        id: 'priest_shadow_t1', name: '暗影形态', description: '每级提升 3 点智力，并缩短 2% 技能冷却',
         icon: 'game-icons:bottled-shadow', tier: 1, col: 2, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'int', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'int', valuePerRank: 3 }, { type: 'cooldown_reduction', valuePerRank: 0.02, description: '技能冷却缩短' }]
       },
       {
-        id: 'priest_disc_t1', name: '坚韧', description: '每级提升 5 点体质',
+        id: 'priest_disc_t1', name: '坚韧', description: '每级提升 3 点体质，并降低 2% 资源消耗',
         icon: 'game-icons:stone-block', tier: 1, col: 3, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'con', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'con', valuePerRank: 3 }, { type: 'resource_cost_reduction', valuePerRank: 0.02, description: '资源消耗降低' }]
       },
       {
         id: 'priest_holy_t2', name: '强化治疗', description: '每级提升 12% 治疗效果',
@@ -592,14 +592,14 @@ export const CLASS_TALENT_TREES: TalentTree[] = [
         effects: [{ type: 'stat_bonus', stat: 'wis', valuePerRank: 5 }]
       },
       {
-        id: 'shaman_enh_t1', name: '武器增强', description: '每级提升 5 点力量',
+        id: 'shaman_enh_t1', name: '武器增强', description: '每级提升 3 点力量，并缩短 2% 技能冷却',
         icon: 'game-icons:warhammer', tier: 1, col: 2, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 3 }, { type: 'cooldown_reduction', valuePerRank: 0.02, description: '技能冷却缩短' }]
       },
       {
-        id: 'shaman_rest_t1', name: '治愈之泉', description: '每级提升 5 点感知',
+        id: 'shaman_rest_t1', name: '治愈之泉', description: '每级提升 3 点感知，并降低 2% 资源消耗',
         icon: 'game-icons:water-drop', tier: 1, col: 3, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'wis', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'wis', valuePerRank: 3 }, { type: 'resource_cost_reduction', valuePerRank: 0.02, description: '资源消耗降低' }]
       },
       {
         id: 'shaman_elem_t2', name: '闪电链', description: '每级提升 8% 魔法伤害，「连锁雷击」伤害提升 5%',
@@ -703,14 +703,14 @@ export const CLASS_TALENT_TREES: TalentTree[] = [
         effects: [{ type: 'stat_bonus', stat: 'int', valuePerRank: 5 }]
       },
       {
-        id: 'mage_fire_t1', name: '点燃', description: '每级提升 6% 魔法伤害',
+        id: 'mage_fire_t1', name: '点燃', description: '每级提升 4% 魔法伤害，并缩短 2% 技能冷却',
         icon: 'game-icons:flame', tier: 1, col: 2, maxRank: 2,
-        effects: [{ type: 'damage_multiplier', damageType: 'magical', valuePerRank: 0.06 }]
+        effects: [{ type: 'damage_multiplier', damageType: 'magical', valuePerRank: 0.04 }, { type: 'cooldown_reduction', valuePerRank: 0.02, description: '技能冷却缩短' }]
       },
       {
-        id: 'mage_frost_t1', name: '寒冰护体', description: '每级提升 5 点智力',
+        id: 'mage_frost_t1', name: '寒冰护体', description: '每级提升 3 点智力，并降低 2% 资源消耗',
         icon: 'game-icons:ice-shield', tier: 1, col: 3, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'int', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'int', valuePerRank: 3 }, { type: 'resource_cost_reduction', valuePerRank: 0.02, description: '资源消耗降低' }]
       },
       {
         id: 'mage_arcane_t2', name: '法力涌动', description: '每级提升 8% 魔法伤害',
@@ -814,14 +814,14 @@ export const CLASS_TALENT_TREES: TalentTree[] = [
         effects: [{ type: 'stat_bonus', stat: 'int', valuePerRank: 5 }]
       },
       {
-        id: 'warlock_demon_t1', name: '恶魔掌控', description: '每级提升 5 点智力',
+        id: 'warlock_demon_t1', name: '恶魔掌控', description: '每级提升 3 点智力，并缩短 2% 技能冷却',
         icon: 'game-icons:devil-mask', tier: 1, col: 2, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'int', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'int', valuePerRank: 3 }, { type: 'cooldown_reduction', valuePerRank: 0.02, description: '技能冷却缩短' }]
       },
       {
-        id: 'warlock_dest_t1', name: '毁灭打击', description: '每级提升 6% 魔法伤害',
+        id: 'warlock_dest_t1', name: '毁灭打击', description: '每级提升 4% 魔法伤害，并降低 2% 资源消耗',
         icon: 'game-icons:burning-meteor', tier: 1, col: 3, maxRank: 2,
-        effects: [{ type: 'damage_multiplier', damageType: 'magical', valuePerRank: 0.06 }]
+        effects: [{ type: 'damage_multiplier', damageType: 'magical', valuePerRank: 0.04 }, { type: 'resource_cost_reduction', valuePerRank: 0.02, description: '资源消耗降低' }]
       },
       {
         id: 'warlock_aff_t2', name: '腐蚀', description: '每级提升 8% 魔法伤害',
@@ -920,9 +920,9 @@ export const CLASS_TALENT_TREES: TalentTree[] = [
     icon: 'game-icons:whirlwind', description: '以酒、拳与迷雾之息淬炼身心的武道宗师',
     talents: [
       {
-        id: 'monk_brew_t1', name: '醉拳', description: '每级提升 5 点体质',
+        id: 'monk_brew_t1', name: '醉拳', description: '每级提升 3 点体质，并缩短 2% 技能冷却',
         icon: 'game-icons:beer-stein', tier: 1, col: 1, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'con', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'con', valuePerRank: 3 }, { type: 'cooldown_reduction', valuePerRank: 0.02, description: '技能冷却缩短' }]
       },
       {
         id: 'monk_ww_t1', name: '虎拳', description: '每级提升 5 点敏捷，「猛虎掌」伤害提升 5%',
@@ -930,9 +930,9 @@ export const CLASS_TALENT_TREES: TalentTree[] = [
         effects: [{ type: 'stat_bonus', stat: 'dex', valuePerRank: 5 }, { type: 'skill_enhance', targetSkill: 'monk_tiger_palm', valuePerRank: 0.05 }]
       },
       {
-        id: 'monk_mw_t1', name: '抚慰之雾', description: '每级提升 5 点感知',
+        id: 'monk_mw_t1', name: '抚慰之雾', description: '每级提升 3 点感知，并降低 2% 资源消耗',
         icon: 'game-icons:fluffy-cloud', tier: 1, col: 3, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'wis', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'wis', valuePerRank: 3 }, { type: 'resource_cost_reduction', valuePerRank: 0.02, description: '资源消耗降低' }]
       },
       {
         id: 'monk_brew_t2', name: '壮胆酒', description: '每级减免 5% 受到的伤害；受击时 20% 几率获得护盾',
@@ -1036,14 +1036,14 @@ export const CLASS_TALENT_TREES: TalentTree[] = [
         effects: [{ type: 'stat_bonus', stat: 'int', valuePerRank: 5 }]
       },
       {
-        id: 'druid_feral_t1', name: '野性之力', description: '每级提升 5 点力量',
+        id: 'druid_feral_t1', name: '野性之力', description: '每级提升 3 点力量，并缩短 2% 技能冷却',
         icon: 'game-icons:paw', tier: 1, col: 2, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 3 }, { type: 'cooldown_reduction', valuePerRank: 0.02, description: '技能冷却缩短' }]
       },
       {
-        id: 'druid_rest_t1', name: '自然愈合', description: '每级提升 5 点感知',
+        id: 'druid_rest_t1', name: '自然愈合', description: '每级提升 3 点感知，并降低 2% 资源消耗',
         icon: 'game-icons:oak-leaf', tier: 1, col: 3, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'wis', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'wis', valuePerRank: 3 }, { type: 'resource_cost_reduction', valuePerRank: 0.02, description: '资源消耗降低' }]
       },
       {
         id: 'druid_bal_t2', name: '月火术', description: '每级提升 8% 魔法伤害，「月焰术」伤害提升 5%',
@@ -1147,14 +1147,14 @@ export const CLASS_TALENT_TREES: TalentTree[] = [
         effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 5 }]
       },
       {
-        id: 'death_knight_frost_t1', name: '冰霜之力', description: '每级提升 5 点力量',
+        id: 'death_knight_frost_t1', name: '冰霜之力', description: '每级提升 3 点力量，并缩短 2% 技能冷却',
         icon: 'game-icons:snowflake-1', tier: 1, col: 2, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 3 }, { type: 'cooldown_reduction', valuePerRank: 0.02, description: '技能冷却缩短' }]
       },
       {
-        id: 'death_knight_unholy_t1', name: '亡灵掌握', description: '每级提升 5 点智力',
+        id: 'death_knight_unholy_t1', name: '亡灵掌握', description: '每级提升 3 点智力，并降低 2% 资源消耗',
         icon: 'game-icons:dread-skull', tier: 1, col: 3, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'int', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'int', valuePerRank: 3 }, { type: 'resource_cost_reduction', valuePerRank: 0.02, description: '资源消耗降低' }]
       },
       {
         id: 'death_knight_blood_t2', name: '吸血', description: '每级提升 8% 物理伤害，「心脏打击」伤害提升 5%',
@@ -1258,14 +1258,14 @@ export const CLASS_TALENT_TREES: TalentTree[] = [
         effects: [{ type: 'stat_bonus', stat: 'con', valuePerRank: 5 }]
       },
       {
-        id: 'demon_hunter_havoc_t1', name: '恶魔之牙', description: '每级提升 5 点敏捷',
+        id: 'demon_hunter_havoc_t1', name: '恶魔之牙', description: '每级提升 3 点敏捷，并缩短 2% 技能冷却',
         icon: 'game-icons:claw', tier: 1, col: 2, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'dex', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'dex', valuePerRank: 3 }, { type: 'cooldown_reduction', valuePerRank: 0.02, description: '技能冷却缩短' }]
       },
       {
-        id: 'demon_hunter_fel_t1', name: '邪能之血', description: '每级提升 5 点力量',
+        id: 'demon_hunter_fel_t1', name: '邪能之血', description: '每级提升 3 点力量，并降低 2% 资源消耗',
         icon: 'game-icons:fire', tier: 1, col: 3, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 3 }, { type: 'resource_cost_reduction', valuePerRank: 0.02, description: '资源消耗降低' }]
       },
       {
         id: 'demon_hunter_venge_t2', name: '痛苦', description: '每级减免 5% 受到的伤害',
@@ -1369,14 +1369,14 @@ export const CLASS_TALENT_TREES: TalentTree[] = [
         effects: [{ type: 'stat_bonus', stat: 'int', valuePerRank: 5 }]
       },
       {
-        id: 'evoker_pres_t1', name: '龙鳞护体', description: '每级提升 5 点感知',
+        id: 'evoker_pres_t1', name: '龙鳞护体', description: '每级提升 3 点感知，并缩短 2% 技能冷却',
         icon: 'game-icons:dragon-shield', tier: 1, col: 2, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'wis', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'wis', valuePerRank: 3 }, { type: 'cooldown_reduction', valuePerRank: 0.02, description: '技能冷却缩短' }]
       },
       {
-        id: 'evoker_aug_t1', name: '奥术共鸣', description: '每级提升 5 点智力',
+        id: 'evoker_aug_t1', name: '奥术共鸣', description: '每级提升 3 点智力，并降低 2% 资源消耗',
         icon: 'game-icons:crystal-wand', tier: 1, col: 3, maxRank: 2,
-        effects: [{ type: 'stat_bonus', stat: 'int', valuePerRank: 5 }]
+        effects: [{ type: 'stat_bonus', stat: 'int', valuePerRank: 3 }, { type: 'resource_cost_reduction', valuePerRank: 0.02, description: '资源消耗降低' }]
       },
       {
         id: 'evoker_dev_t2', name: '毁灭吐息', description: '每级提升 8% 魔法伤害，「龙息」伤害提升 5%',
