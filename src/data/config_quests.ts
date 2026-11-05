@@ -1422,10 +1422,11 @@ export const QUESTS: QuestDefinition[] = [
     type: 'kill',
     objectives: [
       {
-        key: 'kill_orc',
+        key: 'kill_demon',
         type: 'kill',
         target: 4,
-        enemyId: 'mob_orc_grunt'
+        // P17-026 修复：文案为"消灭恶魔"，原目标误配为兽人战士，改为本区恶魔类怪物
+        enemyId: 'mob_demon_guard'
       }
     ],
     levelRequirement: 18,
