@@ -30,7 +30,8 @@ import { downloadBlob } from '@/utils/fileDownload';
 import type {
   BackupFile,
   BackupData,
-  IBackupService
+  IBackupService,
+  PreMigrationBackupResult
 } from './types';
 
 /**
@@ -106,6 +107,16 @@ export const BACKUP_FILE_PREFIX = 'wow_dnd_backup';
  * 改写前的全量存档，文件名即可与用户手动导出区分，成为唯一回滚依据。
  */
 export const PRE_MIGRATION_BACKUP_FILE_PREFIX = 'wow_dnd_preMigration_backup';
+
+/**
+ * 迁移预备份的 localStorage 暂存键（P17-031）
+ *
+ * 无下载能力的嵌入环境无法产出文件副本，原实现（仅 downloadBlob 一条通道）
+ * 会因此永久中止迁移。该键承载"能力无关"的预备份 JSON 暂存：
+ * 写入成功即可放行迁移，迁移出问题后可从 localStorage 取出回灌。
+ * 同键覆盖，仅保留最近一次迁移前的副本。
+ */
+export const PRE_MIGRATION_BACKUP_STORAGE_KEY = 'wow_dnd_preMigration_backup';
 
 /**
  * 计算数据的校验和（SHA-256）
@@ -229,7 +240,60 @@ export class BackupService implements IBackupService {
    */
   async exportBackup(filePrefix: string = BACKUP_FILE_PREFIX): Promise<void> {
     const backup = await this.createBackup();
-    const blob = new Blob([JSON.stringify(backup, null, 2)], {
+    this.downloadBackupJson(JSON.stringify(backup, null, 2), filePrefix);
+  }
+
+  /**
+   * 导出迁移预备份（P17-031 双通道）
+   *
+   * 全量迁移会整体改写存档，改写前必须至少留住一份改写前副本（P15-920）。
+   * 原实现仅有下载导出一条通道，无下载能力的嵌入环境（downloadBlob 抛错）
+   * 会因此永久中止迁移。现改为双通道、各自容错：
+   *
+   * - 通道一（能力无关保底）：预备份 JSON 写入 localStorage
+   *   （键 `PRE_MIGRATION_BACKUP_STORAGE_KEY`，同键覆盖仅留最近一次），
+   *   不依赖 DOM/下载能力，迁移出问题后可程序化回灌；
+   * - 通道二（用户可感知副本）：触发浏览器下载，文件名带预备份前缀。
+   *
+   * 调用方据返回值放行迁移：两路至少一路成功即可继续，全部失败才中止。
+   *
+   * @returns 双通道各自的写入结果
+   */
+  async exportPreMigrationBackup(): Promise<PreMigrationBackupResult> {
+    const backup = await this.createBackup();
+    const json = JSON.stringify(backup, null, 2);
+
+    // 通道一：localStorage 暂存（配额满/存储不可用时留给下载通道兜底）
+    let localStored = false;
+    try {
+      localStorage.setItem(PRE_MIGRATION_BACKUP_STORAGE_KEY, json);
+      localStored = true;
+    } catch (error) {
+      console.error('[BackupService] 迁移预备份 localStorage 暂存失败:', error);
+    }
+
+    // 通道二：下载导出（无下载能力环境由 localStorage 通道兜底）
+    // 注意：downloadBlob 静默失败（如 webview 吞掉下载）不可探测，
+    // 此处的 true 仅表示"未抛错"，兜底保证由通道一承担
+    let downloadStored = false;
+    try {
+      this.downloadBackupJson(json, PRE_MIGRATION_BACKUP_FILE_PREFIX);
+      downloadStored = true;
+    } catch (error) {
+      console.error('[BackupService] 迁移预备份下载导出失败:', error);
+    }
+
+    return { localStored, downloadStored };
+  }
+
+  /**
+   * 触发备份 JSON 的浏览器下载（exportBackup / exportPreMigrationBackup 共用）
+   *
+   * @param json - 已序列化的 BackupFile JSON
+   * @param filePrefix - 下载文件名前缀
+   */
+  private downloadBackupJson(json: string, filePrefix: string): void {
+    const blob = new Blob([json], {
       type: 'application/json'
     });
     const dateStr = new Date().toISOString().replace(/[:.]/g, '-');

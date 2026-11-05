@@ -6,7 +6,8 @@
  *   迁移流程：
  *   1. 读取 runtime_gameState.dataVersion（当前存档版本戳）
  *   2. 若 dataVersion < CURRENT_DATA_VERSION，先导出迁移预备份（P15-920，
- *      失败即中止且不触碰任何数据）
+ *      P17-031 改双通道：localStorage 暂存 + 下载导出；两路皆失败即中止
+ *      且不触碰任何数据）
  *   3. 收集全量数据为 BackupData
  *   4. 调用 runMigrations 运行迁移链
  *   5. 清空所有表，写入迁移后的数据（复用 ImportService.importData）
@@ -20,8 +21,9 @@
 import { db } from '../core';
 import { runMigrations } from './index';
 import type { MigrationResult } from './types';
+import type { PreMigrationBackupResult } from '../types';
 import { CURRENT_DATA_VERSION, APP_VERSION } from '@/config/version';
-import { BackupService, PRE_MIGRATION_BACKUP_FILE_PREFIX } from '../backup';
+import { BackupService } from '../backup';
 import { ImportService } from '../importer';
 
 /**
@@ -71,20 +73,33 @@ export class MigrationService {
     try {
       // 2. P15-920 修复：全量改写前先导出一份"预备份"存档
       //    迁移会在单个事务里清空并重写所有表，一旦迁移链或写回失败，
-      //    改写前的数据再无第二份副本可回灌。这里复用手动导出同一条链路
-      //    （createBackup + downloadBlob），仅文件名前缀不同以便识别。
-      //    导出失败（如无下载能力的嵌入环境）时直接中止，不触碰任何数据。
+      //    改写前的数据再无第二份副本可回灌。
+      //    P17-031 修复：预备份改双通道（localStorage 暂存 + 下载导出），
+      //    原实现仅 downloadBlob 一条通道，无下载能力的嵌入环境会因此永久
+      //    中止迁移。现两路至少一路留住副本即放行，全部失败才中止，
+      //    不触碰任何数据。
       const backupService = new BackupService();
+      let preBackup: PreMigrationBackupResult;
       try {
-        await backupService.exportBackup(PRE_MIGRATION_BACKUP_FILE_PREFIX);
+        preBackup = await backupService.exportPreMigrationBackup();
       } catch (backupError) {
         return {
           success: false,
           fromVersion,
           toVersion: fromVersion,
           migratedRecords: 0,
-          error: `迁移已中止：预备份导出失败（${(backupError as Error).message}），未改写任何数据。`
+          error: `迁移已中止：预备份创建失败（${(backupError as Error).message}），未改写任何数据。`
             + `请先通过"导出存档"手动备份后再重试迁移`
+        };
+      }
+      if (!preBackup.localStored && !preBackup.downloadStored) {
+        return {
+          success: false,
+          fromVersion,
+          toVersion: fromVersion,
+          migratedRecords: 0,
+          error: '迁移已中止：预备份 localStorage 暂存与下载导出均失败，未改写任何数据。'
+            + '请先通过"导出存档"手动备份后再重试迁移'
         };
       }
 

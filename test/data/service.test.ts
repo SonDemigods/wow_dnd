@@ -29,7 +29,7 @@ import { db } from '@/modules/data/core';
 import type { GameStateStorage } from '@/modules/data/core';
 import { DataInitializer, BackupService, ImportService } from '@/modules/data/service';
 // P15-911：校验和新口径需在测试内重算（模拟篡改闸门字段后重新签算的攻击者）
-import { calculateBackupChecksum } from '@/modules/data/backup';
+import { calculateBackupChecksum, PRE_MIGRATION_BACKUP_STORAGE_KEY } from '@/modules/data/backup';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { BACKUP_CONFIG } from '@/config/database';
 import { CURRENT_DATA_VERSION, APP_VERSION } from '@/config/version';
@@ -790,6 +790,64 @@ describe('BackupService 数据备份服务', () => {
       expect(parsed.version).toBe(BACKUP_CONFIG.backupVersion);
       expect(parsed.checksum).toBeDefined();
       expect(parsed.data).toBeDefined();
+    });
+  });
+
+  // ==================== exportPreMigrationBackup（P17-031 双通道） ====================
+
+  describe('exportPreMigrationBackup 迁移预备份双通道', () => {
+    beforeEach(() => {
+      localStorage.removeItem(PRE_MIGRATION_BACKUP_STORAGE_KEY);
+    });
+
+    it('双通道均可用时写入 localStorage 并下载，返回双 true', async () => {
+      await initializer.initializeData();
+
+      const result = await backupService.exportPreMigrationBackup();
+
+      expect(result.localStored).toBe(true);
+      expect(result.downloadStored).toBe(true);
+      expect(downloadBlob).toHaveBeenCalledTimes(1);
+      const [, filename] = vi.mocked(downloadBlob).mock.calls[0];
+      expect(filename).toContain('wow_dnd_preMigration_backup_');
+    });
+
+    it('localStorage 暂存内容为可解析的 BackupFile（迁移出问题后可回灌）', async () => {
+      await initializer.initializeData();
+
+      await backupService.exportPreMigrationBackup();
+
+      const raw = localStorage.getItem(PRE_MIGRATION_BACKUP_STORAGE_KEY);
+      expect(raw).toBeTruthy();
+      const parsed = JSON.parse(raw!) as BackupFile;
+      expect(parsed.version).toBe(BACKUP_CONFIG.backupVersion);
+      expect(parsed.checksum).toBeDefined();
+      expect(parsed.data).toBeDefined();
+    });
+
+    it('下载导出抛错时降级放行：localStored=true / downloadStored=false', async () => {
+      await initializer.initializeData();
+      vi.mocked(downloadBlob).mockImplementationOnce(() => {
+        throw new Error('当前环境不支持下载');
+      });
+
+      const result = await backupService.exportPreMigrationBackup();
+
+      expect(result.localStored).toBe(true);
+      expect(result.downloadStored).toBe(false);
+    });
+
+    it('localStorage 不可用时由下载通道兜底：localStored=false / downloadStored=true', async () => {
+      await initializer.initializeData();
+      const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+        throw new Error('配额已满');
+      });
+
+      const result = await backupService.exportPreMigrationBackup();
+
+      expect(result.localStored).toBe(false);
+      expect(result.downloadStored).toBe(true);
+      setItemSpy.mockRestore();
     });
   });
 
