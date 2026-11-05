@@ -11,11 +11,13 @@ import { MOBS } from './config_mobs';
 import { BOSSES } from './config_bosses';
 import { QUESTS } from './config_quests';
 import { LOOT_ITEMS } from './config_items';
+import { EQUIPMENT_ITEMS } from './config_equipment_items';
 import { SET_DEFINITIONS } from './config_set_definitions';
 import { SET_PARTS } from './config_set_parts';
 import { CLASS_EQUIPMENT } from './config_class_equipment';
 import { CLASS_ABILITIES, MONSTER_ABILITIES } from './config_skills';
 import { CLASS_TALENT_TREES } from './config_class_talents';
+import { CLASS_PASSIVES } from './config_class_passives';
 import { CLASSES } from './config_classes';
 import type { EffectType } from '@/modules/combat/effects/effect-type';
 
@@ -495,6 +497,164 @@ export function validateBossSkillPool(): number {
   return validCount;
 }
 
+/**
+ * 校验掉落与套装部件的物品引用（P17-017）
+ *
+ * 校验规则：
+ * - Boss `drops[].itemId` 必须存在于物品全集（普通物品 + 装备 + 职业装备 + 套装部件）
+ * - 套装 `parts[].itemId`（精确套装声明）必须存在于装备全集
+ *
+ * @returns 校验通过的引用条数；若存在无效引用，会在控制台输出错误日志
+ */
+export function validateItemRefs(): number {
+  const allItemIds = new Set([
+    ...LOOT_ITEMS.map(i => i.id),
+    ...EQUIPMENT_ITEMS.map(i => i.id),
+    ...CLASS_EQUIPMENT.map(i => i.id),
+    ...SET_PARTS.map(i => i.id),
+  ]);
+  const equipmentIds = new Set([
+    ...EQUIPMENT_ITEMS.map(i => i.id),
+    ...CLASS_EQUIPMENT.map(i => i.id),
+    ...SET_PARTS.map(i => i.id),
+  ]);
+  const errors: string[] = [];
+  let validCount = 0;
+
+  for (const boss of BOSSES) {
+    for (const drop of boss.drops ?? []) {
+      if (!allItemIds.has(drop.itemId)) {
+        errors.push(`Boss ${boss.id} (${boss.name}) 的掉落物 "${drop.itemId}" 不存在于物品配置`);
+      } else {
+        validCount++;
+      }
+    }
+  }
+  for (const set of SET_DEFINITIONS) {
+    for (const part of set.parts) {
+      if (part.itemId === undefined) continue;
+      if (!equipmentIds.has(part.itemId)) {
+        errors.push(`套装 ${set.id} 的部件 "${part.itemId}" 不存在于装备配置`);
+      } else {
+        validCount++;
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    console.error(`[数据校验] 物品引用存在 ${errors.length} 处无效:`);
+    errors.forEach(e => console.error(`  - ${e}`));
+  } else {
+    console.log(`[数据校验] 物品引用校验通过：${validCount} 处掉落/部件引用均有效`);
+  }
+  return validCount;
+}
+
+/**
+ * 校验天赋技能引用与各配置的职业引用（P17-017）
+ *
+ * 校验规则：
+ * - 天赋 `skill_enhance.targetSkill` / `active_unlock.skillId` 必须存在于技能全集（职业技能 + 怪物技能）
+ * - 天赋树 / 职业被动的 `classId` 与套装 `classRestriction` 必须存在于 CLASSES
+ *
+ * @returns 校验通过的引用条数；若存在无效引用，会在控制台输出错误日志
+ */
+export function validateTalentAndClassRefs(): number {
+  const skillIds = new Set([
+    ...CLASS_ABILITIES.flatMap(g => g.skills.map(s => s.id)),
+    ...MONSTER_ABILITIES.map(a => a.id),
+  ]);
+  const classIds = new Set<string>(CLASSES.map(c => c.id));
+  const errors: string[] = [];
+  let validCount = 0;
+
+  for (const tree of CLASS_TALENT_TREES) {
+    if (!classIds.has(tree.classId)) {
+      errors.push(`天赋树 ${tree.id} 的 classId "${tree.classId}" 不存在于职业配置`);
+    } else {
+      validCount++;
+    }
+    for (const talent of tree.talents) {
+      for (const effect of talent.effects) {
+        const et = effect.type as string;
+        if (et === 'skill_enhance' && 'targetSkill' in effect) {
+          const skillRef = (effect as { targetSkill: string }).targetSkill;
+          if (!skillIds.has(skillRef)) {
+            errors.push(`天赋 ${talent.id} 的 skill_enhance 引用了不存在的技能 "${skillRef}"`);
+          } else {
+            validCount++;
+          }
+        }
+        if (et === 'active_unlock' && 'skillId' in effect) {
+          const skillRef = (effect as { skillId: string }).skillId;
+          if (!skillIds.has(skillRef)) {
+            errors.push(`天赋 ${talent.id} 的 active_unlock 引用了不存在的技能 "${skillRef}"`);
+          } else {
+            validCount++;
+          }
+        }
+      }
+    }
+  }
+
+  for (const passive of CLASS_PASSIVES) {
+    if (!classIds.has(passive.classId)) {
+      errors.push(`被动 ${passive.id} 的 classId "${passive.classId}" 不存在于职业配置`);
+    } else {
+      validCount++;
+    }
+  }
+  for (const set of SET_DEFINITIONS) {
+    if (set.classRestriction === undefined) continue;
+    if (!classIds.has(set.classRestriction)) {
+      errors.push(`套装 ${set.id} 的 classRestriction "${set.classRestriction}" 不存在于职业配置`);
+    } else {
+      validCount++;
+    }
+  }
+
+  if (errors.length > 0) {
+    console.error(`[数据校验] 天赋/职业引用存在 ${errors.length} 处无效:`);
+    errors.forEach(e => console.error(`  - ${e}`));
+  } else {
+    console.log(`[数据校验] 天赋/职业引用校验通过：${validCount} 处引用均有效`);
+  }
+  return validCount;
+}
+
+/**
+ * 校验探索类任务目标的地点引用（P17-017）
+ *
+ * 校验规则：任务 `objectives[]` 中 `type: 'explore'` 且声明了 `locationId` 的目标，
+ * 其地点必须存在于 LOCATIONS。
+ *
+ * @returns 校验通过的引用条数；若存在无效引用，会在控制台输出错误日志
+ */
+export function validateQuestLocationRefs(): number {
+  const locationIds = new Set(LOCATIONS.map(l => l.id));
+  const errors: string[] = [];
+  let validCount = 0;
+
+  for (const quest of QUESTS) {
+    for (const obj of quest.objectives) {
+      if (obj.type !== 'explore' || obj.locationId === undefined) continue;
+      if (!locationIds.has(obj.locationId)) {
+        errors.push(`任务 ${quest.id} 的 explore 目标引用了不存在的地点 "${obj.locationId}"`);
+      } else {
+        validCount++;
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    console.error(`[数据校验] 任务地点引用存在 ${errors.length} 处无效:`);
+    errors.forEach(e => console.error(`  - ${e}`));
+  } else {
+    console.log(`[数据校验] 任务地点引用校验通过：${validCount} 处 explore 目标地点均有效`);
+  }
+  return validCount;
+}
+
 // 开发环境自动执行校验（生产环境构建时 import.meta.env.DEV 为 false，整段会被 tree-shaking）
 if (import.meta.env.DEV) {
   validateLocationData();
@@ -506,4 +666,8 @@ if (import.meta.env.DEV) {
   validateTalentData();
   validateClassSkillRefs();
   validateBossSkillPool();
+  // P17-017：补齐掉落物/套装部件/天赋技能/职业/任务地点的引用校验
+  validateItemRefs();
+  validateTalentAndClassRefs();
+  validateQuestLocationRefs();
 }

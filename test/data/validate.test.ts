@@ -9,7 +9,7 @@
  * 2. validateItemSets —— 套装 ID 唯一性 + parts 槽位不重复 + bonusTiers 门槛严格递增（P15-219）
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { validateLocationData, validateQuestData, validateItemSets } from '@/data/validate';
+import { validateLocationData, validateQuestData, validateItemSets, validateItemRefs, validateTalentAndClassRefs, validateQuestLocationRefs } from '@/data/validate';
 import { LOCATIONS } from '@/data/config_locations';
 import { MOBS } from '@/data/config_mobs';
 import { BOSSES } from '@/data/config_bosses';
@@ -568,6 +568,37 @@ describe('import.meta.env.DEV 分支', () => {
     expect(errSpy).not.toHaveBeenCalled();
 
     logSpy.mockRestore();
+    errSpy.mockRestore();
+  });
+});
+
+// ==================== P17-017：引用校验补全 ====================
+
+describe('引用校验补全（P17-017）', () => {
+  it('validateItemRefs：Boss 掉落物与套装部件引用全部有效', () => {
+    // Arrange：捕获错误输出
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Act
+    const count = validateItemRefs();
+    // Assert：项目数据集应无悬空物品引用
+    expect(errSpy).not.toHaveBeenCalled();
+    expect(count).toBeGreaterThan(0);
+    errSpy.mockRestore();
+  });
+
+  it('validateTalentAndClassRefs：天赋技能与职业引用全部有效', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const count = validateTalentAndClassRefs();
+    expect(errSpy).not.toHaveBeenCalled();
+    expect(count).toBeGreaterThan(0);
+    errSpy.mockRestore();
+  });
+
+  it('validateQuestLocationRefs：explore 目标地点引用全部有效', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const count = validateQuestLocationRefs();
+    expect(errSpy).not.toHaveBeenCalled();
+    expect(count).toBeGreaterThan(0);
     errSpy.mockRestore();
   });
 });
