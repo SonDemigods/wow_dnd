@@ -5,11 +5,12 @@
  * 1. 任务 ID 唯一性
  * 2. 任务类型分布包含 collect 和 explore（非全部 kill）
  * 3. collect 任务的 itemId 在 LOOT_ITEMS 中存在
- * 4. explore 任务结构合法（target > 0、locationId 可选）
+ * 4. explore 任务结构合法（target > 0、必须有 locationId）
  * 5. 每个任务具备必要字段
  */
 import { describe, it, expect } from 'vitest';
 import { QUESTS } from '@/data/config_quests';
+import { LOCATIONS } from '@/data/config_locations';
 import { LOOT_ITEMS } from '@/data/config_items';
 import { EQUIPMENT_ITEMS } from '@/data/config_equipment_items';
 
@@ -57,11 +58,10 @@ describe('任务配置数据完整性（P3-136）', () => {
     for (const quest of exploreQuests) {
       for (const obj of quest.objectives) {
         expect(obj.target, `任务 ${quest.id} 的 explore 目标 target 应 > 0`).toBeGreaterThan(0);
-        // locationId 可选，但若存在应为字符串
-        if (obj.locationId !== undefined) {
-          expect(typeof obj.locationId, `任务 ${quest.id} 的 locationId 应为字符串`).toBe('string');
-          expect(obj.locationId.length, `任务 ${quest.id} 的 locationId 不应为空`).toBeGreaterThan(0);
-        }
+        // P17-026：explore 目标必须限定区域，否则任意区域的探索格都会计入进度
+        expect(obj.locationId, `任务 ${quest.id} 的 explore 目标必须有 locationId`).toBeDefined();
+        expect(typeof obj.locationId, `任务 ${quest.id} 的 locationId 应为字符串`).toBe('string');
+        expect(obj.locationId!.length, `任务 ${quest.id} 的 locationId 不应为空`).toBeGreaterThan(0);
       }
     }
   });
@@ -86,5 +86,62 @@ describe('任务配置数据完整性（P3-136）', () => {
   it('explore 任务数量 >= 8', () => {
     const exploreCount = QUESTS.filter(q => q.type === 'explore').length;
     expect(exploreCount, 'explore 任务应不少于 8 个').toBeGreaterThanOrEqual(8);
+  });
+});
+
+describe('P17-026 回归防线：任务链与 explore 地点限定', () => {
+  it('每个任务板按 QUESTS 数组出现顺序串成线性任务链', () => {
+    /** 按 boardId 分组，组内保持数组出现顺序 */
+    const groups = new Map<string, typeof QUESTS>();
+    for (const quest of QUESTS) {
+      const group = groups.get(quest.boardId) ?? [];
+      group.push(quest);
+      groups.set(quest.boardId, group);
+    }
+    expect(groups.size, '应存在多个任务板').toBeGreaterThan(1);
+
+    for (const [boardId, group] of groups) {
+      group.forEach((quest, index) => {
+        if (index === 0) {
+          expect(quest.prerequisiteQuests, `任务板 ${boardId} 的首个任务 ${quest.id} 不应有前置任务`).toBeUndefined();
+        } else {
+          const prevId = group[index - 1].id;
+          expect(quest.prerequisiteQuests, `任务 ${quest.id} 应配置前置任务`).toBeDefined();
+          expect(
+            quest.prerequisiteQuests,
+            `任务 ${quest.id} 的前置任务应恰好指向前一个任务 ${prevId}`
+          ).toEqual([prevId]);
+        }
+      });
+    }
+  });
+
+  it('前置任务引用有效：存在、无自引用、无环', () => {
+    const indexById = new Map(QUESTS.map((q, i) => [q.id, i]));
+
+    for (const quest of QUESTS) {
+      for (const pre of quest.prerequisiteQuests ?? []) {
+        expect(indexById.has(pre), `任务 ${quest.id} 的前置任务 ${pre} 不存在于 QUESTS`).toBe(true);
+        expect(pre, `任务 ${quest.id} 不应自引用`).not.toBe(quest.id);
+        expect(
+          indexById.get(pre)!,
+          `任务 ${quest.id} 的前置任务 ${pre} 应出现在其之前（避免成环）`
+        ).toBeLessThan(indexById.get(quest.id)!);
+      }
+    }
+  });
+
+  it('explore 目标必须限定 locationId 且存在于区域配置', () => {
+    const locationIds = new Set(LOCATIONS.map(l => l.id));
+
+    for (const quest of QUESTS.filter(q => q.type === 'explore')) {
+      for (const obj of quest.objectives) {
+        expect(obj.locationId, `任务 ${quest.id} 的 explore 目标必须限定 locationId`).toBeDefined();
+        expect(
+          locationIds.has(obj.locationId!),
+          `任务 ${quest.id} 的 locationId "${obj.locationId}" 在 LOCATIONS 中不存在`
+        ).toBe(true);
+      }
+    }
   });
 });

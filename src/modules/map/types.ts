@@ -60,11 +60,25 @@ export interface LocationData {
 export type ZoneStatus = 'locked' | 'unlocked' | 'completed';
 
 /**
- * 区域奖励接口（预留，待后续从配置数据填充真实值）
+ * 区域奖励接口（P17-015 转正：区域通关一次性奖励）
+ *
+ * 由 map/service.ts 的 computeZoneCompletionRewards 按区域等级标定，
+ * map/store.ts 的 markZoneCompleted 首次完成时发放。
  */
 export interface ZoneRewards {
   gold: number;
   exp: number;
+}
+
+/**
+ * 区域完成结算结果（P17-015）
+ *
+ * @property {ZoneRewards} rewards - 通关一次性奖励（经验 + 金币）
+ * @property {string[]} unlockedZoneIds - 连带解锁的后续区域 ID 列表（任务/通关 → 解锁新区域）
+ */
+export interface ZoneCompletionResult {
+  rewards: ZoneRewards;
+  unlockedZoneIds: string[];
 }
 
 /**

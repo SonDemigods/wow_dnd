@@ -59,10 +59,12 @@ import type { QuestDefinition, QuestInstance } from './types';
 import { questDbService } from './db';
 import { errorReporter } from '@/utils/errorReport';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { useLogStore } from '@/modules/log/store';
-import { generateLogId } from '@/modules/log/service';
-import { useCharacterStore } from '@/modules/character/store';
-import { useToast } from '@/composables/useToast';
+import { useLogStore } from '@/modules/log';
+import { generateLogId } from '@/modules/log';
+import { useCharacterStore } from '@/modules/character';
+// P17-028：Store 层不再静态引用 composables/useToast（跨层值依赖），
+// 改用类型导入 + 回调注入（ARCH-2 模式，由应用装配点 main.ts 注入）
+import type { ToastOptions } from '@/composables/useToast';
 import { useGameStore } from '@/modules/game';
 import {
   checkQuestProgress,
@@ -70,8 +72,10 @@ import {
   calculateQuestRewards,
   canAcceptQuest,
   generateQuestInstance,
-  getDefaultQuests
+  getDefaultQuests,
+  isBoardCleared
 } from './service';
+import { useMapStore } from '@/modules/map';
 
 /**
  * 背包操作回调类型（ARCH-2 修复：回调注入替代 quest → inventory 静态依赖）
@@ -84,6 +88,8 @@ type GetInventoryItemCountCallback = (itemId: string) => number;
 type AddItemToInventoryCallback = (itemId: string, quantity: number) => number;
 /** P15-504：任务交付扣除 collect 目标物品的回调（走 inventory.removeItem，不受 quest kind 禁丢门禁影响） */
 type RemoveItemFromInventoryCallback = (itemId: string, quantity: number) => number;
+/** P17-016：宠物解锁回调（完成带 petUnlocks 奖励的任务时调用，由 GameBootstrap 注入 petStore.unlockPet） */
+type UnlockPetCallback = (petType: string) => void;
 
 /**
  * 背包操作回调引用（模块级单例）
@@ -98,6 +104,7 @@ type RemoveItemFromInventoryCallback = (itemId: string, quantity: number) => num
 let getInventoryItemCountCallback: GetInventoryItemCountCallback | null = null;
 let addItemToInventoryCallback: AddItemToInventoryCallback | null = null;
 let removeItemFromInventoryCallback: RemoveItemFromInventoryCallback | null = null;
+let unlockPetCallback: UnlockPetCallback | null = null;
 
 /**
  * 设置 quest 模块的外部回调（供 GameBootstrap 在初始化时调用）
@@ -110,10 +117,12 @@ export function setQuestExternalCallbacks(callbacks: {
   getInventoryItemCount: GetInventoryItemCountCallback;
   addItemToInventory: AddItemToInventoryCallback;
   removeItemFromInventory?: RemoveItemFromInventoryCallback;
+  unlockPet?: UnlockPetCallback;
 } | null): void {
   getInventoryItemCountCallback = callbacks?.getInventoryItemCount ?? null;
   addItemToInventoryCallback = callbacks?.addItemToInventory ?? null;
   removeItemFromInventoryCallback = callbacks?.removeItemFromInventory ?? null;
+  unlockPetCallback = callbacks?.unlockPet ?? null;
 }
 
 /**
@@ -124,6 +133,15 @@ export function clearQuestExternalCallbacks(): void {
   getInventoryItemCountCallback = null;
   addItemToInventoryCallback = null;
   removeItemFromInventoryCallback = null;
+  unlockPetCallback = null;
+}
+
+/** Store 层 toast 回调（P17-028：由应用装配点 main.ts 注入） */
+let storeToast: ((options: ToastOptions) => void) | null = null;
+
+/** 注入 Store 层 toast 回调（应用装配点调用，传 null 清除） */
+export function setQuestStoreToast(show: ((options: ToastOptions) => void) | null): void {
+  storeToast = show;
 }
 
 /**
@@ -510,7 +528,27 @@ export const useQuestStore = defineStore('quest', () => {
       icon: 'game-icons:check-mark'
     });
 
+    // P17-015：任务板清空 → 解锁下一等级段区域（任务 → 解锁新区域联动）
+    _checkBoardClearedAndUnlock(definition);
+
     return updatedInstance;
+  }
+
+  /**
+   * 检查任务板是否清空，清空时解锁下一等级段区域（P17-015：任务 → 解锁新区域）
+   *
+   * boardId 约定等于任务板所在区域 ID（P11-201），任务板全部任务完成/提交后
+   * 调用 mapStore.unlockNextTierZones(boardId) 解锁同大陆下一等级段区域。
+   * quest → map 无循环依赖（map 不依赖 quest）。
+   *
+   * @param definition - 刚完成的任务定义（取其 boardId 作为推进的区域）
+   */
+  function _checkBoardClearedAndUnlock(definition: QuestDefinition): void {
+    const boardDefs = [...questDefinitions.value.values()].filter(
+      d => d.boardId === definition.boardId
+    );
+    if (!isBoardCleared(boardDefs, questInstances.value)) return;
+    useMapStore().unlockNextTierZones(definition.boardId);
   }
 
   /**
@@ -998,12 +1036,28 @@ export const useQuestStore = defineStore('quest', () => {
       if (added < item.count) {
         result.allSucceeded = false;
         result.failedItems.push({ itemId: item.itemId, expected: item.count, added });
-        useToast().show({
+        // P17-028：toast 回调未注入时静默跳过（同 shop/character Store 口径）
+        storeToast?.({
           message: `背包已满，任务奖励物品仅获得 ${added}/${item.count}`,
           type: 'warning',
           duration: 3000
         });
       }
+    }
+
+    // P17-016：宠物解锁奖励（回调注入，口径同物品奖励；未注入时跳过并上报）
+    for (const petType of definition.petUnlocks ?? []) {
+      if (!unlockPetCallback) {
+        errorReporter.report(new Error('unlockPetCallback 未注入'), 'manual', {
+          context: `任务宠物奖励无法发放（petType=${petType}），请检查 GameBootstrap 初始化流程`,
+        });
+        continue;
+      }
+      unlockPetCallback(petType);
+      useLogStore().addLogEntry({
+        id: generateLogId(), timestamp: Date.now(), type: 'quest',
+        message: '任务奖励：新的宠物加入了你的队伍！', icon: 'game-icons:laurel-crown'
+      });
     }
 
     return result;

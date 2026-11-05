@@ -24,7 +24,7 @@
  * @module quest/db
  */
 
-import { db as gameDb, dbService } from '@/modules/data/core';
+import { db as gameDb, dbService } from '@/modules/data';
 import type { QuestInstance, QuestDefinition, QuestInstanceStorage, QuestDefinitionStorage } from './types';
 import { toRawData } from '../../utils';
 
@@ -73,6 +73,7 @@ function _mapToDefinition(storage: QuestDefinitionStorage): QuestDefinition {
     goldReward: storage.goldReward,
     // itemRewards 在存储层为 { itemId, count }，与领域模型 InventoryItem 兼容
     itemRewards: storage.itemRewards?.map(r => ({ itemId: r.itemId, count: r.count })),
+    petUnlocks: storage.petUnlocks,
     boardId: storage.boardId,
     // BIZ-19: 前置任务 ID 列表原样传递
     prerequisiteQuests: storage.prerequisiteQuests
@@ -240,6 +241,7 @@ export class QuestDbService {
         xpReward: definition.xpReward,
         goldReward: definition.goldReward,
         itemRewards: definition.itemRewards,
+        petUnlocks: definition.petUnlocks,
         boardId: definition.boardId,
         // BIZ-19: 前置任务 ID 列表需持久化，否则读取端 _mapToDefinition 拿不到此字段
         prerequisiteQuests: definition.prerequisiteQuests

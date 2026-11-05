@@ -199,6 +199,31 @@ export function checkPrerequisiteQuests(
 }
 
 /**
+ * 检查任务板是否已清空（P17-015：任务 → 解锁新区域联动）
+ *
+ * 判定规则：
+ * - 任务板（boardId）下必须存在任务定义，否则返回 false
+ * - 板上每个任务都必须存在实例，且状态为 `completed` 或 `turned_in`
+ *   （`abandoned` / `in_progress` / 无实例均视为未清空）
+ *
+ * 清空后由调用方触发 mapStore.unlockNextTierZones(boardId) 解锁下一等级段区域。
+ *
+ * @param boardDefs   - 该任务板（boardId）下的全部任务定义
+ * @param instances   - 当前角色的任务实例表（questId → 实例）
+ * @returns `true` = 任务板全部任务均已完成/已提交
+ */
+export function isBoardCleared(
+  boardDefs: QuestDefinition[],
+  instances: Map<string, QuestInstance>
+): boolean {
+  if (boardDefs.length === 0) return false;
+  return boardDefs.every(d => {
+    const inst = instances.get(d.id);
+    return inst?.status === 'completed' || inst?.status === 'turned_in';
+  });
+}
+
+/**
  * 检查是否可以接受任务
  *
  * 判定条件：

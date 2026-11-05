@@ -45,7 +45,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 1,
     xpReward: 100,
     goldReward: 50,
-    boardId: 'teldrassil'
+    boardId: 'teldrassil',
+    prerequisiteQuests: ['teldrassil_defense']
   },
   {
     id: 'azuremyst_spiders',
@@ -81,7 +82,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 1,
     xpReward: 50,
     goldReward: 25,
-    boardId: 'azuremyst'
+    boardId: 'azuremyst',
+    prerequisiteQuests: ['azuremyst_spiders']
   },
   {
     id: 'ashenvale_orcs',
@@ -117,7 +119,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 5,
     xpReward: 100,
     goldReward: 50,
-    boardId: 'ashenvale'
+    boardId: 'ashenvale',
+    prerequisiteQuests: ['ashenvale_orcs']
   },
   {
     id: 'elwynn_gnolls',
@@ -153,7 +156,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 1,
     xpReward: 50,
     goldReward: 25,
-    boardId: 'elwynn'
+    boardId: 'elwynn',
+    prerequisiteQuests: ['elwynn_gnolls']
   },
   {
     id: 'westfall_bandits',
@@ -189,7 +193,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 5,
     xpReward: 70,
     goldReward: 35,
-    boardId: 'westfall'
+    boardId: 'westfall',
+    prerequisiteQuests: ['westfall_bandits']
   },
   {
     id: 'redridge_orcs',
@@ -225,7 +230,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 8,
     xpReward: 90,
     goldReward: 45,
-    boardId: 'redridge'
+    boardId: 'redridge',
+    prerequisiteQuests: ['redridge_orcs']
   },
   {
     id: 'duskwood_skeletons',
@@ -261,7 +267,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 8,
     xpReward: 110,
     goldReward: 55,
-    boardId: 'duskwood'
+    boardId: 'duskwood',
+    prerequisiteQuests: ['duskwood_skeletons']
   },
   {
     id: 'silverpine_skeletons',
@@ -297,7 +304,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 8,
     xpReward: 120,
     goldReward: 60,
-    boardId: 'silverpine'
+    boardId: 'silverpine',
+    prerequisiteQuests: ['silverpine_skeletons']
   },
   {
     id: 'tirisfal_skeletons',
@@ -333,7 +341,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 1,
     xpReward: 60,
     goldReward: 30,
-    boardId: 'tirisfal'
+    boardId: 'tirisfal',
+    prerequisiteQuests: ['tirisfal_skeletons']
   },
   {
     id: 'plaguelands_skeletons',
@@ -369,7 +378,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 15,
     xpReward: 280,
     goldReward: 140,
-    boardId: 'plaguelands'
+    boardId: 'plaguelands',
+    prerequisiteQuests: ['plaguelands_skeletons']
   },
   {
     id: 'stranglethorn_trolls',
@@ -405,7 +415,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 10,
     xpReward: 160,
     goldReward: 80,
-    boardId: 'stranglethorn'
+    boardId: 'stranglethorn',
+    prerequisiteQuests: ['stranglethorn_trolls']
   },
   {
     id: 'stonetalon_orcs',
@@ -441,7 +452,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 8,
     xpReward: 130,
     goldReward: 65,
-    boardId: 'stonetalon'
+    boardId: 'stonetalon',
+    prerequisiteQuests: ['stonetalon_orcs']
   },
   {
     id: 'deserts_trolls',
@@ -477,7 +489,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 12,
     xpReward: 170,
     goldReward: 85,
-    boardId: 'deserts'
+    boardId: 'deserts',
+    prerequisiteQuests: ['deserts_trolls']
   },
   {
     id: 'feralas_trolls',
@@ -513,7 +526,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 14,
     xpReward: 250,
     goldReward: 125,
-    boardId: 'feralas'
+    boardId: 'feralas',
+    prerequisiteQuests: ['feralas_trolls']
   },
   {
     id: 'borean_tundra_trolls',
@@ -549,7 +563,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 12,
     xpReward: 320,
     goldReward: 160,
-    boardId: 'borean_tundra'
+    boardId: 'borean_tundra',
+    prerequisiteQuests: ['borean_tundra_trolls']
   },
   {
     id: 'storm_peaks_dwarves',
@@ -585,7 +600,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 20,
     xpReward: 340,
     goldReward: 170,
-    boardId: 'storm_peaks'
+    boardId: 'storm_peaks',
+    prerequisiteQuests: ['storm_peaks_dwarves']
   },
   {
     id: 'icecrown_demons',
@@ -603,6 +619,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 20,
     xpReward: 500,
     goldReward: 250,
+    // P17-016：宠物解锁奖励——讨伐恶魔后术士绑定地狱猎犬、猎人驯得猎豹（召唤侧按职业过滤）
+    petUnlocks: ['felhunter', 'cat'],
     boardId: 'icecrown'
   },
   {
@@ -621,7 +639,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 20,
     xpReward: 480,
     goldReward: 240,
-    boardId: 'icecrown'
+    boardId: 'icecrown',
+    prerequisiteQuests: ['icecrown_demons']
   },
   {
     id: 'darkshore_murlocs',
@@ -657,7 +676,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 5,
     xpReward: 80,
     goldReward: 40,
-    boardId: 'darkshore'
+    boardId: 'darkshore',
+    prerequisiteQuests: ['darkshore_murlocs']
   },
   {
     id: 'darkshore_gnolls',
@@ -675,7 +695,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 5,
     xpReward: 75,
     goldReward: 38,
-    boardId: 'darkshore'
+    boardId: 'darkshore',
+    prerequisiteQuests: ['darkshore_bears']
   },
   {
     id: 'bloodmyst_elementals',
@@ -711,7 +732,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 5,
     xpReward: 100,
     goldReward: 50,
-    boardId: 'bloodmyst'
+    boardId: 'bloodmyst',
+    prerequisiteQuests: ['bloodmyst_elementals']
   },
   {
     id: 'winterspring_elementals',
@@ -747,7 +769,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 14,
     xpReward: 220,
     goldReward: 110,
-    boardId: 'winterspring'
+    boardId: 'winterspring',
+    prerequisiteQuests: ['winterspring_elementals']
   },
   {
     id: 'winterspring_dragons',
@@ -765,7 +788,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 14,
     xpReward: 230,
     goldReward: 115,
-    boardId: 'winterspring'
+    boardId: 'winterspring',
+    prerequisiteQuests: ['winterspring_demons']
   },
   {
     id: 'hyjal_demons',
@@ -801,7 +825,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 17,
     xpReward: 300,
     goldReward: 150,
-    boardId: 'hyjal'
+    boardId: 'hyjal',
+    prerequisiteQuests: ['hyjal_demons']
   },
   {
     id: 'felwood_demons',
@@ -837,7 +862,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 12,
     xpReward: 170,
     goldReward: 85,
-    boardId: 'felwood'
+    boardId: 'felwood',
+    prerequisiteQuests: ['felwood_demons']
   },
   {
     id: 'desolace_centaurs',
@@ -873,7 +899,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 12,
     xpReward: 180,
     goldReward: 90,
-    boardId: 'desolace'
+    boardId: 'desolace',
+    prerequisiteQuests: ['desolace_centaurs']
   },
   {
     id: 'durotar_boars',
@@ -891,6 +918,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 1,
     xpReward: 60,
     goldReward: 30,
+    // P17-016：宠物解锁奖励——列表含猎人/术士各自的伙伴，召唤侧按职业过滤各取所需
+    petUnlocks: ['boar', 'succubus'],
     boardId: 'durotar'
   },
   {
@@ -909,7 +938,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 1,
     xpReward: 70,
     goldReward: 35,
-    boardId: 'durotar'
+    boardId: 'durotar',
+    prerequisiteQuests: ['durotar_boars']
   },
   {
     id: 'mulgore_wolves',
@@ -945,7 +975,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 1,
     xpReward: 65,
     goldReward: 32,
-    boardId: 'mulgore'
+    boardId: 'mulgore',
+    prerequisiteQuests: ['mulgore_wolves']
   },
   {
     id: 'barrens_quilboars',
@@ -981,7 +1012,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 5,
     xpReward: 100,
     goldReward: 50,
-    boardId: 'barrens'
+    boardId: 'barrens',
+    prerequisiteQuests: ['barrens_quilboars']
   },
   {
     id: 'thousand_needles_centaurs',
@@ -1017,7 +1049,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 10,
     xpReward: 150,
     goldReward: 75,
-    boardId: 'thousand_needles'
+    boardId: 'thousand_needles',
+    prerequisiteQuests: ['thousand_needles_centaurs']
   },
   {
     id: 'silithus_silithids',
@@ -1053,7 +1086,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 18,
     xpReward: 280,
     goldReward: 140,
-    boardId: 'silithus'
+    boardId: 'silithus',
+    prerequisiteQuests: ['silithus_silithids']
   },
   {
     id: 'western_plaguelands_undead',
@@ -1089,7 +1123,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 13,
     xpReward: 210,
     goldReward: 105,
-    boardId: 'western_plaguelands'
+    boardId: 'western_plaguelands',
+    prerequisiteQuests: ['western_plaguelands_undead']
   },
   {
     id: 'loch_modan_kobolds',
@@ -1125,7 +1160,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 5,
     xpReward: 90,
     goldReward: 45,
-    boardId: 'loch_modan'
+    boardId: 'loch_modan',
+    prerequisiteQuests: ['loch_modan_kobolds']
   },
   {
     id: 'wetlands_murlocs',
@@ -1161,7 +1197,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 7,
     xpReward: 130,
     goldReward: 65,
-    boardId: 'wetlands'
+    boardId: 'wetlands',
+    prerequisiteQuests: ['wetlands_murlocs']
   },
   {
     id: 'arathi_orcs',
@@ -1197,7 +1234,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 10,
     xpReward: 180,
     goldReward: 90,
-    boardId: 'arathi'
+    boardId: 'arathi',
+    prerequisiteQuests: ['arathi_orcs']
   },
   {
     id: 'hillsbrad_orcs',
@@ -1233,7 +1271,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 6,
     xpReward: 130,
     goldReward: 65,
-    boardId: 'hillsbrad'
+    boardId: 'hillsbrad',
+    prerequisiteQuests: ['hillsbrad_orcs']
   },
   {
     id: 'deadwind_demons',
@@ -1269,7 +1308,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 16,
     xpReward: 240,
     goldReward: 120,
-    boardId: 'deadwind'
+    boardId: 'deadwind',
+    prerequisiteQuests: ['deadwind_demons']
   },
   {
     id: 'burning_steppes_orcs',
@@ -1305,7 +1345,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 15,
     xpReward: 280,
     goldReward: 140,
-    boardId: 'burning_steppes'
+    boardId: 'burning_steppes',
+    prerequisiteQuests: ['burning_steppes_orcs']
   },
   {
     id: 'searing_gorge_elementals',
@@ -1341,7 +1382,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 12,
     xpReward: 210,
     goldReward: 105,
-    boardId: 'searing_gorge'
+    boardId: 'searing_gorge',
+    prerequisiteQuests: ['searing_gorge_elementals']
   },
   {
     id: 'badlands_elementals',
@@ -1377,7 +1419,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 11,
     xpReward: 210,
     goldReward: 105,
-    boardId: 'badlands'
+    boardId: 'badlands',
+    prerequisiteQuests: ['badlands_elementals']
   },
   {
     id: 'swamp_of_sorrows_murlocs',
@@ -1413,7 +1456,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 8,
     xpReward: 160,
     goldReward: 80,
-    boardId: 'swamp_of_sorrows'
+    boardId: 'swamp_of_sorrows',
+    prerequisiteQuests: ['swamp_of_sorrows_murlocs']
   },
   {
     id: 'blasted_lands_demons',
@@ -1450,7 +1494,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 18,
     xpReward: 320,
     goldReward: 160,
-    boardId: 'blasted_lands'
+    boardId: 'blasted_lands',
+    prerequisiteQuests: ['blasted_lands_demons']
   },
   {
     id: 'hinterlands_trolls',
@@ -1486,7 +1531,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 12,
     xpReward: 190,
     goldReward: 95,
-    boardId: 'hinterlands'
+    boardId: 'hinterlands',
+    prerequisiteQuests: ['hinterlands_trolls']
   },
   {
     id: 'zuldrak_vrykul',
@@ -1522,7 +1568,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 18,
     xpReward: 270,
     goldReward: 135,
-    boardId: 'zuldrak'
+    boardId: 'zuldrak',
+    prerequisiteQuests: ['zuldrak_vrykul']
   },
   {
     id: 'howling_fjord_vrykul',
@@ -1558,7 +1605,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 16,
     xpReward: 240,
     goldReward: 120,
-    boardId: 'howling_fjord'
+    boardId: 'howling_fjord',
+    prerequisiteQuests: ['howling_fjord_vrykul']
   },
   {
     id: 'dragonblight_dragons',
@@ -1594,7 +1642,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 18,
     xpReward: 290,
     goldReward: 145,
-    boardId: 'dragonblight'
+    boardId: 'dragonblight',
+    prerequisiteQuests: ['dragonblight_dragons']
   },
   {
     id: 'grizzly_hills_bears',
@@ -1630,7 +1679,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 16,
     xpReward: 250,
     goldReward: 125,
-    boardId: 'grizzly_hills'
+    boardId: 'grizzly_hills',
+    prerequisiteQuests: ['grizzly_hills_bears']
   },
   {
     id: 'sholazar_tigers',
@@ -1666,7 +1716,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 18,
     xpReward: 250,
     goldReward: 125,
-    boardId: 'sholazar'
+    boardId: 'sholazar',
+    prerequisiteQuests: ['sholazar_tigers']
   },
   {
     id: 'crystal_song_elementals',
@@ -1702,7 +1753,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 20,
     xpReward: 320,
     goldReward: 160,
-    boardId: 'crystal_song'
+    boardId: 'crystal_song',
+    prerequisiteQuests: ['crystal_song_elementals']
   },
 
   // ==================== P3-136：collect / explore 任务 ====================
@@ -1719,7 +1771,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 1,
     xpReward: 90,
     goldReward: 45,
-    boardId: 'teldrassil'
+    boardId: 'teldrassil',
+    prerequisiteQuests: ['teldrassil_gnolls']
   },
   {
     id: 'azuremyst_collect_potion',
@@ -1732,7 +1785,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 1,
     xpReward: 80,
     goldReward: 50,
-    boardId: 'azuremyst'
+    boardId: 'azuremyst',
+    prerequisiteQuests: ['azuremyst_gnolls']
   },
   {
     id: 'elwynn_collect_bread',
@@ -1745,7 +1799,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 1,
     xpReward: 80,
     goldReward: 40,
-    boardId: 'elwynn'
+    boardId: 'elwynn',
+    prerequisiteQuests: ['elwynn_bandits']
   },
   {
     id: 'westfall_collect_meat',
@@ -1758,7 +1813,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 3,
     xpReward: 130,
     goldReward: 70,
-    boardId: 'westfall'
+    boardId: 'westfall',
+    prerequisiteQuests: ['westfall_skeletons']
   },
   {
     id: 'darkshore_collect_potion',
@@ -1771,7 +1827,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 5,
     xpReward: 170,
     goldReward: 90,
-    boardId: 'darkshore'
+    boardId: 'darkshore',
+    prerequisiteQuests: ['darkshore_gnolls']
   },
   {
     id: 'ashenvale_collect_dust',
@@ -1784,7 +1841,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 5,
     xpReward: 180,
     goldReward: 100,
-    boardId: 'ashenvale'
+    boardId: 'ashenvale',
+    prerequisiteQuests: ['ashenvale_spiders']
   },
   {
     id: 'duskwood_collect_scale',
@@ -1797,7 +1855,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 7,
     xpReward: 200,
     goldReward: 110,
-    boardId: 'duskwood'
+    boardId: 'duskwood',
+    prerequisiteQuests: ['duskwood_spiders']
   },
   {
     id: 'desolace_collect_earth',
@@ -1810,7 +1869,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 10,
     xpReward: 250,
     goldReward: 130,
-    boardId: 'desolace'
+    boardId: 'desolace',
+    prerequisiteQuests: ['desolace_skeletons']
   },
   {
     id: 'winterspring_collect_water',
@@ -1823,7 +1883,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 12,
     xpReward: 280,
     goldReward: 150,
-    boardId: 'winterspring'
+    boardId: 'winterspring',
+    prerequisiteQuests: ['winterspring_dragons']
   },
   {
     id: 'icecrown_collect_crystal',
@@ -1836,7 +1897,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 15,
     xpReward: 320,
     goldReward: 170,
-    boardId: 'icecrown'
+    boardId: 'icecrown',
+    prerequisiteQuests: ['icecrown_undead']
   },
 
   // ---- explore 任务（10 个）----
@@ -1846,12 +1908,13 @@ export const QUESTS: QuestDefinition[] = [
     description: '苍穹之冠的暗影森林深处隐藏着一片古老的树灵圣殿，但通往圣殿的道路已被杂草和蛛网覆盖。探索这片密林，揭开树灵圣殿的秘密。',
     type: 'explore',
     objectives: [
-      { key: 'explore_grove', type: 'explore', target: 8 }
+      { key: 'explore_grove', type: 'explore', target: 8, locationId: 'teldrassil' }
     ],
     levelRequirement: 1,
     xpReward: 90,
     goldReward: 40,
-    boardId: 'teldrassil'
+    boardId: 'teldrassil',
+    prerequisiteQuests: ['teldrassil_collect_dust']
   },
   {
     id: 'elwynn_explore_plains',
@@ -1859,12 +1922,13 @@ export const QUESTS: QuestDefinition[] = [
     description: '艾尔文森林的平原上近来出现了可疑的踪迹，治安官希望你彻底搜索这片区域，找出盗贼的藏身之处。',
     type: 'explore',
     objectives: [
-      { key: 'explore_plains', type: 'explore', target: 10 }
+      { key: 'explore_plains', type: 'explore', target: 10, locationId: 'elwynn' }
     ],
     levelRequirement: 1,
     xpReward: 90,
     goldReward: 45,
-    boardId: 'elwynn'
+    boardId: 'elwynn',
+    prerequisiteQuests: ['elwynn_collect_bread']
   },
   {
     id: 'westfall_explore_fields',
@@ -1872,12 +1936,13 @@ export const QUESTS: QuestDefinition[] = [
     description: '西部荒野的田野早已荒芜，但据情报显示迪菲亚兄弟会在地下修建了秘密通道。全面搜索这片荒野，找到可能的入口。',
     type: 'explore',
     objectives: [
-      { key: 'explore_fields', type: 'explore', target: 10 }
+      { key: 'explore_fields', type: 'explore', target: 10, locationId: 'westfall' }
     ],
     levelRequirement: 3,
     xpReward: 140,
     goldReward: 70,
-    boardId: 'westfall'
+    boardId: 'westfall',
+    prerequisiteQuests: ['westfall_collect_meat']
   },
   {
     id: 'redridge_explore_canyon',
@@ -1890,7 +1955,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 3,
     xpReward: 140,
     goldReward: 75,
-    boardId: 'redridge'
+    boardId: 'redridge',
+    prerequisiteQuests: ['redridge_spiders']
   },
   {
     id: 'duskwood_explore_raven',
@@ -1903,7 +1969,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 7,
     xpReward: 210,
     goldReward: 110,
-    boardId: 'duskwood'
+    boardId: 'duskwood',
+    prerequisiteQuests: ['duskwood_collect_scale']
   },
   {
     id: 'stonetalon_explore_peaks',
@@ -1911,12 +1978,13 @@ export const QUESTS: QuestDefinition[] = [
     description: '石爪山脉的峭壁上据说有鹰身女妖的巢穴，从那里可以俯瞰整片大陆。攀登山峰，探索那些人迹罕至的高处。',
     type: 'explore',
     objectives: [
-      { key: 'explore_peaks', type: 'explore', target: 12 }
+      { key: 'explore_peaks', type: 'explore', target: 12, locationId: 'stonetalon' }
     ],
     levelRequirement: 7,
     xpReward: 210,
     goldReward: 115,
-    boardId: 'stonetalon'
+    boardId: 'stonetalon',
+    prerequisiteQuests: ['stonetalon_spiders']
   },
   {
     id: 'felwood_explore_corruption',
@@ -1929,7 +1997,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 12,
     xpReward: 290,
     goldReward: 155,
-    boardId: 'felwood'
+    boardId: 'felwood',
+    prerequisiteQuests: ['felwood_trolls']
   },
   {
     id: 'storm_peaks_explore_titan',
@@ -1937,12 +2006,13 @@ export const QUESTS: QuestDefinition[] = [
     description: '风暴群巅的冰雪之下掩埋着泰坦时代的宏伟遗迹，探险者协会悬赏寻找通往遗迹核心的路径。在极寒中探索这片古老的土地。',
     type: 'explore',
     objectives: [
-      { key: 'explore_titan', type: 'explore', target: 15 }
+      { key: 'explore_titan', type: 'explore', target: 15, locationId: 'storm_peaks' }
     ],
     levelRequirement: 15,
     xpReward: 320,
     goldReward: 170,
-    boardId: 'storm_peaks'
+    boardId: 'storm_peaks',
+    prerequisiteQuests: ['storm_peaks_elementals']
   },
   {
     id: 'icecrown_explore_citadel',
@@ -1955,7 +2025,8 @@ export const QUESTS: QuestDefinition[] = [
     levelRequirement: 15,
     xpReward: 340,
     goldReward: 180,
-    boardId: 'icecrown'
+    boardId: 'icecrown',
+    prerequisiteQuests: ['icecrown_collect_crystal']
   },
   {
     id: 'sholazar_explore_basin',
@@ -1963,11 +2034,12 @@ export const QUESTS: QuestDefinition[] = [
     description: '索拉查盆地是一个与世隔绝的生态奇观，泰坦留下的生命之泉隐藏在密林深处。探索这片充满生机的盆地，发现它的秘密。',
     type: 'explore',
     objectives: [
-      { key: 'explore_basin', type: 'explore', target: 15 }
+      { key: 'explore_basin', type: 'explore', target: 15, locationId: 'sholazar' }
     ],
     levelRequirement: 18,
     xpReward: 360,
     goldReward: 190,
-    boardId: 'sholazar'
+    boardId: 'sholazar',
+    prerequisiteQuests: ['sholazar_spiders']
   }
 ];

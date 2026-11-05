@@ -6,11 +6,22 @@
  */
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
-import type { MapState, MapView, LocationData, MapZone } from './types';
-import { getLocationById, isLocationAccessible, getLocationsByContinent, getZoneStatus, clamp } from './service';
+import type { MapState, MapView, LocationData, MapZone, ZoneCompletionResult, ZoneRewards } from './types';
+import {
+  getLocationById,
+  isLocationAccessible,
+  getLocationsByContinent,
+  getZoneStatus,
+  getUnlockedZonesAfterCompletion,
+  computeZoneCompletionRewards,
+  clamp
+} from './service';
 import { mapDbService } from './db';
 import { errorReporter } from '@/utils/errorReport';
 import { useGameStore } from '@/modules/game';
+import { useCharacterStore } from '@/modules/character/store';
+import { useLogStore } from '@/modules/log/store';
+import { generateLogId } from '@/modules/log/service';
 
 /** 缩放边界常量 */
 const ZOOM_MIN = 1;
@@ -190,23 +201,33 @@ export const useMapStore = defineStore('map', () => {
     return result;
   }
 
-  /** 检查地点是否解锁 */
+  /**
+   * 检查地点是否解锁
+   * P17-015：unlockedZones（任务/通关解锁）中的区域无视等级门槛视为已解锁
+   */
   function isLocationUnlocked(locationId: string, playerLevel: number): boolean {
     const location = getLocationById(locations.value, locationId);
     if (!location) return false;
+    if (state.value.unlockedZones?.includes(locationId)) return true;
     return isLocationAccessible(location, playerLevel);
   }
 
   /**
    * 进入区域
    * P5-012 修复：增加角色等级校验，低等级角色不能进入高等级区域
+   * P17-015 扩展：任务/通关解锁的区域（unlockedZones）不受等级门槛限制
    */
   function enterZone(zoneId: string, playerLevel?: number): boolean {
     const location = getLocationById(locations.value, zoneId);
     if (!location) return false;
 
     // P5-012：等级校验（playerLevel 由调用方传入，避免 Store 直接依赖 characterStore）
-    if (playerLevel !== undefined && playerLevel < location.levelRange[0]) {
+    // P17-015：已解锁区域（unlockedZones）提前开放，跳过等级门槛
+    if (
+      playerLevel !== undefined &&
+      playerLevel < location.levelRange[0] &&
+      !state.value.unlockedZones?.includes(zoneId)
+    ) {
       return false;
     }
 
@@ -233,21 +254,102 @@ export const useMapStore = defineStore('map', () => {
   }
 
   /**
-   * 标记区域为已完成（P15-612 修复：探索完成时由 exploration 模块回写）
+   * 标记区域为已完成并结算（P15-612 探索回写；P17-015 转正完成奖励与解锁联动）
    *
-   * 原 unlockedZones/completedZones 为预留字段（见 service.ts P4-020 说明，无 Action 写入）。
-   * exploration 的 checkCompletion 依据 EXPLORATION_MODULE_DESIGN.md FR-EXP-010
-   * "击败 Boss 或探索全部格子（任一条件）即完成"，完成时回写 completedZones，
-   * 使大地图 getZoneStatus 能反映区域完成态。exploration→map 无循环依赖，
-   * 符合"业务逻辑优先 Store Action 直接调用"规范。
+   * 首次完成时：
+   * 1. 写入 completedZones（幂等，重复调用直接返回 null，不重复发奖）；
+   * 2. 按区域等级标定发放一次性通关奖励（computeZoneCompletionRewards →
+   *    characterStore.gainExp/gainGold，fire-and-forget，失败仅上报不影响状态）；
+   * 3. 解锁同大陆下一等级段区域（unlockNextTierZones，任务/通关 → 解锁新区域）。
+   *
+   * exploration 的 checkCompletion 依据 FR-EXP-010 "击败 Boss 或探索全部格子
+   * （任一条件）即完成"调用本方法；exploration→map 无循环依赖。
    *
    * @param zoneId - 已完成的区域 ID
+   * @returns 首次完成返回结算结果（奖励 + 新解锁区域）；重复完成返回 null
    */
-  function markZoneCompleted(zoneId: string): void {
+  function markZoneCompleted(zoneId: string): ZoneCompletionResult | null {
     const completed = state.value.completedZones ?? [];
-    if (completed.includes(zoneId)) return;
+    if (completed.includes(zoneId)) return null;
     state.value.completedZones = [...completed, zoneId];
+
+    // 通关奖励（P17-015：区域完成一次性奖励，按等级上限标定）
+    const location = getLocationById(locations.value, zoneId);
+    const rewards: ZoneRewards = location
+      ? computeZoneCompletionRewards(location)
+      : { gold: 0, exp: 0 };
+
+    // 通关 → 解锁下一等级段区域（内部含持久化与解锁日志）
+    const unlockedZoneIds = unlockNextTierZones(zoneId);
+
     void safeSaveState();
+
+    // fire-and-forget 发放奖励（gainExp 内部处理升级），失败仅上报
+    if (rewards.exp > 0) {
+      void useCharacterStore()
+        .gainExp(rewards.exp)
+        .catch(err => {
+          errorReporter.report(err as Error, 'manual', {
+            context: `区域通关经验发放失败（exp=${rewards.exp}）`,
+            zoneId,
+          });
+        });
+    }
+    if (rewards.gold > 0) {
+      void useCharacterStore()
+        .gainGold(rewards.gold)
+        .catch(err => {
+          errorReporter.report(err as Error, 'manual', {
+            context: `区域通关金币发放失败（gold=${rewards.gold}）`,
+            zoneId,
+          });
+        });
+    }
+
+    useLogStore().addLogEntry({
+      id: generateLogId(),
+      timestamp: Date.now(),
+      type: 'zone',
+      message: `完成了区域：${location?.name ?? zoneId}！获得 ${rewards.exp} 经验、${rewards.gold} 金币`,
+      icon: 'game-icons:check-mark'
+    });
+
+    return { rewards, unlockedZoneIds };
+  }
+
+  /**
+   * 解锁指定区域的下一等级段区域（P17-015：任务/通关 → 解锁新区域）
+   *
+   * 目标区域由 getUnlockedZonesAfterCompletion 派生（同大陆下一等级段），
+   * 过滤已完成/已解锁后写入 unlockedZones 并持久化；unlockedZones 中的区域
+   * 无视等级门槛可进入（见 isLocationUnlocked / enterZone）。
+   *
+   * 被 markZoneCompleted（通关）与 quest store（任务板清空）共用。
+   *
+   * @param sourceZoneId - 已推进的区域 ID（任务板所在区域 / 已通关区域）
+   * @returns 本次新解锁的区域 ID 列表（全部已解锁时为空数组）
+   */
+  function unlockNextTierZones(sourceZoneId: string): string[] {
+    const targets = getUnlockedZonesAfterCompletion(locations.value, sourceZoneId);
+    const unlocked = state.value.unlockedZones ?? [];
+    const completed = state.value.completedZones ?? [];
+    const fresh = targets.filter(id => !unlocked.includes(id) && !completed.includes(id));
+    if (fresh.length === 0) return [];
+
+    state.value.unlockedZones = [...unlocked, ...fresh];
+    void safeSaveState();
+
+    const names = fresh
+      .map(id => getLocationById(locations.value, id)?.name ?? id)
+      .join('、');
+    useLogStore().addLogEntry({
+      id: generateLogId(),
+      timestamp: Date.now(),
+      type: 'zone',
+      message: `解锁新区域：${names}`,
+      icon: 'game-icons:treasure-map'
+    });
+    return fresh;
   }
 
   /**
@@ -342,6 +444,7 @@ export const useMapStore = defineStore('map', () => {
     isLocationUnlocked,
     enterZone,
     markZoneCompleted,
+    unlockNextTierZones,
     zoomTo,
     panTo,
     resetView,

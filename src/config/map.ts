@@ -38,3 +38,33 @@ export const MAP_ZOOM_MAX = 3;
  * @see MapView.vue clampPan
  */
 export const PAN_BOUND_MARGIN = 40;
+
+// ==================== 区域完成奖励标定（P17-015） ====================
+
+/**
+ * 区域通关奖励：经验基础值
+ *
+ * @see map/service.ts computeZoneCompletionRewards
+ */
+export const ZONE_REWARD_EXP_BASE = 20;
+
+/**
+ * 区域通关奖励：每级经验系数（按区域等级上限标定）
+ *
+ * @see map/service.ts computeZoneCompletionRewards
+ */
+export const ZONE_REWARD_EXP_PER_LEVEL = 20;
+
+/**
+ * 区域通关奖励：金币基础值
+ *
+ * @see map/service.ts computeZoneCompletionRewards
+ */
+export const ZONE_REWARD_GOLD_BASE = 10;
+
+/**
+ * 区域通关奖励：每级金币系数（按区域等级上限标定）
+ *
+ * @see map/service.ts computeZoneCompletionRewards
+ */
+export const ZONE_REWARD_GOLD_PER_LEVEL = 10;
