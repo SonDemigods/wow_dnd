@@ -15,10 +15,10 @@
  */
 import { defineStore } from 'pinia';
 import type { CombatAction, CombatActionResult, CombatResult } from './types';
-import type { EnemyInstance } from '@/modules/enemy/types';
-import type { Skill } from '@/modules/skill/types';
+import type { EnemyInstance } from '@/modules/enemy';
+import type { Skill } from '@/modules/skill';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { generateLogId } from '@/modules/log/service';
+import { generateLogId } from '@/modules/log';
 import { generateCombatId } from './service';
 import { createEmptyContainer } from './effects';
 import { ResourceSystemFactory, hasEnoughSkillResource, consumeSkillResourceBySystems } from './resources';
@@ -32,7 +32,7 @@ import { BOSS_INTRO_DELAY } from '@/config/combat';
 import type { Rng } from '@/utils/rng';
 // P14-307：套装 on_hit/on_kill 概率判定（chance_grant）使用
 import { defaultRng } from '@/utils/rng';
-import type { AreaLootPool } from '@/modules/exploration/types';
+import type { AreaLootPool } from '@/modules/exploration';
 import { useInitiative } from './composables/useInitiative';
 import { usePlayerAction } from './composables/usePlayerAction';
 import { usePassiveSkills } from './composables/usePassiveSkills';
@@ -265,7 +265,12 @@ export const useCombatStore = defineStore('combat', () => {
 
       // P2-1：宠物养成结算（胜利获得经验/亲密度，未参战宠物亲密度衰减）。
       // 放在 cleanup/reset 之前，此时 activePet 与 unlockedPets 仍在
-      pet.petStore.onCombatEnd(result === 'victory' ? totalExp : 0, result === 'victory');
+      // P17-016：传入本场击败敌人的模板 ID（dataId），供猎人驯服判定
+      pet.petStore.onCombatEnd(
+        result === 'victory' ? totalExp : 0,
+        result === 'victory',
+        state.enemies.value.map(e => e.dataId)
+      );
 
       // P2-46 修复：await saveLogs，避免 dispose/角色切换时日志写入丢失
       // P3-174：forceAll=true 保存全部剩余日志
@@ -580,6 +585,9 @@ export const useCombatStore = defineStore('combat', () => {
         case 'item':
           if (!action.itemId) return { success: false, type: 'item', message: '未指定物品！' };
           return await player.playerUseItem(action.itemId, action.index);
+        case 'defend':
+          // P17-024：玩家防御姿态（挂 defend_stance 减伤 + 结束回合）
+          return player.playerDefend();
         case 'flee':
           return player.playerFlee();
         default:

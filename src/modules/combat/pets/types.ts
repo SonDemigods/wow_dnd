@@ -4,7 +4,7 @@
  *              召唤消耗灵魂碎片，召唤物有独立 AI 和行动逻辑。
  * @module combat/pets
  */
-import type { Stats } from '@/modules/character/types';
+import type { Stats } from '@/modules/character';
 import type { EffectContainer, EffectType } from '../effects';
 
 // ============================================================================
@@ -329,6 +329,10 @@ export const PET_SUMMON_CONFIG = {
   affinityDecayUnused: 1,
   /** 亲密度属性系数（P2-1：属性系数 = 1 + affinity × 该系数，满 100 = +20%） */
   affinityAttrCoefficient: 0.002,
+  /** 宠物技能效果值每级成长系数（P17-016：效果值 × (1 + 该系数 × (等级-1))，修复技能数值不可升级） */
+  skillValueGrowthPerLevel: 0.05,
+  /** 猎人驯服概率（P17-016：战胜可驯服敌人后按此概率将其驯为宠物） */
+  tameChance: 0.35,
 } as const;
 
 /**

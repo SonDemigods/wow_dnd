@@ -42,6 +42,7 @@ export {
 export {
   HUNTER_PETS,
   DEFAULT_UNLOCKED_HUNTER_PETS,
+  TAMEABLE_ENEMY_PETS,
   getHunterPetByType,
   getAllHunterPets,
   getSummonableHunterPets,
@@ -65,6 +66,7 @@ export {
   setSkillCooldown,
   tickSkillCooldowns,
   selectPetAction,
+  rollTamePet,
   createInitialPetState,
   unlockPet,
   tickPetTurn,

@@ -289,6 +289,21 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
 export const DEFAULT_UNLOCKED_HUNTER_PETS: HunterPetType[] = ['wolf', 'bear'];
 
 /**
+ * 可驯服敌人映射（P17-016：猎人驯服获取宠物）
+ *
+ * 战胜映射中的敌人后，猎人按 `PET_SUMMON_CONFIG.tameChance` 概率驯服对应宠物
+ * （已解锁的宠物不重复判定）。映射不到的敌人不可驯服。
+ * 扩展方式：在 config_mobs.ts 中新增野兽敌人后，于此登记 敌人ID → 宠物ID。
+ */
+export const TAMEABLE_ENEMY_PETS: Record<string, HunterPetType> = {
+  mob_gray_wolf: 'wolf',
+  mob_brown_bear: 'bear',
+  mob_dire_bear: 'bear',
+  mob_boar: 'boar',
+  mob_raptor: 'cat',
+};
+
+/**
  * 根据猎人宠物 ID 获取定义
  * @param petType - 宠物 ID
  * @returns 宠物定义

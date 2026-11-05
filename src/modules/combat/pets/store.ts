@@ -10,7 +10,7 @@ import { computed, ref, shallowRef } from 'vue';
 import { eventBus, GameEvents } from '@/modules/bus';
 import type { PetInstance, PetSkill, PetSystemState, Pet, PetType, PetOwner, PetGrowthMap, PetStance } from './types';
 // P2-2：角色存档宠物数据（结构性类型，character 模块定义，仅类型导入无运行时依赖）
-import type { CharacterPetData } from '@/modules/character/types';
+import type { CharacterPetData } from '@/modules/character';
 import { PET_SUMMON_CONFIG } from './types';
 import {
   canSummonPet,
@@ -36,6 +36,7 @@ import {
   getPetLevel,
   gainPetExp,
   changePetAffinity,
+  rollTamePet,
 } from './service';
 import { WARLOCK_PETS } from './warlockPets';
 import { HUNTER_PETS } from './hunterPets';
@@ -297,11 +298,13 @@ export const usePetStore = defineStore('warlock-pets', () => {
    *
    * - 胜利且宠物参战：获得战斗经验 × expGainRatio，亲密度 +affinityGainPerWin
    * - 未参战的已解锁宠物：亲密度 -affinityDecayUnused（不参战衰减）
+   * - P17-016：猎人战胜可驯服敌人时按概率驯服新宠物（rollTamePet）
    *
    * @param battleExp - 本场战斗获得的经验总量
    * @param won - 是否战斗胜利
+   * @param defeatedEnemyIds - 本场战斗击败的敌人 ID 列表（P17-016 驯服判定用，可缺省）
    */
-  function onCombatEnd(battleExp: number, won: boolean): void {
+  function onCombatEnd(battleExp: number, won: boolean, defeatedEnemyIds?: string[]): void {
     const active = state.value.activePet;
     const participated = active?.petId ?? lastParticipated.value;
 
@@ -320,6 +323,15 @@ export const usePetStore = defineStore('warlock-pets', () => {
       growth.value = changePetAffinity(
         growth.value, petType, -PET_SUMMON_CONFIG.affinityDecayUnused
       );
+    }
+
+    // P17-016：猎人驯服——战胜可驯服敌人有概率将其驯为宠物（每场至多一只）
+    if (won && defeatedEnemyIds && defeatedEnemyIds.length > 0) {
+      const tamed = rollTamePet(defeatedEnemyIds, state.value.unlockedPets, currentOwner.value);
+      if (tamed) {
+        state.value = unlockPetFn(state.value, tamed);
+        log(`驯服成功！${getPetDefinition(tamed).name} 加入了你的队伍`);
+      }
     }
   }
 

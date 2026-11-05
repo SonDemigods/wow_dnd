@@ -123,6 +123,8 @@ export class GameBootstrapService {
       addItemToInventory: (itemId, quantity) => inventoryStore.addItem(itemId, quantity),
       // P15-504：任务交付扣除 collect 目标物品（走 removeItem，不带 quest kind 禁丢门禁）
       removeItemFromInventory: (itemId, quantity) => inventoryStore.removeItem(itemId, quantity),
+      // P17-016：任务宠物解锁奖励（回调注入切断 quest → combat/pets 静态依赖）
+      unlockPet: (petType) => usePetStore().unlockPet(petType as PetType),
     });
 
     // P9-077 修复：注入形态系统外部上下文（character/log Store 方法）

@@ -18,10 +18,11 @@ import type {
 } from './types';
 import { PET_SUMMON_CONFIG } from './types';
 import { WARLOCK_PETS, DEFAULT_UNLOCKED_PETS, getPetByType } from './warlockPets';
-import { HUNTER_PETS, DEFAULT_UNLOCKED_HUNTER_PETS, getHunterPetByType } from './hunterPets';
-import type { Stats } from '@/modules/character/types';
-import type { Attributes } from '@/modules/character/types';
+import { HUNTER_PETS, DEFAULT_UNLOCKED_HUNTER_PETS, getHunterPetByType, TAMEABLE_ENEMY_PETS } from './hunterPets';
+import type { Stats } from '@/modules/character';
+import type { Attributes } from '@/modules/character';
 import { generateId } from '@/utils/db-helpers';
+import { defaultRng, type Rng } from '@/utils/rng';
 import { createEmptyContainer, type DamageType } from '../effects';
 
 // ============================================================
@@ -191,7 +192,15 @@ export function createPetInstance(petType: PetType, level: number, growth?: PetG
     defense: attrs.defense,
     speed: attrs.speed,
     stats: attrs.stats,
-    skills: [...pet.skills],
+    // P17-016：技能效果值随宠物等级缩放（修复"宠物技能固定数值不可升级"）——
+    // 必须深拷贝技能与效果，避免写入共享的 PetSkill 模板对象污染数据
+    skills: pet.skills.map(skill => ({
+      ...skill,
+      effects: skill.effects?.map(fx => ({
+        ...fx,
+        value: Math.floor(fx.value * (1 + PET_SUMMON_CONFIG.skillValueGrowthPerLevel * Math.max(0, level - 1))),
+      })),
+    })),
     aiBehavior: pet.aiBehavior,
     durationRemaining: pet.duration,
     skillCooldowns,
@@ -199,6 +208,34 @@ export function createPetInstance(petType: PetType, level: number, growth?: PetG
     // P0-1：每个实例独立的效果容器（不共享引用）
     effects: createEmptyContainer(),
   };
+}
+
+/**
+ * 驯服判定（P17-016：猎人驯服获取宠物，纯函数）
+ *
+ * 对本场战斗击败的敌人逐一查 `TAMEABLE_ENEMY_PETS` 映射：
+ * 仅猎人（owner='hunter'）可驯服；已解锁的宠物跳过；命中映射后按
+ * `PET_SUMMON_CONFIG.tameChance` 概率驯服，每场战斗至多驯服一只。
+ *
+ * @param defeatedEnemyIds - 本场战斗击败的敌人 ID 列表
+ * @param unlockedPets - 已解锁宠物列表（跳过已有的）
+ * @param owner - 所有者职业（仅 'hunter' 可驯服）
+ * @param rng - 随机数生成器（默认 defaultRng，供测试注入）
+ * @returns 驯服成功的宠物类型；未命中或判定失败返回 null
+ */
+export function rollTamePet(
+  defeatedEnemyIds: readonly string[],
+  unlockedPets: readonly PetType[],
+  owner: PetOwner,
+  rng: Rng = defaultRng
+): PetType | null {
+  if (owner !== 'hunter') return null;
+  for (const enemyId of defeatedEnemyIds) {
+    const petType = TAMEABLE_ENEMY_PETS[enemyId];
+    if (!petType || unlockedPets.includes(petType)) continue;
+    if (rng.bool(PET_SUMMON_CONFIG.tameChance)) return petType;
+  }
+  return null;
 }
 
 // ============================================================
