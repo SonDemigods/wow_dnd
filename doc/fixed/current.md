@@ -1,8 +1,9 @@
 # 当前待修复问题
 
 > 最近批次：2026-11-04 第十七轮 玩法·战斗逻辑·功能完善度专项检查，共 31 项
-> —— P1 玩法断点 3 项、P2 战斗口径与假风险 4 项、P2 乘区与经济标定 2 项已当日修复归档（[fixed_20261104144053.md](./fixed_20261104144053.md)、[fixed_20261104171134.md](./fixed_20261104171134.md)、[fixed_20261104172145.md](./fixed_20261104172145.md)）；**当前待修复 22 项（P2 10 / P3 12）**
-> 修复后基线：vue-tsc 0 错误 | eslint 0 错误 | vitest **237 文件 / 6679 用例全绿**（累计新增 26 条回归用例）
+> —— 已修复归档 18 项（含 2 项部分修复）：P1 玩法断点 3 项、P2 战斗口径与假风险 4 项、P2 乘区与经济标定 2 项、P2 校验补全 1 项、P2 架构与数据 2 项、P3 战斗与配置缺陷 3 项、P3 小项清理 2 项、P3 事件载荷 1 项
+> （归档：[fixed_20261104144053.md](./fixed_20261104144053.md)、[fixed_20261104171134.md](./fixed_20261104171134.md)、[fixed_20261104172145.md](./fixed_20261104172145.md)、[fixed_20261104181854.md](./fixed_20261104181854.md)、[fixed_20261105083830.md](./fixed_20261105083830.md)、[fixed_20261105101051.md](./fixed_20261105101051.md)）；**当前待修复 15 项（P2 7 / P3 8）**
+> 修复后基线：vue-tsc 0 错误 | eslint 0 错误 | vitest **240 文件 / 6681 用例全绿**（累计新增 57 条回归用例）
 > 定位说明：前十六轮以缺陷清零为目标（见下方历史），本轮转向玩法深度与系统完善度维度
 > 归档目录：[doc/fixed/](./)
 
@@ -25,9 +26,9 @@
 | 成长 | 升级、天赋（T0-T4 方案基本落地） | 完善～基本可用 | 天赋 10 条问题已修 7 条；乘区上限已锚定（P17-008）；剩长线目标与数值重平衡 |
 | 成长 | 技能、装备/套装、宠物、商店经济 | 基本可用 | 技能无升级线；宠物战斗闭环但养成侧薄 |
 | 成长 | 坐骑 | **半成品** | 纯属性载体，无移动玩法 |
-| 数据 | 配置引用完整性 | 完善 | 407 物品/234 技能交叉核查 0 悬空；validate.ts 有遗漏项（P17-017） |
-| 数据 | 存档迁移/备份 | 基本可用 | 单事务+预备份+版本戳原子推进；空表残留风险（P17-019） |
-| 质量 | 测试覆盖 | 完善 | 22 个 service、combat composables 18/18 全覆盖，仅 3 处小缺口 |
+| 数据 | 配置引用完整性 | 完善 | 407 物品/234 技能交叉核查 0 悬空；引用校验已补齐（P17-017 已修复） |
+| 数据 | 存档迁移/备份 | 完善 | 单事务+预备份+版本戳原子推进；空表快照语义已收口（P17-019 已修复） |
+| 质量 | 测试覆盖 | 完善 | 22 个 service、combat composables 18/18 全覆盖；console/admin 测试缺口已补（P17-030）；仅 test 目录布局待统一 |
 
 **核心循环结论**：探索→遇敌→战斗→掉落→任务→升级→解锁新区域全链路代码贯通，闭环成立；原"掉落"环节中后期断裂（P17-001～003）与战斗口径/假风险问题（P17-004～007）已于 2026-11-04 修复（见归档），并新增可达性/口径回归测试防再发。剩余裂纹："解锁新区域"与任务零耦合（P17-015），循环缺少目标牵引。战斗为构筑驱动的数值对砍 + 少量时机决策，驱散已补上减益反制；仍缺防御动作与站位规则。
 
@@ -53,29 +54,21 @@ P17-004（普攻/物品漏套装修正）、P17-005（宠物击杀漏 onKill）�
 | P17-015 | [map/service.ts:21-43](file:///d:/openSource/wow_dnd/src/modules/map/service.ts#L21-L43) | 区域解锁纯等级门槛；区域完成仅置标记、无奖励；任务/通关不解锁任何内容 | "任务→解锁新区域"弱耦合，通关成就感缺失，循环缺目标牵引 |
 | P17-016 | [pets/service.ts:647-650](file:///d:/openSource/wow_dnd/src/modules/combat/pets/service.ts#L647-L650)、[hunterPets.ts](file:///d:/openSource/wow_dnd/src/modules/combat/pets/hunterPets.ts)、[warlockPets.ts](file:///d:/openSource/wow_dnd/src/modules/combat/pets/warlockPets.ts) | TODO「宠物系统需要完善」残留：获取仅默认+天赋两源（任务/道具/驯服未实现）、宠物技能固定数值不可升级 | 宠物战斗闭环已完整，养成侧与长线目标缺失 |
 
-## P2 架构与数据（3 项）
+## P2 架构与数据（3 项）→ 已全部修复
 
-| 编号 | 位置 | 表现 | 影响 |
-|------|------|------|------|
-| P17-017 | [validate.ts:84-114](file:///d:/openSource/wow_dnd/src/data/validate.ts#L84-L114) 及全文 | 校验遗漏：Boss drops（48 条）、套装 parts.itemId、天赋 skill_enhance.targetSkill / active_unlock.skillId（27 处）、explore.locationId、天赋/被动/套装的职业引用均无存在性校验（实测当前 0 悬空，属预防性缺口） | 悬空引用只能人工发现 |
-| P17-018 | [useInventoryState.ts:10](file:///d:/openSource/wow_dnd/src/modules/inventory/composables/useInventoryState.ts#L10) ↔ [item-template/db.ts:15](file:///d:/openSource/wow_dnd/src/modules/item-template/db.ts#L15) 等 | 目录级值导入互指环共 36 个（services↔character/skill、composables↔combat、components↔admin 等），靠函数级调用规避 | ESM 初始化顺序隐患，重构易触发 TDZ/undefined |
-| P17-019 | [importer.ts:462-491](file:///d:/openSource/wow_dnd/src/modules/data/importer.ts#L462-L491) | 导入/迁移仅当备份表非空才 clear+bulkPut，空表不清目标表 | 迁移链若清空某表会残留旧数据成混合态（当前迁移链未删表，风险潜伏） |
+P17-017（校验遗漏）已于 2026-11-05 修复（[fixed_20261105083830.md](./fixed_20261105083830.md)）；P17-018（目录级值导入互指环）、P17-019（导入空表混合态残留）已于同日修复（[fixed_20261105101051.md](./fixed_20261105101051.md)）：跨模块值导入互指对 11 对 / 38 边清零、文件级运行时环（2 个 SCC）清零；模块内父子目录拆分互引剩余 7 对（文件级环为零，无初始化顺序隐患），留档观察。
 
-## P3（影响低，12 项）
+## P3（影响低，8 项）
 
 | 编号 | 位置 | 表现 |
 |------|------|------|
-| P17-020 | [useEnemyAction.ts:405-427](file:///d:/openSource/wow_dnd/src/modules/combat/composables/useEnemyAction.ts#L405-L427)、[useInitiative.ts:591-596](file:///d:/openSource/wow_dnd/src/modules/combat/composables/useInitiative.ts#L591-L596) | 荆棘反伤击杀敌人后不触发 onKill 也无胜利判定，拖到下轮 tickAllEffects 兜底；空目标窗口内普攻返回"没有目标"不结束回合 |
-| P17-021 | [ai/targetSelection.ts:5-9](file:///d:/openSource/wow_dnd/src/modules/combat/ai/targetSelection.ts#L5-L9) | 三种目标选择器生产环境无调用点（文件头自认），死代码 |
 | P17-022 | [useInitiative.ts:46-73](file:///d:/openSource/wow_dnd/src/modules/combat/composables/useInitiative.ts#L46-L73) | 3×2 前后排站位仅 UI 消费，无命中/减伤/阻挡规则，布阵纯展示 |
-| P17-023 | [useBossMechanics.ts:302](file:///d:/openSource/wow_dnd/src/modules/combat/composables/useBossMechanics.ts#L302) | summon_minions 的 minionId 硬编码 'slime'（summon_elite/split 均走 params），Boss 召唤物永远是史莱姆 |
 | P17-024 | [combat/types.ts:44-51](file:///d:/openSource/wow_dnd/src/modules/combat/types.ts#L44-L51) | 'defend' 在行动枚举中但 playerAction 无该分支，玩家无防御动作（敌方有 defend_stance） |
 | P17-025 | [usePlayerAction.ts:224](file:///d:/openSource/wow_dnd/src/modules/combat/composables/usePlayerAction.ts#L224) | 玩家普攻恒为 physical，法系职业普攻弱于设计预期（若为有意设计建议明示） |
-| P17-026 | [config_quests.ts:1419-1429](file:///d:/openSource/wow_dnd/src/data/config_quests.ts#L1419-L1429) 及全量 | 110 任务无一使用 prerequisiteQuests（任务链机制已实现）；10 个 explore 任务无 locationId 任意区域可完成；《世界之门的恶魔》文案打恶魔目标却是 mob_orc_grunt |
+| P17-026 | [config_quests.ts](file:///d:/openSource/wow_dnd/src/data/config_quests.ts) 全量 | 文案错配部分已修复（见归档）；剩余：110 任务无一使用 prerequisiteQuests（任务链机制已实现）；10 个 explore 任务无 locationId 任意区域可完成 |
 | P17-027 | [exploration/service.ts:290-354](file:///d:/openSource/wow_dnd/src/modules/exploration/service.ts#L290-L354)、[config_area_events.ts](file:///d:/openSource/wow_dnd/src/data/config_area_events.ts) | 事件池薄：通用事件 6 种、多选项 4 模板、46 区专属事件归并为 3 类×2 模板，探索重复感强 |
 | P17-028 | [character/store.ts:16](file:///d:/openSource/wow_dnd/src/modules/character/store.ts#L16)、[data/importer.ts:17](file:///d:/openSource/wow_dnd/src/modules/data/importer.ts#L17)、[boss/service.ts:12](file:///d:/openSource/wow_dnd/src/modules/boss/service.ts#L12) 等 | 模块跨层深路径直连 @/services、@/composables 与他模块内部文件，未走 modules/index.ts 聚合入口（多为类型或小工具） |
-| P17-029 | [combat/store.ts:475](file:///d:/openSource/wow_dnd/src/modules/combat/store.ts#L475)、[quest/store.ts:501](file:///d:/openSource/wow_dnd/src/modules/quest/store.ts#L501)、[useSkillState.ts:195](file:///d:/openSource/wow_dnd/src/modules/skill/composables/useSkillState.ts#L195)、[exploration/store.ts:521](file:///d:/openSource/wow_dnd/src/modules/exploration/store.ts#L521) | 事件载荷携带完整业务对象，超出"最小信号"口径（当前消费方仅 UI/音频，监听均有 off/dispose 配对） |
-| P17-030 | [console/commands/talent.ts](file:///d:/openSource/wow_dnd/src/modules/console/commands/talent.ts)、[admin/schema.ts](file:///d:/openSource/wow_dnd/src/modules/admin/schema.ts)、[admin/types.ts](file:///d:/openSource/wow_dnd/src/modules/admin/types.ts)、test/ 目录布局 | 测试小缺口：console talent 命令无专属测试（唯一）、admin schema/types 无测试；test 目录"扁平化"与"严格镜像"两种布局并存 |
+| P17-030 | test/ 目录布局 | 测试缺口部分已修复（console talent、admin schema/types，见归档）；剩余：test 目录"扁平化"与"严格镜像"两种布局并存，待独立重构批次统一 |
 | P17-031 | [migrations/service.ts:77-89](file:///d:/openSource/wow_dnd/src/modules/data/migrations/service.ts#L77-L89) | 迁移预备份依赖 downloadBlob，无下载能力环境迁移永久中止（设计为中止保安全，不丢档） |
 
 ---
@@ -83,7 +76,7 @@ P17-004（普攻/物品漏套装修正）、P17-005（宠物击杀漏 onKill）�
 ## 修复建议顺序
 
 1. **P17-010～016（完善度与数值）**：技能升级线 → 坐骑/宠物养成 → 天赋数值重平衡 → 区域解锁联动。
-2. **P17-017～031**：随版本节奏处理。
+2. **P17-022～028、030～031（P3 余项）**：随版本节奏处理。
 
 ---
 
@@ -148,6 +141,7 @@ P17-004（普攻/物品漏套装修正）、P17-005（宠物击杀漏 onKill）�
 | P12-023 | InventoryPopup 同 itemId 装备副本归属歧义为数据模型固有（需引入装备实例 uid 才能解）。 |
 | P12-035 | 弹窗懒卸载抑制 `.popup-leave-active` 出场动画；修复需改 BasePopup 卸载时机 + 全部弹窗事件透传。 |
 | P13-006 | 任务 collect 按「累计收集」计进度，物品被消耗／丢弃不回退进度（设计语义）。 |
+| P3 BIZ-8 | QUEST_ACCEPTED / QUEST_REWARDED / SKILL_CAST 事件载荷保留完整对象（QuestDefinition / Skill）：测试断言 definition/skill 字段且奖励弹窗预留即时展示；P17-029 仅瘦身清单点名的四处事件（COMBAT_START / QUEST_COMPLETED / SKILL_LEARNED / ZONE_ENTERED）。 |
 
 ---
 
@@ -155,6 +149,9 @@ P17-004（普攻/物品漏套装修正）、P17-005（宠物击杀漏 onKill）�
 
 | 轮次 | 归档 | 项数 |
 |------|------|------|
+| 2026-11-05（第十七轮 小项清理：导入空表快照语义收口、四事件载荷瘦身、目录级值导入互指环清零（新增 @/modules/db 公共聚合入口 + 装配层迁出 services + toast 回调注入 + formFieldsMap 归位）；新增 5 用例） | [fixed_20261105101051.md](./fixed_20261105101051.md) | 3 |
+| 2026-11-05（第十七轮 小项清理：删除目标选择器死代码、补齐掉落物/套装部件/天赋技能/职业/任务地点引用校验、补 console 天赋命令与 admin schema/types 测试；新增 23 用例） | [fixed_20261105083830.md](./fixed_20261105083830.md) | 3 |
+| 2026-11-04（第十七轮 P3 战斗与配置缺陷：敌方回合击杀逐杀结算与即时胜利判定、Boss 召唤物参数化与主题配置、任务文案与目标对齐；新增 3 用例） | [fixed_20261104181854.md](./fixed_20261104181854.md) | 3 |
 | 2026-11-04（第十七轮 P2 乘区与经济标定：天赋伤害/宠物倍率合计上限锚定（TALENT_DAMAGE_MULTIPLIER_MAX=0.5）、装备类别权重 15→30（掉率 2.25%→4.5%/杀）；新增 5 用例） | [fixed_20261104172145.md](./fixed_20261104172145.md) | 2 |
 | 2026-11-04（第十七轮 P2 战斗口径与假风险修复：普攻/物品套装修正接入、宠物击杀逐杀 onKill、Skill.dispel 真实驱散落地、多选项事件代价机制；新增 15 用例） | [fixed_20261104171134.md](./fixed_20261104171134.md) | 4 |
 | 2026-11-04（第十七轮 P1 玩法断点修复：高级区掉落/宝箱池等级口径统一、收集任务目标物回到本区掉落池、13 区域补齐任务目标怪；顺带修复 vue-tsc 类型错误阻断；新增 3 条可达性回归测试） | [fixed_20261104144053.md](./fixed_20261104144053.md) | 4 |
