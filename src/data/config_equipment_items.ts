@@ -150,10 +150,11 @@ const SWORDS: EquipmentItemDraft[] = [
     id: 'eternity_blade',
     name: '永恒之刃',
     icon: 'game-icons:broadsword',
-    bonus: { str: 65, dex: 25, con: 20 },
+    // P17-013：同级传说组内调平（原 65/25/20=110，对 dragon_slayer 75 跳变 47%）
+    bonus: { str: 53, dex: 21, con: 16 },
     rarity: 'legendary',
     description: '古都废墟最深处封印的太古神兵，传说其锋芒能斩断时间本身，唯有时之守护者方可驾驭',
-    value: 550,
+    value: 460,
     template: 'eternity_blade',
     levelRequirement: 20
   }
@@ -264,10 +265,11 @@ const GREATSWORDS: EquipmentItemDraft[] = [
     id: 'apocalypse_blade',
     name: '末日之刃',
     icon: 'game-icons:broadsword',
-    bonus: { str: 75, dex: 40, int: 30, con: 25 },
+    // P17-013：同级传说组内调平（原 75/40/30/25=170，对 thunderfury 115 跳变 48%）
+    bonus: { str: 61, dex: 32, int: 24, con: 21 },
     rarity: 'legendary',
     description: '熔岩深渊最底层封印的太古终末之剑，传说其出鞘之时便是世界终结之刻，剑心涌动着末日之火',
-    value: 580,
+    value: 490,
     template: 'apocalypse_blade',
     levelRequirement: 20
   }
@@ -378,10 +380,11 @@ const AXES: EquipmentItemDraft[] = [
     id: 'worldbreaker_axe',
     name: '裂界者',
     icon: 'game-icons:battle-axe',
-    bonus: { str: 68, con: 30, dex: 15 },
+    // P17-013：同级传说组内调平（原 68/30/15=113，对 bloodthirst_axe 80 跳变 41%）
+    bonus: { str: 58, con: 25, dex: 13 },
     rarity: 'legendary',
     description: '古都废墟深处出土的太古巨斧，传说其曾一斧劈开山岳，斧刃裂痕中至今涌动着地脉之力',
-    value: 560,
+    value: 480,
     template: 'worldbreaker_axe',
     levelRequirement: 20
   }
@@ -481,7 +484,8 @@ const GREATAXES: EquipmentItemDraft[] = [
     id: 'gorehowl',
     name: '裂颅之斧',
     icon: 'game-icons:battle-axe',
-    bonus: { str: 50, con: 25 },
+    // P17-013：双手传说组内调平（原 50/25=75，低于双手档且对 world_cleaver 130 跳变 73%）
+    bonus: { str: 75, con: 35 },
     rarity: 'legendary',
     description: '狂怒战王的传奇战斧，斧身每一道划痕都见证着兽人英雄的不朽传奇',
     value: 300,
@@ -495,7 +499,7 @@ const GREATAXES: EquipmentItemDraft[] = [
     bonus: { str: 72, con: 40, dex: 18 },
     rarity: 'legendary',
     description: '古都废墟最深处封印的太古巨斧，传说其曾一斧劈开大地形成峡谷，斧身至今涌动着地脉之力',
-    value: 580,
+    value: 390,
     template: 'world_cleaver',
     levelRequirement: 20
   }
@@ -595,7 +599,8 @@ const POLEARMS: EquipmentItemDraft[] = [
     id: 'celestial_spear',
     name: '天界长矛',
     icon: 'game-icons:barbed-spear',
-    bonus: { str: 45, dex: 35, wis: 15 },
+    // P17-013：同级传说组内调平（原 45/35/15=95，对 eternity_polearm 125 跳变 32%）
+    bonus: { str: 50, dex: 38, wis: 17 },
     rarity: 'legendary',
     description: '圣光之泉高地天使遗落人间的传奇长矛，矛尖凝聚着星光，刺击时如流星划破夜空',
     value: 350,
@@ -609,7 +614,7 @@ const POLEARMS: EquipmentItemDraft[] = [
     bonus: { str: 60, dex: 45, con: 20 },
     rarity: 'legendary',
     description: '古都废墟最深处封印的太古神兵，传说其曾刺穿时间之壁，柄身流转着永恒不灭的星辉',
-    value: 580,
+    value: 450,
     template: 'eternity_polearm',
     levelRequirement: 20
   }
@@ -723,7 +728,7 @@ const HAMMERS: EquipmentItemDraft[] = [
     bonus: { str: 70, con: 45, int: 25 },
     rarity: 'legendary',
     description: '古都废墟最深处封印的太古战锤，传说其曾一锤震碎山岳，锤心至今涌动着大地的怒吼',
-    value: 580,
+    value: 535,
     template: 'world_smasher',
     levelRequirement: 20
   }
@@ -837,7 +842,7 @@ const DAGGERS: EquipmentItemDraft[] = [
     bonus: { dex: 65, str: 30, int: 25 },
     rarity: 'legendary',
     description: '古都废墟最深处封印的太古匕首，传说其曾刺穿维度之壁，刃口至今涌动着扭曲虚空的景象',
-    value: 560,
+    value: 410,
     template: 'void_piercer',
     levelRequirement: 20
   }
@@ -969,7 +974,7 @@ const STAVES: EquipmentItemDraft[] = [
     bonus: { int: 70, wis: 35, cha: 25 },
     rarity: 'legendary',
     description: '观星之塔顶层的太古法杖，传说其能沟通星界，杖顶的星辰结晶中封印着一片微型宇宙',
-    value: 580,
+    value: 512,
     template: 'cosmos_staff',
     levelRequirement: 20,
     // C3：魔法武器主动技能（持杖施法，可重复使用不消耗）
@@ -1085,7 +1090,7 @@ const BOWS: EquipmentItemDraft[] = [
     bonus: { dex: 60, str: 25, wis: 18 },
     rarity: 'legendary',
     description: '圣光之泉天界使者遗落人间的传奇长弓，拉满时弦上凝聚星光，箭出如流星坠地',
-    value: 560,
+    value: 448,
     template: 'celestial_bow',
     levelRequirement: 20
   }
@@ -1199,7 +1204,7 @@ const SHIELDS: EquipmentItemDraft[] = [
     bonus: { con: 42, wis: 26, cha: 18, str: 12 },
     rarity: 'legendary',
     description: '古都废墟最深处封印的太古神盾，传说其曾独自抵挡过灭世洪水，盾面至今流转着不灭圣光',
-    value: 580,
+    value: 358,
     template: 'eternal_bulwark',
     levelRequirement: 20
   }
@@ -1314,10 +1319,11 @@ const HELM_ARMOR: EquipmentItemDraft[] = [
     id: 'eternity_helm',
     name: '永恒之盔',
     icon: 'game-icons:visored-helm',
-    bonus: { con: 50, str: 30, wis: 20, cha: 15 },
+    // P17-013：同级传说组内调平（原 50/30/20/15=115，对 crown_of_wisdom 82 跳变 40%）
+    bonus: { con: 43, str: 26, wis: 17, cha: 12 },
     rarity: 'legendary',
     description: '古都废墟最深处封印的太古头盔，传说其曾护住太古英雄斩杀邪神，盔心至今涌动着永恒之力',
-    value: 580,
+    value: 450,
     template: 'eternity_helm',
     levelRequirement: 20
   }
@@ -1431,7 +1437,7 @@ const CHEST_ARMOR: EquipmentItemDraft[] = [
     bonus: { con: 50, str: 35, wis: 25, cha: 20 },
     rarity: 'legendary',
     description: '古都废墟最深处封印的太古战甲，传说其曾伴随太古英雄征战四方，甲心涌动着永恒不灭之力',
-    value: 580,
+    value: 320,
     template: 'eternal_armor',
     levelRequirement: 20
   }
@@ -1545,7 +1551,7 @@ const LEG_ARMOR: EquipmentItemDraft[] = [
     bonus: { con: 45, str: 25, wis: 18 },
     rarity: 'legendary',
     description: '古都废墟最深处封印的太古护腿，传说其曾伴随太古英雄征战四方，腿甲涌动着永恒之力',
-    value: 580,
+    value: 320,
     template: 'eternal_legguards',
     levelRequirement: 20
   }
@@ -1659,7 +1665,7 @@ const BOOTS: EquipmentItemDraft[] = [
     bonus: { dex: 40, int: 22, wis: 15 },
     rarity: 'legendary',
     description: '古都废墟最深处封印的太古战靴，传说其曾伴随太古英雄踏遍九幽，靴心涌动着永恒之力',
-    value: 580,
+    value: 320,
     template: 'eternal_boots',
     levelRequirement: 20
   }
@@ -1773,7 +1779,7 @@ const GLOVES: EquipmentItemDraft[] = [
     bonus: { str: 35, int: 28, dex: 22 },
     rarity: 'legendary',
     description: '古都废墟最深处封印的太古护手，传说其曾握住过神兵斩杀邪神，掌心涌动着永恒之力',
-    value: 580,
+    value: 320,
     template: 'eternal_gauntlets',
     levelRequirement: 20
   }
