@@ -152,8 +152,10 @@ export function usePlayerItem(
         const preCritDmg = Math.floor(pipeResult.finalDamage * combinedMult);
         const finalDamage = Math.floor(preCritDmg * critMultiplier);
 
+        // P17-022：站位规则——后排目标被前排阻挡时物理伤害衰减
+        const positionedItem = state.applyPositionRules(target.id, damageType, finalDamage);
         // BIZ-2：应用 BOSS 防御机制（无敌/护盾）
-        const { damage: actualItemDamage } = boss.applyBossDefenseMechanics(target, finalDamage);
+        const { damage: actualItemDamage } = boss.applyBossDefenseMechanics(target, positionedItem);
         let isDead = false;
         if (actualItemDamage > 0) {
           isDead = ctx.enemy.takeDamage(target.id, actualItemDamage);

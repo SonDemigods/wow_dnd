@@ -6,8 +6,8 @@
  * @module shop
  */
 
-import type { ItemRarity, ItemEffect } from '@/modules/inventory/types';
-import type { ItemKind } from '@/modules/item/types';
+import type { ItemRarity, ItemEffect } from '@/modules/inventory';
+import type { ItemKind } from '@/modules/item';
 
 /**
  * 商店类型（联合类型字面量）

@@ -18,8 +18,8 @@
  * @module combat/composables/useSetBonusHooks
  */
 import { computed } from 'vue';
-import { reportUnownedSetBonusKind, type SetProgress } from '@/modules/equipment/setService';
-import { executeSetBonus, type SetBonusIntent } from '@/modules/equipment/setBonusRegistry';
+import { reportUnownedSetBonusKind, type SetProgress } from '@/modules/equipment';
+import { executeSetBonus, type SetBonusIntent } from '@/modules/equipment';
 import type { ResourceSystem } from '../resources';
 
 /** 套装修正系数聚合（passive 时机效果的消费接口） */

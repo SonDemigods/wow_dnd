@@ -29,10 +29,10 @@ import { ref, computed } from 'vue';
 import type { ShopConfig, ShopItem, SoldItemEntry } from './types';
 import { shopDbService } from './db';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { useLogStore } from '@/modules/log/store';
-import { generateLogId } from '@/modules/log/service';
-import { useCharacterStore } from '@/modules/character/store';
-import { useInventoryStore } from '@/modules/inventory/store';
+import { useLogStore } from '@/modules/log';
+import { generateLogId } from '@/modules/log';
+import { useCharacterStore } from '@/modules/character';
+import { useInventoryStore } from '@/modules/inventory';
 import { generateShopItems, canAffordItem, computeSellPrice, shopBuysCategory } from './service';
 // P17-018 修复：Store 层不再静态引用 composables/useToast（会与 composables → shop
 // 方向构成目录级值导入互指环），改用类型导入 + 回调注入（ARCH-2 模式，
@@ -40,10 +40,10 @@ import { generateShopItems, canAffordItem, computeSellPrice, shopBuysCategory } 
 import type { ToastOptions } from '@/composables/useToast';
 import { SHOPS } from '@/data/config_shops';
 import { SHOP_SOLD_ITEMS_MAX_ENTRIES, SHOP_SOLD_ITEM_MAX_QUANTITY } from '@/config/inventory';
-import { errorHandler } from '@/services/ErrorHandler';
+import { errorHandler } from '@/services';
 import { errorReporter } from '@/utils/errorReport';
 import { useGameStore } from '@/modules/game';
-import { hasCapability } from '@/modules/item/capabilityRegistry';
+import { hasCapability } from '@/modules/item';
 
 /** Store 层 toast 回调（P17-018：由 GameBootstrap 装配层注入） */
 let storeToast: ((options: ToastOptions) => void) | null = null;

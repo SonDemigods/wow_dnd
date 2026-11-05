@@ -13,14 +13,14 @@
  *
  * @module item
  */
-import type { Stats } from '../character/types';
-import type { ItemRarity, ItemEffect } from '../inventory/types';
+import type { Stats } from '@/modules/character';
+import type { ItemRarity, ItemEffect } from '@/modules/inventory';
 import type { Item, WeaponGrip } from './types';
 import { getItemDisplayName } from './typeRegistry';
 import { hasCapability } from './capabilityRegistry';
-import { SLOT_CONFIG } from '../equipment/slotRegistry';
-import type { SetBonusEffect } from '../equipment/setTypes';
-import type { SetProgress } from '../equipment/setService';
+import { SLOT_CONFIG } from '@/modules/equipment';
+import type { SetBonusEffect } from '@/modules/equipment';
+import type { SetProgress } from '@/modules/equipment';
 
 // ============================================================================
 // 名称映射表

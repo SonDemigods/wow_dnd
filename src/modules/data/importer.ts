@@ -10,10 +10,13 @@
  */
 import type { Table } from 'dexie';
 import { db, getTable } from './core';
-import type { AdventureLogData, LogEntry } from '../log/types';
+import type { AdventureLogData, LogEntry } from '@/modules/log';
 import { BACKUP_CONFIG } from '@/config/database';
 import { CURRENT_DATA_VERSION } from '@/config/version';
 import { runMigrations } from './migrations';
+// P17-028 口径：data 位于 services 依赖闭包下游（services → @/modules/db → 各模块 db
+// → data），此处保持对 services 叶文件的引用——走 @/services 聚合入口会形成
+// services/index ↔ data 的文件级运行时环；模块层消费方统一走 @/services
 import { errorHandler } from '@/services/ErrorHandler';
 
 import type {

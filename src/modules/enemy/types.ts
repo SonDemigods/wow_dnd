@@ -11,7 +11,7 @@
  * @module enemy
  */
 
-import type { Stats } from '@/modules/character/types';
+import type { Stats } from '@/modules/character';
 
 // ============================================================================
 // 枚举类型

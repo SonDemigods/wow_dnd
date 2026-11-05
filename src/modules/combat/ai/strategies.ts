@@ -11,7 +11,7 @@
  */
 
 import type { IAiStrategy, BattleContext, AiDecision } from './types';
-import type { EnemyInstance } from '@/modules/enemy/types';
+import type { EnemyInstance } from '@/modules/enemy';
 import { defaultRng, type Rng } from '@/utils/rng';
 import {
   AGGRESSIVE_SKILL_CHANCE,

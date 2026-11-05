@@ -15,8 +15,8 @@
  *
  * @module equipment
  */
-import type { EquipmentSlot, EquipmentSubtype } from '../item/types';
-import type { Stats } from '../character/types';
+import type { EquipmentSlot, EquipmentSubtype } from '@/modules/item';
+import type { Stats } from '@/modules/character';
 
 // ============================================================================
 // 套装部件清单

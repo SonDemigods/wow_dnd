@@ -24,7 +24,7 @@
  * | 槽位查询 | `getEquipmentBySlot` | - | 按槽位查询已装备物品 |
  */
 import type { EquipmentItem, EquipmentSlot, EquippedItem } from './types';
-import type { Stats } from '../character/types';
+import type { Stats } from '@/modules/character';
 import { validateSubtypeSlot } from './slotRegistry';
 
 // ==================== 槽位基础设施（P3.1：从 slotRegistry re-export） ====================

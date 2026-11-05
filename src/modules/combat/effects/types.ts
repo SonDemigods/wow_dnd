@@ -18,8 +18,8 @@ export interface Effect {
   remainingTurns: number;
   /** 效果数值（伤害/护盾量/百分比值） */
   value: number;
-  /** 来源类型 */
-  source: 'skill' | 'item' | 'enemy' | 'passive';
+  /** 来源类型（P17-024：'player' 为玩家自身动作，如防御姿态） */
+  source: 'skill' | 'item' | 'enemy' | 'passive' | 'player';
   /** 来源名称 */
   sourceName: string;
   /** 叠加策略，默认 'max' */

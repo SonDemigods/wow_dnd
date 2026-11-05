@@ -3,9 +3,9 @@
  * @description 提供装备/卸下装备的核心逻辑，含回滚保护。
  * @module equipment/composables
  */
-import { useCharacterStore } from '@/modules/character/store';
-import { useLogStore } from '@/modules/log/store';
-import { generateLogId } from '@/modules/log/service';
+import { useCharacterStore } from '@/modules/character';
+import { useLogStore } from '@/modules/log';
+import { generateLogId } from '@/modules/log';
 import { errorReporter } from '@/utils/errorReport';
 import {
   validateSlot, computeEquipBonus, canEquipItem, checkClassRestriction,

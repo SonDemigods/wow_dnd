@@ -70,7 +70,8 @@ export {
   getAllSetProgresses,
   getActiveBonusEffects,
   getActiveTriggers,
-  hasActiveBonus
+  hasActiveBonus,
+  reportUnownedSetBonusKind
 } from './setService';
 
 export type {

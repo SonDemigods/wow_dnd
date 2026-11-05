@@ -313,8 +313,10 @@ export function usePlayerSkill(
               triggerTalentProcs(effectRegistry, procs, 'on_crit', procContainers);
             }
           }
+          // P17-022：站位规则——后排目标被前排阻挡时物理伤害衰减
+          const positionedAoe = state.applyPositionRules(e.id, damageType, aoeDamage);
           // BIZ-6：应用 BOSS 防御机制（无敌/护盾）
-          const { damage: actualAoeDamage } = boss.applyBossDefenseMechanics(e, aoeDamage);
+          const { damage: actualAoeDamage } = boss.applyBossDefenseMechanics(e, positionedAoe);
           if (actualAoeDamage > 0) {
             const aoeKill = ctx.enemy.takeDamage(e.id, actualAoeDamage);
             // P9-002 修复：AOE 击杀 Boss 时检查复活机制
@@ -463,8 +465,10 @@ export function usePlayerSkill(
             });
           }
         }
+        // P17-022：站位规则——后排目标被前排阻挡时物理伤害衰减
+        const positionedSkill = state.applyPositionRules(target.id, damageType, skillDamage);
         // BIZ-6：应用 BOSS 防御机制（无敌/护盾）
-        const { damage: actualSkillDamage } = boss.applyBossDefenseMechanics(target, skillDamage);
+        const { damage: actualSkillDamage } = boss.applyBossDefenseMechanics(target, positionedSkill);
         let isDead = false;
         if (actualSkillDamage > 0) {
           isDead = ctx.enemy.takeDamage(target.id, actualSkillDamage);
@@ -538,7 +542,9 @@ export function usePlayerSkill(
             const petDamage = petPipeResult.finalDamage;
             if (petDamage > 0) {
               // P9-004 修复：宠物伤害也需经过 Boss 防御/反击机制
-              const { damage: actualPetDamage } = boss.applyBossDefenseMechanics(updatedTarget, petDamage);
+              // P17-022：站位规则——后排目标被前排阻挡时宠物撕咬（物理）伤害衰减
+              const positionedPetDmg = state.applyPositionRules(updatedTarget.id, 'physical', petDamage);
+              const { damage: actualPetDamage } = boss.applyBossDefenseMechanics(updatedTarget, positionedPetDmg);
               if (actualPetDamage > 0) {
                 const petKill = ctx.enemy.takeDamage(updatedTarget.id, actualPetDamage);
                 boss.applyBossCounterMechanics(updatedTarget, actualPetDamage);

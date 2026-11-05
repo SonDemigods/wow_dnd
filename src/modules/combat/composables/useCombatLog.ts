@@ -9,7 +9,7 @@
  * 在编译期保证无副作用。
  */
 import type { CombatLog } from '../types';
-import type { EnemyInstance } from '../../enemy/types';
+import type { EnemyInstance } from '@/modules/enemy';
 import type { EffectContext } from '../effects';
 import type { ICombatQuery } from '../combatContext';
 import { combatDbService } from '../db';

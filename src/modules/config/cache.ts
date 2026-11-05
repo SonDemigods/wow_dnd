@@ -18,9 +18,9 @@
  * @module config
  */
 import { db } from '@/modules/data';
-import type { TalentTree } from '@/modules/character/talents/types';
-import type { PassiveSkill } from '@/modules/character/types';
-import type { ItemSet } from '@/modules/equipment/setTypes';
+import type { TalentTree } from '@/modules/character/talents';
+import type { PassiveSkill } from '@/modules/character';
+import type { ItemSet } from '@/modules/equipment';
 
 /**
  * 统一配置缓存服务

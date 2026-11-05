@@ -18,8 +18,8 @@ import { eventBus, GameEvents } from '@/modules/bus';
 // P15-912 修复：初始化标记需记录补种时的数据版本，复用 CURRENT_DATA_VERSION 常量口径，
 // 不新增独立版本常量（seedDataVersion 与 DATA_VERSION 同源）
 import { CURRENT_DATA_VERSION } from '@/config/version';
-import type { BossStorage } from '../boss/types';
-import type { SkillTemplateStorage } from '../skill/types';
+import type { BossStorage } from '@/modules/boss';
+import type { SkillTemplateStorage } from '@/modules/skill';
 import {
   CONTINENTS,
   LOCATIONS,

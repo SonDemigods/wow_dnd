@@ -3,10 +3,10 @@
  * @description 提供消耗品使用逻辑，包括效果应用和物品消耗。
  * @module inventory/composables
  */
-import { useCharacterStore } from '@/modules/character/store';
+import { useCharacterStore } from '@/modules/character';
 import { errorReporter } from '@/utils/errorReport';
 import { findItemIndex, computeStatBonus } from '../service';
-import { hasCapability } from '../../item/capabilityRegistry';
+import { hasCapability } from '@/modules/item';
 import type { InventoryState } from './useInventoryState';
 
 /**

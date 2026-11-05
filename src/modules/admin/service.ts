@@ -11,9 +11,9 @@
  */
 import { adminDbService } from './db';
 import type { AdminOperationResult } from './types';
-import type { GameDatabaseSchema } from '@/modules/data/core';
+import type { GameDatabaseSchema } from '@/modules/data';
 import { CONFIG_TABLES } from './types';
-import { errorHandler } from '@/services/ErrorHandler';
+import { errorHandler } from '@/services';
 import { DEFAULT_DATA_MAP } from './defaultData';
 import { checkReferences, formatReferenceWarning } from './referenceGraph';
 import { coerceNumberFields } from './schema';

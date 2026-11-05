@@ -16,6 +16,10 @@
  * 依赖方向严格单向：使用者 → 本入口 → 各模块 db.ts（数据层），
  * 不触达任何 Store / 业务层文件，从结构上消除互指环。
  *
+ * P17-028 口径说明：本文件对各模块 db.ts 的引用保持叶路径（不走模块根入口）——
+ * 模块根入口会 re-export Store 层，经本入口进入依赖闭包即重建互指环。
+ * 「跨模块引用走聚合入口」的收敛口径针对模块根入口之间，db 聚合层属叶子特例。
+ *
  * @module modules/db
  */
 export { inventoryDbService } from '../inventory/db';

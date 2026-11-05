@@ -388,6 +388,22 @@ export interface IBackupService {
    *   全量迁移传入预备份前缀（P15-920）
    */
   exportBackup(filePrefix?: string): Promise<void>;
+  /**
+   * 导出迁移预备份（P17-031 双通道：localStorage 暂存 + 下载导出）
+   * @returns 双通道各自的写入结果，供迁移侧决定是否放行
+   */
+  exportPreMigrationBackup(): Promise<PreMigrationBackupResult>;
+}
+
+/**
+ * 迁移预备份双通道写入结果（P17-031）
+ *
+ * @property {boolean} localStored - localStorage 暂存是否成功（能力无关保底通道）
+ * @property {boolean} downloadStored - 下载导出是否成功（仅表示 downloadBlob 未抛错）
+ */
+export interface PreMigrationBackupResult {
+  localStored: boolean;
+  downloadStored: boolean;
 }
 
 /**

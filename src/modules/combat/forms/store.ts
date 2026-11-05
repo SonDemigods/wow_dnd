@@ -21,9 +21,9 @@ import {
 } from './service';
 import { getSwitchableForms, getFormByType } from './druidForms';
 // P9-077 修复：移除直接 import useCharacterStore/useLogStore，改为通过 setFormContext 注入
-import type { Stats } from '@/modules/character/types';
-import type { LogEntry } from '@/modules/log/types';
-import { generateLogId } from '@/modules/log/service';
+import type { Stats } from '@/modules/character';
+import type { LogEntry } from '@/modules/log';
+import { generateLogId } from '@/modules/log';
 
 // ============================================================================
 // P9-077 修复：外部依赖注入（参照 enemy/store.ts setBossCreateFn 模式）

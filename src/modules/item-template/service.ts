@@ -10,7 +10,7 @@
  * @module item-template
  */
 import type { Item } from './types';
-import type { EquipmentItem } from '../equipment/types';
+import type { EquipmentItem } from '@/modules/equipment';
 
 /**
  * 将装备模板转换为统一的 Item 格式

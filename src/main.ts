@@ -15,6 +15,7 @@ import { errorReporter } from '@/utils/errorReport'
 import { useToast } from '@/composables/useToast'
 import { setCharacterStoreToast } from '@/modules/character'
 import { setShopStoreToast } from '@/modules/shop'
+import { setQuestStoreToast } from '@/modules/quest'
 import './styles/popup.less'
 import './styles/animations.less'
 import './styles/icon-gradients.less'
@@ -66,15 +67,17 @@ function setupGlobalErrorHandlers(app: ReturnType<typeof createApp>): void {
 }
 
 /**
- * 注入 Store 层 toast 回调（P17-018）
+ * 注入 Store 层 toast 回调（P17-018 / P17-028）
  *
- * character/shop Store 的用户提示经回调注入（ARCH-2 模式）而非静态引用 useToast，
+ * character/shop/quest Store 的用户提示经回调注入（ARCH-2 模式）而非静态引用 useToast，
  * 切断 modules ↔ composables 目录级值导入互指环。应用入口是允许同时引用 UI 反馈层
  * 与各模块的装配点；注入函数不捕获角色态，一次性注入即可，无需随角色切换重置。
+ * （audio 服务的 toast 注入随其动态 import 在 initApp 内完成，见 P3-141 口径）
  */
 function setupStoreToastInjections(): void {
   setCharacterStoreToast((options) => useToast().show(options))
   setShopStoreToast((options) => useToast().show(options))
+  setQuestStoreToast((options) => useToast().show(options))
 }
 
 /**
@@ -167,7 +170,9 @@ function setupLazyAudioInit(): void {
     try {
       // P3-141：直接动态 import service.ts，避免通过 @/modules/audio 入口
       // （入口已不再 export audioService，避免静态引用拉入 Tone.js）
-      const { audioService } = await import('@/modules/audio/service')
+      const { audioService, setAudioServiceToast } = await import('@/modules/audio/service')
+      // P17-028：audio 服务层 toast 回调注入（与 setupStoreToastInjections 同口径）
+      setAudioServiceToast((options) => useToast().show(options))
       await audioService.init()
     } catch (error) {
       // 音频失败不阻断游戏，仅记录

@@ -24,7 +24,7 @@ import type {
   WeaponGrip,
   EquipmentItem,
   EquipmentState
-} from '../item/types';
+} from '@/modules/item';
 import { SLOT_ICONS } from '@/config/icons';
 
 // ============================================================================

@@ -3,7 +3,7 @@
  * @description 包含战斗上下文、AI 策略接口和决策结果类型
  */
 
-import type { EnemyInstance } from '@/modules/enemy/types';
+import type { EnemyInstance } from '@/modules/enemy';
 
 /** 战斗上下文（AI 做决策需要感知的信息） */
 export interface BattleContext {

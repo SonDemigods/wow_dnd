@@ -8,8 +8,8 @@
  *   - ItemStorage：写入 IndexedDB 时的数据类型（用于引用其字段类型进行类型断言）
  *   - InventoryStorage：导入/导出存档时背包数据的序列化格式
  */
-import type { ItemKind, ItemRarity, ItemEffect } from '../item/types';
-import type { Capability } from '../item/capabilityTypes';
+import type { ItemKind, ItemRarity, ItemEffect } from '@/modules/item';
+import type { Capability } from '@/modules/item';
 
 // ==================== 共享类型 re-export（P3.3：从 item/types 迁移） ====================
 // P3.3 类型覆盖：旧扁平 Item/ItemType 已删除，统一使用 item/types.ts 的判别联合。
@@ -37,7 +37,7 @@ export type {
   ItemRarity,
   ItemEffectType,
   ItemEffect,
-} from '../item/types';
+} from '@/modules/item';
 
 // ==================== 基础类型定义 ====================
 

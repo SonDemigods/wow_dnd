@@ -34,7 +34,7 @@
  */
 import { db as gameDb, dbService } from '@/modules/data';
 import type { EquipmentTemplateStorage, EquipmentItem, EquipmentSlot } from './types';
-import type { EquipmentSubtype, WeaponGrip, ArmorSubtype } from '../item/types';
+import type { EquipmentSubtype, WeaponGrip, ArmorSubtype } from '@/modules/item';
 import { createEmptySlotMap } from './service';
 import { deriveSlots, deriveGrip, SUBTYPE_OCCUPIES, isWeaponSubtype } from './slotRegistry';
 

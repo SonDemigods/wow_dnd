@@ -22,7 +22,7 @@
  *
  * @module combat/composables
  */
-import type { PassiveSkill, PassiveEffect } from '@/modules/character/types';
+import type { PassiveSkill, PassiveEffect } from '@/modules/character';
 import { configCache } from '@/modules/config';
 import type { ICombatContext } from '../combatContext';
 import type { useCombatState } from './useCombatState';

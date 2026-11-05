@@ -21,7 +21,7 @@
  *
  * @module item
  */
-import type { Stats } from '../character/types';
+import type { Stats } from '@/modules/character';
 import type {
   Item,
   MaterialItem,

@@ -3,11 +3,11 @@
  * @description 提供套装效果的 diff 应用/移除逻辑。
  * @module equipment/composables
  */
-import { useCharacterStore } from '@/modules/character/store';
+import { useCharacterStore } from '@/modules/character';
 import { configCache } from '@/modules/config';
 import { errorReporter } from '@/utils/errorReport';
 import { getAllSetProgresses, reportUnownedSetBonusKind } from '../setService';
-import type { Stats } from '@/modules/character/types';
+import type { Stats } from '@/modules/character';
 import type { EquipmentState } from './useEquipmentState';
 
 export function useSetBonus(state: EquipmentState) {

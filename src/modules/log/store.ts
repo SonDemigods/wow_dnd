@@ -10,7 +10,7 @@ import type { LogEntry, LogType } from './types';
 import { formatLogMessage } from './service';
 import { adventureLogDbService } from './db';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { errorHandler } from '@/services/ErrorHandler';
+import { errorHandler } from '@/services';
 import { errorReporter } from '@/utils/errorReport';
 import { PAGE_SIZE, MAX_LOG_ENTRIES } from '@/config/log';
 import { useGameStore } from '@/modules/game';

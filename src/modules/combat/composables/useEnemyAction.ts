@@ -5,9 +5,9 @@
  * 依赖 useCombatState() 和 useCombatLog() 返回的状态对象。
  */
 import type { CombatActionResult } from '../types';
-import type { EnemyInstance } from '../../enemy/types';
+import type { EnemyInstance } from '@/modules/enemy';
 import type { BattleContext, IAiStrategy } from '../ai/types';
-import type { AiStrategyType } from '../../enemy/types';
+import type { AiStrategyType } from '@/modules/enemy';
 import type { ICombatContext } from '../combatContext';
 import { triggerTalentProcs } from './helpers/talentProc';
 import { eventBus, GameEvents } from '../../bus';

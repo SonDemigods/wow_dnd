@@ -14,7 +14,7 @@
  *
  * @module equipment
  */
-import type { EquipmentSlot, EquipmentState } from '../item/types';
+import type { EquipmentSlot, EquipmentState } from '@/modules/item';
 import type {
   ItemSet,
   SetPartSpec,

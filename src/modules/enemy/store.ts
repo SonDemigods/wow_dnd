@@ -13,11 +13,11 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import type { EnemyInstance, AiStrategyType } from './types';
-import type { Skill } from '@/modules/skill/types';
+import type { Skill } from '@/modules/skill';
 import { createEnemyInstance, calculateEnemyDamage } from './service';
 import { enemyDbService } from './db';
-import { useSkillStore } from '@/modules/skill/store';
-import { errorHandler } from '@/services/ErrorHandler';
+import { useSkillStore } from '@/modules/skill';
+import { errorHandler } from '@/services';
 import { ENEMY_HEAL_HP_RATIO } from '@/config/combat';
 
 // ============================================================================

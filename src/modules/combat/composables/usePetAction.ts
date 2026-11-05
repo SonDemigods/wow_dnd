@@ -362,8 +362,10 @@ export function usePetAction(
     );
 
     if (finalDamage > 0) {
+      // P17-022：站位规则——后排目标被前排阻挡时物理伤害衰减
+      const positionedPetDamage = state.applyPositionRules(target.id, damageType, finalDamage);
       // P3-182：接入 Boss 防御机制（无敌/护盾）
-      const { damage: actualPetDamage } = boss.applyBossDefenseMechanics(target, finalDamage);
+      const { damage: actualPetDamage } = boss.applyBossDefenseMechanics(target, positionedPetDamage);
       if (actualPetDamage > 0) {
         const petKill = ctx.enemy.takeDamage(target.id, actualPetDamage);
         // P9-003 修复：宠物击杀 Boss 时检查复活机制

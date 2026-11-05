@@ -4,7 +4,7 @@
  *              不同形态提供不同的属性加成和技能集，形态切换消耗回合并恢复生命。
  * @module combat/forms
  */
-import type { Stats } from '@/modules/character/types';
+import type { Stats } from '@/modules/character';
 
 // ============================================================================
 // 形态枚举

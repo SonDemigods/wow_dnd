@@ -22,7 +22,9 @@ import type { EventCallback, GameEventPayloadMap } from '@/modules/bus';
 import { useAudioStore } from './store';
 import { MASTER_HEADROOM_DB } from './types';
 import type { IAudioService, SfxType, BgmScene, AudioSettings } from './types';
-import { useToast } from '../../composables/useToast';
+// P17-028：服务层不再静态引用 composables/useToast（跨层值依赖），
+// 改用类型导入 + 回调注入（ARCH-2 模式，由应用装配点 main.ts 注入）
+import type { ToastOptions } from '@/composables/useToast';
 import {
   createAudioNodes,
   connectEffectChains,
@@ -32,6 +34,19 @@ import {
 import { SfxSynth } from './synth/sfxSynth';
 import { BgmSynth } from './synth/bgmSynth';
 import { STEP_THROTTLE_MS, PENDING_SFX_MAX_SIZE, PENDING_SFX_TTL_MS } from '@/config/audio';
+
+/** 服务层 toast 回调（P17-028：由应用装配点 main.ts 注入，未注入时静默跳过） */
+let serviceToast: ((options: ToastOptions) => void) | null = null;
+
+/**
+ * 注入服务层 toast 回调（应用装配点调用，传 null 清除）
+ *
+ * 注意：本函数位于 service.ts（顶部静态 import Tone.js），按 P3-141 口径不得
+ * 经 @/modules/audio 入口 re-export；main.ts 在动态 import 本模块时一并调用。
+ */
+export function setAudioServiceToast(show: ((options: ToastOptions) => void) | null): void {
+  serviceToast = show;
+}
 
 /**
  * 音频服务实现类
@@ -227,13 +242,13 @@ class AudioService implements IAudioService {
       if (!this.resumeFailedNotified) {
         this.resumeFailedNotified = true;
         try {
-          useToast().show({
+          serviceToast?.({
             message: '音效未能启动，请点击页面以启用音频',
             type: 'warning',
             duration: 3000,
           });
         } catch (toastErr) {
-          // useToast 调用失败时不影响音频服务主流程
+          // toast 回调抛错时不影响音频服务主流程
           console.warn('[AudioService] Toast 提示失败:', toastErr);
         }
       }

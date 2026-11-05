@@ -69,6 +69,11 @@ export interface ICombatQuery {
      * 可选属性，既有 mock 上下文无需同步补齐。
      */
     readonly characterId?: string | null;
+    /**
+     * P17-025：职业普攻伤害类型（来自职业配置 attackType 明示）。
+     * 可选属性，既有 mock 上下文无需同步补齐（消费侧按 ?? 'physical' 兜底）。
+     */
+    readonly attackType?: DamageType;
   };
 
   /** 技能域（只读）：来自 useSkillStore 的查询方法 */
@@ -272,6 +277,8 @@ export function createCombatContext(): ICombatContext {
       get effectiveStats() { return characterStore.effectiveStats; },
       // P15-114 新增：暴露当前角色 ID，供 useCombatLog 标记日志归属（删除角色时按此清理）
       get characterId() { return characterStore.currentCharacterId; },
+      // P17-025：职业普攻伤害类型（法系走魔法攻击 vs 魔法防御），未配置默认物理
+      get attackType() { return characterStore.classAttackType; },
       takeDamage: (amount) => {
         // P4-016 文档说明：三层减伤设计（非双重计算）
         // 层级1 — 管线 defenderMod：处理 EffectContainer 中的 buff/debuff（如 defense_up/vulnerable）

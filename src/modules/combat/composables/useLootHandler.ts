@@ -13,8 +13,8 @@
  */
 import type { EnemyInstance } from '@/modules/enemy';
 import type { ICombatContext } from '../combatContext';
-import type { AreaLootPool } from '@/modules/exploration/types';
-import type { ItemRarity } from '@/modules/item/types';
+import type { AreaLootPool } from '@/modules/exploration';
+import type { ItemRarity } from '@/modules/item';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { generateLogId } from '@/modules/log';
 import { defaultRng, type Rng } from '@/utils/rng';

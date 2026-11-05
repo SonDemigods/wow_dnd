@@ -15,8 +15,8 @@
  * - computeUseEffect 从 `effects[]` 提取首个非 stat 效果；新增 computeStatBonus 提取属性加成
  */
 import type { Item, InventoryItem, SortField, SortOrder, ItemFilters, ItemRarity, ItemEffect } from './types';
-import type { Stats } from '../character/types';
-import { getItemDisplayName } from '../item/typeRegistry';
+import type { Stats } from '@/modules/character';
+import { getItemDisplayName } from '@/modules/item';
 
 // ==================== 常量 ====================
 

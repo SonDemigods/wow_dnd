@@ -8,8 +8,8 @@
  * combat state 通过 wrapAsBossInstance 包装回组合式 BossInstance（保持 base 同引用）。
  */
 import type { BossInstance, BossTemplate, BossRuntimeState, BossEnemyInstance } from './types';
-import type { EnemyInstance, EnemyDrop } from '@/modules/enemy/types';
-import { generateEnemyStats, BOSS_DROP_TABLE } from '@/modules/enemy/service';
+import type { EnemyInstance, EnemyDrop } from '@/modules/enemy';
+import { generateEnemyStats, BOSS_DROP_TABLE } from '@/modules/enemy';
 import { generateId } from '@/utils/db-helpers';
 import { defaultRng, type Rng } from '@/utils/rng';
 

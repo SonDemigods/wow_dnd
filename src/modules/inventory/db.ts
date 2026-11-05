@@ -20,8 +20,10 @@
  */
 import { db as gameDb, dbService } from '@/modules/data';
 import type { Item, InventoryItem, ItemEffect, InventoryDataStorage, ItemDataStorage, ItemRarity, EquipmentSubtype } from './types';
-import type { Stats } from '../character/types';
+import type { Stats } from '@/modules/character';
 import { toRawData } from '../../utils';
+// P17-028 口径：db 叶子层的值导入保持叶路径（走 equipment 根入口会把 Store 层
+// 拉入 modules/db 依赖闭包，重建 P17-018 已消除的互指环）；类型导入走聚合入口
 import { isWeaponSubtype, deriveSlots, deriveGrip, SUBTYPE_OCCUPIES } from '../equipment/slotRegistry';
 
 /**

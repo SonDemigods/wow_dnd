@@ -14,20 +14,20 @@ import { APP_VERSION, DATA_VERSION, DB_SCHEMA_VERSION } from '@/config/version';
 import type { DBServiceConfig } from '@/modules/data/types';
 
 // ==================== 各模块 Storage 类型导入 ====================
-import type { FactionStorage, RaceStorage, ClassStorage, CharacterDataStorage, PassiveSkill } from '@/modules/character/types';
-import type { TalentTree } from '@/modules/character/talents/types';
-import type { ItemStorage, InventoryStorage } from '@/modules/inventory/types';
-import type { EquipmentTemplateStorage, EquipmentStorage, EquipmentItem } from '@/modules/equipment/types';
-import type { ItemSet } from '@/modules/equipment/setTypes';
-import type { EnemyStorage } from '@/modules/enemy/types';
-import type { BossStorage } from '@/modules/boss/types';
-import type { LocationStorage, MapStateStorage } from '@/modules/map/types';
-import type { ShopConfig, ShopItemsStorage, ShopSoldItemsStorage } from '@/modules/shop/types';
-import type { SkillTemplateStorage, SkillsData } from '@/modules/skill/types';
-import type { QuestDefinitionStorage, CharQuestStorage } from '@/modules/quest/types';
-import type { ExplorationStorage } from '@/modules/exploration/types';
-import type { CombatLogStorage } from '@/modules/combat/types';
-import type { AdventureLogData } from '@/modules/log/types';
+import type { FactionStorage, RaceStorage, ClassStorage, CharacterDataStorage, PassiveSkill } from '@/modules/character';
+import type { TalentTree } from '@/modules/character/talents';
+import type { ItemStorage, InventoryStorage } from '@/modules/inventory';
+import type { EquipmentTemplateStorage, EquipmentStorage, EquipmentItem } from '@/modules/equipment';
+import type { ItemSet } from '@/modules/equipment';
+import type { EnemyStorage } from '@/modules/enemy';
+import type { BossStorage } from '@/modules/boss';
+import type { LocationStorage, MapStateStorage } from '@/modules/map';
+import type { ShopConfig, ShopItemsStorage, ShopSoldItemsStorage } from '@/modules/shop';
+import type { SkillTemplateStorage, SkillsData } from '@/modules/skill';
+import type { QuestDefinitionStorage, CharQuestStorage } from '@/modules/quest';
+import type { ExplorationStorage } from '@/modules/exploration';
+import type { CombatLogStorage } from '@/modules/combat';
+import type { AdventureLogData } from '@/modules/log';
 
 /**
  * 全局游戏状态存储格式

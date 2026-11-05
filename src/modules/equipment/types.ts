@@ -25,9 +25,9 @@ export type {
   EquipmentItem,
   EquippedItem,
   EquipmentState
-} from '../item/types';
+} from '@/modules/item';
 
-import type { Capability } from '../item/capabilityTypes';
+import type { Capability } from '@/modules/item';
 
 // ============================================================================
 // 配置草稿类型

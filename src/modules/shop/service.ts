@@ -11,9 +11,9 @@
  * - ❌ 数据持久化（由 DB 层负责）
  */
 
-import type { Item } from '@/modules/inventory/types';
+import type { Item } from '@/modules/inventory';
 import type { ShopConfig, ShopItem, ShopType } from './types';
-import type { Character } from '@/modules/character/types';
+import type { Character } from '@/modules/character';
 import {
   RARITY_PRICE_MULTIPLIER,
   RARITY_SELL_DISCOUNT,
@@ -24,7 +24,7 @@ import {
   SHOP_RARITY_PURCHASE_LIMIT
 } from '@/config/inventory';
 import { defaultRng, type Rng } from '@/utils/rng';
-import { isWeaponSubtype } from '../equipment/slotRegistry';
+import { isWeaponSubtype } from '@/modules/equipment';
 
 /**
  * 商店分类（P3.3：替代旧 SHOP_TYPE_ITEM_TYPE_MAP）

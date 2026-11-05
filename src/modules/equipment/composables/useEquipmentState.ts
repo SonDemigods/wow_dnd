@@ -6,9 +6,9 @@
  */
 import { ref, computed, shallowRef, triggerRef } from 'vue';
 import type { EquipmentItem, EquipmentSlot, EquippedItem } from '../types';
-import type { Stats } from '@/modules/character/types';
+import type { Stats } from '@/modules/character';
 import { equipmentDbService } from '../db';
-import { useCharacterStore } from '@/modules/character/store';
+import { useCharacterStore } from '@/modules/character';
 // P15 收尾：经 character 模块公共入口取 db 服务（架构规则禁止直引其他模块 db.ts）
 import { characterDbService } from '@/modules/character';
 import { errorReporter } from '@/utils/errorReport';

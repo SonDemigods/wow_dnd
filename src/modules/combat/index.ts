@@ -15,6 +15,13 @@ export type {
   CombatLogStorage
 } from './types';
 
+// P17-028：战斗子域基础类型经聚合入口导出（效果/资源/宠物），
+// 供 skill、character/talents 等模块以类型形式引用
+export type { EffectType } from './effects/effect-type';
+export type { DamageType } from './effects/types';
+export type { ResourceType } from './resources/types';
+export type { PetType } from './pets/types';
+
 export { CombatDbService, combatDbService } from './db';
 
 export {

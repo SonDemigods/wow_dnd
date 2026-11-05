@@ -23,7 +23,7 @@
  * ```
  */
 
-import { db as gameDb, dbService } from '@/modules/data/core';
+import { db as gameDb, dbService } from '@/modules/data';
 import type { ShopConfig, ShopItem, ShopItemsStorage, ShopSoldItemsStorage, SoldItemEntry } from './types';
 import { toRawData } from '../../utils';
 

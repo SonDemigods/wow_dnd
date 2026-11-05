@@ -21,8 +21,8 @@
  *
  * @module item
  */
-import type { Stats } from '../character/types';
-import type { SkillType } from '../skill/types';
+import type { Stats } from '@/modules/character';
+import type { SkillType } from '@/modules/skill';
 import type { Capability } from './capabilityTypes';
 
 // ============================================================================

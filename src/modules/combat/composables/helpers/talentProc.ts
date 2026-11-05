@@ -9,7 +9,7 @@ import type { Effect, EffectContainer, EffectContext } from '../../effects/types
 import type { EffectHandlerRegistry } from '../../effects/handler';
 import { applyEffect } from '../../effects/pipeline';
 import { generateEffectId } from '../../effects/container';
-import type { ProcEffect } from '@/modules/character/talents/types';
+import type { ProcEffect } from '@/modules/character/talents';
 import { defaultRng, type Rng } from '@/utils/rng';
 
 /**
