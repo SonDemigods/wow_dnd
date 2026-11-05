@@ -595,6 +595,28 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
       expect(bossInstance.runtime.pendingSummons).toBe(0);
     });
 
+    it('召唤物种类走 params.minionId（P17-023）', async () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const bossCtx = makeBossCtxMock({
+        createMinion: vi.fn().mockResolvedValueOnce({ id: 'm1', name: '骷髅' }),
+      });
+      const boss = useBossMechanics(state, log, bossCtx);
+
+      const enemy = makeBossEnemy({ id: 'boss-summon', name: '亡者领主', level: 3 });
+      const bossInstance = wrapAsBossInstance(enemy);
+      bossInstance.runtime.pendingSummons = 1;
+      const phase = makePhase({
+        mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 1, minionId: 'mob_skeleton' } }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+      await flushPromises();
+
+      // P17-023：原硬编码 'slime'，召唤物种类应跟随 params.minionId
+      expect(bossCtx.createMinion).toHaveBeenCalledWith('mob_skeleton', 3);
+    });
+
     it('createMinion 返回 null 时跳过该小怪但仍处理其他小怪', async () => {
       const state = makeStateMock();
       const log = makeLogMock();

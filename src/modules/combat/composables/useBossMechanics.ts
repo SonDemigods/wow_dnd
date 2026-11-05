@@ -299,7 +299,9 @@ export function useBossMechanics(
           runtime.pendingSummons = 0;
           spawnMinions(boss, {
             count,
-            minionId: 'slime',
+            // P17-023 修复：召唤物种类走 params.minionId（与 summon_elite 同口径），
+            // 原硬编码 'slime' 导致亡灵/恶魔/虚空 Boss 的召唤物永远是史莱姆
+            minionId: String(params?.minionId ?? 'slime'),
             label: '小怪',
             message: (minionName) => `${base.name} 召唤了 ${minionName}！`,
           });

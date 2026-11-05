@@ -121,7 +121,7 @@ export const BOSSES: BossTemplate[] = [
     aiStrategy: 'balanced',
     skillPool: ['death_grip', 'soul_drain', 'fear_roar'],
     phases: [
-      { hpThreshold: 0.4, name: '亡者军团', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 2 } }], statMultipliers: { physicalAttack: 1.2 }, transitionEffect: 'darken', dialogue: ['亡灵骑士高举咒文剑！', '亡者从地底爬出...'] },
+      { hpThreshold: 0.4, name: '亡者军团', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 2, minionId: 'mob_skeleton' } }], statMultipliers: { physicalAttack: 1.2 }, transitionEffect: 'darken', dialogue: ['亡灵骑士高举咒文剑！', '亡者从地底爬出...'] },
       { hpThreshold: 0, name: '正常', aiStrategy: 'balanced', mechanics: [], dialogue: [] }
     ],
     intro: { effect: 'darken', lines: ['亡灵骑士缓缓拔出咒文剑...', '冰冷的死亡气息笼罩了战场'], duration: 2200 },
@@ -240,7 +240,7 @@ export const BOSSES: BossTemplate[] = [
     aiStrategy: 'boss_phase',
     skillPool: ['tidal_wave', 'cleave'],
     phases: [
-      { hpThreshold: 0.4, name: '召唤潮汐', aiStrategy: 'balanced', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 2 } }], statMultipliers: { magicAttack: 1.2 }, transitionEffect: 'darken', dialogue: ['蛙人酋长吹响了海螺！', '蛙人战士从泥沼中涌出...'] },
+      { hpThreshold: 0.4, name: '召唤潮汐', aiStrategy: 'balanced', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 2, minionId: 'mob_murloc' } }], statMultipliers: { magicAttack: 1.2 }, transitionEffect: 'darken', dialogue: ['蛙人酋长吹响了海螺！', '蛙人战士从泥沼中涌出...'] },
       { hpThreshold: 0, name: '正常', aiStrategy: 'balanced', mechanics: [], dialogue: [] }
     ],
     intro: { effect: 'darken', lines: ['蛙人酋长从泥沼中站起！', '它举起了锈蚀的三叉戟...'], duration: 1800 },
@@ -359,7 +359,7 @@ export const BOSSES: BossTemplate[] = [
     aiStrategy: 'boss_phase',
     skillPool: ['demon_fire', 'inferno', 'cleave', 'war_cry'],
     phases: [
-      { hpThreshold: 0.5, name: '地狱之门', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 4, params: { count: 2 } }], statMultipliers: { physicalAttack: 1.2, magicAttack: 1.2 }, transitionEffect: 'flame', dialogue: ['恶魔领主撕开了地狱之门！', '低级恶魔蜂拥而出...'] },
+      { hpThreshold: 0.5, name: '地狱之门', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 4, params: { count: 2, minionId: 'mob_imp' } }], statMultipliers: { physicalAttack: 1.2, magicAttack: 1.2 }, transitionEffect: 'flame', dialogue: ['恶魔领主撕开了地狱之门！', '低级恶魔蜂拥而出...'] },
       { hpThreshold: 0.25, name: '燃烧之血', aiStrategy: 'aggressive', mechanics: [{ type: 'enrage', intervalTurns: 1 }, { type: 'aoe_attack', intervalTurns: 2 }], statMultipliers: { physicalAttack: 1.4 }, transitionEffect: 'flame', dialogue: ['恶魔领主血液沸腾！', '地狱之火在它身后燃烧！'] },
       { hpThreshold: 0, name: '正常', aiStrategy: 'balanced', mechanics: [], dialogue: [] }
     ],
@@ -449,7 +449,7 @@ export const BOSSES: BossTemplate[] = [
     aiStrategy: 'boss_phase',
     skillPool: ['death_grip', 'plague_cloud', 'soul_drain', 'shadow_bolt', 'fear_roar'],
     phases: [
-      { hpThreshold: 0.6, name: '亡者大军', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 3 } }], statMultipliers: { physicalAttack: 1.2 }, transitionEffect: 'darken', dialogue: ['亡者领主召唤亡者大军！', '骷髅从地底爬出...'] },
+      { hpThreshold: 0.6, name: '亡者大军', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 3, minionId: 'mob_skeleton' } }], statMultipliers: { physicalAttack: 1.2 }, transitionEffect: 'darken', dialogue: ['亡者领主召唤亡者大军！', '骷髅从地底爬出...'] },
       { hpThreshold: 0.3, name: '瘟疫降临', aiStrategy: 'defensive', mechanics: [{ type: 'debuff_aura', intervalTurns: 3, params: { debuffType: 'attack_down' } }, { type: 'aoe_attack', intervalTurns: 3 }], statMultipliers: { magicAttack: 1.3 }, transitionEffect: 'darken', dialogue: ['瘟疫弥漫战场...', '你的力量被腐蚀了！'] },
       { hpThreshold: 0.1, name: '死亡挣扎', aiStrategy: 'aggressive', mechanics: [{ type: 'enrage', intervalTurns: 1 }, { type: 'aoe_attack', intervalTurns: 2 }, { type: 'stun_player', intervalTurns: 3 }], statMultipliers: { physicalAttack: 1.5, magicAttack: 1.5 }, transitionEffect: 'lightning', dialogue: ['亡者领主发出最后的咆哮！', '死亡能量爆裂开来！'] },
       { hpThreshold: 0, name: '正常', aiStrategy: 'balanced', mechanics: [], dialogue: [] }
@@ -482,7 +482,7 @@ export const BOSSES: BossTemplate[] = [
     attackType: 'magical',
     phases: [
       { hpThreshold: 0.5, name: '虚空护盾', aiStrategy: 'defensive', mechanics: [{ type: 'damage_shield', intervalTurns: 3, params: { shieldAmount: 100 } }, { type: 'debuff_aura', intervalTurns: 4, params: { debuffType: 'attack_down' } }], statMultipliers: { magicDefense: 1.5 }, transitionEffect: 'darken', dialogue: ['虚空领主展开了护盾！', '现实在它身边扭曲...'] },
-      { hpThreshold: 0.25, name: '空间裂变', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 2 } }, { type: 'aoe_attack', intervalTurns: 2 }, { type: 'enrage', intervalTurns: 1 }], statMultipliers: { magicAttack: 1.4 }, transitionEffect: 'lightning', dialogue: ['空间在虚空领主身边裂变！', '虚空能量爆裂开来！'] },
+      { hpThreshold: 0.25, name: '空间裂变', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 2, minionId: 'mob_void_walker' } }, { type: 'aoe_attack', intervalTurns: 2 }, { type: 'enrage', intervalTurns: 1 }], statMultipliers: { magicAttack: 1.4 }, transitionEffect: 'lightning', dialogue: ['空间在虚空领主身边裂变！', '虚空能量爆裂开来！'] },
       { hpThreshold: 0, name: '正常', aiStrategy: 'balanced', mechanics: [{ type: 'aoe_attack', intervalTurns: 4 }], dialogue: [] }
     ],
     intro: { effect: 'darken', lines: ['空间在你面前撕裂...', '虚空领主从裂隙中走出，现实在它身边扭曲！'], duration: 3000 },
