@@ -41,9 +41,10 @@ export type CombatResult = 'victory' | 'defeat' | 'fled';
  * - `item`：使用物品（卷轴、药水等）
  * - `flee`：逃跑（基于敏捷属性计算成功率）
  * - `skill`：使用技能（消耗法力，可附带 buff/debuff 效果）
- * - `defend`：防御姿态。P15-035 复核：玩家行动分支（store.ts playerAction）当前未实现 defend，
- *   该枚举值由敌方防御消费（useEnemyAction 防御决策回传 `CombatActionResult.type='defend'`，
- *   UI 依此展示防御样式），故保留不移除；玩家防御若未来实现需在 playerAction 补充分支。
+ * - `defend`：防御姿态。P17-024 已接线玩家防御分支（store.ts playerAction →
+ *   usePlayerAction.playerDefend，挂 defend_stance 减伤效果并结束回合）；
+ *   敌方防御同样消费该枚举值（useEnemyAction 防御决策回传 `CombatActionResult.type='defend'`，
+ *   UI 依此展示防御样式）。
  *
  * @see store.ts playerAction 根据此值分发到不同的处理函数
  * @see CombatActionResult.type 此值在结果中回传，供 UI 层决策展示样式

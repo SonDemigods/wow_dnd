@@ -18,6 +18,7 @@ import type { EnemyInstance } from '@/modules/enemy';
 import { talentDamageMultiplier, type ICombatContext } from '../combatContext';
 import { triggerTalentProcs } from './helpers/talentProc';
 import { eventBus, GameEvents } from '@/modules/bus';
+import { DEFEND_DEFENSE_BONUS, DEFEND_DURATION_TURNS } from '@/config/combat';
 import {
   rollDodge,
   calculateFleeChance,
@@ -29,6 +30,8 @@ import {
   generateEffectId,
   addEffectToContainer,
   removeEffectFromContainer,
+  applyEffect,
+  type DamageType,
   type Effect,
   type EffectContainer,
   type EffectContext,
@@ -270,6 +273,13 @@ export function usePlayerAction(
       ...setBonusHooks?.getPassiveStatModifiers() ?? [],
     ];
 
+    // P17-025：普攻伤害类型按职业明示（法系 magical / 其余 physical），
+    // 与敌人 attackType（P3-95）同口径；mock 上下文缺省按 'physical' 兜底
+    const attackType: DamageType = ctx.character.attackType ?? 'physical';
+    // 日志/事件用标签：'magic' 为事件载荷枚举（useCombatAnimations 口径）
+    const damageTypeLabel = attackType === 'magical' ? '魔法' : '物理';
+    const eventDamageType = attackType === 'magical' ? 'magic' : 'physical';
+
     // 使用新管线计算伤害
     const pipeResult = processDamagePipeline(
       effectRegistry,
@@ -277,7 +287,7 @@ export function usePlayerAction(
       enemyEffects.value[target.id] || createEmptyContainer(),
       attackerCtx,
       defenderCtx,
-      'physical',
+      attackType,
       undefined,
       undefined,
       statModifiers,
@@ -286,8 +296,8 @@ export function usePlayerAction(
     // 暴击判定（在管线之后应用）
     // P3-146：传入 statModifiers 让 crit_chance / crit_damage_multiplier 生效
     const { isCrit, multiplier: critMultiplier } = rollPlayerCrit(ctx.character.attributes, undefined, statModifiers);
-    // T1-1：天赋伤害倍率按伤害类型取值（普攻固定 physical）+ P12-006 形态 damageMultiplier（德鲁伊变形）
-    const talentDmgMult = talentDamageMultiplier(ctx.talent, 'physical');
+    // T1-1：天赋伤害倍率按伤害类型取值（普攻按职业 attackType 分流）+ P12-006 形态 damageMultiplier（德鲁伊变形）
+    const talentDmgMult = talentDamageMultiplier(ctx.talent, attackType);
     const formDmgMult = ctx.form.damageMultiplier;
     const combinedMult = (talentDmgMult > 0 ? 1 + talentDmgMult : 1) * formDmgMult;
     const preCritDamage = Math.floor(pipeResult.finalDamage * combinedMult);
@@ -317,8 +327,10 @@ export function usePlayerAction(
     }
 
     // 造成伤害
+    // P17-022：站位规则——后排目标被前排阻挡时物理伤害衰减
+    const positionedDamage = state.applyPositionRules(target.id, attackType, finalDamage);
     // BIZ-6：应用 BOSS 防御机制（无敌/护盾）
-    const { damage: actualDamage } = boss.applyBossDefenseMechanics(target, finalDamage);
+    const { damage: actualDamage } = boss.applyBossDefenseMechanics(target, positionedDamage);
     let isDead = false;
     if (actualDamage > 0) {
       isDead = ctx.enemy.takeDamage(target.id, actualDamage);
@@ -327,10 +339,10 @@ export function usePlayerAction(
     // BIZ-6：应用 BOSS 反击机制（反弹/反击）
     boss.applyBossCounterMechanics(target, actualDamage);
 
-    // 物理伤害音效事件
+    // 普攻伤害音效事件（P17-025：事件按职业伤害类型分流物理/魔法特效）
     eventBus.emit(GameEvents.COMBAT_DEAL_DAMAGE, {
       amount: actualDamage,
-      damageType: 'physical',
+      damageType: eventDamageType,
       targetName: target.name || '敌人',
       actorType: 'player'
     });
@@ -339,7 +351,7 @@ export function usePlayerAction(
     if (isCrit) {
       eventBus.emit(GameEvents.COMBAT_CRITICAL_HIT, {
         amount: finalDamage,
-        damageType: 'physical',
+        damageType: eventDamageType,
         targetName: target.name || '敌人',
         actorType: 'player'
       });
@@ -363,8 +375,8 @@ export function usePlayerAction(
       isCrit,
       isDodge: false,
       message: isCrit
-        ? `${ctx.character.name} 暴击！对 ${updatedTarget?.name} 造成 ${actualDamage} 点伤害！`
-        : `${ctx.character.name} 对 ${updatedTarget?.name} 造成 ${actualDamage} 点伤害！`
+        ? `${ctx.character.name} 暴击！对 ${updatedTarget?.name} 造成 ${actualDamage} 点${damageTypeLabel}伤害！`
+        : `${ctx.character.name} 对 ${updatedTarget?.name} 造成 ${actualDamage} 点${damageTypeLabel}伤害！`
     });
 
     // 检查战斗是否结束
@@ -396,8 +408,8 @@ export function usePlayerAction(
       damage: actualDamage,
       isCrit,
       message: isCrit
-        ? `暴击！造成 ${actualDamage} 点伤害！`
-        : `造成 ${actualDamage} 点伤害！`
+        ? `暴击！造成 ${actualDamage} 点${damageTypeLabel}伤害！`
+        : `造成 ${actualDamage} 点${damageTypeLabel}伤害！`
     };
   }
 
@@ -455,6 +467,45 @@ export function usePlayerAction(
     }
   }
 
+  /**
+   * 玩家防御姿态（P17-024）
+   *
+   * 与敌方 defend（useEnemyAction）同口径：挂载 `defend_stance` 减伤效果
+   * （replace 策略、DEFEND_DEFENSE_BONUS% 减伤、DEFEND_DURATION_TURNS 回合），
+   * 随后结束回合。原先 'defend' 仅在行动枚举中、玩家无任何分支可走，
+   * 战斗缺少防御决策项。
+   */
+  function playerDefend(): CombatActionResult {
+    const effect: Effect = {
+      id: 'defend_stance_player',
+      type: 'defend_stance',
+      remainingTurns: DEFEND_DURATION_TURNS,
+      value: DEFEND_DEFENSE_BONUS,
+      source: 'player',
+      sourceName: ctx.character.name,
+      stackStrategy: 'replace',
+    };
+    applyEffect(effectRegistry, playerEffects.value, effect, createPlayerEffectContext());
+
+    addCombatLog({
+      actorType: 'player',
+      actorId: 'player',
+      actorName: ctx.character.name,
+      eventType: 'combat_defend',
+      isCrit: false,
+      isDodge: false,
+      message: `${ctx.character.name} 进入防御姿态，防御力提升！`
+    });
+
+    initiative.endPlayerTurn();
+
+    return {
+      success: true,
+      type: 'defend',
+      message: '进入防御姿态！'
+    };
+  }
+
   // ==================== 玩家行动：委托子 composable ====================
 
   // P16-002 修复：P14-307 的 setBonusHooks 必须逐层透传到技能/物品子 composable。
@@ -491,6 +542,7 @@ export function usePlayerAction(
     playerSkill: skillComposable.playerSkill,
     playerUseItem: itemComposable.playerUseItem,
     playerFlee,
+    playerDefend,
     handleLoot: lootComposable.handleLoot,
     applySkillBuffs,
     applyDebuffToEnemy,

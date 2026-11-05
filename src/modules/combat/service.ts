@@ -5,9 +5,10 @@
  * 所有状态管理和副作用（持久化、事件通知）由 Store 层负责。
  */
 import type { EnemyInstance } from '../enemy/types';
+import type { DamageType } from './effects/types';
 import { generateId } from '@/utils/db-helpers';
 import { defaultRng, type Rng } from '@/utils/rng';
-import { FLEE_BASE_CHANCE, FLEE_DEX_COEFFICIENT } from '@/config/combat';
+import { FLEE_BASE_CHANCE, FLEE_DEX_COEFFICIENT, BACK_ROW_DAMAGE_REDUCTION_PERCENT } from '@/config/combat';
 
 /**
  * 暴击判定
@@ -72,4 +73,31 @@ export function generateBattleLogId(): string {
  */
 export function isBossCombat(enemy: EnemyInstance): boolean {
   return Boolean(enemy.isBoss);
+}
+
+/**
+ * 站位减伤倍率（P17-022）
+ *
+ * 3×2 前后排网格此前仅 UI 消费（布阵纯展示）。站位规则：
+ * - 前排阻挡：后排目标在前排仍有存活敌人时，受到的物理伤害按
+ *   `BACK_ROW_DAMAGE_REDUCTION_PERCENT` 衰减
+ * - 魔法伤害可越过前排，不受阻挡衰减
+ * - 目标在前排、前排全灭或无站位数据时倍率为 1
+ *
+ * 仅作用于指向性攻击（普攻/技能/物品/宠物攻击）；持续伤害与反伤
+ * 为非指向性伤害，不受站位影响。
+ *
+ * @param targetRow - 目标所在排（undefined 表示无站位数据）
+ * @param hasFrontRowBlocker - 目标同侧前排是否有存活敌人
+ * @param damageType - 伤害类型
+ * @returns 伤害倍率（1 或小于 1）
+ */
+export function computePositionDamageMultiplier(
+  targetRow: 'front' | 'back' | undefined,
+  hasFrontRowBlocker: boolean,
+  damageType: DamageType
+): number {
+  if (targetRow !== 'back' || !hasFrontRowBlocker) return 1;
+  if (damageType !== 'physical') return 1;
+  return 1 - BACK_ROW_DAMAGE_REDUCTION_PERCENT / 100;
 }

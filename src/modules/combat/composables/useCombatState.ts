@@ -8,11 +8,11 @@ import { ref, computed, shallowRef } from 'vue';
 import type { CombatState, CombatResult, CombatLog } from '../types';
 import type { EnemyInstance } from '@/modules/enemy';
 import type { BossIntro, BossInstance } from '@/modules/boss';
-import type { Effect, EffectContainer } from '../effects';
+import type { Effect, EffectContainer, DamageType } from '../effects';
 import type { ResourceSystem } from '../resources';
 import type { ICombatContext } from '../combatContext';
 import type { AreaLootPool } from '@/modules/exploration/types';
-import { isBossCombat } from '../service';
+import { isBossCombat, computePositionDamageMultiplier } from '../service';
 import {
   createEmptyContainer,
   createDefaultRegistry,
@@ -220,6 +220,28 @@ export function useCombatState(ctx: ICombatContext) {
     addEffectToContainer(playerEffects.value, effect, effectRegistry);
   }
 
+  /**
+   * 站位减伤规则（P17-022）
+   *
+   * 后排目标在前排仍有存活敌人时，受到的物理伤害按
+   * `BACK_ROW_DAMAGE_REDUCTION_PERCENT` 衰减（前排阻挡）；
+   * 魔法伤害/前排目标/无站位数据原样返回。
+   * 由各指向性攻击路径（普攻/技能/物品/宠物攻击）在伤害结算前调用。
+   *
+   * @param targetId - 目标敌人 ID
+   * @param damageType - 伤害类型
+   * @param damage - 站位规则前的伤害值
+   * @returns 站位规则后的伤害值
+   */
+  function applyPositionRules(targetId: string, damageType: DamageType, damage: number): number {
+    const targetRow = enemyPositions.value[targetId]?.row;
+    const hasFrontRowBlocker = enemies.value.some(
+      e => e.hp > 0 && enemyPositions.value[e.id]?.row === 'front'
+    );
+    const multiplier = computePositionDamageMultiplier(targetRow, hasFrontRowBlocker, damageType);
+    return Math.floor(damage * multiplier);
+  }
+
   return {
     // 响应式状态
     state,
@@ -260,5 +282,6 @@ export function useCombatState(ctx: ICombatContext) {
     cleanup,
     reset,
     addEffectToPlayer,
+    applyPositionRules,
   };
 }

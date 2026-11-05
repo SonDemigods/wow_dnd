@@ -169,6 +169,25 @@ describe('CombatPopup 战斗弹窗组件', () => {
     expect(uiClickSpy).toHaveBeenCalledWith({ source: 'combat_attack' });
   });
 
+  it('点击 .defend-btn 触发 combatStore.playerAction({type:"defend"})（P17-024）', async () => {
+    const pinia = createStubPinia();
+    const { combatStore } = setupFightState();
+    vi.mocked(combatStore.playerAction).mockResolvedValue({
+      success: true,
+      type: 'defend',
+      message: '进入防御姿态！',
+    });
+
+    const wrapper = mount(CombatPopup, {
+      global: { plugins: [pinia] },
+    });
+
+    await wrapper.find('.defend-btn').trigger('click');
+    await flushPromises();
+
+    expect(combatStore.playerAction).toHaveBeenCalledWith({ type: 'defend' });
+  });
+
   it('点击 .skip-btn 触发 combatStore.skipTurn', async () => {
     const pinia = createStubPinia();
     const { combatStore } = setupFightState();

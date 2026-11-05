@@ -461,6 +461,17 @@ export const DEFEND_DEFENSE_BONUS = 10;
  */
 export const DEFEND_DURATION_TURNS = 2;
 
+/**
+ * 站位规则：后排受物理伤害衰减百分比（P17-022）
+ *
+ * 3×2 前后排网格此前仅 UI 消费（布阵纯展示）。站位规则：
+ * 后排目标在前排仍有存活敌人时，受到的物理伤害按本值衰减
+ * （前排阻挡）；魔法伤害可越过前排不受影响，前排目标亦不受影响。
+ *
+ * @see src/modules/combat/service.ts computePositionDamageMultiplier
+ */
+export const BACK_ROW_DAMAGE_REDUCTION_PERCENT = 20;
+
 // ==================== Boss 机制参数 ====================
 
 /**

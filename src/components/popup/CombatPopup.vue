@@ -176,6 +176,10 @@
           <button v-if="isPetClass" :class="['action-btn', 'pet-btn', petBtnFx]" @click="openPetSummonModal" :disabled="!canAct">
             <BaseIcon name="game-icons:imp" gradient="buff" :size="16" /> {{ hasActivePet ? '宠物' : '召唤' }}
           </button>
+          <!-- P17-024：防御姿态（挂 defend_stance 减伤，结束回合） -->
+          <button class="action-btn defend-btn" @click="doAction('defend')" :disabled="!canAct">
+            <BaseIcon name="game-icons:shield" gradient="metal" :size="16" /> 防御
+          </button>
           <button class="action-btn item-btn" @click="openItemModal" :disabled="!canAct || !hasConsumables">
             <BaseIcon name="potion-ball" gradient="heal" :size="16" /> 物品
           </button>
@@ -1323,6 +1327,7 @@ onUnmounted(() => {
 .action-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); border-color: @color-dim-gray; }
 .action-btn:disabled { opacity: @opacity-disabled; cursor: not-allowed; }
 .attack-btn:hover:not(:disabled) { border-color: @color-danger-accent; background: rgba(233, 69, 96, 0.15); }
+.defend-btn:hover:not(:disabled) { border-color: @skill-blue; background: rgba(0, 153, 255, 0.15); }
 .item-btn:hover:not(:disabled) { border-color: @heal-hp; background: rgba(76, 175, 80, 0.15); }
 .skip-btn:hover:not(:disabled) { border-color: @log-system; background: rgba(251, 191, 36, 0.15); }
 .flee-btn:hover:not(:disabled) { border-color: @color-dodge; background: rgba(136, 136, 136, 0.15); }
