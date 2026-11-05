@@ -1,31 +1,21 @@
 /**
- * @fileoverview 战斗 AI 策略与目标选择器单元测试
+ * @fileoverview 战斗 AI 策略单元测试
  * @description 覆盖：
  * 1. 4 种 AI 策略：AggressiveStrategy / DefensiveStrategy / BalancedStrategy / BossPhaseStrategy
  *    - 各 HP 百分比阈值下的决策分支
  *    - Math.random 概率边界（mock 确定性测试）
  *    - 无技能/只有治疗技能/只有攻击技能的回退行为
- * 2. 3 种目标选择器：ThreatBasedTargetSelector / RandomTargetSelector / LowestHpTargetSelector
- *    - 空数组 / 单元素 / 多元素场景
- *    - 仇恨优先 + 同仇恨 HP 最低优先
- *    - Math.random 随机选择
- * 3. getTargetSelector 工厂函数：注册名查询 + 未知名回退
+ *
+ * P17-021：目标选择器（targetSelection.ts）为无调用点的死代码，已随其用例一并删除。
  */
-import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   AggressiveStrategy,
   DefensiveStrategy,
   BalancedStrategy,
   BossPhaseStrategy,
 } from '@/modules/combat/ai/strategies';
-import {
-  ThreatBasedTargetSelector,
-  RandomTargetSelector,
-  LowestHpTargetSelector,
-  getTargetSelector,
-} from '@/modules/combat/ai/targetSelection';
-import type { BattleContext, AiDecision } from '@/modules/combat/ai/types';
-import type { Combatant } from '@/modules/combat/ai/targetSelection';
+import type { BattleContext } from '@/modules/combat/ai/types';
 import type { EnemyInstance } from '@/modules/enemy/types';
 import { createRngFromFn, type Rng } from '@/utils/rng';
 
@@ -33,9 +23,9 @@ import { createRngFromFn, type Rng } from '@/utils/rng';
 // 工厂函数
 // ============================================================
 
-/** 构造一个最小 EnemyInstance（策略中未使用其字段） */
+/** 构造一个最小 EnemyInstance（策略中未使用其字段，可按需覆盖） */
 function makeEnemy(overrides: Partial<EnemyInstance> = {}): EnemyInstance {
-  return { id: 'enemy_1' } as unknown as EnemyInstance;
+  return { id: 'enemy_1', ...overrides } as unknown as EnemyInstance;
 }
 
 function makeCtx(overrides: Partial<BattleContext> = {}): BattleContext {
@@ -52,21 +42,8 @@ function makeCtx(overrides: Partial<BattleContext> = {}): BattleContext {
   };
 }
 
-function makeCombatant(overrides: Partial<Combatant> = {}): Combatant {
-  return {
-    id: 'c_1',
-    name: 'combatant',
-    hp: 100,
-    maxHp: 100,
-    threat: 0,
-    isPlayer: false,
-    ...overrides,
-  };
-}
-
 const attackSkill = { id: 'fireball', name: '火球术' };
 const healSkill = { id: 'heal', name: '治疗术', isHeal: true };
-const buffSkill = { id: 'rage', name: '激怒', isBuff: true };
 
 // ============================================================
 // AggressiveStrategy — 激进型
@@ -449,210 +426,6 @@ describe('BossPhaseStrategy Boss 阶段型', () => {
       });
       expect(strategy.decideAction(enemy, ctx).type).toBe('basic_attack');
     });
-  });
-});
-
-// ============================================================
-// ThreatBasedTargetSelector — 仇恨优先
-// ============================================================
-
-describe('ThreatBasedTargetSelector 仇恨优先', () => {
-  const selector = new ThreatBasedTargetSelector();
-
-  it('name 为 "threat_based"', () => {
-    expect(selector.name).toBe('threat_based');
-  });
-
-  it('空数组返回 null', () => {
-    expect(selector.select([])).toBeNull();
-  });
-
-  it('单元素直接返回', () => {
-    const c = makeCombatant({ id: 'only' });
-    expect(selector.select([c])).toBe(c);
-  });
-
-  it('选择仇恨值最高的目标', () => {
-    const low = makeCombatant({ id: 'low', threat: 10 });
-    const high = makeCombatant({ id: 'high', threat: 50 });
-    expect(selector.select([low, high])).toBe(high);
-  });
-
-  it('仇恨值相同时选择 HP 较低的目标', () => {
-    const highHp = makeCombatant({ id: 'h1', threat: 50, hp: 80 });
-    const lowHp = makeCombatant({ id: 'h2', threat: 50, hp: 30 });
-    expect(selector.select([highHp, lowHp])).toBe(lowHp);
-  });
-
-  it('无 threat 字段时视为 0', () => {
-    const c1 = makeCombatant({ id: 'c1' }); // threat=0（默认）
-    const c2 = makeCombatant({ id: 'c2', threat: undefined });
-    // 两者 threat 都为 0，选 HP 较低的 c2（hp=100 相同，选第一个）
-    const c2Full = makeCombatant({ id: 'c2', threat: undefined, hp: 100 });
-    expect(selector.select([c1, c2Full])).toBe(c1);
-  });
-
-  it('best（首个候选）无 threat 字段时走 ?? 0 回退分支', () => {
-    // 首次 reduce 迭代 best=first（threat undefined → 0），current=second（threat=5）
-    // 5 > 0 → 返回 second，触发 best.threat ?? 0 的 ?? 回退
-    const first = makeCombatant({ id: 'first', threat: undefined, hp: 100 });
-    const second = makeCombatant({ id: 'second', threat: 5, hp: 100 });
-    expect(selector.select([first, second])).toBe(second);
-  });
-
-  it('多目标时正确选出最高仇恨', () => {
-    const a = makeCombatant({ id: 'a', threat: 10, hp: 100 });
-    const b = makeCombatant({ id: 'b', threat: 30, hp: 50 });
-    const c = makeCombatant({ id: 'c', threat: 20, hp: 80 });
-    expect(selector.select([a, b, c])).toBe(b);
-  });
-
-  it('不修改候选数组', () => {
-    const candidates = [makeCombatant({ id: 'a' }), makeCombatant({ id: 'b' })];
-    const snapshot = [...candidates];
-    selector.select(candidates);
-    expect(candidates).toEqual(snapshot);
-  });
-});
-
-// ============================================================
-// RandomTargetSelector — 随机选择
-// ============================================================
-
-describe('RandomTargetSelector 随机选择', () => {
-  const selector = new RandomTargetSelector();
-
-  it('name 为 "random"', () => {
-    expect(selector.name).toBe('random');
-  });
-
-  it('空数组返回 null', () => {
-    expect(selector.select([])).toBeNull();
-  });
-
-  it('单元素直接返回', () => {
-    const c = makeCombatant({ id: 'only' });
-    expect(selector.select([c])).toBe(c);
-  });
-
-  it('Math.random=0 时选第一个', () => {
-    vi.spyOn(Math, 'random').mockReturnValue(0);
-    const a = makeCombatant({ id: 'a' });
-    const b = makeCombatant({ id: 'b' });
-    expect(selector.select([a, b])).toBe(a);
-  });
-
-  it('Math.random=0.5 时选中间（floor(0.5*2)=1）', () => {
-    vi.spyOn(Math, 'random').mockReturnValue(0.5);
-    const a = makeCombatant({ id: 'a' });
-    const b = makeCombatant({ id: 'b' });
-    expect(selector.select([a, b])).toBe(b);
-  });
-
-  it('Math.random=0.999 时选最后一个', () => {
-    vi.spyOn(Math, 'random').mockReturnValue(0.999);
-    const a = makeCombatant({ id: 'a' });
-    const b = makeCombatant({ id: 'b' });
-    const c = makeCombatant({ id: 'c' });
-    // floor(0.999 * 3) = floor(2.997) = 2 → 第三个
-    expect(selector.select([a, b, c])).toBe(c);
-  });
-
-  it('Math.random=1 时不会越界（floor(1*3)=3 越界，但 mock 返回 1 实际不会发生）', () => {
-    // 实际 Math.random 返回 [0, 1)，mock 返回 1 是边界测试
-    // floor(1 * 2) = 2，数组长度 2 → 越界返回 undefined
-    // 但真实场景不会发生，此处验证 floor 行为
-    vi.spyOn(Math, 'random').mockReturnValue(0.99);
-    const a = makeCombatant({ id: 'a' });
-    const b = makeCombatant({ id: 'b' });
-    // floor(0.99 * 2) = floor(1.98) = 1 → 第二个
-    expect(selector.select([a, b])).toBe(b);
-  });
-});
-
-// ============================================================
-// LowestHpTargetSelector — 最低 HP
-// ============================================================
-
-describe('LowestHpTargetSelector 最低 HP', () => {
-  const selector = new LowestHpTargetSelector();
-
-  it('name 为 "lowest_hp"', () => {
-    expect(selector.name).toBe('lowest_hp');
-  });
-
-  it('空数组返回 null', () => {
-    expect(selector.select([])).toBeNull();
-  });
-
-  it('单元素直接返回', () => {
-    const c = makeCombatant({ id: 'only' });
-    expect(selector.select([c])).toBe(c);
-  });
-
-  it('选择 HP 最低的目标', () => {
-    const high = makeCombatant({ id: 'high', hp: 80 });
-    const low = makeCombatant({ id: 'low', hp: 20 });
-    expect(selector.select([high, low])).toBe(low);
-  });
-
-  it('HP 相同时选第一个（reduce 行为）', () => {
-    const a = makeCombatant({ id: 'a', hp: 50 });
-    const b = makeCombatant({ id: 'b', hp: 50 });
-    expect(selector.select([a, b])).toBe(a);
-  });
-
-  it('多目标时正确选出最低 HP', () => {
-    const a = makeCombatant({ id: 'a', hp: 100 });
-    const b = makeCombatant({ id: 'b', hp: 30 });
-    const c = makeCombatant({ id: 'c', hp: 80 });
-    expect(selector.select([a, b, c])).toBe(b);
-  });
-
-  it('HP=0 的目标也会被选中（斩杀优先）', () => {
-    const alive = makeCombatant({ id: 'alive', hp: 50 });
-    const dying = makeCombatant({ id: 'dying', hp: 0 });
-    expect(selector.select([alive, dying])).toBe(dying);
-  });
-});
-
-// ============================================================
-// getTargetSelector — 工厂函数
-// ============================================================
-
-describe('getTargetSelector 工厂函数', () => {
-  it('传入 "threat_based" 返回 ThreatBasedTargetSelector', () => {
-    const s = getTargetSelector('threat_based');
-    expect(s).toBeInstanceOf(ThreatBasedTargetSelector);
-    expect(s.name).toBe('threat_based');
-  });
-
-  it('传入 "random" 返回 RandomTargetSelector', () => {
-    const s = getTargetSelector('random');
-    expect(s).toBeInstanceOf(RandomTargetSelector);
-    expect(s.name).toBe('random');
-  });
-
-  it('传入 "lowest_hp" 返回 LowestHpTargetSelector', () => {
-    const s = getTargetSelector('lowest_hp');
-    expect(s).toBeInstanceOf(LowestHpTargetSelector);
-    expect(s.name).toBe('lowest_hp');
-  });
-
-  it('未知名称回退到 threat_based', () => {
-    const s = getTargetSelector('unknown_selector');
-    expect(s).toBeInstanceOf(ThreatBasedTargetSelector);
-  });
-
-  it('空字符串回退到 threat_based', () => {
-    const s = getTargetSelector('');
-    expect(s).toBeInstanceOf(ThreatBasedTargetSelector);
-  });
-
-  it('相同名称返回同一实例（单例注册表）', () => {
-    const a = getTargetSelector('threat_based');
-    const b = getTargetSelector('threat_based');
-    expect(a).toBe(b);
   });
 });
 
