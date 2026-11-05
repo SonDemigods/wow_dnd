@@ -190,6 +190,8 @@ function makeBossMock() {
     initBossFeatures: vi.fn(),
     applyMechanicEffect: vi.fn(),
     scaleBossEffectValue: vi.fn(),
+    // P17-020：敌方回合击杀需 Boss 复活判定
+    checkBossRevive: vi.fn(() => false),
   } as never;
 }
 
@@ -918,6 +920,57 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       // 然后 advanceToNextUnit 推进：(1+1)%2 = 0（player）
       expect(state.currentInitiativeIndex.value).toBe(0);
       expect(state.turn.value).toBe('player');
+    });
+
+    it('敌方回合内被反伤击杀时逐杀触发 onKill 并即时胜利判定（P17-020）', () => {
+      const state = makeStateMock();
+      const enemy = makeEnemy({ id: 'e1', hp: 50 });
+      state.enemies = computed(() => [enemy]);
+      state.initiativeOrder.value = ['player', 'e1'];
+      state.currentInitiativeIndex.value = 1;
+      const resourceOnKill = vi.fn();
+      state.resourceSystems.value = [{ onKill: resourceOnKill }];
+      const passive = makePassiveMock();
+      const setBonusOnKill = vi.fn();
+      const endCombat = vi.fn();
+      const enemyAction = makeEnemyActionMock();
+      // 荆棘反伤击杀攻击者
+      enemyAction.enemyAction.mockImplementation(() => { enemy.hp = 0; });
+
+      const init = useInitiative(
+        state, makeLogMock(), makeMockCtx(), enemyAction, makeBossMock(), endCombat, passive, undefined,
+        { onKill: setBonusOnKill } as never,
+      );
+      init.singleEnemyTurn('e1');
+
+      // P17-020：原实现仅由下一轮 tickAllEffects 兜底，击杀收益丢失、胜利确认滞后
+      expect(resourceOnKill).toHaveBeenCalledTimes(1);
+      expect(passive.onKill).toHaveBeenCalledTimes(1);
+      expect(setBonusOnKill).toHaveBeenCalledTimes(1);
+      expect(endCombat).toHaveBeenCalledWith('victory');
+    });
+
+    it('敌方回合内击杀单个敌人（未清场）时触发 onKill 但不结束战斗（P17-020）', () => {
+      const state = makeStateMock();
+      const e1 = makeEnemy({ id: 'e1', hp: 50 });
+      const e2 = makeEnemy({ id: 'e2', hp: 50 });
+      state.enemies = computed(() => [e1, e2]);
+      state.initiativeOrder.value = ['player', 'e1', 'e2'];
+      state.currentInitiativeIndex.value = 1;
+      const resourceOnKill = vi.fn();
+      state.resourceSystems.value = [{ onKill: resourceOnKill }];
+      const endCombat = vi.fn();
+      const enemyAction = makeEnemyActionMock();
+      enemyAction.enemyAction.mockImplementation(() => { e1.hp = 0; });
+
+      const init = useInitiative(
+        state, makeLogMock(), makeMockCtx(), enemyAction, makeBossMock(), endCombat, makePassiveMock(), undefined,
+        { onKill: vi.fn() } as never,
+      );
+      init.singleEnemyTurn('e1');
+
+      expect(resourceOnKill).toHaveBeenCalledTimes(1);
+      expect(endCombat).not.toHaveBeenCalled();
     });
 
     it('敌人活着时执行 enemyAction 并推进回合', () => {

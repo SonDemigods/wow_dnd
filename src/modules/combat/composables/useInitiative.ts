@@ -597,12 +597,30 @@ export function useInitiative(
     }
 
     // 执行敌人行动
+    // P17-020：行动前快照存活敌人，用于识别敌方回合内的击杀来源（荆棘反伤等）
+    const aliveBefore = new Set(state.enemies.value.filter(en => en.hp > 0).map(en => en.id));
     enemyAction.enemyAction(e, { skillsDisabled });
 
     // 检查玩家是否死亡
     if (ctx.character.hp <= 0) {
       endCombat('defeat');
       // P2 BIZ-3 修复：移除重复的 saveLogs 调用，endCombat 内部已调用 log.saveLogs()
+      return;
+    }
+
+    // P17-020 修复：敌方回合内的击杀来源（荆棘反伤等）逐杀触发 onKill 并即时胜利判定。
+    // 原实现仅由下一轮 tickAllEffects 兜底，击杀收益丢失、胜利确认滞后
+    for (const en of state.enemies.value) {
+      if (en.hp > 0 || !aliveBefore.has(en.id)) continue;
+      // BIZ-6：Boss 复活机制优先，复活成功不触发击杀收益
+      if (boss.checkBossRevive(en)) continue;
+      state.resourceSystems.value.forEach(sys => sys.onKill?.());
+      passive?.onKill();
+      // P14-307：套装 on_kill 触发效果
+      setBonusHooks?.onKill((p) => defaultRng.bool(p));
+    }
+    if (state.enemies.value.length > 0 && state.enemies.value.every(en => en.hp <= 0)) {
+      endCombat('victory');
       return;
     }
 
