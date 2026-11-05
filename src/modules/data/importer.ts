@@ -459,40 +459,43 @@ export class ImportService implements IImportService {
           db.runtime_shopSoldItemsByChar,
         ],
         async () => {
-          // 辅助函数：Record 形状数据有数据则 clear+bulkPut，否则计入 skipped
-          // P9-018 修复：导入前有数据时 clear 目标表，避免旧数据残留。
-          // P15-900 修复：clear 必须收敛到"确实有数据"分支内——原实现在判空前无条件
-          // clear，旧版本备份缺少某表字段（或该表为空）时会把目标表清空且仅记 skipped，
-          // 同事务又写回 data_initialized，重启后 initializer 跳过补种 → 配置表永久清空。
-          // 现改为：仅当备份带该表非空数据时才 clear+bulkPut；空/缺失一律不动目标表。
-          const bulkPutIfNotEmpty = async <T>(
+          // 辅助函数：Record 形状数据按快照语义导入——字段存在即 clear+bulkPut 覆盖目标表
+          // P9-018 修复：导入前 clear 目标表，避免旧数据残留。
+          // P15-900 修复：原实现在判空前无条件 clear，旧版本备份缺少某表字段时会把
+          // 目标表清空且仅记 skipped，同事务又写回 data_initialized，重启后
+          // initializer 跳过补种 → 配置表永久清空。
+          // P17-019 修复：P15-900 把"字段缺失"与"字段存在但为空"一并跳过，
+          // 迁移链/快照的空表态（{}/[]）无从生效，目标表旧数据残留成混合态。
+          // 现按字段存在性分流：缺失（undefined/null，或非对象畸形值）→ 跳过不动
+          // （P15-900 语义，旧备份缺表不清库）；字段存在（含空）→ clear+bulkPut
+          // 恢复快照语义（空表 bulkPut 空集合即仅清空残留）。
+          const bulkPutIfPresent = async <T>(
             table: Table,
             record: Record<string, T> | undefined,
             storeName: string
           ) => {
-            if (record && Object.keys(record).length > 0) {
-              await table.clear();
-              await table.bulkPut(Object.values(record));
-              importedStores.push(storeName);
-            } else {
+            if (record === undefined || record === null || typeof record !== 'object') {
               skippedStores.push(storeName);
+              return;
             }
+            await table.clear();
+            await table.bulkPut(Object.values(record));
+            importedStores.push(storeName);
           };
 
-          // 辅助函数：数组形状数据有数据则 clear+bulkPut，否则计入 skipped（CODE-34）
-          // P15-900 修复：同上，clear 收敛到有数据分支，避免空/缺失备份清空目标表
-          const bulkPutArrayIfNotEmpty = async (
+          // 辅助函数：数组形状数据按快照语义导入（CODE-34），分流口径同上
+          const bulkPutArrayIfPresent = async (
             table: Table,
             items: readonly unknown[] | undefined,
             storeName: string
           ) => {
-            if (items && items.length > 0) {
-              await table.clear();
-              await table.bulkPut(items as unknown[]);
-              importedStores.push(storeName);
-            } else {
+            if (!Array.isArray(items)) {
               skippedStores.push(storeName);
+              return;
             }
+            await table.clear();
+            await table.bulkPut(items as unknown[]);
+            importedStores.push(storeName);
           };
 
           // P16-001 辅助：商店运行时行规范化。表主键已改为复合键 [characterId+shopId]，
@@ -510,36 +513,39 @@ export class ImportService implements IImportService {
               : undefined;
 
           // Record 形状的表（角色表 + 运行时表）
-          await bulkPutIfNotEmpty(db.char_data, data.characters, 'char_data');
-          await bulkPutIfNotEmpty(db.char_inventory, data.inventory, 'char_inventory');
+          await bulkPutIfPresent(db.char_data, data.characters, 'char_data');
+          await bulkPutIfPresent(db.char_inventory, data.inventory, 'char_inventory');
           // P10-002 修复：char_quests 改为数组形状导入（每角色多行），避免 Record 折叠丢失
-          await bulkPutArrayIfNotEmpty(db.char_quests, data.quests, 'char_quests');
-          await bulkPutIfNotEmpty(db.char_equipment, data.equipment, 'char_equipment');
-          await bulkPutIfNotEmpty(db.char_skills, data.skills, 'char_skills');
-          await bulkPutIfNotEmpty(db.char_exploration, data.exploration, 'char_exploration');
-          await bulkPutIfNotEmpty(db.runtime_combatLogs, data.combat, 'runtime_combatLogs');
-          await bulkPutIfNotEmpty(db.runtime_gameState, data.gameState, 'runtime_gameState');
-          await bulkPutIfNotEmpty(db.runtime_mapState, data.mapState, 'runtime_mapState');
-          await bulkPutIfNotEmpty(db.runtime_shopItemsByChar, normalizeShopRows(data.shopItems), 'runtime_shopItemsByChar');
+          await bulkPutArrayIfPresent(db.char_quests, data.quests, 'char_quests');
+          await bulkPutIfPresent(db.char_equipment, data.equipment, 'char_equipment');
+          await bulkPutIfPresent(db.char_skills, data.skills, 'char_skills');
+          await bulkPutIfPresent(db.char_exploration, data.exploration, 'char_exploration');
+          await bulkPutIfPresent(db.runtime_combatLogs, data.combat, 'runtime_combatLogs');
+          await bulkPutIfPresent(db.runtime_gameState, data.gameState, 'runtime_gameState');
+          await bulkPutIfPresent(db.runtime_mapState, data.mapState, 'runtime_mapState');
+          await bulkPutIfPresent(db.runtime_shopItemsByChar, normalizeShopRows(data.shopItems), 'runtime_shopItemsByChar');
           // P7-001 修复：补齐回购表导入
-          await bulkPutIfNotEmpty(db.runtime_shopSoldItemsByChar, normalizeShopRows(data.shopSoldItems), 'runtime_shopSoldItemsByChar');
+          await bulkPutIfPresent(db.runtime_shopSoldItemsByChar, normalizeShopRows(data.shopSoldItems), 'runtime_shopSoldItemsByChar');
 
           // adventureLog：转换为 AdventureLogData[] 后统一处理
           // P9-060 修复：保留备份中的原始 updatedAt 时间戳，而非用 Date.now()
           // 兼容旧格式（Record<string, LogEntry[]>）：若 adventureLog 为对象则降级为 Date.now()
-          const adventureLogEntries: AdventureLogData[] = Array.isArray(data.adventureLog)
-            ? data.adventureLog
-            : data.adventureLog
-              ? Object.entries(data.adventureLog as unknown as Record<string, LogEntry[]>).map(
-                  ([characterId, entries]) => ({
-                    characterId,
-                    entries,
-                    // 旧版备份无 updatedAt 字段，用当前时间降级（仅影响旧存档导入）
-                    updatedAt: Date.now()
-                  })
-                )
-              : [];
-          await bulkPutArrayIfNotEmpty(
+          // P17-019 修复：缺失字段不得折成 [] 参与导入——那会把"备份不覆盖该表"
+          // 误当成"空快照"清空目标表（P15-900 语义要求缺失即跳过不动）。
+          const adventureLogEntries: AdventureLogData[] | undefined =
+            data.adventureLog === undefined || data.adventureLog === null
+              ? undefined
+              : Array.isArray(data.adventureLog)
+                ? data.adventureLog
+                : Object.entries(data.adventureLog as unknown as Record<string, LogEntry[]>).map(
+                    ([characterId, entries]) => ({
+                      characterId,
+                      entries,
+                      // 旧版备份无 updatedAt 字段，用当前时间降级（仅影响旧存档导入）
+                      updatedAt: Date.now()
+                    })
+                  );
+          await bulkPutArrayIfPresent(
             db.runtime_adventureLogs,
             adventureLogEntries,
             'runtime_adventureLogs'
@@ -548,7 +554,7 @@ export class ImportService implements IImportService {
           // CODE-34：数组形状的配置表通过 TABLES_TO_BACKUP 配置驱动，
           // 消除 11 处结构相同的 if/else；断言收敛在 getTable 内部（CODE-5）
           for (const { field, table, storeName } of TABLES_TO_BACKUP) {
-            await bulkPutArrayIfNotEmpty(getTable<unknown>(db, table), data[field], storeName);
+            await bulkPutArrayIfPresent(getTable<unknown>(db, table), data[field], storeName);
           }
 
           // P15-902 修复：提交前回调在同一事务内执行（如迁移版本戳写入），

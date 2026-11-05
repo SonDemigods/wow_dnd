@@ -2,7 +2,7 @@
  * @fileoverview P15 系列缺陷回归测试：data/importer.ts 与 data/migrations/service.ts
  *
  * 覆盖：
- * - P15-900：备份缺表/空表不得清空目标表（clear 收敛到有数据分支）
+ * - P15-900：备份缺表不得清空目标表（空表语义已由 P17-019 修订：字段存在但为空→清空恢复快照）
  * - P15-901：旧战斗日志行缺 battleLogId 时导入规范化回填，不再 DataError
  * - P15-902：importData 的 onBeforeCommit 回调与数据写入同事务原子推进
  * - P15-903：角色键控记录归属校验，越权/孤立记录被剔除并上报
@@ -59,7 +59,7 @@ function extractVersion(service: object, data: BackupData): number | undefined {
   }).extractBackupDataVersion(data);
 }
 
-describe('P15-900 导入缺表/空表不清空目标表', () => {
+describe('P15-900 导入缺表不清空目标表', () => {
   let service: InstanceType<typeof ImportService>;
 
   beforeEach(async () => {

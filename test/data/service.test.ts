@@ -1044,20 +1044,29 @@ describe('ImportService 数据导入服务', () => {
       expect(await db.runtime_gameState.count()).toBeGreaterThan(0);
     });
 
-    it('空备份数据时所有表计入 skippedStores', async () => {
-      // Arrange：清空数据库后创建备份（所有数据为空，checksum 由 createBackup 正确计算）
+    it('备份字段存在但为空时清空目标表残留数据（P17-019 空表语义）', async () => {
+      // Arrange：清空数据库后创建"空快照"备份（checksum 由 createBackup 正确计算）
       await clearAllTables();
       // P15-904：即使是"空数据"备份也必须携带版本戳，否则导入被拒绝
       await markDataMigrated(CURRENT_DATA_VERSION, APP_VERSION);
       const emptyBackup = await backupService.createBackup();
       const file = backupToFile(emptyBackup);
 
+      // 导入前制造目标表残留数据（模拟"备份快照为空、目标库有旧数据"的混合态）
+      await db.config_factions.put({
+        id: 'faction_stale', name: '残留阵营', icon: 'shield', color: '#000', description: '',
+      });
+      await db.runtime_combatLogs.put(makeCombatLog({ combatId: 'combat_stale', timestamp: 1000, battleLogId: 'battle_stale' }));
+
       // Act
       const result = await importService.importBackup(file);
 
-      // Assert：数据为空时所有表计入 skippedStores
+      // Assert：字段存在但为空 → 目标表旧数据被清空（空快照如实恢复），计入 importedStores
       expect(result.success).toBe(true);
-      expect(result.skippedStores.length).toBeGreaterThan(0);
+      expect(result.importedStores).toContain('config_factions');
+      expect(result.importedStores).toContain('runtime_combatLogs');
+      expect(await db.config_factions.count()).toBe(0);
+      expect(await db.runtime_combatLogs.count()).toBe(0);
     });
 
     it('无效数据（checksum 不匹配）时不导入并返回错误', async () => {

@@ -95,7 +95,9 @@ export class MigrationService {
       const migratedData = runMigrations(data, fromVersion);
 
       // 5. 写回迁移后的数据（复用 ImportService.importData）
-      //    P8-016 修复：importData 为覆盖式写入（bulkPut），不删除已有记录；迁移需删除场景需另行清理
+      //    P8-016 修复：importData 为覆盖式写入（bulkPut），不删除已有记录。
+      //    P17-019 修复：迁移链把某表清空（{}/[]）时，importData 按空快照 clear
+      //    目标表，"迁移需删除"场景不再残留旧数据成混合态（缺字段才跳过不动）。
       //    P15-902 修复：版本戳写入移入 importData 的同一事务（onBeforeCommit 回调）——
       //    原实现数据导入与版本戳 update 分属两事务，中途崩溃或 update 命中 0 行时
       //    数据已改写而 dataVersion 未升，重启后迁移链在已迁移数据上重跑、字段重复变换。
