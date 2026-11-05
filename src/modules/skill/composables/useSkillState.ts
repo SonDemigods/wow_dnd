@@ -6,12 +6,13 @@
  */
 import { ref, computed, shallowRef, triggerRef } from 'vue';
 import type { Skill, SkillBar, SkillType, SkillSlotIndex } from '../types';
+import { calculateTotalSkillPoints, calculateSpentSkillPoints, SKILL_RANK_RULES } from '../types';
 import { skillsDbService } from '../db';
 import { errorReporter } from '@/utils/errorReport';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { useCharacterStore } from '@/modules/character/store';
-import { useLogStore } from '@/modules/log/store';
-import { generateLogId } from '@/modules/log/service';
+import { useCharacterStore } from '@/modules/character';
+import { useLogStore } from '@/modules/log';
+import { generateLogId } from '@/modules/log';
 import { useGameStore } from '@/modules/game';
 
 /** 技能类型 → 中文名称映射表 */
@@ -87,6 +88,15 @@ export function useSkillState() {
     };
     skills.value.forEach(skill => { counts[skill.type]++; });
     return counts;
+  });
+
+  /**
+   * P17-010：剩余技能点 = 角色等级派生的总点数 - 已投入（各技能 rank-1 之和）。
+   * 与天赋点同口径（calculateTotalTalentPoints - calculateSpentPoints），点数不单独持久化。
+   */
+  const availableSkillPoints = computed(() => {
+    const characterStore = useCharacterStore();
+    return calculateTotalSkillPoints(characterStore.level) - calculateSpentSkillPoints(skills.value);
   });
 
   // ==================== 持久化 ====================
@@ -172,12 +182,18 @@ export function useSkillState() {
       const skillIds = Array.from(
         new Set([...skills.value.map(s => s.id), ...pendingSkillIds.value])
       );
+      // P17-010：技能等级随存档持久化（skillId → rank；rank 1 也显式写入，语义完整）
+      const skillRanks: Record<string, number> = {};
+      for (const s of skills.value) {
+        skillRanks[s.id] = s.rank ?? 1;
+      }
       await skillsDbService.saveSkillsData({
         characterId: charId,
         skills: skillIds,
         skillBar: skillBar.value,
         currentClass: characterStore.classId,
-        updatedAt: Date.now()
+        updatedAt: Date.now(),
+        skillRanks
       });
       // P15-410：写入成功后同步门禁基准，后续 persist 基于最新存档职业判定
       persistedClass.value = characterStore.classId;
@@ -285,7 +301,15 @@ export function useSkillState() {
       const resolvedIds = new Set(resolved.map(s => s.id));
       const missing = data.skills.filter(id => !resolvedIds.has(id));
       pendingSkillIds.value = missing;
-      skills.value = resolved;
+      // P17-010：恢复技能等级。必须浅拷贝模板对象——直接引用模板并写 rank 会污染模板缓存
+      const rankMap = data.skillRanks ?? {};
+      skills.value = resolved.map(s => {
+        const raw = rankMap[s.id];
+        const rank = typeof raw === 'number' && Number.isFinite(raw)
+          ? Math.min(SKILL_RANK_RULES.maxRank, Math.max(1, Math.floor(raw)))
+          : 1;
+        return { ...s, rank };
+      });
 
       if (missing.length > 0) {
         errorReporter.report(
@@ -408,6 +432,8 @@ export function useSkillState() {
     currentCharacterId, isLoading, cooldowns, pendingSkillIds,
     // 计算属性
     unlockedSkills, lockedSkills, equippedSkills, skillBarSlots, skillCountByType,
+    // P17-010：剩余技能点
+    availableSkillPoints,
     // 持久化 & 日志
     persist, logSkillLearned,
     // 模板加载

@@ -41,6 +41,8 @@ export const useSkillStore = defineStore('skills', () => {
     equippedSkills: state.equippedSkills,
     skillBarSlots: state.skillBarSlots,
     skillCountByType: state.skillCountByType,
+    // P17-010：剩余技能点
+    availableSkillPoints: state.availableSkillPoints,
 
     // 初始化 & 重置
     initialize,
@@ -49,6 +51,8 @@ export const useSkillStore = defineStore('skills', () => {
     // 学习
     learnSkill: learning.learnSkill,
     checkLevelUnlocks: learning.checkLevelUnlocks,
+    // P17-010：技能升级
+    upgradeSkill: learning.upgradeSkill,
 
     // 施放
     castSkill: casting.castSkill,

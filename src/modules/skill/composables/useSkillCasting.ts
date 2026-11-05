@@ -3,10 +3,10 @@
  * @description 提供技能施放逻辑和可用性检查。
  * @module skill/composables
  */
-import { useCharacterStore } from '@/modules/character/store';
-import { useTalentStore } from '@/modules/character/talents/store';
-import { useLogStore } from '@/modules/log/store';
-import { generateLogId } from '@/modules/log/service';
+import { useCharacterStore } from '@/modules/character';
+import { useTalentStore } from '@/modules/character/talents';
+import { useLogStore } from '@/modules/log';
+import { generateLogId } from '@/modules/log';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { canCastSkill } from '../service';
 import { calculateSkillDamage, calculateBuffValue } from '../service';
@@ -146,7 +146,8 @@ export function useSkillCasting(state: SkillState) {
         if (skill.buffs && skill.buffs.length > 0) {
           appliedEffects = skill.buffs.map(be => ({
             type: be.type,
-            value: calculateBuffValue(be, characterStore.effectiveStats),
+            // P17-010：增益效果随技能等级缩放（控制类在 calculateBuffValue 内排除）
+            value: calculateBuffValue(be, characterStore.effectiveStats, skill.rank ?? 1),
             turns: be.turns
           }));
         }

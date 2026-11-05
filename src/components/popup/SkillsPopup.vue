@@ -86,6 +86,19 @@
                   <span class="level-unlock-text">解锁等级 {{ selectedSkill.unlockLevel }}</span>
                 </template>
               </div>
+              <!-- P17-010：技能升级线（已学技能显示等级与升级入口） -->
+              <div v-if="isLearned(selectedSkill)" class="detail-rank">
+                <span class="rank-label">技能等级</span>
+                <span class="rank-value">{{ getRank(selectedSkill) }}/{{ SKILL_RANK_RULES.maxRank }}</span>
+                <span class="rank-points">剩余技能点 {{ availableSkillPoints }}</span>
+                <button
+                  class="action-btn upgrade"
+                  :disabled="!canUpgrade(selectedSkill)"
+                  @click="handleUpgrade(selectedSkill.id)"
+                >
+                  升级
+                </button>
+              </div>
             </div>
           </template>
           <EmptyState v-else icon="sword-clash" text="点击技能查看详情" />
@@ -103,7 +116,7 @@
 
 import { ref, computed, onMounted } from 'vue';
 import { RecycleScroller } from 'vue-virtual-scroller';
-import { useSkillStore } from '@/modules/skill';
+import { useSkillStore, SKILL_RANK_RULES } from '@/modules/skill';
 import { useCharacterStore } from '@/modules/character';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { useToast } from '@/composables/useToast';
@@ -153,7 +166,44 @@ const skillBarSlots = computed(() => {
 const { getSkillEffectText } = useSkillDisplay();
 
 function getEffectText(skill: Skill): string {
-  return getSkillEffectText(skill, characterStore.effectiveStats);
+  // P17-010：已学技能用运行时实例（携带 rank），展示值随技能等级缩放
+  const learned = skillsStore.skills.find(s => s.id === skill.id);
+  return getSkillEffectText(learned ?? skill, characterStore.effectiveStats);
+}
+
+// ==================== P17-010 技能升级线 ====================
+
+/** 剩余技能点 */
+const availableSkillPoints = computed(() => skillsStore.availableSkillPoints);
+
+/** 技能是否已学（已学才有等级与升级入口） */
+function isLearned(skill: Skill): boolean {
+  return skillsStore.skills.some(s => s.id === skill.id);
+}
+
+/** 已学技能的当前等级（模板缺省 1） */
+function getRank(skill: Skill): number {
+  return skillsStore.skills.find(s => s.id === skill.id)?.rank ?? 1;
+}
+
+/** 可升级判定：已学 + 未满级 + 剩余技能点足够 */
+function canUpgrade(skill: Skill): boolean {
+  return isLearned(skill)
+    && getRank(skill) < SKILL_RANK_RULES.maxRank
+    && availableSkillPoints.value >= SKILL_RANK_RULES.upgradeCost;
+}
+
+/** 升级技能并给出反馈 */
+async function handleUpgrade(skillId: string) {
+  eventBus.emit(GameEvents.UI_CLICK, { source: 'skill_upgrade' });
+  const success = await skillsStore.upgradeSkill(skillId);
+  const name = skillsStore.getSkill(skillId)?.name || '技能';
+  if (success) {
+    const newRank = skillsStore.skills.find(s => s.id === skillId)?.rank ?? 1;
+    toast.show({ message: `「${name}」提升到 ${newRank} 级`, type: 'success' });
+  } else {
+    toast.show({ message: '技能升级失败：技能点不足或已达等级上限', type: 'warning' });
+  }
 }
 
 function isSkillEquipped(skillId: string): boolean {
@@ -642,6 +692,32 @@ onMounted(async () => {
 
   .skills-scroller {
     max-height: 130px;
+  }
+}
+// ==================== P17-010 技能升级 ====================
+.detail-rank {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  .rank-label {
+    opacity: 0.75;
+    font-size: 12px;
+  }
+
+  .rank-value {
+    font-weight: 600;
+  }
+
+  .rank-points {
+    opacity: 0.75;
+    font-size: 12px;
+    margin-left: auto;
+  }
+
+  .action-btn.upgrade:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 }
 </style>

@@ -3,7 +3,7 @@
  * @description 提供技能装备、卸下和交换功能。
  * @module skill/composables
  */
-import { useCharacterStore } from '@/modules/character/store';
+import { useCharacterStore } from '@/modules/character';
 import { validateSkillBarSlot, isSkillEquipped } from '../service';
 import type { SkillState } from './useSkillState';
 import type { SkillSlotIndex } from '../types';
@@ -25,7 +25,8 @@ export function useSkillBar(state: SkillState) {
     if (isSkillEquipped(skillBar.value, skillId)) return false;
 
     if (!skills.value.some(s => s.id === skillId)) {
-      skills.value.push({ ...skill });
+      // P17-010：从模板直接装备时自动入列的技能默认 rank 1（与 learnSkill 同口径）
+      skills.value.push({ ...skill, rank: 1 });
     }
 
     skillBar.value.slots[slotIndex] = skillId;

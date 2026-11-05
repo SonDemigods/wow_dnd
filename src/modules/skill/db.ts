@@ -18,8 +18,9 @@
  * @module skill
  */
 
-import { db as gameDb, dbService } from '@/modules/data/core';
+import { db as gameDb, dbService } from '@/modules/data';
 import type { Skill, SkillBar, SkillsData, SkillType, SkillTemplateStorage } from './types';
+import { SKILL_RANK_RULES } from './types';
 import { isValidTargetType } from './service';
 import { toRawData } from '../../utils';
 
@@ -57,7 +58,8 @@ export class SkillsDbService {
         skills: clean.skills,
         skillBar: clean.skillBar,
         currentClass: clean.currentClass,
-        updatedAt: clean.updatedAt
+        updatedAt: clean.updatedAt,
+        skillRanks: clean.skillRanks
       });
     });
   }
@@ -93,9 +95,29 @@ export class SkillsDbService {
         skills,
         skillBar,
         currentClass: data.currentClass,
-        updatedAt: data.updatedAt
+        updatedAt: data.updatedAt,
+        skillRanks: this.normalizeSkillRanks(data.skillRanks)
       };
     });
+  }
+
+  /**
+   * 规范化技能等级表（P17-010）
+   *
+   * 仅保留合法条目：key 为非空字符串、value 为 [1, maxRank] 内的整数，
+   * 非法值（脏存档）直接丢弃回退为默认等级 1。
+   */
+  private normalizeSkillRanks(raw: Record<string, number> | undefined): Record<string, number> {
+    if (!raw || typeof raw !== 'object') return {};
+    const result: Record<string, number> = {};
+    for (const [id, value] of Object.entries(raw)) {
+      if (!id || typeof value !== 'number' || !Number.isFinite(value)) continue;
+      const rank = Math.floor(value);
+      if (rank >= 1 && rank <= SKILL_RANK_RULES.maxRank) {
+        result[id] = rank;
+      }
+    }
+    return result;
   }
 
   /**
@@ -137,7 +159,8 @@ export class SkillsDbService {
       // 4 个槽位全部为空
       skillBar: { slots: [null, null, null, null] },
       currentClass: null,
-      updatedAt: Date.now()
+      updatedAt: Date.now(),
+      skillRanks: {}
     };
   }
 

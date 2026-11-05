@@ -7,7 +7,8 @@
  */
 
 import type { Skill, SkillBar, SkillBuffEffect, SkillType, StatKey } from './types';
-import type { Stats } from '@/modules/character/types';
+import { skillRankMultiplier } from './types';
+import type { Stats } from '@/modules/character';
 
 // ============================================================================
 // 类型守卫
@@ -81,7 +82,8 @@ export function calculateSkillDamage(skill: Skill, stats: Stats, consumedAmount?
   // 原实现把 mana_restore 归入 isHeal，回蓝只取 heal 系数（0.30~0.56），约为设计值 60%。
   const isHeal = skill.type === 'health_restore';
   const coef = skill.effect.coefficient ?? getSkillCoefficient(skill.unlockLevel, isHeal ? 'heal' : 'damage');
-  const base = skill.effect.value + stats[statKey] * coef;
+  // P17-010：技能等级缩放（rank 1 = 1.0，每级 +10%），作用于属性加成后的基础值
+  const base = (skill.effect.value + stats[statKey] * coef) * skillRankMultiplier(skill.rank ?? 1);
 
   // 终结技缩放：消耗全部副资源，效果按数量线性缩放
   if (skill.scalingResource && consumedAmount && consumedAmount > 0) {
@@ -181,12 +183,23 @@ export function getSkillCoefficient(unlockLevel: number, type: 'damage' | 'heal'
  *
  * @param buffEffect - Buff/Debuff 效果配置（type + value）
  * @param stats - 角色核心属性
+ * @param rank - P17-010：技能等级（缺省 1；控制类不随等级缩放，维持控制收益稳定）
  * @returns 经过属性加成后的最终效果值
  *
  * @see SkillBuffEffect 效果配置类型定义
  * @see calculateSkillDamage buff/debuff 技能的伤害计算返回 0，实际效果通过此函数计算
  */
-export function calculateBuffValue(buffEffect: SkillBuffEffect, stats: Stats): number {
+export function calculateBuffValue(buffEffect: SkillBuffEffect, stats: Stats, rank: number = 1): number {
+  const base = computeBuffBase(buffEffect, stats);
+  // P17-010：控制类（stun/freeze/silence）不随技能等级缩放
+  if (buffEffect.type === 'stun' || buffEffect.type === 'freeze' || buffEffect.type === 'silence') {
+    return base;
+  }
+  return Math.floor(base * skillRankMultiplier(rank));
+}
+
+/** calculateBuffValue 的等级缩放前基础计算（属性加成公式本体） */
+function computeBuffBase(buffEffect: SkillBuffEffect, stats: Stats): number {
   const { type, value } = buffEffect;
 
   switch (type) {

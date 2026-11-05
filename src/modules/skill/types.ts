@@ -6,8 +6,8 @@
  */
 
 // P3-164：从独立文件导入 EffectType，消除 skill ↔ combat 模块间类型循环依赖
-import type { EffectType } from '@/modules/combat/effects/effect-type';
-import type { ResourceType } from '@/modules/combat/resources/types';
+import type { EffectType } from '@/modules/combat';
+import type { ResourceType } from '@/modules/combat';
 
 /**
  * 主属性键类型
@@ -176,6 +176,8 @@ export interface Skill {
   scalingResource?: ResourceType;
   scalingMultiplier?: number;
   generatesResource?: { type: ResourceType; amount: number };
+  /** P17-010：技能等级（1~SKILL_RANK_RULES.maxRank）。模板/敌方技能无此字段视为 1 */
+  rank?: number;
 }
 
 // ============================================================================
@@ -277,6 +279,64 @@ export interface SkillsData {
   skillBar: SkillBar;
   currentClass: string | null;
   updatedAt: number;
+  /** P17-010：技能等级表（skillId → rank，缺省视为 1，旧存档无此字段自动兼容） */
+  skillRanks?: Record<string, number>;
+}
+
+// ============================================================================
+// 技能等级规则（P17-010 技能升级线）
+// ============================================================================
+
+/**
+ * 技能等级规则常量（对齐 TALENT_POINT_RULES 的"点数=等级派生、消耗=分配"模型）
+ *
+ * - 技能点来源：角色每升 1 级获得 `pointsPerLevel` 点（总数 = 等级 × 每级点数）
+ * - 升级消耗：每技能提升 1 级消耗 `upgradeCost` 点，等级上限 `maxRank`
+ * - 效果缩放：技能等级每高 1 级，伤害/恢复/增益数值 × (1 + scalingPerRank)
+ */
+export const SKILL_RANK_RULES = {
+  /** 技能等级上限 */
+  maxRank: 5,
+  /** 每技能等级的效果缩放增量（rank 1 = 1.0，rank 5 = 1.4） */
+  scalingPerRank: 0.1,
+  /** 每次升级消耗的技能点 */
+  upgradeCost: 1,
+  /** 每角色等级提供的技能点 */
+  pointsPerLevel: 1,
+} as const;
+
+/**
+ * 技能等级效果倍率（P17-010）
+ * @param rank - 技能等级（非法值按 1 处理）
+ * @returns 效果倍率（rank 1 = 1.0）
+ */
+export function skillRankMultiplier(rank: number): number {
+  const normalized = Number.isFinite(rank) ? Math.min(SKILL_RANK_RULES.maxRank, Math.max(1, Math.floor(rank))) : 1;
+  return 1 + (normalized - 1) * SKILL_RANK_RULES.scalingPerRank;
+}
+
+/**
+ * 角色等级对应的技能点总数（P17-010）
+ * @param level - 角色等级
+ * @returns 可分配技能点总数（与已消耗点数之差为剩余点数）
+ */
+export function calculateTotalSkillPoints(level: number): number {
+  return Math.max(0, Math.floor(level)) * SKILL_RANK_RULES.pointsPerLevel;
+}
+
+/**
+ * 已消耗技能点（P17-010）：每个技能已投入 (rank - 1) × upgradeCost 点
+ * @param skills - 已学技能列表（读取各自 rank 字段，缺省视为 1）
+ * @returns 已消耗技能点总数
+ */
+export function calculateSpentSkillPoints(skills: Array<{ rank?: number }>): number {
+  return skills.reduce((sum, s) => {
+    const raw = s.rank;
+    const rank = typeof raw === 'number' && Number.isFinite(raw)
+      ? Math.min(SKILL_RANK_RULES.maxRank, Math.max(1, Math.floor(raw)))
+      : 1;
+    return sum + (rank - 1) * SKILL_RANK_RULES.upgradeCost;
+  }, 0);
 }
 
 /**
