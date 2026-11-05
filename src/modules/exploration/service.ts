@@ -3,7 +3,7 @@
  * @description 提供探索相关的纯计算函数，不持有状态、不调用 DB、不 emit 事件
  * @module exploration
  */
-import type { GridEventType, GridEventProbability, ExplorationCell, RandomEventResult, MultiOptionEventResult, GridGenerationConfig, CellType, WallSet, AreaEventTemplate, AreaLootPool } from './types';
+import type { GridEventType, GridEventProbability, ExplorationCell, RandomEventResult, RandomEventEffectType, MultiOptionEventResult, GridGenerationConfig, CellType, WallSet, AreaEventTemplate, AreaLootPool } from './types';
 import type { Item } from '@/modules/item/types';
 import { defaultRng, type Rng } from '@/utils/rng';
 import {
@@ -141,15 +141,22 @@ function getItemLevelForFilter(item: { level?: number; levelRequirement?: number
  * - 装备：按 `[minLevel-1, maxLevel+2]` 窗口过滤，保证掉落装备与区域等级匹配
  * - 消耗品/材料：仅按上限过滤——低级药水/材料是通用补给与任务收集物，
  *   不应因"等级过低"在高级区绝迹（否则高级区宝箱/掉落池空转、收集任务不可完成）
+ *
+ * P17-011 修复：装备上限不再仅锚定区域等级——宽段区域（如 [15,20]）加 +2 容差
+ * 会掉出高出角色 5 级的装备（拿到穿不上，TODO「装备掉落不合理」残留体感）。
+ * 传入 `characterLevel` 时额外钳制装备穿戴等级（levelRequirement ≤ 角色等级）；
+ * 不传保持纯区域口径（向后兼容，供不涉及角色语境的调用方使用）。
  */
 function isItemInAreaWindow(
   item: { kind?: string; level?: number; levelRequirement?: number; rarity: string },
   minLevel: number,
-  maxLevel: number
+  maxLevel: number,
+  characterLevel?: number
 ): boolean {
   const itemLevel = getItemLevelForFilter(item);
   if (itemLevel > maxLevel + 2) return false;
   if (item.kind === 'consumable' || item.kind === 'material') return true;
+  if (characterLevel !== undefined && itemLevel > characterLevel) return false;
   return itemLevel >= minLevel - 1;
 }
 
@@ -160,6 +167,7 @@ function isItemInAreaWindow(
  * @param maxLevel - 区域最高等级
  * @param maxPoolSize - 物品池最大数量
  * @param rng - 随机数生成器，默认使用基于 Math.random 的 defaultRng
+ * @param characterLevel - 角色等级（P17-011：装备掉落钳制到可穿戴等级），缺省仅按区域口径
  * @returns 筛选后的物品ID列表
  */
 export function buildItemPool(
@@ -167,9 +175,10 @@ export function buildItemPool(
   minLevel: number,
   maxLevel: number,
   maxPoolSize: number = ITEM_POOL_DEFAULT_MAX_SIZE,
-  rng: Rng = defaultRng
+  rng: Rng = defaultRng,
+  characterLevel?: number
 ): string[] {
-  const suitableItems = allItems.filter(item => isItemInAreaWindow(item, minLevel, maxLevel));
+  const suitableItems = allItems.filter(item => isItemInAreaWindow(item, minLevel, maxLevel, characterLevel));
   // BIZ-8：使用 Fisher-Yates 洗牌算法，避免 sort(random) 分布不均匀
   // rng.shuffle 返回新数组，不修改原数组，与原手动洗牌行为一致
   const shuffled = rng.shuffle(suitableItems);
@@ -195,19 +204,21 @@ export function buildItemPool(
  * @param allItems - 所有物品模板
  * @param minLevel - 区域最低等级
  * @param maxLevel - 区域最高等级
+ * @param characterLevel - 角色等级（P17-011：装备掉落钳制到可穿戴等级），缺省仅按区域口径
  * @returns 分类后的区域掉落池
  */
 export function buildLootPool(
   allItems: Item[],
   minLevel: number,
   maxLevel: number,
+  characterLevel?: number,
 ): AreaLootPool {
   const consumables: string[] = [];
   const materials: string[] = [];
   const equipmentByRarity: Record<string, string[]> = {};
 
   for (const item of allItems) {
-    if (!isItemInAreaWindow(item, minLevel, maxLevel)) continue;
+    if (!isItemInAreaWindow(item, minLevel, maxLevel, characterLevel)) continue;
 
     if (item.kind === 'consumable') {
       consumables.push(item.id);
@@ -297,6 +308,67 @@ export function generateEnemyForCell(monsterPool: string[], rng: Rng = defaultRn
 
 
 /**
+ * 通用事件风味变体（P17-027 随机事件池扩充）
+ *
+ * 每种效果类型提供多条文案/图标变体，事件触发时按 rng 均匀抽取，
+ * 缓解"同类事件永远同一句文案"的重复感。数值公式不变（仍在各分支内计算），
+ * 文案关键词与效果类型对齐（heal/mana 含"恢复"、exp/gold 含"获得"、
+ * damage 含"受到"、mpLoss 含"损失"），供文案-效果一致性测试锚定。
+ */
+interface GenericEventFlavor {
+  /** 建造消息文本（注入效果数值） */
+  message: (amount: number) => string;
+  /** 事件图标（Iconify 格式） */
+  icon: string;
+}
+
+const GENERIC_EVENT_FLAVORS: Record<RandomEventEffectType, GenericEventFlavor[]> = {
+  heal: [
+    { message: (n) => `发现神秘泉水，恢复了 ${n} 点生命值`, icon: 'game-icons:water-drop' },
+    { message: (n) => `治疗图腾的光芒扫过全身，恢复了 ${n} 点生命值`, icon: 'game-icons:star-altar' },
+    { message: (n) => `一株发光的草药散发着清香，恢复了 ${n} 点生命值`, icon: 'game-icons:potion-ball' },
+  ],
+  mana: [
+    { message: (n) => `发现魔法水晶，恢复了 ${n} 点魔法值`, icon: 'game-icons:emerald' },
+    { message: (n) => `流动的奥术能量被你吸收，恢复了 ${n} 点魔法值`, icon: 'game-icons:magic-swirl' },
+    { message: (n) => `古老的符文石亮起，恢复了 ${n} 点魔法值`, icon: 'game-icons:scroll-unfurled' },
+  ],
+  exp: [
+    { message: (n) => `发现古代石碑，获得了 ${n} 点经验值`, icon: 'game-icons:spell-book' },
+    { message: (n) => `辨认出墙壁上的战斗壁画，获得了 ${n} 点经验值`, icon: 'game-icons:spell-book' },
+    { message: (n) => `回忆起导师传授的技艺，获得了 ${n} 点经验值`, icon: 'game-icons:star-altar' },
+  ],
+  damage: [
+    { message: (n) => `触发了隐藏陷阱，受到 ${n} 点伤害`, icon: 'game-icons:caltrops' },
+    { message: (n) => `地面突然塌陷，受到 ${n} 点伤害`, icon: 'game-icons:caltrops' },
+    { message: (n) => `一群敌意生物扑来，受到 ${n} 点伤害`, icon: 'game-icons:bat-wing' },
+  ],
+  mpLoss: [
+    { message: (n) => `遭遇魔法干扰，损失了 ${n} 点魔法值`, icon: 'game-icons:magic-swirl' },
+    { message: (n) => `反噬的法力漩涡击中了你，损失了 ${n} 点魔法值`, icon: 'game-icons:magic-swirl' },
+    { message: (n) => `符文屏障抽走了你的法力，损失了 ${n} 点魔法值`, icon: 'game-icons:gear-hammer' },
+  ],
+  gold: [
+    { message: (n) => `发现宝箱，获得了 ${n} 金币`, icon: 'game-icons:two-coins' },
+    { message: (n) => `翻检行商遗落的行囊，获得了 ${n} 金币`, icon: 'game-icons:coins' },
+    { message: (n) => `岩缝中嵌着一枚枚古币，获得了 ${n} 金币`, icon: 'game-icons:treasure-map' },
+  ],
+};
+
+/**
+ * 组装通用事件结果：抽取风味变体并注入数值（P17-027）
+ *
+ * @param type - 效果类型（决定变体池与关键词口径）
+ * @param amount - 已计算好的效果数值
+ * @param rng - 随机数生成器（变体抽取）
+ * @returns 完整的随机事件结果
+ */
+function buildGenericEvent(type: RandomEventEffectType, amount: number, rng: Rng): RandomEventResult {
+  const flavor = rng.pick(GENERIC_EVENT_FLAVORS[type]);
+  return { message: flavor.message(amount), icon: flavor.icon, effect: { type, amount } };
+}
+
+/**
  * 生成随机事件（纯计算，不含副作用）。
  *
  * 采用累进概率区间分布：每个分支检查 [0, 1) 中的特定区间，
@@ -307,6 +379,9 @@ export function generateEnemyForCell(monsterPool: string[], rng: Rng = defaultRn
  * 概率从区域专属事件池中选取模板（用 areaLevel 构造），否则走通用事件。
  * `areaEvents` 为空时短路（不消耗 rng），行为与阶段三前完全一致，保证向后兼容。
  * 区域专属事件复用 `RandomEventResult` 结构与 `effectHandlers` 结算，不新增效果类型。
+ *
+ * P17-027 扩充：通用事件每类效果提供 3 条文案/图标变体（`GENERIC_EVENT_FLAVORS`），
+ * 触发时经 rng 抽取变体；概率阈值与数值公式与扩充前完全一致。
  *
  * @param areaLevel - 区域等级
  * @param rng - 随机数生成器，默认使用基于 Math.random 的 defaultRng
@@ -328,55 +403,31 @@ export function generateRandomEvent(
   // [0, 0.3) → 30% 概率恢复生命值
   if (random < RANDOM_EVENT_HEAL_THRESHOLD) {
     const healAmount = Math.floor(areaLevel * HEAL_AMOUNT_LEVEL_COEFFICIENT + rng.next() * HEAL_AMOUNT_RANDOM_MAX);
-    return {
-      message: `发现神秘泉水，恢复了 ${healAmount} 点生命值`,
-      icon: 'game-icons:water-drop',
-      effect: { type: 'heal', amount: healAmount }
-    };
+    return buildGenericEvent('heal', healAmount, rng);
   }
   // [0.3, 0.5) → 20% 概率恢复魔法值
   if (random < RANDOM_EVENT_MANA_THRESHOLD) {
     const mpAmount = Math.floor(areaLevel * MANA_AMOUNT_LEVEL_COEFFICIENT + rng.next() * MANA_AMOUNT_RANDOM_MAX);
-    return {
-      message: `发现魔法水晶，恢复了 ${mpAmount} 点魔法值`,
-      icon: 'game-icons:emerald',
-      effect: { type: 'mana', amount: mpAmount }
-    };
+    return buildGenericEvent('mana', mpAmount, rng);
   }
   // [0.5, 0.65) → 15% 概率获得经验值
   if (random < RANDOM_EVENT_EXP_THRESHOLD) {
     const expAmount = Math.floor(areaLevel * EXP_AMOUNT_LEVEL_COEFFICIENT + rng.next() * EXP_AMOUNT_RANDOM_MAX);
-    return {
-      message: `发现古代石碑，获得了 ${expAmount} 点经验值`,
-      icon: 'game-icons:spell-book',
-      effect: { type: 'exp', amount: expAmount }
-    };
+    return buildGenericEvent('exp', expAmount, rng);
   }
   // [0.65, 0.8) → 15% 概率受到陷阱伤害
   if (random < RANDOM_EVENT_DAMAGE_THRESHOLD) {
     const trapDamage = Math.floor(areaLevel * DAMAGE_AMOUNT_LEVEL_COEFFICIENT + rng.next() * DAMAGE_AMOUNT_RANDOM_MAX);
-    return {
-      message: `触发了隐藏陷阱，受到 ${trapDamage} 点伤害`,
-      icon: 'game-icons:caltrops',
-      effect: { type: 'damage', amount: trapDamage }
-    };
+    return buildGenericEvent('damage', trapDamage, rng);
   }
   // [0.8, 0.9) → 10% 概率损失魔法值
   if (random < RANDOM_EVENT_MP_LOSS_THRESHOLD) {
     const mpLoss = Math.floor(areaLevel * MP_LOSS_LEVEL_COEFFICIENT + rng.next() * MP_LOSS_RANDOM_MAX);
-    return {
-      message: `遭遇魔法干扰，损失了 ${mpLoss} 点魔法值`,
-      icon: 'game-icons:magic-swirl',
-      effect: { type: 'mpLoss', amount: mpLoss }
-    };
+    return buildGenericEvent('mpLoss', mpLoss, rng);
   }
   // [0.9, 1.0) → 10% 概率获得金币
   const goldAmount = Math.floor(areaLevel * GOLD_AMOUNT_LEVEL_COEFFICIENT + rng.next() * GOLD_AMOUNT_RANDOM_MAX);
-  return {
-    message: `发现宝箱，获得了 ${goldAmount} 金币`,
-    icon: 'game-icons:two-coins',
-    effect: { type: 'gold', amount: goldAmount }
-  };
+  return buildGenericEvent('gold', goldAmount, rng);
 }
 
 // ============================================================
@@ -428,6 +479,43 @@ const multiOptionEventTemplates: Array<(areaLevel: number, rng: Rng) => MultiOpt
     choices: [
       { label: '勇敢饮下（可能恢复或受伤）', icon: 'game-icons:drink-me', effect: { type: rng.bool(0.5) ? 'heal' : 'damage', amount: lv * 4 + 8 } },
       { label: '丢弃药水', icon: 'game-icons:trash-can', effect: { type: 'exp', amount: lv * 2 } },
+    ],
+  }),
+  // 命运轮盘：以血为注赌高额金币，或安全离开（P17-027 扩充）
+  (lv) => ({
+    message: '一台锈迹斑斑的命运轮盘仍在缓缓转动，指针停在未知的格子上',
+    icon: 'game-icons:star-altar',
+    choices: [
+      { label: '转动轮盘（以血为注，可能赢得高额金币）', icon: 'game-icons:two-coins', effect: { type: 'gold', amount: lv * 16 + 30 }, cost: { type: 'damage', amount: lv * 4 + 6 } },
+      // P6-106 口径：安全离开不产生收益
+      { label: '绕开轮盘继续前进', icon: 'game-icons:walk', effect: { type: 'heal', amount: 0 } },
+    ],
+  }),
+  // 受伤的信使：护送换酬金（负重奔波受伤），或帮其包扎拿经验（P17-027 扩充）
+  (lv) => ({
+    message: '一名受伤的信使倒在路上，怀中紧紧抱着一个邮包',
+    icon: 'game-icons:walk',
+    choices: [
+      { label: '背起信使赶往镇子（负重奔波会受伤）', icon: 'game-icons:bleeding-heart', effect: { type: 'gold', amount: lv * 10 + 15 }, cost: { type: 'damage', amount: lv * 2 + 3 } },
+      { label: '帮他包扎伤口后离开', icon: 'game-icons:potion-ball', effect: { type: 'exp', amount: lv * 4 + 6 } },
+    ],
+  }),
+  // 奥术宝典：强行记忆禁咒（法力被抽空）换大量经验，或抄录基础篇章回蓝（P17-027 扩充）
+  (lv) => ({
+    message: '半埋在尘土中的奥术宝典自行翻动着书页',
+    icon: 'game-icons:scroll-unfurled',
+    choices: [
+      { label: '强行记忆禁咒（法力被抽空）', icon: 'game-icons:magic-swirl', effect: { type: 'exp', amount: lv * 12 + 18 }, cost: { type: 'mpLoss', amount: lv * 4 + 8 } },
+      { label: '抄录其中的基础篇章', icon: 'game-icons:spell-book', effect: { type: 'mana', amount: lv * 4 + 8 } },
+    ],
+  }),
+  // 幽暗水潭：潜入打捞（寒气伤身）换金币，或饮水歇息回血（P17-027 扩充）
+  (lv) => ({
+    message: '一潭幽暗的池水倒映着奇异的光芒，潭底似有东西在发光',
+    icon: 'game-icons:emerald',
+    choices: [
+      { label: '潜入潭底打捞（潭水刺骨，寒气伤身）', icon: 'game-icons:coins', effect: { type: 'gold', amount: lv * 9 + 12 }, cost: { type: 'damage', amount: lv * 3 + 5 } },
+      { label: '在潭边饮水歇息', icon: 'game-icons:water-drop', effect: { type: 'heal', amount: lv * 5 + 8 } },
     ],
   }),
 ];
