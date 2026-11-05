@@ -6,7 +6,7 @@
  *              必经），UI 侧不重复加码。
  * @module admin
  */
-import { formFieldsMap } from '@/components/admin/config-meta/formFields';
+import { formFieldsMap } from './formFields';
 import { CONFIG_TABLES } from './types';
 
 /** 数值字段转换结果：成功返回新对象，失败返回 null（由调用方拒绝写入） */
@@ -17,8 +17,7 @@ export type CoerceResult =
 /**
  * 收集指定 Dexie 表中声明为 number 的表单字段名
  *
- * 字段类型以 config-meta/formFields 为唯一事实来源，避免按表特判。
- * 该文件对 @/modules/admin 的导入为纯类型导入（编译期擦除），不会引入循环依赖。
+ * 字段类型以 formFields（P17-018 归位至 modules/admin）为唯一事实来源，避免按表特判。
  */
 export function getNumericFieldNames(dbTable: string): string[] {
   const meta = CONFIG_TABLES.find(t => t.dbTable === dbTable);

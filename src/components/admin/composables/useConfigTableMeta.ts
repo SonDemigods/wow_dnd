@@ -16,7 +16,7 @@ import { CONFIG_TABLES, type ConfigTableName } from '@/modules/admin';
 import type { AdminRecord } from '@/modules/admin';
 import type { FormField } from '@/components/admin/fields/types';
 import { tableColumns, type TableColumn } from '@/components/admin/config-meta/columns';
-import { formFieldsMap } from '@/components/admin/config-meta/formFields';
+import { formFieldsMap } from '@/modules/admin/formFields';
 import {
   FACTION_NAMES, STAT_NAMES, RARITY_NAMES,
   ITEM_TYPE_NAMES, EQUIP_TYPE_NAMES, LOCATION_TYPE_NAMES,

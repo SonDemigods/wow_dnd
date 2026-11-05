@@ -303,7 +303,7 @@ src/modules/{moduleName}/
 | 文件 | 说明 |
 |------|------|
 | `services/ErrorHandler.ts` | 全局错误处理服务 |
-| `services/GameBootstrap.ts` | 游戏启动流程编排 |
+| `bootstrap/GameBootstrap.ts` | 游戏启动流程编排（P17-018 自 services/ 迁出：装配层独立，消除 services ↔ modules 互指环） |
 | `services/CharacterLifecycleService.ts` | 角色生命周期管理（创建/删除/切换） |
 | `services/CrossModuleQuery.ts` | 跨模块查询服务（物品模板查询统一走 unifiedItemTemplateCache，原 services/ItemTemplateCache 已删除） |
 

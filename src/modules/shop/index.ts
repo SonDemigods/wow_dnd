@@ -5,6 +5,6 @@
  */
 export type { ShopConfig, ShopItem, ShopDisplayItem, SoldItemEntry, ShopItemsStorage, ShopSoldItemsStorage } from './types';
 export { shopDbService } from './db';
-export { useShopStore } from './store';
+export { useShopStore, setShopStoreToast } from './store';
 // P3.3：导出商店分类映射供 UI 层按商店类型动态生成分类标签与筛选
 export { SHOP_CATEGORIES, type ShopCategory } from './service';

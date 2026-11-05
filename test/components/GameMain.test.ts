@@ -10,7 +10,7 @@
  *
  * 遵循 code_rule：
  *  - shallowMount + createStubPinia 隔离子组件与 store 副作用。
- *  - mock @/services/GameBootstrap 避免真实初始化连锁调用其他 Store。
+ *  - mock @/bootstrap/GameBootstrap 避免真实初始化连锁调用其他 Store。
  *  - mock @iconify/vue 避免 BaseIcon 真实加载图标。
  *  - eventBus 真实实现，beforeEach 中 clearAll；vi.clearAllMocks 重置 mock 调用记录。
  *  - 不断言计算后 CSS 样式值，仅断言 class、文本、props、emit、action 调用。
@@ -28,7 +28,7 @@ import { useMapStore } from '@/modules/map';
 import { useExplorationStore } from '@/modules/exploration';
 import { useGameStore } from '@/modules/game';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { gameBootstrap } from '@/services/GameBootstrap';
+import { gameBootstrap } from '@/bootstrap/GameBootstrap';
 import { createStubPinia } from '../utils/setup';
 
 vi.mock('@iconify/vue', () => ({
@@ -42,7 +42,7 @@ vi.mock('@iconify/vue', () => ({
   loadIcon: vi.fn().mockResolvedValue({ body: '<path d="M0 0h512v512H0z"/>' }),
 }));
 
-vi.mock('@/services/GameBootstrap', () => ({
+vi.mock('@/bootstrap/GameBootstrap', () => ({
   gameBootstrap: {
     initialize: vi.fn().mockResolvedValue(undefined),
     dispose: vi.fn(),

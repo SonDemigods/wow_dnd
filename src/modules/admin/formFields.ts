@@ -1,11 +1,13 @@
 /**
  * @fileoverview 各配置表的表单字段定义
  * @description 定义 15 张配置表在 AdminForm 中编辑时的字段列表。
- * @module admin/config-meta
+ * @module admin/formFields
  */
-// 纯类型导入（编译期擦除）：schema.ts（admin 公共层）在运行时引用本模块的
-// formFieldsMap，保留运行时导入会形成 admin ↔ components 循环，此处显式 type-only。
-import type { ConfigTableName } from '@/modules/admin';
+// P17-018 修复：formFieldsMap 是 modules/admin/schema.ts 的运行时依赖，
+// 原放于 components/admin/config-meta 会构成 modules/admin ↔ components/admin
+// 目录级值导入互指环，现归位到 modules/admin（组件层单向引用本模块）。
+// FormField 为纯类型导入（编译期擦除），不构成运行时依赖。
+import type { ConfigTableName } from './types';
 import type { FormField } from '@/components/admin/fields/types';
 
 /** 各配置表的表单字段定义 */

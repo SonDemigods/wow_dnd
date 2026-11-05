@@ -191,7 +191,7 @@ vi.mock('@/modules/combat/pets', () => ({
   }),
 }));
 
-import { gameBootstrap } from '@/services/GameBootstrap';
+import { gameBootstrap } from '@/bootstrap/GameBootstrap';
 
 describe('GameBootstrap 游戏初始化编排服务', () => {
   beforeEach(() => {

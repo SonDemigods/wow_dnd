@@ -64,7 +64,7 @@ export const SHOP_TYPE_NAMES: Record<string, string> = {
  *
  * P15-1050 修复：新增套装 category 字典。取值口径对齐
  * modules/equipment/setTypes.ts 的 SetCategory 联合类型（weapon_set / armor_set /
- * mixed_set / accessory_set），与 config-meta/formFields.ts 中 category 下拉选项一致。
+ * mixed_set / accessory_set），与 modules/admin/formFields.ts 中 category 下拉选项一致。
  * 现有种子数据（data/config_set_definitions.ts）全部为 armor_set，字典按完整枚举建映射，
  * 避免管理员通过表单新建其他分类后列表列直显英文 key。
  */

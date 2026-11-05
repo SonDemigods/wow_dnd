@@ -1088,7 +1088,7 @@ flowchart LR
 ```
 
 **关键实现**：
-- 编排入口：`src/services/GameBootstrap.ts` 的 `initialize`（4 层并行）与 `dispose`（逆序清理）
+- 编排入口：`src/bootstrap/GameBootstrap.ts` 的 `initialize`（4 层并行）与 `dispose`（逆序清理）
 - 回调注入（Layer 1.5）：
   - `setInventoryCallbacks(invStore.addItem, invStore.removeItem, invStore.flushPersist)`：装备模块通过回调操作背包（A1/G1 修复：消除 equipment → inventory 静态依赖；DB-1/DB-2 修复：注入 `flushPersist` 供装备持久化失败回滚时等待背包持久化完成）
   - `setInventoryExternalCallbacks({ onItemCollected })` 与 `setQuestExternalCallbacks({ getInventoryItemCount, addItemToInventory })`：背包 ↔ 任务双向回调（ARCH-2 修复：切断 inventory ↔ quest 循环依赖——任务发放物品奖励、计算 collect 初始进度时经回调操作背包；背包加物品成功时经 `onItemCollected` 回调通知任务推进进度）

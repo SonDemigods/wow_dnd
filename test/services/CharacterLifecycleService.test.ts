@@ -31,51 +31,32 @@ const mocks = vi.hoisted(() => ({
   deleteCharacterCombatLogsMock: vi.fn(),
 }));
 
-vi.mock('@/modules/skill', () => ({
+// P17-018：DbService 统一经 @/modules/db 公共聚合入口引用（仅数据层叶子），
+// mock 相应收敛到该入口（原按 8 个模块入口逐个 mock）
+vi.mock('@/modules/db', () => ({
   skillsDbService: {
     getSkillTemplatesByClass: mocks.getSkillTemplatesByClassMock,
     saveSkillsData: mocks.saveSkillsDataMock,
     deleteSkillsData: mocks.deleteSkillsDataMock,
   },
-}));
-
-vi.mock('@/modules/inventory', () => ({
   inventoryDbService: {
     deleteInventory: mocks.deleteInventoryMock,
   },
-}));
-
-vi.mock('@/modules/equipment', () => ({
   equipmentDbService: {
     deleteEquipment: mocks.deleteEquipmentMock,
   },
-}));
-
-vi.mock('@/modules/exploration', () => ({
   explorationDbService: {
     deleteExplorationData: mocks.deleteExplorationDataMock,
   },
-}));
-
-vi.mock('@/modules/log', () => ({
   adventureLogDbService: {
     deleteAdventureLog: mocks.deleteAdventureLogMock,
   },
-}));
-
-vi.mock('@/modules/quest', () => ({
   questDbService: {
     deleteCharacterQuests: mocks.deleteCharacterQuestsMock,
   },
-}));
-
-vi.mock('@/modules/map', () => ({
   mapDbService: {
     clearMapState: mocks.clearMapStateMock,
   },
-}));
-
-vi.mock('@/modules/combat', () => ({
   combatDbService: {
     deleteCharacterCombatLogs: mocks.deleteCharacterCombatLogsMock,
   },

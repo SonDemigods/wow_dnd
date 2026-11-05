@@ -4,10 +4,9 @@
  *              通过聚合层隔离跨层调用，使探索模块仅依赖本服务而非具体数据层实现（EXP-4 修复）。
  * @module services
  */
-import { mapDbService } from '@/modules/map';
-import { questDbService } from '@/modules/quest';
-import { shopDbService } from '@/modules/shop';
-import { equipmentDbService } from '@/modules/equipment';
+// P17-018 修复：DbService 改经 @/modules/db 公共聚合入口引用（仅数据层叶子，不拉入
+// Store 层），消除 services ↔ modules 目录级值导入互指环
+import { mapDbService, questDbService, shopDbService, equipmentDbService } from '@/modules/db';
 // ARCH-1 修复：改用统一物品模板缓存（合并普通物品 + 装备），消除 services/ItemTemplateCache 双重缓存
 import { unifiedItemTemplateCache } from '@/modules/item-template';
 // P3-125 修复：引入 errorReporter 用于查询失败时记录错误并降级返回安全默认值

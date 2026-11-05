@@ -14,19 +14,24 @@
  *
  * - 服务层是"无状态"的协调者，不持有业务数据，仅聚合跨模块调用
  * - 遵循五层架构：Store 层不直接访问其他模块 DbService，通过本服务收口
- * - 所有 DbService 操作通过 index.ts 公共入口引用，不深入对方 db.ts 内部文件
+ * - 所有 DbService 操作经 @/modules/db 公共聚合入口引用（P17-018：仅数据层叶子，不拉入 Store 层）
  *
  * @module services
  */
-import { skillsDbService } from '@/modules/skill';
-import { inventoryDbService } from '@/modules/inventory';
-import { equipmentDbService } from '@/modules/equipment';
-import { explorationDbService } from '@/modules/exploration';
-import { adventureLogDbService } from '@/modules/log';
-import { questDbService } from '@/modules/quest';
-// P15-114 修复：补入 map / combat 两个此前遗漏的清理对象（runtime_mapState、runtime_combatLogs）
-import { mapDbService } from '@/modules/map';
-import { combatDbService } from '@/modules/combat';
+// P17-018 修复：DbService 改经 @/modules/db 公共聚合入口引用（仅数据层叶子，不拉入
+// Store 层）——原经各模块 index.ts 公共入口会把 Store 层拉入 services 的依赖闭包，
+// 与「Store → services」方向构成目录级值导入互指环
+import {
+  skillsDbService,
+  inventoryDbService,
+  equipmentDbService,
+  explorationDbService,
+  adventureLogDbService,
+  questDbService,
+  // P15-114 修复：补入 map / combat 两个此前遗漏的清理对象（runtime_mapState、runtime_combatLogs）
+  mapDbService,
+  combatDbService,
+} from '@/modules/db';
 import type { Skill, SkillBar } from '@/modules/skill';
 
 /**

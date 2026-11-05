@@ -2,7 +2,9 @@
  * @fileoverview 游戏初始化编排服务
  * @description 按正确顺序统一编排各模块 Store 的初始化与清理，消除探索模块隐式初始化其他 Store
  *              的跨层调用问题（EXP-5 修复）。各模块 init 仅负责自身状态加载，假设依赖已由本服务预先初始化。
- * @module services
+ *              P17-018：本文件是应用装配层（composition root），从 services/ 迁出到 src/bootstrap/，
+ *              使 services 只保留无状态收口服务，消除 services ↔ modules 目录级值导入互指环。
+ * @module bootstrap
  */
 import { useLogStore } from '@/modules/log';
 import { useInventoryStore, setInventoryExternalCallbacks, clearInventoryExternalCallbacks } from '@/modules/inventory';
@@ -76,6 +78,8 @@ export class GameBootstrapService {
    * - setInventoryCallbacks：装备模块通过回调操作背包（A1/G1 修复 + DB-1/DB-2 flushPersist）
    * - setInventoryExternalCallbacks / setQuestExternalCallbacks：双向回调切断 inventory ↔ quest 循环依赖（ARCH-2 修复）
    * - setBossCreateFn：Boss 创建回调切断 enemy → boss 反向依赖（阶段四 + TS-2 修复）
+   * - Store 层 toast 回调（setCharacterStoreToast / setShopStoreToast）由应用入口 main.ts
+   *   一次性注入（P17-018：注入函数不捕获角色态，无需随角色切换重置）
    *
    * @param characterId - 角色 ID
    */

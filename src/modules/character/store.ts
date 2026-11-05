@@ -44,9 +44,20 @@ import { getExpForLevel } from '@/utils/calculations';
 import { BASE_STAT_VALUE, MAX_STAT } from '@/config/character';
 import { errorReporter } from '@/utils/errorReport';
 // P15-962：坐骑配置失效自愈时的用户提示（与 shop store 出售失败提示同模式）
-import { useToast } from '@/composables/useToast';
+// P17-018 修复：Store 层不再静态引用 composables/useToast（会与 composables → character
+// 方向构成目录级值导入互指环），改用类型导入 + 回调注入（ARCH-2 模式，
+// 由 GameBootstrap 装配层注入，未注入时静默跳过，不影响业务流程）
+import type { ToastOptions } from '@/composables/useToast';
 import { backupService, importService, dataInitializer } from '../data';
 import type { ImportResult, ValidationResult } from '../data';
+
+/** Store 层 toast 回调（P17-018：由 GameBootstrap 装配层注入） */
+let storeToast: ((options: ToastOptions) => void) | null = null;
+
+/** 注入 Store 层 toast 回调（GameBootstrap 初始化时调用，传 null 清除） */
+export function setCharacterStoreToast(show: ((options: ToastOptions) => void) | null): void {
+  storeToast = show;
+}
 
 export const useCharacterStore = defineStore('character', () => {
   // ==================== 响应式状态（Store 是唯一数据源） ====================
@@ -967,7 +978,7 @@ export const useCharacterStore = defineStore('character', () => {
         characterId: currentCharacterId.value ?? undefined,
         invalidOptionIds: invalidIds,
       });
-      useToast().show({
+      storeToast?.({
         message: '坐骑配置已失效，属性加成已自动修正',
         type: 'warning',
         duration: 3000,

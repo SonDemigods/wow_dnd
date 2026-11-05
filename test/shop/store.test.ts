@@ -127,18 +127,6 @@ vi.mock('@/modules/shop/service', () => ({
   shopBuysCategory: vi.fn(() => true),
 }));
 
-// ==================== Mock：useToast ====================
-vi.mock('@/composables/useToast', () => ({
-  useToast: () => ({
-    show: vi.fn(),
-    close: vi.fn(),
-    visible: { value: false },
-    message: { value: '' },
-    type: { value: 'info' },
-    icon: { value: '' },
-  }),
-}));
-
 // ==================== Mock：SHOPS 种子数据 ====================
 vi.mock('@/data/config_shops', () => ({
   SHOPS: [

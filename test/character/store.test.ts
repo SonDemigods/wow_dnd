@@ -114,12 +114,11 @@ vi.mock('@/modules/log/store', () => ({
   useLogStore: vi.fn(() => ({ saveToDb: mockLogSaveToDb })),
 }));
 
-// ==================== Mock：useToast（P15-962：坐骑配置失效自愈提示） ====================
-// character store 仅在检测到坐骑方向 ID 失效时调用 toast，mock 便于断言提示被触发
+// ==================== toast 注入（P15-962：坐骑配置失效自愈提示） ====================
+// character store 仅在检测到坐骑方向 ID 失效时调用 toast，注入 stub 便于断言提示被触发
+// P17-018：Store 不再静态引用 useToast，改由 setCharacterStoreToast 注入回调
 const { mockToastShow } = vi.hoisted(() => ({ mockToastShow: vi.fn() }));
-vi.mock('@/composables/useToast', () => ({
-  useToast: vi.fn(() => ({ show: mockToastShow })),
-}));
+setCharacterStoreToast((options) => mockToastShow(options));
 
 // ==================== Mock：7 个 DB service ====================
 vi.mock('@/modules/character/db', () => ({
@@ -390,7 +389,7 @@ import { useBaseStore } from '@/modules/base/store';
 import { getExpForLevel } from '@/utils/calculations';
 import { backupService, importService, dataInitializer } from '@/modules/data';
 import { useGameStore } from '@/modules/game';
-import { useCharacterStore } from '@/modules/character/store';
+import { useCharacterStore, setCharacterStoreToast } from '@/modules/character/store';
 // P15-962：坐骑方向 ID 失效上报断言（真实 errorReporter + 用例内 spy）
 import { errorReporter } from '@/utils/errorReport';
 

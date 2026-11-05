@@ -11,7 +11,7 @@
  *  - 顶部 `import 'fake-indexeddb/auto'` 提供 IndexedDB polyfill。
  *  - shopDbService 全量 mock，saveSoldItems / saveShopItems 按用例注入 reject 模拟写入失败。
  *  - shop service 纯函数（generateShopItems/canAffordItem/computeSellPrice）mock 返回可控结果。
- *  - useToast mock 为 vi.hoisted 持有的 stub，便于断言 show 调用。
+ *  - toast 经 setShopStoreToast 注入 vi.hoisted 持有的 stub（P17-018），便于断言 show 调用。
  *  - SHOPS 种子数据 mock 为可控测试数据。
  *  - character/inventory/log store stub；generateLogId mock。
  *  - errorReporter mock 为 vi.hoisted 持有的 stub，便于断言 report 调用。
@@ -21,7 +21,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { createTestPinia } from '../utils/setup';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { useShopStore } from '@/modules/shop/store';
+import { useShopStore, setShopStoreToast } from '@/modules/shop/store';
 import { useGameStore } from '@/modules/game';
 import type { ShopConfig, ShopItem, SoldItemEntry } from '@/modules/shop/types';
 import type { Item } from '@/modules/inventory/types';
@@ -136,10 +136,9 @@ vi.mock('@/modules/shop/service', () => ({
   shopBuysCategory: vi.fn(() => true),
 }));
 
-// ==================== Mock：useToast（持有 spy 便于断言） ====================
-vi.mock('@/composables/useToast', () => ({
-  useToast: () => mocks.toast,
-}));
+// ==================== toast 注入（P17-018：Store 不再静态引用 useToast） ====================
+// 以 vi.hoisted 持有的 stub 注入 setShopStoreToast，便于断言 show 调用
+setShopStoreToast((options) => mocks.toast.show(options));
 
 // ==================== Mock：errorReporter（持有 spy 便于断言） ====================
 vi.mock('@/utils/errorReport', () => ({

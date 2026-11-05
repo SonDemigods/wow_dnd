@@ -12,6 +12,9 @@ import App from './App.vue'
 import { db, dataInitializer } from '@/modules/data'
 import { initConsole } from '@/modules/console'
 import { errorReporter } from '@/utils/errorReport'
+import { useToast } from '@/composables/useToast'
+import { setCharacterStoreToast } from '@/modules/character'
+import { setShopStoreToast } from '@/modules/shop'
 import './styles/popup.less'
 import './styles/animations.less'
 import './styles/icon-gradients.less'
@@ -60,6 +63,18 @@ function setupGlobalErrorHandlers(app: ReturnType<typeof createApp>): void {
   app.config.errorHandler = (err, _instance, info) => {
     errorReporter.report(err, 'vue', { info });
   };
+}
+
+/**
+ * 注入 Store 层 toast 回调（P17-018）
+ *
+ * character/shop Store 的用户提示经回调注入（ARCH-2 模式）而非静态引用 useToast，
+ * 切断 modules ↔ composables 目录级值导入互指环。应用入口是允许同时引用 UI 反馈层
+ * 与各模块的装配点；注入函数不捕获角色态，一次性注入即可，无需随角色切换重置。
+ */
+function setupStoreToastInjections(): void {
+  setCharacterStoreToast((options) => useToast().show(options))
+  setShopStoreToast((options) => useToast().show(options))
 }
 
 /**
@@ -113,6 +128,8 @@ async function initApp() {
   }
 
   // 创建并挂载 Vue 应用（数据已就绪，App 挂载后可直接初始化各模块 Store）
+  // P17-018：Store 层 toast 回调在应用装配点一次性注入
+  setupStoreToastInjections()
   const app = createApp(App)
   const pinia = createPinia()
 

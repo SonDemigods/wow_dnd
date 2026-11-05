@@ -10,7 +10,7 @@ import { useMapStore } from '@/modules/map';
 import { useShopStore } from '@/modules/shop';
 import { useSkillStore } from '@/modules/skill';
 import { useExplorationStore, type MultiOptionEventResult, type EventChoice, type AreaLootPool } from '@/modules/exploration';
-import { gameBootstrap } from '@/services/GameBootstrap';
+import { gameBootstrap } from '@/bootstrap/GameBootstrap';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { useEnemyStore } from '@/modules/enemy';
 import { useCombatStore } from '@/modules/combat';

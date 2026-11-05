@@ -4,16 +4,17 @@
  *   聚合 config_items（普通物品）与 config_equipment_items（装备）两表的查询，
  *   消除 inventory 模块对 equipment DbService 的直接依赖（A1/G1 修复）。
  *
- *   依赖方向：item-template → inventory.db + equipment.db（单向，无循环）
+ *   依赖方向：item-template → modules/db（仅数据层叶子，单向，无循环）
  *   本模块是 inventory 与 equipment 之间的只读聚合层，不持有任何写入逻辑。
  *
  * @module item-template
  */
-// ARCH-7 说明：item-template 作为聚合层，有意直接引用 inventory/db 与 equipment/db，
-// 避免走 @/modules/inventory 公共入口会引入循环依赖（inventory/store → item-template → inventory/index → inventory/store）。
-// 依赖方向：item-template → inventory.db + equipment.db（单向，无运行时循环）。
-import { inventoryDbService } from '../inventory/db';
-import { equipmentDbService } from '../equipment/db';
+// ARCH-7 说明：item-template 作为聚合层，不走 @/modules/inventory 公共入口——
+// 入口会拉入 Store 层形成循环依赖（inventory/store → item-template → inventory/index → inventory/store）。
+// P17-018 修复：改经 @/modules/db 公共 DbService 聚合入口引用 inventory/equipment 的
+// 数据层单例，item-template 目录不再静态指向 inventory/equipment 目录，目录级互指环消除。
+// 依赖方向：item-template → modules/db（仅数据层叶子，单向）。
+import { inventoryDbService, equipmentDbService } from '@/modules/db';
 import type { Item } from './types';
 import type { EquipmentItem } from '../equipment/types';
 

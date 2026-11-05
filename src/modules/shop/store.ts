@@ -34,13 +34,29 @@ import { generateLogId } from '@/modules/log/service';
 import { useCharacterStore } from '@/modules/character/store';
 import { useInventoryStore } from '@/modules/inventory/store';
 import { generateShopItems, canAffordItem, computeSellPrice, shopBuysCategory } from './service';
-import { useToast } from '@/composables/useToast';
+// P17-018 修复：Store 层不再静态引用 composables/useToast（会与 composables → shop
+// 方向构成目录级值导入互指环），改用类型导入 + 回调注入（ARCH-2 模式，
+// 由 GameBootstrap 装配层注入，未注入时静默跳过，不影响业务流程）
+import type { ToastOptions } from '@/composables/useToast';
 import { SHOPS } from '@/data/config_shops';
 import { SHOP_SOLD_ITEMS_MAX_ENTRIES, SHOP_SOLD_ITEM_MAX_QUANTITY } from '@/config/inventory';
 import { errorHandler } from '@/services/ErrorHandler';
 import { errorReporter } from '@/utils/errorReport';
 import { useGameStore } from '@/modules/game';
 import { hasCapability } from '@/modules/item/capabilityRegistry';
+
+/** Store 层 toast 回调（P17-018：由 GameBootstrap 装配层注入） */
+let storeToast: ((options: ToastOptions) => void) | null = null;
+
+/** 注入 Store 层 toast 回调（GameBootstrap 初始化时调用，传 null 清除） */
+export function setShopStoreToast(show: ((options: ToastOptions) => void) | null): void {
+  storeToast = show;
+}
+
+/** Store 内统一的提示出口（未注入回调时静默跳过） */
+function showToast(options: ToastOptions): void {
+  storeToast?.(options);
+}
 
 /**
  * 商店 Pinia Store
@@ -465,17 +481,16 @@ export const useShopStore = defineStore('shop', () => {
       const currentPurchased = shopItem.purchasedCount ?? 0;
       if (currentPurchased + quantity > shopItem.maxPurchaseCount) {
         const remaining = Math.max(0, shopItem.maxPurchaseCount - currentPurchased);
-        const toast = useToast();
         if (remaining > 0) {
           // P6-055 修复：有剩余额度时按剩余数量部分购买
-          toast.show({
+          showToast({
             message: `该商品限购 ${shopItem.maxPurchaseCount} 次，本次仅可购买 ${remaining} 件`,
             type: 'warning',
             duration: 2500
           });
           quantity = remaining;
         } else {
-          toast.show({
+          showToast({
             message: `该商品已达购买上限（${shopItem.maxPurchaseCount} 次）`,
             type: 'warning',
             duration: 2500
@@ -515,7 +530,7 @@ export const useShopStore = defineStore('shop', () => {
         return false;
       }
       // 部分成功：继续后续流程，商店库存/日志按实际购买量 added 处理
-      useToast().show({
+      showToast({
         message: `背包空间不足，仅成功购买 ${added} 件`,
         type: 'warning',
         duration: 2500
@@ -643,7 +658,7 @@ export const useShopStore = defineStore('shop', () => {
           }
         });
       }
-      useToast().show({
+      showToast({
         message: '商店库存更新失败，已退还金币和物品',
         type: 'danger',
         duration: 3000
@@ -720,7 +735,7 @@ export const useShopStore = defineStore('shop', () => {
     // 商店配置未加载（shops 为空）时无法判定类别，保持既有行为放行（真实流程 openShop 已加载配置）。
     const sellShopConfig = getShopConfig(shopId);
     if (sellShopConfig && !shopBuysCategory(sellShopConfig, itemTemplate)) {
-      useToast().show({
+      showToast({
         message: `${sellShopConfig.name} 不收购该物品`,
         type: 'warning',
         duration: 3000,
@@ -733,7 +748,7 @@ export const useShopStore = defineStore('shop', () => {
     const currentSoldMap = soldItems.value.get(shopId);
     const existingSoldEntry = currentSoldMap?.get(itemId);
     if (!existingSoldEntry && (currentSoldMap?.size ?? 0) >= SHOP_SOLD_ITEMS_MAX_ENTRIES) {
-      useToast().show({
+      showToast({
         message: '商店回购栏已满，暂时无法收购更多种类的物品',
         type: 'warning',
         duration: 3000,
@@ -741,7 +756,7 @@ export const useShopStore = defineStore('shop', () => {
       return false;
     }
     if ((existingSoldEntry?.quantity ?? 0) + quantity > SHOP_SOLD_ITEM_MAX_QUANTITY) {
-      useToast().show({
+      showToast({
         message: `该物品回购数量已达上限（${SHOP_SOLD_ITEM_MAX_QUANTITY}）`,
         type: 'warning',
         duration: 3000,
@@ -779,7 +794,7 @@ export const useShopStore = defineStore('shop', () => {
           shopId, itemId, quantity: actualQuantity,
         });
       }
-      useToast().show({
+      showToast({
         message: '出售失败，已恢复物品',
         type: 'danger',
         duration: 3000
@@ -855,7 +870,7 @@ export const useShopStore = defineStore('shop', () => {
           shopId, sellPrice: actualSellPrice,
         });
       }
-      useToast().show({
+      showToast({
         message: '出售失败，已恢复物品和金币',
         type: 'danger',
         duration: 3000
