@@ -8,7 +8,7 @@
 import type { Talent, TalentTree, TalentAllocation, TalentEffect, ProcEffect } from './types';
 import { TALENT_POINT_RULES, calculateTotalTalentPoints } from './types';
 import { configCache } from '@/modules/config';
-import type { DamageType } from '@/modules/combat/effects/types';
+import type { DamageType } from '@/modules/combat';
 import type { Stats } from '../types';
 
 // ============================================================

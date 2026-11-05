@@ -21,6 +21,7 @@ export type {
   PassiveEffectType,
   PassiveEffect,
   PassiveSkill,
+  CharacterPetData,
   FactionStorage,
   RaceStorage,
   ClassStorage,

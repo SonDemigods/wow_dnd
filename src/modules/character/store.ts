@@ -9,11 +9,11 @@ import { ref, computed, shallowRef } from 'vue';
 import type { Character, CharacterListItem, CharacterPetData, Stats, Attributes, FactionType, RaceType, ClassType, FactionData, RaceData, ClassData, CreateCharacterParams, StatSource } from './types';
 import { characterDbService } from './db';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { useBaseStore } from '@/modules/base/store';
+import { useBaseStore } from '@/modules/base';
 import { useGameStore } from '@/modules/game';
 // CHR-4 修复：角色创建/删除的跨模块持久化逻辑收口到 CharacterLifecycleService，
 // Store 层不再直接依赖其他模块的 DbService，遵循五层架构原则。
-import { characterLifecycleService } from '@/services/CharacterLifecycleService';
+import { characterLifecycleService } from '@/services';
 import {
   generateCharacterId,
   createInitialCharacter,
@@ -199,6 +199,10 @@ export const useCharacterStore = defineStore('character', () => {
   const classIcon = computed(() => classesData.value[classId.value]?.icon || 'game-icons:broadsword');
   const factionColor = computed(() => factionsData.value[factionId.value]?.color || '#9d9d9d');
   const classColor = computed(() => classesData.value[classId.value]?.color || '#9d9d9d');
+  // P17-025：职业普攻伤害类型（法系走魔法攻击 vs 魔法防御），未配置默认物理
+  const classAttackType = computed<'physical' | 'magical'>(
+    () => classesData.value[classId.value]?.attackType || 'physical'
+  );
 
   // ==================== 持久化辅助方法 ====================
 
@@ -988,6 +992,34 @@ export const useCharacterStore = defineStore('character', () => {
   }
 
   /**
+   * 购买坐骑档位（P17-014：坐骑获取成本）
+   *
+   * 门禁：档位索引合法、等级已解锁、未购买过、金币足够（经 spendGold 扣款）。
+   * 成功后写入 mountPurchasedTiers 并持久化；重复购买/金币不足返回 false（不重复扣款）。
+   *
+   * @param tierIndex - 档位索引（0-4，对应 common/uncommon/rare/epic/legendary）
+   * @returns 是否购买成功
+   */
+  async function buyMountTier(tierIndex: number): Promise<boolean> {
+    if (!character.value) return false;
+    if (tierIndex < 0 || tierIndex >= MOUNT_TIERS.length) return false;
+    const tierMeta = MOUNT_TIERS[tierIndex];
+    if (!isTierUnlocked(tierIndex, character.value.level)) return false;
+    const purchased = character.value.mountPurchasedTiers ?? [];
+    if (purchased.includes(tierIndex)) return false;
+
+    const paid = await spendGold(tierMeta.price);
+    if (!paid) return false;
+
+    character.value = {
+      ...character.value,
+      mountPurchasedTiers: [...purchased, tierIndex],
+    };
+    await persistCharacter();
+    return true;
+  }
+
+  /**
    * 设置某档坐骑方向
    *
    * 流程：
@@ -1001,7 +1033,7 @@ export const useCharacterStore = defineStore('character', () => {
    * @param optionId - 方向 ID（如 `common_str`），传 null 表示取消该档选择
    * @throws 档位索引越界、档位未解锁、optionId 无效、tier 不匹配时抛错
    */
-  async function setMountChoice(tierIndex: number, optionId: string | null): Promise<void> {
+async function setMountChoice(tierIndex: number, optionId: string | null): Promise<void> {
     if (!character.value) return;
 
     // 校验档位索引合法性
@@ -1013,6 +1045,11 @@ export const useCharacterStore = defineStore('character', () => {
     // 校验档位解锁
     if (!isTierUnlocked(tierIndex, character.value.level)) {
       throw new Error(`档位 ${tierMeta.label} 未解锁（需 ${tierMeta.unlockLevel} 级）`);
+    }
+
+    // P17-014：档位购买门禁——未购买的档位不可选用（取消选择不受限）
+    if (optionId !== null && !(character.value.mountPurchasedTiers ?? []).includes(tierIndex)) {
+      throw new Error(`档位 ${tierMeta.label} 坐骑尚未购买（需 ${tierMeta.price} 金币）`);
     }
 
     // 校验方向合法性（optionId 为 null 表示取消选择，跳过此校验）
@@ -1188,7 +1225,7 @@ export const useCharacterStore = defineStore('character', () => {
     factionId, raceId, classId,
     factionName, raceName, className,
     raceIcon, factionIcon, classIcon,
-    factionColor, classColor,
+    factionColor, classColor, classAttackType,
 
     // Action
     initialize,
@@ -1216,6 +1253,7 @@ export const useCharacterStore = defineStore('character', () => {
     // 坐骑配置 Action
     setMountChoice,
     resetMountChoices,
+    buyMountTier,
     setRace,
     setClass,
     setName,

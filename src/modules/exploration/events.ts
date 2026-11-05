@@ -25,8 +25,8 @@ import type {
   ExplorationUICallbacks,
   MultiOptionEventResult
 } from './types';
-import type { useCharacterStore } from '@/modules/character/store';
-import type { useInventoryStore } from '@/modules/inventory/store';
+import type { useCharacterStore } from '@/modules/character';
+import type { useInventoryStore } from '@/modules/inventory';
 import {
   generateTrapDamage,
   generateRandomEvent,
@@ -35,8 +35,8 @@ import {
   generateItemForCell
 } from './service';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { useLogStore } from '@/modules/log/store';
-import { generateLogId } from '@/modules/log/service';
+import { useLogStore } from '@/modules/log';
+import { generateLogId } from '@/modules/log';
 import { defaultRng, type Rng } from '@/utils/rng';
 import {
   MULTI_OPTION_EVENT_PROBABILITY,
@@ -45,6 +45,7 @@ import {
   FALLBACK_EXP_MIN,
   FALLBACK_EXP_RANDOM_RANGE
 } from '@/config/exploration';
+import { MOUNT_MOBILITY } from '@/data/config_mounts';
 
 // ============================================================================
 // 处理器上下文与结果接口
@@ -258,7 +259,12 @@ export const cellEventHandlers: Partial<Record<CellType, CellEventHandler>> = {
    */
   trap: async (ctx) => {
     const rng = ctx.rng ?? defaultRng;
-    const damage = generateTrapDamage(ctx.areaConfig.level, rng);
+    let damage = generateTrapDamage(ctx.areaConfig.level, rng);
+    // P17-014：骑乘移动更敏捷——任一坐骑档位已选中时陷阱伤害减免
+    const mounted = (ctx.characterStore.character?.mountChoices ?? []).some(c => c !== null);
+    if (mounted) {
+      damage = Math.floor(damage * MOUNT_MOBILITY.trapDamageMultiplier);
+    }
     await ctx.characterStore.takeDamage(damage);
     const shouldHandleDeath = ctx.characterStore.hp <= 0;
 

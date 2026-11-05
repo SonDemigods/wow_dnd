@@ -6,10 +6,10 @@
  */
 import type { ClassType } from '../../character/types';
 import type { Stats } from '../../character/types';
-import type { ResourceType } from '@/modules/combat/resources/types';
-import type { PetType } from '@/modules/combat/pets/types';
-import type { DamageType } from '@/modules/combat/effects/types';
-import type { EffectType } from '@/modules/combat/effects/effect-type';
+import type { ResourceType } from '@/modules/combat';
+import type { PetType } from '@/modules/combat';
+import type { DamageType } from '@/modules/combat';
+import type { EffectType } from '@/modules/combat';
 
 // ============================================================================
 // 天赋效果类型

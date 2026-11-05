@@ -38,6 +38,16 @@
             需 {{ tier.meta.unlockLevel }} 级解锁
           </template>
         </span>
+        <!-- P17-014：坐骑购买入口（未购买不可选用方向） -->
+        <button
+          v-if="tier.unlocked && !tier.purchased"
+          class="tier-buy-btn"
+          @click="onMountBuy(tier.meta.index)"
+          :title="`花费 ${tier.meta.price} 金币购买该档坐骑`"
+        >
+          购买（{{ tier.meta.price }} 金币）
+        </button>
+        <span v-else-if="tier.purchased" class="tier-owned">已购买</span>
       </div>
       <div class="tier-options">
         <button
@@ -45,7 +55,7 @@
           :key="opt.id"
           class="mount-option"
           :class="['rarity-' + tier.meta.tier, { selected: tier.selectedId === opt.id }]"
-          :disabled="!tier.unlocked"
+          :disabled="!tier.unlocked || !tier.purchased"
           @click="onMountSelect(tier.meta.index, opt.id)"
           :title="opt.description"
         >
@@ -74,7 +84,14 @@ import type { Stats } from '@/modules/character';
 import { getStatName } from '@/modules/item/descriptors';
 import BaseIcon from '@/components/common/BaseIcon.vue';
 
-const { tiers: mountTiers, currentBonus: mountBonus, hasAnyChoice: hasMountChoice, setChoice: onMountSelect, resetAll: onMountReset } = useCharacterMounts();
+const {
+  tiers: mountTiers,
+  currentBonus: mountBonus,
+  hasAnyChoice: hasMountChoice,
+  setChoice: onMountSelect,
+  buyTier: onMountBuy,
+  resetAll: onMountReset,
+} = useCharacterMounts();
 
 const STAT_SHORT: Record<keyof Stats, string> = {
   str: '力量',
@@ -216,4 +233,21 @@ function mountBonusLines(bonus: Partial<Stats>): { value: number; short: string 
 .option-bonus { display: flex; flex-direction: column; }
 .option-bonus-line { color: @text-secondary; font-variant-numeric: tabular-nums; line-height: 1.4; }
 .mount-option.selected .option-bonus-line { color: @heal-hp; }
+// ==================== P17-014 坐骑购买 ====================
+.tier-buy-btn {
+  padding: 2px 8px;
+  font-size: @font-sm;
+  border: 1px solid @accent-color;
+  border-radius: 4px;
+  background: transparent;
+  color: @accent-color;
+  cursor: pointer;
+
+  &:hover { opacity: 0.8; }
+}
+
+.tier-owned {
+  font-size: @font-sm;
+  opacity: 0.75;
+}
 </style>

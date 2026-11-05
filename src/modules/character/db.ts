@@ -186,6 +186,8 @@ export class CharacterDbService {
       bonusStats,
       // 坐骑配置：直接写入（Character.mountChoices 必有值，由 createInitialCharacter/fromStorageFormat 保证）
       mountChoices: character.mountChoices,
+      // P17-014：已购买坐骑档位随档位选择一并持久化
+      mountPurchasedTiers: character.mountPurchasedTiers ?? [],
       // P15-962：上次实际固化的坐骑加成快照，重算/卸下时以此为扣除基准（缺失时 store 回退重算）
       mountBonusApplied: character.mountBonusApplied ?? {},
       talentAllocations: character.talentAllocations ?? {},
@@ -266,6 +268,11 @@ export class CharacterDbService {
       // 坐骑配置：旧存档缺失时迁移为全 null（5 档未选）；新存档直接使用
       // 旧存档即使有 mountChoices 也无需重算 bonus（store 加载时由 selectCharacter 重建 bonusStats）
       mountChoices: storage.mountChoices ?? [null, null, null, null, null],
+      // P17-014：旧存档缺失购买记录时，按已选档位迁移为已购买（老玩家已享有的配置不回退）
+      mountPurchasedTiers: storage.mountPurchasedTiers
+        ?? (storage.mountChoices ?? [])
+          .map((c, i) => (c ? i : -1))
+          .filter(i => i >= 0),
       // P15-962：固化加成快照直接透传；旧存档缺失时保持 undefined，
       // store 扣除路径回退为按当前选择重算（见 getMountBonusDeduction）
       mountBonusApplied: storage.mountBonusApplied,

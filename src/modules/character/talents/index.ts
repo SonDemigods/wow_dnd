@@ -9,7 +9,8 @@ export type {
   Talent,
   TalentTree,
   TalentAllocation,
-  TalentState
+  TalentState,
+  ProcEffect
 } from './types';
 
 export { TALENT_POINT_RULES, calculateTotalTalentPoints } from './types';

@@ -8,16 +8,17 @@
 import { defineStore } from 'pinia';
 import { ref, computed, shallowRef } from 'vue';
 import type { ExplorationCell, ExplorationState, AreaConfig, ExplorationUICallbacks, EventChoice, MultiOptionEventResult } from './types';
-import type { LocationData } from '@/modules/map/types';
+import type { LocationData } from '@/modules/map';
+import { MOUNT_MOBILITY } from '@/data/config_mounts';
 import { explorationDbService } from './db';
-import { crossModuleQuery } from '@/services/CrossModuleQuery';
+import { crossModuleQuery } from '@/services';
 import { errorReporter } from '@/utils/errorReport';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { useLogStore } from '@/modules/log/store';
-import { generateLogId } from '@/modules/log/service';
+import { useLogStore } from '@/modules/log';
+import { generateLogId } from '@/modules/log';
 import { useGameStore } from '@/modules/game';
-import { useCharacterStore } from '@/modules/character/store';
-import { useInventoryStore } from '@/modules/inventory/store';
+import { useCharacterStore } from '@/modules/character';
+import { useInventoryStore } from '@/modules/inventory';
 import { useQuestStore } from '@/modules/quest';
 import { useMapStore } from '@/modules/map';
 import {
@@ -260,7 +261,9 @@ export const useExplorationStore = defineStore('exploration', () => {
    * 必须在 `playerPosition` 更新后调用，确保视线基于最新位置。
    */
   function refreshGrid(): void {
-    const visionCells = computeVision(grid.value, playerPosition.value, VISION_RANGE);
+    // P17-014：骑乘时探索视野 +MOUNT_MOBILITY.visionBonus（移动视野更远，推进更快）
+    const mounted = (useCharacterStore().character?.mountChoices ?? []).some(c => c !== null);
+    const visionCells = computeVision(grid.value, playerPosition.value, VISION_RANGE + (mounted ? MOUNT_MOBILITY.visionBonus : 0));
     const visionedGrid = applyVision(grid.value, visionCells);
     grid.value = updateAccessibleCells(visionedGrid);
   }
@@ -284,9 +287,11 @@ export const useExplorationStore = defineStore('exploration', () => {
     const bossPool = location.bosses || [];
 
     // 物品池：委托给 service 纯函数筛选
+    // P17-011：装备掉落钳制到角色可穿戴等级，避免宽段区域掉出穿不上的装备
     const allItems = await crossModuleQuery.getAllItemTemplates({ strict });
-    const itemPool = buildItemPool(allItems, minLevel, maxLevel);
-    const lootPool = buildLootPool(allItems, minLevel, maxLevel);
+    const characterLevel = useCharacterStore().level;
+    const itemPool = buildItemPool(allItems, minLevel, maxLevel, undefined, undefined, characterLevel);
+    const lootPool = buildLootPool(allItems, minLevel, maxLevel, characterLevel);
 
     return {
       // P6-105 修复：areaId 存储 location.id 而非 location.name，保持语义一致

@@ -23,7 +23,7 @@ const EMPTY_BONUS: Readonly<Partial<Stats>> = Object.freeze({});
 
 /** 档位视图（供 UI 渲染） */
 export interface MountTierView {
-  /** 档位元数据（tier/index/unlockLevel/label/directionType/bonusTotal） */
+  /** 档位元数据（tier/index/unlockLevel/label/directionType/bonusTotal/price） */
   meta: MountTierMeta;
   /** 该档全部方向（单属性档 6 个，双属性档 9 个） */
   options: MountOption[];
@@ -31,6 +31,8 @@ export interface MountTierView {
   selectedId: string | null;
   /** 是否已解锁（基于角色等级） */
   unlocked: boolean;
+  /** P17-014：是否已购买（未购买不可选用该档方向） */
+  purchased: boolean;
 }
 
 /**
@@ -63,7 +65,9 @@ export function useCharacterMounts() {
       const options = getMountOptionsByTier(meta.tier);
       const selectedId = mountChoices.value[meta.index] ?? null;
       const unlocked = isTierUnlocked(meta.index, level.value);
-      return { meta, options, selectedId, unlocked };
+      // P17-014：购买记录（旧存档迁移后由 character 模块兜底）
+      const purchased = (characterStore.character?.mountPurchasedTiers ?? []).includes(meta.index);
+      return { meta, options, selectedId, unlocked, purchased };
     })
   );
 
@@ -85,7 +89,8 @@ export function useCharacterMounts() {
    */
   async function setChoice(tierIndex: number, optionId: string): Promise<void> {
     const tier = tiers.value[tierIndex];
-    if (!tier || !tier.unlocked) return;
+    // P17-014：未解锁或未购买的档位不可选用（UI 层 disabled，本函数双重校验）
+    if (!tier || !tier.unlocked || !tier.purchased) return;
     eventBus.emit(GameEvents.UI_CLICK, { source: 'mount_select' });
     // 已选则取消（传 null），否则选中新方向
     const newId = tier.selectedId === optionId ? null : optionId;
@@ -98,6 +103,27 @@ export function useCharacterMounts() {
         duration: 3000,
       });
     }
+  }
+
+  /**
+   * 购买某档坐骑（P17-014：获取成本）
+   *
+   * 门禁与扣款由 characterStore.buyMountTier 承担，此处负责 UI 反馈。
+   *
+   * @param tierIndex - 档位索引（0-4）
+   */
+  async function buyTier(tierIndex: number): Promise<void> {
+    const tier = tiers.value[tierIndex];
+    if (!tier || !tier.unlocked || tier.purchased) return;
+    eventBus.emit(GameEvents.UI_CLICK, { source: 'mount_buy' });
+    const success = await characterStore.buyMountTier(tierIndex);
+    toast.show({
+      message: success
+        ? `已购买「${tier.meta.label}」档坐骑，可选择乘坐方向`
+        : `购买失败：需 ${tier.meta.price} 金币且等级达到 ${tier.meta.unlockLevel} 级`,
+      type: success ? 'success' : 'warning',
+      duration: 3000,
+    });
   }
 
   /**
@@ -127,6 +153,7 @@ export function useCharacterMounts() {
     tiers,
     hasAnyChoice,
     setChoice,
+    buyTier,
     resetAll,
   };
 }

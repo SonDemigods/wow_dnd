@@ -166,6 +166,7 @@ export function createInitialCharacter(params: CreateCharacterParams, raceData: 
     gold: 50,
     // 坐骑配置：5 档全 null（1 级仅解锁 common 档选择权，但初始不预选任何方向）
     mountChoices: [null, null, null, null, null],
+    mountPurchasedTiers: [],
     // 天赋分配：初始为空（10 级前无天赋点）
     talentAllocations: {},
     // P15-117 修复：回填创建时间。原实现留空导致本会话每次 persistCharacter 都以

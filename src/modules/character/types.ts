@@ -212,6 +212,9 @@ export interface RaceData {
  * @property {string} description - 职业描述文本
  * @property {string} color - 职业主色调（CSS 颜色值，用于 UI 主题）
  * @property {Partial<Stats>} [bonus] - 职业属性调整值（可选，叠加到初始属性）
+ * @property {'physical'|'magical'} [attackType] - 普攻伤害类型（P17-025 明示）
+ *   与敌人 `attackType`（P3-95）同口径：'magical' 走魔法攻击 vs 魔法防御，
+ *   未配置默认 'physical'。法系职业普攻不再恒走物理，弱于设计预期的问题随之消除。
  *
  * @see computeInitialStats bonus 作为职业加成参数参与初始属性计算
  * @see ClassStorage 对应的 IndexedDB 存储格式
@@ -226,6 +229,7 @@ export interface ClassData {
   description: string;
   color: string;
   bonus?: Partial<Stats>;
+  attackType?: 'physical' | 'magical';
 }
 
 // ============================================================================
@@ -388,6 +392,8 @@ export interface Character {
    * @see setMountChoice 修改单档选择
    */
   mountChoices: (string | null)[];
+  /** P17-014：已购买的坐骑档位索引列表（购买后才能选用该档方向；旧存档按已选档位视为已购买） */
+  mountPurchasedTiers: number[];
   /**
    * P15-962 修复：上一次实际固化（写入 bonusStats）的坐骑总加成快照。
    *
@@ -658,6 +664,7 @@ export interface RaceStorage {
  * @property {string} description - 职业描述
  * @property {string} color - 职业主色调
  * @property {Partial<Record<string,number>>} [bonus] - 属性加成
+ * @property {string} [attackType] - 普攻伤害类型（'physical'|'magical'，P17-025）
  *
  * @see ClassData 运行时职业数据类型（通过 as 断言转换）
  */
@@ -671,6 +678,7 @@ export interface ClassStorage {
   description: string;
   color: string;
   bonus?: Partial<Record<string, number>>;
+  attackType?: string;
 }
 
 /**
@@ -764,6 +772,8 @@ export interface CharacterDataStorage {
   bonusStats: Partial<Stats>;
   /** 坐骑配置（可选，旧存档缺失时迁移为 [null,null,null,null,null]） */
   mountChoices?: (string | null)[];
+  /** P17-014：已购买的坐骑档位索引列表（可选，旧存档缺失时按已选档位迁移） */
+  mountPurchasedTiers?: number[];
   /** 上次实际固化的坐骑加成快照（P15-962，可选；旧存档缺失时扣除回退为按当前选择重算） */
   mountBonusApplied?: Partial<Stats>;
   /** 天赋分配状态（可选，旧存档缺失时迁移为空对象） */
