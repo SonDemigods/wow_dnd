@@ -472,7 +472,8 @@ export const useCombatStore = defineStore('combat', () => {
       message: `遭遇 ${enemyNames}！`, icon: 'game-icons:crossed-swords'
     });
 
-    eventBus.emit(GameEvents.COMBAT_START, { enemy: enemiesData[0] });
+    // P17-029：载荷瘦身——只发首敌标识与展示名称，不再携带完整 EnemyInstance
+    eventBus.emit(GameEvents.COMBAT_START, { enemyId: enemiesData[0].id, enemyName: enemiesData[0].name });
 
     const bossIntroEntries = Object.entries(state.bossIntros.value);
     if (bossIntroEntries.length > 0) {

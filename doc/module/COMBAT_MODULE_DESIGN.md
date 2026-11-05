@@ -442,7 +442,7 @@ export function isBossCombat(enemy: EnemyInstance): boolean;
 
 | 事件名称 | 触发时机 | 事件数据 |
 |----------|----------|----------|
-| `COMBAT_START` | 战斗开始时 | `{ enemy: EnemyInstance }` |
+| `COMBAT_START` | 战斗开始时 | `{ enemyId, enemyName }`（P17-029 最小信号，首敌标识与展示名称） |
 | `COMBAT_END` | 战斗结束时 | `{ result: string }`（P15-034：按实际代码与 EventBus 最小信号规范回写，仅携带战斗结果，胜负摘要由订阅方从自身状态获取） |
 | `COMBAT_PLAYER_TURN` | 玩家回合开始时 | `null` |
 | `COMBAT_ENEMY_TURN` | 敌人回合开始时 | `null` |

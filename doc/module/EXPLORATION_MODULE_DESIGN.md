@@ -513,7 +513,7 @@ export function dispatchCellEvent(cellType: CellType, ctx: CellEventContext): Pr
 | 事件 | 发射位置 | 载荷 |
 |------|----------|------|
 | `EXPLORATION_START` | `enterArea` | `{ characterId, areaId }` |
-| `ZONE_ENTERED` | `enterArea` | `{ locationId, location }` |
+| `ZONE_ENTERED` | `enterArea` | `{ locationId, locationName }`（P17-029 最小信号） |
 | `EXPLORATION_CELL_EXPLORED` | `revealGrid` 路径2/路径3 | `{ characterId, x, y, cellType?, interactionId? }` |
 | `EXPLORATION_BATTLE_TRIGGERED` | `triggerBattle` | `{ characterId, eventData: { monsterId, areaLevel } }` |
 | `EXPLORATION_ITEM_FOUND` | events.ts treasure 处理器 | `{ characterId, itemId, count, itemName }` |

@@ -489,7 +489,7 @@ describe('useQuestStore - 任务 Store', () => {
       const inst = store.getQuestInstance('q1');
       expect(inst!.status).toBe('completed');
       expect(inst!.completedAt).toBeDefined();
-      expect(spy).toHaveBeenCalledWith({ questId: 'q1', definition: def });
+      expect(spy).toHaveBeenCalledWith({ questId: 'q1', questTitle: def.title });
       expect(mocks.characterStore.gainExp).toHaveBeenCalledWith(100);
       expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(50);
       expect(mocks.inventoryStore.addItem).toHaveBeenCalledWith('item_potion', 2);
@@ -766,7 +766,7 @@ describe('useQuestStore - 任务 Store', () => {
       const inst = store.getQuestInstance('q1');
       expect(inst!.status).toBe('completed');
       expect(inst!.completedAt).toBeDefined();
-      expect(spy).toHaveBeenCalledWith({ questId: 'q1', definition: def });
+      expect(spy).toHaveBeenCalledWith({ questId: 'q1', questTitle: def.title });
       expect(mocks.characterStore.gainExp).toHaveBeenCalledWith(90);
       expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(40);
       expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(expect.objectContaining({
@@ -828,7 +828,7 @@ describe('useQuestStore - 任务 Store', () => {
 
       expect(result).toBe(true);
       expect(store.getQuestInstance('q1')!.status).toBe('completed');
-      expect(spy).toHaveBeenCalledWith({ questId: 'q1', definition: def });
+      expect(spy).toHaveBeenCalledWith({ questId: 'q1', questTitle: def.title });
       expect(mocks.characterStore.gainExp).toHaveBeenCalledWith(200);
       expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(100);
     });

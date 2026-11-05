@@ -550,8 +550,8 @@ describe('useCombatStore - 战斗 Store', () => {
       expect(mocks.passive!.loadPassives).toHaveBeenCalled();
       expect(mocks.passive!.onCombatStart).toHaveBeenCalled();
       expect(ResourceSystemFactory.create).toHaveBeenCalledWith('warrior');
-      // emit
-      expect(startSpy).toHaveBeenCalledWith({ enemy });
+      // emit（P17-029 载荷瘦身：只含首敌标识与展示名称）
+      expect(startSpy).toHaveBeenCalledWith({ enemyId: 'e1', enemyName: '哥布林' });
       expect(turnSpy).toHaveBeenCalledWith(null);
     });
 

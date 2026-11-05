@@ -406,9 +406,9 @@ describe('useExplorationStore - 探索 Store', () => {
       // P14-501 修复：visitedCells 初始化为 4（起点/商店/任务板/营地）
       expect(store.visitedCells).toBe(4);
       // 持久化（currentCharacterId 未设置时不持久化）
-      // emit 事件
+      // emit 事件（P17-029 载荷瘦身：locationName 为展示用名称，不再携带完整地点对象）
       expect(startSpy).toHaveBeenCalledWith({ characterId: null, areaId: 'forest' });
-      expect(zoneSpy).toHaveBeenCalledWith({ locationId: 'forest', location: expect.any(Object) });
+      expect(zoneSpy).toHaveBeenCalledWith({ locationId: 'forest', locationName: '森林' });
       // 日志
       expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'exploration', message: expect.stringContaining('开始探索') })

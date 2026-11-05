@@ -240,10 +240,11 @@ export interface CharQuestStorage {
 | 事件名 | 载荷 | 发射时机 |
 |--------|------|----------|
 | `GameEvents.QUEST_ACCEPTED` | `{ questId, definition }` | `acceptQuest` 成功后 |
-| `GameEvents.QUEST_COMPLETED` | `{ questId, definition }` | `_handleQuestCompletion` 完成发奖后 |
+| `GameEvents.QUEST_COMPLETED` | `{ questId, questTitle }`（P17-029 最小信号） | `_handleQuestCompletion` 完成发奖后 |
 | `GameEvents.QUEST_REWARDED` | `{ questId, definition }` | `claimReward` 状态转为 turned_in 后 |
 
-> P3 BIZ-8 审计决策：三个事件载荷均包含完整 `QuestDefinition` 对象。当前无消费者读取 `data.definition`（audio 模块仅监听播放音效），保留原因是测试用例存在断言 definition 字段的场景且未来 UI 弹窗可能需要立即展示任务信息。
+> P3 BIZ-8 审计决策：`QUEST_ACCEPTED` / `QUEST_REWARDED` 载荷包含完整 `QuestDefinition` 对象。当前无消费者读取 `data.definition`（audio 模块仅监听播放音效），保留原因是测试用例存在断言 definition 字段的场景且未来 UI 弹窗可能需要立即展示任务信息。
+> P17-029（2026-11-05）：`QUEST_COMPLETED` 已按"最小信号"口径瘦身（`{ questId, questTitle }`），不再携带完整定义对象；`ACCEPTED` / `REWARDED` 维持本决策不变。
 
 ---
 
@@ -479,7 +480,7 @@ export interface CharQuestStorage {
 | 事件 | 发射位置 | 载荷 |
 |------|----------|------|
 | `QUEST_ACCEPTED` | `acceptQuest` 成功后 | `{ questId, definition }` |
-| `QUEST_COMPLETED` | `_handleQuestCompletion` 发奖后 | `{ questId, definition }` |
+| `QUEST_COMPLETED` | `_handleQuestCompletion` 发奖后 | `{ questId, questTitle }`（P17-029 最小信号） |
 | `QUEST_REWARDED` | `claimReward` 状态转换后 | `{ questId, definition }` |
 
 ---

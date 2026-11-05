@@ -5,10 +5,10 @@
 | 项目 | 内容 |
 |------|------|
 | 标题 | 事件总线设计文档 |
-| 版本 | v6.0 |
-| 生成日期 | 2026年8月3日 |
+| 版本 | v6.1 |
+| 生成日期 | 2026年11月5日 |
 | 所属模块 | `modules/bus` |
-| 更新说明 | 新增 `INVENTORY_FULL` 事件（P2-42 背包已满 toast 提示），事件总数更新为 46；修正 `COMBAT_END` 载荷补充 `enemyCount`/`enemyNames` 摘要字段（P3-89）；修正 `once` 实现为 try/finally 保证回调异常时监听器仍被注销（P0 修复）；补充顶层聚合入口 `modules/index.ts`（bus 段）re-export 说明；核实 P3-116 新增 `modules/game` 模块未引入总线事件，bus 模块 API 无变化 |
+| 更新说明 | P17-029 载荷瘦身对齐源码：`COMBAT_START`/`ZONE_ENTERED`/`QUEST_COMPLETED`/`SKILL_LEARNED` 四事件载荷由完整业务对象改为最小信号（`enemyId`+`enemyName` / `locationId`+`locationName` / `questId`+`questTitle` / `skillId`+`skillName`）；外部类型依赖移除 `EnemyInstance`、`LocationData`；`GameEventPayloadMap` 约定补充"最小信号"口径说明。历史版本说明见文末版本记录 |
 
 ---
 
@@ -107,7 +107,7 @@ export const eventBus: IEventBus = new EventBus();
 ```typescript
 // 注册监听器（payload 类型自动推导）
 eventBus.on(GameEvents.COMBAT_START, (data) => {
-  console.log('战斗开始', data.enemy);
+  console.log('战斗开始', data.enemyName);
 });
 
 // 一次性监听
@@ -154,7 +154,7 @@ eventBus.emit(GameEvents.CHARACTER_LEVEL_UP, { oldLevel: 5, newLevel: 6 });
 
 | 事件名称 | 枚举值 | 触发时机 | Payload |
 |----------|--------|----------|---------|
-| `COMBAT_START` | `'combat_start'` | 战斗开始 | `{ enemy: EnemyInstance }` |
+| `COMBAT_START` | `'combat_start'` | 战斗开始 | `{ enemyId: string; enemyName: string }`（P17-029 最小信号） |
 | `COMBAT_END` | `'combat_end'` | 战斗结束 | `{ result: string; enemy: EnemyInstance \| null; enemyCount: number; enemyNames: string[]; expGained: number; goldGained?: number }` |
 | `COMBAT_PLAYER_TURN` | `'combat_player_turn'` | 玩家回合开始 | `null` |
 | `COMBAT_ENEMY_TURN` | `'combat_enemy_turn'` | 敌人回合开始 | `null` |
@@ -183,7 +183,7 @@ eventBus.emit(GameEvents.CHARACTER_LEVEL_UP, { oldLevel: 5, newLevel: 6 });
 
 | 事件名称 | 枚举值 | 触发时机 | Payload |
 |----------|--------|----------|---------|
-| `ZONE_ENTERED` | `'zone_entered'` | 进入区域 | `{ locationId: string; location: LocationData }` |
+| `ZONE_ENTERED` | `'zone_entered'` | 进入区域 | `{ locationId: string; locationName: string }`（P17-029 最小信号） |
 
 ### 商店模块事件
 
@@ -199,14 +199,14 @@ eventBus.emit(GameEvents.CHARACTER_LEVEL_UP, { oldLevel: 5, newLevel: 6 });
 |----------|--------|----------|---------|
 | `QUEST_BOARD_OPENED` | `'quest_board_opened'` | 任务看板打开 | `{ characterId?: string; boardId: string }` |
 | `QUEST_ACCEPTED` | `'quest_accepted'` | 接受任务 | `{ questId: string; definition: QuestDefinition }` |
-| `QUEST_COMPLETED` | `'quest_completed'` | 完成任务 | `{ questId: string; definition: QuestDefinition }` |
+| `QUEST_COMPLETED` | `'quest_completed'` | 完成任务 | `{ questId: string; questTitle: string }`（P17-029 最小信号） |
 | `QUEST_REWARDED` | `'quest_rewarded'` | 任务交付 | `{ questId: string; definition: QuestDefinition }` |
 
 ### 技能模块事件
 
 | 事件名称 | 枚举值 | 触发时机 | Payload |
 |----------|--------|----------|---------|
-| `SKILL_LEARNED` | `'skill_learned'` | 技能学习 | `{ skill: Skill }` |
+| `SKILL_LEARNED` | `'skill_learned'` | 技能学习 | `{ skillId: string; skillName: string }`（P17-029 最小信号） |
 | `SKILL_CAST` | `'skill_cast'` | 技能施放 | `{ skill: Skill; success: boolean }` |
 
 ### 游戏数据事件
@@ -387,7 +387,7 @@ export interface GameEventPayloadMap {
   [GameEvents.CHARACTER_LEVEL_UP]: { oldLevel: number; newLevel: number };
   [GameEvents.CHARACTER_DEATH]: { cause: string };
   [GameEvents.CHARACTER_RESURRECTED]: { newHp: number; newMp: number };
-  [GameEvents.COMBAT_START]: { enemy: EnemyInstance };
+  [GameEvents.COMBAT_START]: { enemyId: string; enemyName: string };
   [GameEvents.COMBAT_END]: { result: string; enemy: EnemyInstance | null; enemyCount: number; enemyNames: string[]; expGained: number; goldGained?: number };
   [GameEvents.COMBAT_PLAYER_TURN]: null;
   [GameEvents.COMBAT_ENEMY_TURN]: null;
@@ -403,15 +403,15 @@ export interface GameEventPayloadMap {
   [GameEvents.EXPLORATION_ITEM_FOUND]: { characterId: string | null; itemId: string; count: number; itemName?: string };
   [GameEvents.EXPLORATION_TRAP_TRIGGERED]: { characterId: string | null; damage: number; trapType?: string };
   [GameEvents.EXPLORATION_RANDOM_EVENT]: { characterId: string | null; message: string; icon: string };
-  [GameEvents.ZONE_ENTERED]: { locationId: string; location: LocationData };
+  [GameEvents.ZONE_ENTERED]: { locationId: string; locationName: string };
   [GameEvents.SHOP_OPENED]: { characterId?: string; shopId: string };
   [GameEvents.SHOP_CLOSED]: { shopId?: string };
   [GameEvents.SHOP_TRANSACTION]: { shopId?: string; itemId: string; quantity?: number; totalPrice?: number; sellPrice?: number };
   [GameEvents.QUEST_BOARD_OPENED]: { characterId?: string; boardId: string };
   [GameEvents.QUEST_ACCEPTED]: { questId: string; definition: QuestDefinition };
-  [GameEvents.QUEST_COMPLETED]: { questId: string; definition: QuestDefinition };
+  [GameEvents.QUEST_COMPLETED]: { questId: string; questTitle: string };
   [GameEvents.QUEST_REWARDED]: { questId: string; definition: QuestDefinition };
-  [GameEvents.SKILL_LEARNED]: { skill: Skill };
+  [GameEvents.SKILL_LEARNED]: { skillId: string; skillName: string };
   [GameEvents.SKILL_CAST]: { skill: Skill; success: boolean };
   [GameEvents.GAME_DATA_UPDATED]: { type: string; action: string; id: string };
   [GameEvents.LOG_ENTRY_ADDED]: { type: string; message: string; icon?: string };
@@ -431,8 +431,6 @@ export interface GameEventPayloadMap {
 ```
 
 **外部类型依赖**（来自其他模块）：
-- `EnemyInstance`（来自 `modules/enemy/types`）
-- `LocationData`（来自 `modules/map/types`）
 - `QuestDefinition`（来自 `modules/quest/types`）
 - `Skill`（来自 `modules/skill/types`）
 
@@ -465,6 +463,7 @@ export interface GameEventPayloadMap {
 | v4.1 | 2026-06-17 | 逐文件比对修正：探索事件 characterId 类型标注为 `string \| null` | System |
 | v5.0 | 2026-07-10 | 严格对齐源码重写：修正 EventCallback 类型为 unknown[]；修正 API 签名均使用泛型 K extends keyof GameEventPayloadMap；修正 COMBAT_START/COMBAT_END 载荷类型为 EnemyInstance；补充完整 IEventBus 接口与完整 GameEventPayloadMap（含全部 39 个事件映射）；补充 emit 快照遍历（P3-10）、clearGroup 精确移除、removeEvent 同步清理 groups 等实现细节；补充枚举字符串值 | System |
 | v6.0 | 2026-08-03 | 对齐源码增量更新：新增 INVENTORY_FULL 事件（P2-42），事件总数更新为 46；修正 COMBAT_END 载荷补充 enemyCount/enemyNames（P3-89）；修正 once 实现为 try/finally（P0 修复）；补充顶层聚合入口 modules/index.ts（bus 段）re-export 说明；核实 modules/game 模块（P3-116）未引入总线事件 | System |
+| v6.1 | 2026-11-05 | 对齐源码（P17-029 载荷瘦身）：COMBAT_START/ZONE_ENTERED/QUEST_COMPLETED/SKILL_LEARNED 四事件载荷由完整业务对象改为最小信号（enemyId+enemyName / locationId+locationName / questId+questTitle / skillId+skillName）；外部类型依赖移除 EnemyInstance、LocationData。注：COMBAT_END 行仍为 P3-89 旧口径镜像，实际载荷自 P3-177 起为 { result }（历史漂移，待回写） | System |
 
 ---
 

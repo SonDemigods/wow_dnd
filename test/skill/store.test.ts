@@ -445,9 +445,9 @@ describe('useSkillStore - 技能 Store', () => {
       expect(store.skillBar.slots[0]).toBe('s1');
       // persist 被调用
       expect(skillsDbService.saveSkillsData).toHaveBeenCalledTimes(1);
-      // emit SKILL_LEARNED 事件
+      // emit SKILL_LEARNED 事件（P17-029 载荷瘦身：只含标识与展示名称）
       expect(spy).toHaveBeenCalledTimes(1);
-      expect(spy).toHaveBeenCalledWith({ skill: s1 });
+      expect(spy).toHaveBeenCalledWith({ skillId: 's1', skillName: '挥砍' });
       // 记录日志
       expect(mocks.logStore.addLogEntry).toHaveBeenCalledTimes(1);
       const logArg = mocks.logStore.addLogEntry.mock.calls[0][0];

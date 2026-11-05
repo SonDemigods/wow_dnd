@@ -90,8 +90,8 @@ describe('EventBus 事件总线', () => {
     it('once 注册的监听器只触发一次', () => {
       const cb = vi.fn();
       bus.once(GameEvents.QUEST_COMPLETED, cb);
-      bus.emit(GameEvents.QUEST_COMPLETED, { questId: 'q1', definition: {} as never });
-      bus.emit(GameEvents.QUEST_COMPLETED, { questId: 'q2', definition: {} as never });
+      bus.emit(GameEvents.QUEST_COMPLETED, { questId: 'q1', questTitle: '' });
+      bus.emit(GameEvents.QUEST_COMPLETED, { questId: 'q2', questTitle: '' });
 
       expect(cb).toHaveBeenCalledTimes(1);
     });
@@ -99,8 +99,8 @@ describe('EventBus 事件总线', () => {
     it('once 触发后再次 emit 不报错', () => {
       bus.once(GameEvents.QUEST_COMPLETED, () => {});
       expect(() => {
-        bus.emit(GameEvents.QUEST_COMPLETED, { questId: 'q1', definition: {} as never });
-        bus.emit(GameEvents.QUEST_COMPLETED, { questId: 'q2', definition: {} as never });
+        bus.emit(GameEvents.QUEST_COMPLETED, { questId: 'q1', questTitle: '' });
+        bus.emit(GameEvents.QUEST_COMPLETED, { questId: 'q2', questTitle: '' });
       }).not.toThrow();
     });
 
@@ -122,7 +122,7 @@ describe('EventBus 事件总线', () => {
     it('onGroup 注册的监听器能正常触发', () => {
       const cb = vi.fn();
       bus.onGroup('combat-store', GameEvents.COMBAT_START, cb);
-      bus.emit(GameEvents.COMBAT_START, { enemy: {} as never });
+      bus.emit(GameEvents.COMBAT_START, { enemyId: '', enemyName: '' });
 
       expect(cb).toHaveBeenCalledTimes(1);
     });

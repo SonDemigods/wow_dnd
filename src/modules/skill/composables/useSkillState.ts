@@ -192,7 +192,8 @@ export function useSkillState() {
   // ==================== 日志辅助 ====================
 
   function logSkillLearned(skill: Skill): void {
-    eventBus.emit(GameEvents.SKILL_LEARNED, { skill });
+    // P17-029：载荷瘦身——只发标识与展示名称，不再携带完整 Skill
+    eventBus.emit(GameEvents.SKILL_LEARNED, { skillId: skill.id, skillName: skill.name });
     useLogStore().addLogEntry({
       id: generateLogId(), timestamp: Date.now(), type: 'skill',
       message: `学会了新技能：${skill.name}！`, icon: 'game-icons:spell-book'

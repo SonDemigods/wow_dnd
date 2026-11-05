@@ -6,8 +6,6 @@
  * @module bus
  */
 
-import type { EnemyInstance } from '../enemy/types';
-import type { LocationData } from '../map/types';
 import type { QuestDefinition } from '../quest/types';
 import type { Skill } from '../skill/types';
 import type { AreaLootPool } from '../exploration/types';
@@ -159,7 +157,9 @@ export enum GameEvents {
  *
  * 约定：
  * - 无需载荷的事件使用 `null`（如 COMBAT_PLAYER_TURN）
- * - 复杂对象使用具体接口（如 `EnemyInstance`、`LocationData`）
+ * - 载荷遵循"最小信号"口径（P17-029）：只携带标识与展示用原始值
+ *   （如 `{ enemyId, enemyName }`），不携带完整业务对象；
+ *   存量的 `QuestDefinition`/`Skill` 对象载荷为审计保留（P3 BIZ-8），新增事件勿效仿
  * - 可选字段使用 `?` 标记（如 `goldGained?`）
  *
  * @see EventBus.emit 泛型参数 `K` 约束源
@@ -172,7 +172,9 @@ export interface GameEventPayloadMap {
   [GameEvents.CHARACTER_LEVEL_UP]: { oldLevel: number; newLevel: number };
   [GameEvents.CHARACTER_DEATH]: { cause: string };
   [GameEvents.CHARACTER_RESURRECTED]: { newHp: number; newMp: number };
-  [GameEvents.COMBAT_START]: { enemy: EnemyInstance };
+  // P17-029：载荷瘦身——原 { enemy: EnemyInstance } 完整业务对象超出最小信号口径，
+  // 消费方仅音频（不读载荷），只保留首敌标识与展示名称
+  [GameEvents.COMBAT_START]: { enemyId: string; enemyName: string };
   // P3-177：精简为最小信号 { result }，跨界模块业务通知仅含必要信息
   [GameEvents.COMBAT_END]: { result: string };
   [GameEvents.COMBAT_PLAYER_TURN]: null;
@@ -193,15 +195,20 @@ export interface GameEventPayloadMap {
   [GameEvents.EXPLORATION_ITEM_FOUND]: { characterId: string | null; itemId: string; count: number; itemName?: string };
   [GameEvents.EXPLORATION_TRAP_TRIGGERED]: { characterId: string | null; damage: number; trapType?: string };
   [GameEvents.EXPLORATION_RANDOM_EVENT]: { characterId: string | null; message: string; icon: string };
-  [GameEvents.ZONE_ENTERED]: { locationId: string; location: LocationData };
+  // P17-029：载荷瘦身——原 { locationId, location: LocationData } 不再携带完整
+  // 地点对象（P3 BIZ-7 预留的"区域名称提示"改由 locationName 最小信号承载）
+  [GameEvents.ZONE_ENTERED]: { locationId: string; locationName: string };
   [GameEvents.SHOP_OPENED]: { characterId?: string; shopId: string };
   [GameEvents.SHOP_CLOSED]: { shopId?: string };
   [GameEvents.SHOP_TRANSACTION]: { shopId?: string; itemId: string; quantity?: number; totalPrice?: number; sellPrice?: number };
   [GameEvents.QUEST_BOARD_OPENED]: { characterId?: string; boardId: string };
   [GameEvents.QUEST_ACCEPTED]: { questId: string; definition: QuestDefinition };
-  [GameEvents.QUEST_COMPLETED]: { questId: string; definition: QuestDefinition };
+  // P17-029：载荷瘦身——完成事件只保留标识与展示标题；ACCEPTED/REWARDED 的
+  // 完整定义对象按 P3 BIZ-8 审计决定保留
+  [GameEvents.QUEST_COMPLETED]: { questId: string; questTitle: string };
   [GameEvents.QUEST_REWARDED]: { questId: string; definition: QuestDefinition };
-  [GameEvents.SKILL_LEARNED]: { skill: Skill };
+  // P17-029：载荷瘦身——原 { skill: Skill } 只保留标识与展示名称（SKILL_CAST 保留对象载荷）
+  [GameEvents.SKILL_LEARNED]: { skillId: string; skillName: string };
   [GameEvents.SKILL_CAST]: { skill: Skill; success: boolean };
   [GameEvents.GAME_DATA_UPDATED]: { type: string; action: string; id: string };
   [GameEvents.LOG_ENTRY_ADDED]: { type: string; message: string; icon?: string };

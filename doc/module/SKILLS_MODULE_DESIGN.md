@@ -401,7 +401,7 @@ export const skillsDbService: SkillsDbService;
 | 事件名称 | 触发时机 | 事件数据 |
 |----------|----------|----------|
 | `SKILL_CAST` | 技能施放成功时 | `{ skill: Skill; success: true }` |
-| `SKILL_LEARNED` | 学习新技能时（手动学习或等级解锁） | `{ skill: Skill }` |
+| `SKILL_LEARNED` | 学习新技能时（手动学习或等级解锁） | `{ skillId, skillName }`（P17-029 最小信号） |
 
 > 注意：技能栏装备/卸下/交换、冷却推进等操作不再作为独立的 EventBus 事件发出，而是由 Store 的 computed 属性（如 `equippedSkills`、`unlockedSkills`、`skillBarSlots`）通过 Vue 响应式系统驱动 UI 更新。
 

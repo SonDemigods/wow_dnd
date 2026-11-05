@@ -43,12 +43,12 @@
  *    每次更新都创建新的 Map 实例以触发 Vue 响应式更新。
  *
  * P3 BIZ-8 审计决策（2026-07-31）：
- *   QUEST_ACCEPTED / QUEST_COMPLETED / QUEST_REWARDED 事件载荷包含完整 QuestDefinition 对象。
- *   - 消费者清单：audio/service.ts:396/400/404 监听但仅 playSfx，不读 data
- *   - 当前无消费者读取 data.definition，理论上可移除该字段
- *   - 保留原因：测试中存在断言 definition 字段的用例（test/quest/store.test.ts:348 等），
- *     且未来 UI 组件（如任务完成弹窗）可能需要立即展示任务标题/奖励信息
- *   - 后续清理：若确认无 UI 消费者，可移除 definition 字段并更新对应测试
+ *   QUEST_ACCEPTED / QUEST_REWARDED 事件载荷包含完整 QuestDefinition 对象。
+ *   - 消费者清单：audio/service.ts 监听但仅 playSfx，不读 data
+ *   - 保留原因：测试中存在断言 definition 字段的用例（test/quest/store.test.ts 等），
+ *     且未来 UI 组件（如任务奖励弹窗）可能需要立即展示任务标题/奖励信息
+ *   P17-029（2026-11-05）：QUEST_COMPLETED 已按"最小信号"口径瘦身（{ questId, questTitle }），
+ *   不再携带完整定义对象；ACCEPTED / REWARDED 维持本决策不变。
  *
  * @module quest/store
  */
@@ -498,7 +498,8 @@ export const useQuestStore = defineStore('quest', () => {
     await _grantQuestRewards(definition);
 
     // 通知 UI 刷新（如任务面板、进度条）
-    eventBus.emit(GameEvents.QUEST_COMPLETED, { questId, definition });
+    // P17-029：载荷瘦身——只发标识与展示标题，不再携带完整 QuestDefinition
+    eventBus.emit(GameEvents.QUEST_COMPLETED, { questId, questTitle: definition.title });
 
     // 记录冒险日志
     useLogStore().addLogEntry({
