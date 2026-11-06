@@ -1,6 +1,6 @@
 # 当前待修复问题
 
-> 最近批次：2026-11-05 第十八轮 全项目玩法逻辑一致性与流程完整性复查，共 **30 项**（P1 3 项 / P2 12 项 / P3 15 项）；其中「数据落库字段丢失」4 项（P18-001 / 002 / 003 / 015）已于 2026-11-06 第一批修复归档，**剩余 26 项待修复（P2 11 项 / P3 15 项）**
+> 最近批次：2026-11-05 第十八轮 全项目玩法逻辑一致性与流程完整性复查，共 **30 项**（P1 3 项 / P2 12 项 / P3 15 项）；已分两批修复归档 —— 第一批「数据落库字段丢失」4 项（P18-001 / 002 / 003 / 015）、第二批「可刷取与经济 / 边界校验」5 项（P18-005 / 006 / 007 / 019 / 022），**剩余 21 项待修复（P2 8 项 / P3 13 项）**
 > 本轮方法：五组并行深审（战斗核心 / 成长与物品 / 玩法循环 / 数据与配置 / UI 与横切）+ 主代理逐条回读源码复核；跨组独立命中同一问题（如装备 `effects` 落库缺失）视为高置信
 > 定位说明：第十七轮 31 项已全部清零并归档（见文末「已修复批次」），本轮为新一轮全量审查
 > 归档目录：[doc/fixed/](./)
@@ -9,23 +9,23 @@
 
 ## 分类索引
 
-> 同一问题可归属多个维度（如 P18-006 同时属「状态流转/并发」与「经济/可刷取」），故各行项数之和（28）大于去重后的剩余问题总数（26）。
-> 首行「数据落库字段丢失」4 项已全部修复，行与编号已移出至 [fixed_20261106085013.md](./fixed_20261106085013.md)。
+> 首批（数据落库字段丢失 4 项）与次批（可刷取与经济 / 边界校验 5 项）的条目行已移出：
+> 分别见 [fixed_20261106085013.md](./fixed_20261106085013.md) 与 [fixed_20261106103733.md](./fixed_20261106103733.md)。
+> 剩余条目不再有跨类别重复归属，故下表项数之和（21）等于待修复总数。
 
 | 类别 | 编号 | 项数 |
 |------|------|------|
-| 前后端口径与规则一致性矛盾 | P18-004 / 019 / 025 | 3 |
-| 状态流转冲突与并发竞态 | P18-006 / 008 / 016 / 017 / 027 | 5 |
+| 前后端口径与规则一致性矛盾 | P18-004 / 025 | 2 |
+| 状态流转冲突与并发竞态 | P18-008 / 016 / 017 / 027 | 4 |
 | 异常分支未覆盖与静默失败 | P18-009 / 010 / 020 / 021 | 4 |
-| 边界条件与校验不完整 | P18-007 / 011 / 012 / 022 / 023 | 5 |
-| 经济与安全（可刷取/绕过限制） | P18-005 / 006 / 022 | 3 |
+| 边界条件与校验不完整 | P18-011 / 012 / 023 | 3 |
 | 死配置 / 死 API / 无读路径 | P18-013 / 024 / 026 / 029 | 4 |
 | 交互断层与缓存/完成判定收口 | P18-014 / 018 / 028 | 3 |
 | 代码规范与门禁 | P18-030 | 1 |
 
 ---
 
-## P2（逻辑错误 / 明显体验问题，11 项）
+## P2（逻辑错误 / 明显体验问题，8 项）
 
 ### P18-004 天赋资源消耗减免只作用于「扣除」，不作用于「校验」与 UI —— 临界资源时技能被误判不可用
 
@@ -34,30 +34,6 @@
 - 表现：权威施放链与扣除都按 `Math.ceil(cost * (1 - 减免))` 判定，但 `playerSkill()` 在进 `castSkill` 之前先用原价判 `hasEnoughSkillResource(...)` 并直接返回「资源不足」。设怒气上限 100、技能 `resourceCost=20`、减免 20%（折后 16）：怒气 16~19 时权威判定与扣除都允许施放，第 123 行却先拦截，回合与资源均不消耗。UI 侧按钮按原价置灰、消耗文案显示原价，而 `TalentsPanel` 向玩家承诺「消耗 -20%」。
 - 影响：玩家可见。该天赋点数的实际收益被吞，技能栏显示数值与真实扣减量不一致。
 - 修复建议：把减免值贯穿全部判定入口 —— `:123` 传 `ctx.talent.resourceCostReduction ?? 0`；`combat/store.ts` 的 `canCastSkill` 增加可选 `costReduction` 形参并透传；`useCombatUiHelpers` 按折后值计算与展示（可显示「原价 → 折后」）；删除 `:170` 那句与实现相反的注释「与 castSkill 校验同口径」。
-
-### P18-005 商店被买空即触发全量重生成，重置刷新计时与限购计数
-
-- 模块：商店
-- 位置：[store.ts](file:///d:/openSource/wow_dnd/src/modules/shop/store.ts#L598-L603)（`quantity <= 0` 即 `splice` 并落库可能为空的数组）、[store.ts](file:///d:/openSource/wow_dnd/src/modules/shop/store.ts#L243-L257)（`storage.items.length > 0` 才复用，否则 `regenerateItems`）
-- 表现：买空后 DB 里存下 `items: []`；下次 `openShop → loadOrGenerateItems` 因长度为 0 不成立而直接走 `regenerateItems`，既无视 `ShopConfig.refreshInterval`（BIZ-20 刷新周期），又把 `lastRefresh` 重置为 now、`purchasedCount` 归零（BIZ-21 限购失效）。杂货铺/炼金铺/奥术商店只卖 common/uncommon 消耗品（`getMaxPurchaseCount` 对其返回 `undefined` 即不限购），或商品 rarity 为 rare（限量 5 ≥ 库存上限 5）时，整店必然可被买空。
-- 影响：可无限刷稀有商品的购买额度与刷新周期绕过，属经济类可刷取漏洞；同时把正常刷新计时器向后推一个完整周期。
-- 修复建议：`loadOrGenerateItems` 区分「无记录」与「记录存在但 items 为空」—— `storage` 存在时即便为空也返回空列表并保留 `lastRefresh`/限购计数，仅 `storage === null` 才 `regenerateItems`；或在 `ShopItemsStorage` 增加 `exhausted` 标记，由刷新周期统一收口。
-
-### P18-006 消耗品「先结算效果、后校验槽位并消耗」—— 并发窗口内白拿效果不扣物品
-
-- 模块：背包 / 消耗品
-- 位置：[useItemEffect.ts](file:///d:/openSource/wow_dnd/src/modules/inventory/composables/useItemEffect.ts#L126-L172)（效果结算 126-156 → P14-403 身份校验 161-164 → 消耗 166-172）
-- 表现：`health_restore` / `mana_restore` / `attribute_potion` 效果在 126-156 行**先结算**（内含 `await receiveHeal`、`await changeMp`、`await applyPotionBonus` 落库），161 行才做 P14-403 槽位身份校验，`count` 或 `itemId` 变化即 `return false` —— 效果已生效且已落库，物品未消耗。`await` 窗口内任何命中同一 `itemId` 的背包写入（探索掉落 `addItem`、装备穿卸、整理背包、商店购买）都会触发该分支。P15-981 的互斥只挡同角色并发 `useItem`，挡不住其它写背包流程。
-- 影响：可重复刷回复与药剂永久属性，属可刷取漏洞；同时与 P15-001「先消耗、消耗失败即 return，再进伤害管线」的既有收口口径相反（战斗侧已修，背包侧未同步）。
-- 修复建议：改为消耗前置 —— 在 126 行之前完成 `count - 1`（或 `removeItem`）并落库，效果结算失败再 `+1` 回滚；若必须保持现顺序，则把身份校验前移到效果结算之前，并用 `withCharacterPersistence` + 背包写锁把 126-172 整段变为互斥事务。
-
-### P18-007 堆叠计算对「存档 `count` > 当前 `maxStack`」无钳制 —— 同一次入包同时删除并复制物品
-
-- 模块：背包
-- 位置：[service.ts](file:///d:/openSource/wow_dnd/src/modules/inventory/service.ts#L96-L100)（`computeStackResult`）；消费方 [useInventoryItems.ts](file:///d:/openSource/wow_dnd/src/modules/inventory/composables/useInventoryItems.ts#L24-L38)
-- 表现：当存档槽位 `count` 大于当前 `maxStack`（导入旧存档、后台下调 `config_items.maxStack`、恢复默认后与新值不一致）时，`available = maxStack - existing` 为负 → 返回的 `quantity` 小于 `existing` → `delta` 为负：`useInventoryItems.ts:28` 把该槽数量改小（物品凭空消失），`added` 随之为负 → `while (added < quantity)` 用 `quantity - added > quantity` 追加新槽，凭空多出物品。
-- 影响：一次「获得 1 个已超堆上限的物品」即同时发生删除 + 复制；`added` 为负还会污染 `logItemAcquired` 与 `notifyItemCollected`（收集类任务收到负进度）。同族问题：`useInventoryItems.ts:199-205` 整理背包时 `splitToSlots` 需要槽位超过 `INVENTORY_SIZE`，`while` 截断后 `remaining` 连同后续条目被静默丢弃。
-- 修复建议：`const available = Math.max(0, maxStack - existing)` 并保证 `quantity >= existing`；`addItem` 堆叠循环跳过 `count >= maxStack` 的槽位；`added > 0` 才 `notifyItemCollected`；在 `useInventoryState.initialize` 收口后补一次「`count > maxStack` 拆分对账」（对齐 P15-962 可自愈 + 可感知口径），顺带消除 `organizeInventory` 的静默丢弃。
 
 ### P18-008 区域切换「取消」后地图与探索进度口径分裂，且每次重进都重复弹窗
 
@@ -117,7 +93,7 @@
 
 ---
 
-## P3（影响低，15 项）
+## P3（影响低，13 项）
 
 ### P18-016 `enterArea` / `init` 未清理挂起态，`onBattleResult` 不校验区域归属
 
@@ -140,13 +116,6 @@
 - 表现：该分支前一行已把最后一格置 `explored=true` 并递增 `visitedCells`，但完成判定被跳过。`checkCompletion` 全库仅 4 个调用点，`init` 不调用，`explorationComplete` 也不会重算 —— 玩家在「只剩最后一格未探索」时被陷阱/事件打死，若此后不再产生成功移动或就此退出，`explorationComplete` 与 `mapStore.markZoneCompleted` 均不回写，区域在大地图上停留「未完成」，下游解锁链受影响。
 - 修复建议：`return true` 前补 `checkCompletion()`（与 :692/:811/:828 同口径），或把 `checkCompletion()` 上移到 `refreshGrid()` 之前统一收口。
 
-### P18-019 商店商品生成与购买不校验角色等级，与 P17-011 掉落侧口径不一致
-
-- 模块：商店 / 经济
-- 位置：[shop/service.ts](file:///d:/openSource/wow_dnd/src/modules/shop/service.ts#L202-L234)（`generateShopItems` 只做类别匹配，不接收角色等级）、`shop/store.ts:463-517`（`buyItem` 无 `levelRequirement` 校验）；对照 P17-011 的 `buildItemPool(..., characterLevel)`
-- 表现：铁匠铺/防具商行把 20 级史诗装备直接摆给 1 级角色且可购买，而探索掉落/宝箱侧已按「角色可穿戴等级」钳制。玩家可花光金币买回永久无法使用的装备，商店侧无任何提示或门禁，属金币陷阱。
-- 修复建议：与掉落侧统一口径 —— `generateShopItems` 接收 `characterLevel`，装备类按 `levelRequirement ≤ characterLevel + 上浮档位` 过滤（保留适度超前购买空间）；或最低成本方案：`buyItem` / 商店 UI 增加「当前等级无法使用」二次确认提示。
-
 ### P18-020 库存扣减 best-effort 失败时把空列表写入 `currentItems`，商店面板瞬间清空
 
 - 模块：商店
@@ -160,14 +129,6 @@
 - 位置：[talents/store.ts](file:///d:/openSource/wow_dnd/src/modules/character/talents/store.ts#L489-L498)（扣费在 :432-441；`presets` 在 :214-215 是 `charData.talentPresets` 原样透传）
 - 表现：`applyPreset` 先 `await resetAllAllocations()`（内部 `spendGold` 已扣金币、旧构筑已清空），再逐点 `learn`，布尔返回值被完全丢弃；而 `presets` 未过 `TALENT_ID_MIGRATIONS` 与 `maxRank` 钳制（`allocations` 走了，预设没走）。预设含旧 ID / 超额 rank / 已删除项时，金币已付、旧构筑已洗、新构筑只落地一部分，剩余天赋点滞留且界面无提示，玩家只能再付一次洗点费。
 - 修复建议：`applyPreset` 前对 preset 复用 `initialize` 的迁移 + 钳制逻辑；`learn` 返回 false 累计计数，结束后 `spentPoints < 预设总点数` 时 `errorReporter` 上报 + toast 明确「已按可学部分应用，剩余 X 点」；更严格做法是先 dry-run 校验可完整应用再扣费。
-
-### P18-022 卸下装备回灌背包会累加收集类任务进度 —— 可零成本穿卸刷收集
-
-- 模块：背包 / 任务
-- 位置：[useEquipmentOps.ts](file:///d:/openSource/wow_dnd/src/modules/equipment/composables/useEquipmentOps.ts#L54)（`doUnequip` 内 `cb.addItem()(id, 1)`）→ `useInventoryItems.ts:45` → `quest/store.ts:781`
-- 表现：`doUnequip` 的 `addItem` 无条件触发 `notifyItemCollected` → `questStore.onItemCollected` 累加收集进度；穿戴侧 `removeItem` 不做任何回退，形成单向累加。与 `dropItem`（不调 notify）不对称。
-- 影响：对任意作为收集目标的装备，玩家可「穿→卸→穿→卸」零成本无限刷收集进度（无金币、耐久、时间成本），绕过 P13-006 之外的另一条累计通道。
-- 修复建议：给 `addItem` 增加可选入参 `opts?: { skipCollectNotify?: boolean }`，`doUnequip` / `equipItem` 回滚路径统一传 `skipCollectNotify: true`；只有来源为拾取 / 奖励 / 购买的入包才计入收集进度。
 
 ### P18-023 装备 / 套装部件的 `classRestriction` 数组未纳入配置校验
 
@@ -232,7 +193,7 @@
 ## 修复建议顺序
 
 1. ~~**第一批（数据损坏，须先做）**：P18-001 → P18-015（字段级补齐，是 P18-001 在老存档上生效的前提）→ P18-002 → P18-003~~ —— **已完成**（[fixed_20261106085013.md](./fixed_20261106085013.md)）
-2. **第二批（可刷取与经济）**：P18-005 → P18-006 → P18-007 → P18-022 → P18-019
+2. ~~**第二批（可刷取与经济）**：P18-005 → P18-006 → P18-007 → P18-022 → P18-019~~ —— **已完成**（[fixed_20261106103733.md](./fixed_20261106103733.md)）
 3. **第三批（口径一致性）**：P18-004 → P18-011 → P18-012 → P18-013 → P18-025
 4. **第四批（状态流转与交互断层）**：P18-008 → P18-016 → P18-017 → P18-014 → P18-009 → P18-010 → P18-020 → P18-021 → P18-018 → P18-028 → P18-029
 5. **第五批（架构卫生）**：P18-023 → P18-024 → P18-026 → P18-027 → P18-030
@@ -321,6 +282,7 @@
 
 | 轮次 | 归档 | 项数 |
 |------|------|------|
+| 2026-11-06（第十八轮 第二批：可刷取与经济 / 边界校验 5 项——商店买空不再全量重生成（保留刷新计时与限购计数）、消耗品改「消耗前置」根治白拿效果、`computeStackResult` 钳制超堆上限脏数据 + `initialize` 拆分对账 + `organizeInventory` 容量守卫、`addItem` 新增 `skipCollectNotify` 根治穿卸刷收集、商店商品生成按角色可穿戴等级过滤（新增 `SHOP_LEVEL_OVERBUY_SLACK`）；新增 22 用例） | [fixed_20261106103733.md](./fixed_20261106103733.md) | 5 |
 | 2026-11-06（第十八轮 第一批：数据落库字段丢失全 4 项——装备模板 `effects` 读写双侧补齐、`saveCharacterListItem` 改 Dexie 部分更新根治整行覆盖丢字段、后台「装备」恢复默认值补 `SET_PARTS` 数据源、新增 `SEED_FIELD_BACKFILL_VERSION` 驱动的既有行字段级补齐；新增 26 用例，含 4 条 DB 往返保真与 15 表 id 集合一致性防回归） | [fixed_20261106085013.md](./fixed_20261106085013.md) | 4 |
 | 2026-11-05（第十七轮 尾批：P2 功能完善度 7 项 + P3 余项 8 项——技能升级线、天赋机制化重平衡、坐骑获取成本与移动玩法、宠物养成侧补全、随机事件池扩充、模块深路径收敛、测试目录镜像统一，连同前批掉落钳制/装备调平/区域解锁/任务链/站位减伤/防御动作/普攻类型/迁移预备份；新增 103 用例，第十七轮 31 项全部清零） | [fixed_20261105161200.md](./fixed_20261105161200.md) | 15 |
 | 2026-11-05（第十七轮 小项清理：导入空表快照语义收口、四事件载荷瘦身、目录级值导入互指环清零（新增 @/modules/db 公共聚合入口 + 装配层迁出 services + toast 回调注入 + formFieldsMap 归位）；新增 5 用例） | [fixed_20261105101051.md](./fixed_20261105101051.md) | 3 |
@@ -344,5 +306,5 @@
 |------|------|
 | `vue-tsc --noEmit` | 0 错误 |
 | `eslint src test --ext .ts,.vue` | 1 error（P18-030 的 `no-irregular-whitespace`）/ 105 warnings（存量 `no-explicit-any` 等，未列入本轮清单） |
-| `vitest run` | **244 文件 / 6810 用例全绿**（97.4s；第一批修复后基线，修复前为 243 文件 / 6784 用例） |
-| 说明 | 第一批修复前的基线全绿而 P18-001（装备 `effects` 落库丢失）在生产路径必然失效，说明现有测试普遍直接构造运行时对象、绕过了「落库 → 读回」保真环节；第一批已成对补齐 DB 往返保真用例（P18-001 / 002）与逐表 id 集合一致性防回归（P18-003），后续批次涉及落库的修复须沿用同一口径。 |
+| `vitest run` | **245 文件 / 6832 用例全绿**（172s；第二批修复后基线，第一批后为 244 文件 / 6810 用例，第十八轮修复前为 243 文件 / 6784 用例） |
+| 说明 | 第一批修复前的基线全绿而 P18-001（装备 `effects` 落库丢失）在生产路径必然失效，说明现有测试普遍直接构造运行时对象、绕过了「落库 → 读回」保真环节；第一批已成对补齐 DB 往返保真用例（P18-001 / 002）与逐表 id 集合一致性防回归（P18-003），第二批的 P18-005 沿用同一口径（fake-indexeddb 真实买空 → 读回）。第二批另一类教训：P18-006 这类「校验与变更的相对位置」缺陷，只能用**顺序断言**（共享调用数组）而非结果断言来锁住。 |
