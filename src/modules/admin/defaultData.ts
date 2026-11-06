@@ -15,6 +15,7 @@ import { CLASSES } from '@/data/config_classes';
 import { CONTINENTS, LOCATIONS } from '@/data/config_locations';
 import { LOOT_ITEMS } from '@/data/config_items';
 import { EQUIPMENT_ITEMS } from '@/data/config_equipment_items';
+import { SET_PARTS } from '@/data/config_set_parts';
 import { MOBS } from '@/data/config_mobs';
 import { BOSSES } from '@/data/config_bosses';
 import { QUESTS } from '@/data/config_quests';
@@ -60,7 +61,14 @@ export const DEFAULT_DATA_MAP: Record<string, () => Record<string, unknown>[]> =
   config_locations: () =>
     [...LOCATIONS, ...CONTINENTS] as unknown as Record<string, unknown>[],
   config_items: () => LOOT_ITEMS as unknown as Record<string, unknown>[],
-  config_equipment_items: () => EQUIPMENT_ITEMS as unknown as Record<string, unknown>[],
+  // P18-003 修复：与 config_locations 同类的漏源问题（见上方 P15-930 注释）。
+  // initializer 的补种口径是 EQUIPMENT_ITEMS + SET_PARTS（P9-017 为让
+  // unifiedItemTemplateCache 能查到套装部件而合并双源），本表原先只返回
+  // EQUIPMENT_ITEMS，侧栏"装备 → 恢复默认"clear 后 195 件套装部件永久消失：
+  // 统一模板缓存查不到（背包/掉落中部件名称与图标丢失）、已穿戴槽位下次
+  // initialize 解析失败、config_set_definitions.parts[].itemId 全部悬空。
+  config_equipment_items: () =>
+    [...EQUIPMENT_ITEMS, ...SET_PARTS] as unknown as Record<string, unknown>[],
   config_mobs: () => MOBS as unknown as Record<string, unknown>[],
   config_bosses: () => BOSSES as unknown as Record<string, unknown>[],
   config_quests: () => QUESTS as unknown as Record<string, unknown>[],
