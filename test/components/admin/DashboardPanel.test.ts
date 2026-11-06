@@ -72,8 +72,8 @@ describe('DashboardPanel 仪表盘面板组件', () => {
     it('渲染统计卡片网格', () => {
       const pinia = createStubPinia();
       const wrapper = shallowMount(DashboardPanel, { global: { plugins: [pinia] } });
-      // 15 张配置表 = 15 张统计卡片
-      expect(wrapper.findAll('.stat-card')).toHaveLength(15);
+      // 每张配置表一张统计卡片（P18-013：表清单由 15 张收窄为 14 张，改取 CONFIG_TABLES 长度）
+      expect(wrapper.findAll('.stat-card')).toHaveLength(CONFIG_TABLES.length);
     });
 
     it('渲染数据概览区域', () => {

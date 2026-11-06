@@ -233,9 +233,11 @@ describe('useConfigTableMeta 配置表元信息 composable', () => {
     });
 
     // P14-929 修复：多职业限制完整展示，不静默截断
+    // P18-013：原用例借 classEquipment 表验证数组值，该表已退出 admin 可编辑列表，
+    // 改借同样有 classRestriction 列的 skills 表验证同一格式化逻辑（值域无关，逻辑同一条）
     it('classRestriction 列：数组多职业值逐项翻译并用 / 完整连接', () => {
       const store = useAdminStore();
-      store.selectedConfigTable = 'classEquipment';
+      store.selectedConfigTable = 'skills';
       store.referenceClasses = [
         { value: 'warrior', label: '战士' },
         { value: 'mage', label: '法师' },

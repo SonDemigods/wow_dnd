@@ -498,10 +498,15 @@ describe('AdminDbService - 后台管理数据层（fake-indexeddb 真实 CRUD）
   // -------------------- DATA-4 表 admin CRUD 验证 --------------------
 
   /**
-   * DATA-4 新增的 4 张表（classEquipment / classPassives / classTalents / setDefinitions）
-   * 于 2026-08-06 补入 CONFIG_TABLES。本用例验证 adminDbService 对这 4 张表
-   * 的通用 CRUD 流程能正常工作（泛型 tableName 受 keyof GameDatabaseSchema 约束，
-   * 4 张表已在 core.ts schema 中声明）。
+   * DATA-4 表的通用 CRUD 流程验证（schema 层面）
+   *
+   * classPassives / classTalents / setDefinitions 仍在 CONFIG_TABLES 中；
+   * classEquipment 于 P18-013 退出后台可编辑列表，但 Dexie schema 与 initializer
+   * 下种保留（作为备份/导入的镜像表），故 adminDbService 直连读写仍须可用。
+   * AdminService 的写白名单拒绝见 service.test.ts 的 P18-013 用例。
+   *
+   * 本用例验证 adminDbService 对这 4 张表的通用 CRUD 流程能正常工作
+   * （泛型 tableName 受 keyof GameDatabaseSchema 约束，4 张表已在 core.ts schema 中声明）。
    */
   describe('DATA-4 表：admin 通用 CRUD 流程', () => {
     beforeEach(async () => {

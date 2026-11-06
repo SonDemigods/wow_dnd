@@ -23,7 +23,8 @@ const REFERENCE_GRAPH: Record<string, Array<{ table: string; field: string }>> =
   ],
   config_classes: [
     { table: 'config_skills', field: 'classRestriction' },
-    { table: 'config_class_equipment', field: 'classRestriction' },
+    // P18-013：移除对 config_class_equipment 的检查——该表已退出 admin 可编辑列表，
+    // 保留该边会让"删除职业"被一批后台既看不到也改不动的行永久阻断。
     { table: 'config_class_passives', field: 'classId' },
     { table: 'config_class_talents', field: 'classId' },
     { table: 'config_set_definitions', field: 'classRestriction' },
@@ -32,7 +33,11 @@ const REFERENCE_GRAPH: Record<string, Array<{ table: string; field: string }>> =
     { table: 'config_quests', field: 'boardId' },
   ],
   config_set_definitions: [
-    { table: 'config_class_equipment', field: 'setId' },
+    // P18-013：改指向 config_equipment_items。套装部件（SET_PARTS）与装备同表落库
+    // （见 data/initializer.ts initEquipmentItems），其 setId 才是运行时
+    // setService 计算套装进度真正读取的引用；原 config_class_equipment 边
+    // 指向无运行时读路径的镜像表，且已不可后台编辑，删除会形成无法解开的阻断。
+    { table: 'config_equipment_items', field: 'setId' },
   ],
   // -------- P15-933 补全：怪物/首领/物品/装备的删除引用检查 --------
   // 怪物被任务的击杀目标引用（objectives[].enemyId，见 data/config_quests.ts）
@@ -165,7 +170,7 @@ const TABLE_LABELS: Record<string, string> = {
   config_races: '种族',
   config_classes: '职业',
   config_skills: '技能',
-  config_class_equipment: '职业专属装备',
+  // P18-013：config_class_equipment 已不在引用图中（无运行时读路径的镜像表），标签随之移除
   config_class_passives: '职业被动',
   config_class_talents: '职业天赋',
   config_set_definitions: '套装定义',

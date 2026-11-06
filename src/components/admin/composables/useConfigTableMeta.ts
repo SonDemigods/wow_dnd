@@ -144,10 +144,10 @@ export function useConfigTableMeta(): UseConfigTableMetaReturn {
       // 故此处无需额外回退分支。
       if (col.key === 'type') {
         const tn = currentTable.value;
-        // P12-037 修复：classEquipment 的 type 与 equipmentItems 同值域
-        //（表单选项即 weapon/armor，见 config-meta/formFields.ts classEquipment.type），
-        // 此前只有后者接字典，前者列表直显英文 key（weapon）与同列中文口径不一致
-        if (tn === 'equipmentItems' || tn === 'classEquipment') {
+        // P12-037 修复：装备表的 type 值域为 weapon/armor，需接字典避免直显英文 key。
+        // P18-013：classEquipment 已退出 admin 可编辑列表（见 modules/admin/types.ts），
+        // 原同值域分支随之收敛为仅 equipmentItems。
+        if (tn === 'equipmentItems') {
           return { ...col, format: (v: CellValue) => t(EQUIP_TYPE_NAMES, v) };
         }
         if (tn === 'locations') return { ...col, format: (v: CellValue) => t(LOCATION_TYPE_NAMES, v) };

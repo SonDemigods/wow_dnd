@@ -501,8 +501,12 @@ export function validateBossSkillPool(): number {
  * 校验掉落与套装部件的物品引用（P17-017）
  *
  * 校验规则：
- * - Boss `drops[].itemId` 必须存在于物品全集（普通物品 + 装备 + 职业装备 + 套装部件）
+ * - Boss `drops[].itemId` 必须存在于物品全集（普通物品 + 装备 + 套装部件）
  * - 套装 `parts[].itemId`（精确套装声明）必须存在于装备全集
+ *
+ * P18-013：物品全集不再并入 CLASS_EQUIPMENT。该表的 26 件职业专属装备既未下种到
+ * 运行时读取的任何模板缓存，也无掉落/商店/任务引用，属于运行时不可获得的数据；
+ * 把它们算作合法 itemId 会让"配置引用了拿不到的物品"这类真问题通过校验。
  *
  * @returns 校验通过的引用条数；若存在无效引用，会在控制台输出错误日志
  */
@@ -510,12 +514,10 @@ export function validateItemRefs(): number {
   const allItemIds = new Set([
     ...LOOT_ITEMS.map(i => i.id),
     ...EQUIPMENT_ITEMS.map(i => i.id),
-    ...CLASS_EQUIPMENT.map(i => i.id),
     ...SET_PARTS.map(i => i.id),
   ]);
   const equipmentIds = new Set([
     ...EQUIPMENT_ITEMS.map(i => i.id),
-    ...CLASS_EQUIPMENT.map(i => i.id),
     ...SET_PARTS.map(i => i.id),
   ]);
   const errors: string[] = [];

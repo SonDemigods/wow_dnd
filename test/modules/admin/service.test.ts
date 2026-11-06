@@ -350,6 +350,48 @@ describe('AdminService - 后台管理服务层（fake-indexeddb 真实 CRUD）',
     });
   });
 
+  // -------------------- classEquipment 收口为备份镜像表（P18-013） --------------------
+
+  /**
+   * config_class_equipment 的 26 件职业专属装备在 src 中无任何运行时读取路径，
+   * 后台编辑后不生效，故从 CONFIG_TABLES 移除。该表仍由 initializer 下种并随备份
+   * 导出（走 data 模块自有清单，与 CONFIG_TABLES 无关），因此：
+   * 写路径必须被可写白名单拒绝，读路径保持可用（后台只读镜像）。
+   */
+  describe('classEquipment 收口为备份镜像表（P18-013）', () => {
+    it('CONFIG_TABLES 不再登记 classEquipment / config_class_equipment', () => {
+      expect(CONFIG_TABLES.some(t => t.key === 'classEquipment')).toBe(false);
+      expect(CONFIG_TABLES.some(t => t.dbTable === 'config_class_equipment')).toBe(false);
+    });
+
+    it('全部写入口（add/update/delete/clear/bulkAdd/resetToDefaults）被白名单拒绝', async () => {
+      const add = await adminService.add('config_class_equipment', { id: 'ce1', name: '战士之剑' }, 'ce1');
+      const update = await adminService.update('config_class_equipment', 'ce1', { name: '改名' });
+      const del = await adminService.delete('config_class_equipment', 'ce1');
+      const cleared = await adminService.clear('config_class_equipment');
+      const bulk = await adminService.bulkAdd('config_class_equipment', [{ id: 'ce2', name: '法师之法杖' }]);
+      const reset = await adminService.resetToDefaults('config_class_equipment');
+
+      for (const result of [add, update, del, cleared, reset]) {
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('不在可写白名单');
+      }
+      expect(bulk.success).toBe(false);
+      expect(bulk.error).toContain('不在可写白名单');
+    });
+
+    it('读路径不受限：镜像表内容仍可查询', async () => {
+      // Arrange：仅 DbService 直连可写入该表（后台服务层已拒绝）
+      await db.config_class_equipment.clear();
+      await adminDbService.add('config_class_equipment', { id: 'ce_ro', name: '只读镜像' }, 'ce_ro');
+
+      // Act & Assert
+      expect(await adminService.count('config_class_equipment')).toBe(1);
+      const rows = await adminService.getAll<{ id: string; name: string }>('config_class_equipment');
+      expect(rows[0].name).toBe('只读镜像');
+    });
+  });
+
   // -------------------- bulkAdd：批量事务导入（P15-932） --------------------
 
   describe('bulkAdd：单事务 + 覆盖更新（P15-932）', () => {

@@ -21,7 +21,6 @@ import { BOSSES } from '@/data/config_bosses';
 import { QUESTS } from '@/data/config_quests';
 import { CLASS_ABILITIES, MONSTER_ABILITIES } from '@/data/config_skills';
 import { SHOPS } from '@/data/config_shops';
-import { CLASS_EQUIPMENT } from '@/data/config_class_equipment';
 import { CLASS_PASSIVES } from '@/data/config_class_passives';
 import { CLASS_TALENT_TREES } from '@/data/config_class_talents';
 import { SET_DEFINITIONS } from '@/data/config_set_definitions';
@@ -74,7 +73,9 @@ export const DEFAULT_DATA_MAP: Record<string, () => Record<string, unknown>[]> =
   config_quests: () => QUESTS as unknown as Record<string, unknown>[],
   config_skills: buildDefaultSkills,
   config_shops: () => SHOPS as unknown as Record<string, unknown>[],
-  config_class_equipment: () => CLASS_EQUIPMENT as unknown as Record<string, unknown>[],
+  // P18-013：config_class_equipment 已退出 CONFIG_TABLES（无运行时读路径），
+  // resetToDefaults 的可写白名单会先拒绝该表，此处映射不可达，随之移除。
+  // 该表的源码下种仍由 initializer.initClassEquipment 负责，备份/导入走 data 模块自有清单。
   config_class_passives: () => CLASS_PASSIVES as unknown as Record<string, unknown>[],
   config_class_talents: () => CLASS_TALENT_TREES as unknown as Record<string, unknown>[],
   config_set_definitions: () => SET_DEFINITIONS as unknown as Record<string, unknown>[],

@@ -214,6 +214,51 @@ describe('referenceGraph 关联完整性检查', () => {
     });
   });
 
+  // -------------------- P18-013：config_class_equipment 退出引用图 --------------------
+  describe('checkReferences：P18-013 职业装备镜像表', () => {
+    beforeEach(async () => {
+      await Promise.all([
+        db.config_class_equipment.clear(),
+        db.config_equipment_items.clear(),
+      ]);
+    });
+
+    it('删除职业不再被镜像表（config_class_equipment）的 classRestriction 阻断', async () => {
+      // 1. Arrange：镜像表中存在引用 warrior 的职业专属装备（后台已不可编辑该表）
+      await adminDbService.add('config_class_equipment', {
+        id: 'warrior_sword_1',
+        name: '战士之剑',
+        classRestriction: ['warrior'],
+      }, 'warrior_sword_1');
+
+      // 2. Act
+      const result = await checkReferences('config_classes', 'warrior');
+
+      // 3. Assert：该表不参与引用门禁，否则删除会被改不动的行永久阻断
+      expect(result.hasReferences).toBe(false);
+      expect(result.details).toEqual([]);
+    });
+
+    it('删除套装定义时被装备表（config_equipment_items）的 setId 部件阻断', async () => {
+      // 1. Arrange：套装部件与装备同表落库（initializer.initEquipmentItems）
+      await adminDbService.add('config_equipment_items', {
+        id: 'warrior_helm_1',
+        name: '战士头盔',
+        setId: 'warrior_might',
+      }, 'warrior_helm_1');
+
+      // 2. Act
+      const result = await checkReferences('config_set_definitions', 'warrior_might');
+
+      // 3. Assert：引用边由镜像表改指向运行时真正读取的装备表
+      expect(result.hasReferences).toBe(true);
+      const setIdRef = result.details.find(d => d.table === 'config_equipment_items');
+      expect(setIdRef).toBeDefined();
+      expect(setIdRef!.field).toBe('setId');
+      expect(setIdRef!.count).toBe(1);
+    });
+  });
+
   // -------------------- P15-935：引用查询失败不再静默跳过 --------------------
   describe('checkReferences：P15-935 查询失败路径', () => {
     it('引用方表查询失败时上报 errorReporter 并计入 queryFailedTables', async () => {

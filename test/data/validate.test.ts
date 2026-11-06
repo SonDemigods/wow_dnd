@@ -602,3 +602,46 @@ describe('引用校验补全（P17-017）', () => {
     errSpy.mockRestore();
   });
 });
+
+// ==================== P18-013：物品全集不含职业专属装备 ====================
+
+/**
+ * config_class_equipment 的 26 件职业专属装备没有任何运行时读取路径（不可获得），
+ * validateItemRefs 的物品/装备全集不再并入它们，避免"配置引用了拿不到的物品"通过校验。
+ * 校验函数只吃静态常量，故经 vi.doMock + resetModules 注入最小数据集断言。
+ */
+describe('validateItemRefs 物品全集口径（P18-013）', () => {
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  it('Boss 掉落引用职业专属装备 id 时判为无效引用', async () => {
+    // 1. Arrange：仅保留职业专属装备持有该 id，其余物品源置空
+    vi.doMock('@/data/config_class_equipment', () => ({
+      CLASS_EQUIPMENT: [{ id: 'class_only_sword', name: '职业专属剑' }],
+    }));
+    vi.doMock('@/data/config_bosses', () => ({
+      BOSSES: [{ id: 'boss_ref_test', name: '引用测试首领', drops: [{ itemId: 'class_only_sword' }] }],
+    }));
+    vi.doMock('@/data/config_items', () => ({ LOOT_ITEMS: [] }));
+    vi.doMock('@/data/config_equipment_items', () => ({ EQUIPMENT_ITEMS: [] }));
+    vi.doMock('@/data/config_set_parts', () => ({ SET_PARTS: [] }));
+    vi.doMock('@/data/config_set_definitions', () => ({ SET_DEFINITIONS: [] }));
+    vi.doMock('@/data/config_locations', () => ({ LOCATIONS: [] }));
+    vi.doMock('@/data/config_mobs', () => ({ MOBS: [] }));
+    vi.doMock('@/data/config_quests', () => ({ QUESTS: [] }));
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const mod = await import('@/data/validate');
+
+    // 2. Act
+    const count = mod.validateItemRefs();
+
+    // 3. Assert：修复前该 id 被算作合法 itemId，校验静默通过
+    expect(count).toBe(0);
+    const logged = errSpy.mock.calls.flat().map(String).join('\n');
+    expect(logged).toContain('掉落物 "class_only_sword" 不存在于物品配置');
+
+    errSpy.mockRestore();
+  });
+});

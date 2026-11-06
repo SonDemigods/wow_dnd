@@ -1,6 +1,6 @@
 /**
  * @fileoverview 各配置表的表单字段定义
- * @description 定义 15 张配置表在 AdminForm 中编辑时的字段列表。
+ * @description 定义 14 张配置表在 AdminForm 中编辑时的字段列表。
  * @module admin/formFields
  */
 // P17-018 修复：formFieldsMap 是 modules/admin/schema.ts 的运行时依赖，
@@ -209,28 +209,8 @@ export const formFieldsMap: Record<ConfigTableName, FormField[]> = {
     { key: 'refreshInterval', label: '刷新间隔', type: 'number', placeholder: '刷新间隔（秒）' },
   ],
   // -------- DATA-4 职业扩展系统 --------
-  classEquipment: [
-    { key: 'id', label: 'ID', type: 'text', required: true, placeholder: '唯一标识' },
-    { key: 'name', label: '名称', type: 'text', required: true, placeholder: '装备名称' },
-    { key: 'type', label: '类型', type: 'select', options: [
-      { value: 'weapon', label: '武器 (weapon)' },
-      { value: 'armor', label: '护甲 (armor)' },
-    ] },
-    { key: 'rarity', label: '稀有度', type: 'text', placeholder: 'common/uncommon/rare/epic/legendary' },
-    { key: 'icon', label: '图标', type: 'text', placeholder: 'emoji 或 Iconify 标识' },
-    { key: 'description', label: '描述', type: 'textarea', placeholder: '装备描述' },
-    { key: 'bonus', label: '属性加成', type: 'json', placeholder: '{"str": 3}' },
-    { key: 'value', label: '价值', type: 'number' },
-    { key: 'slots', label: '适用槽位', type: 'multiselect' },
-    { key: 'levelRequirement', label: '等级需求', type: 'number' },
-    { key: 'template', label: '模板', type: 'text', placeholder: '装备模板标识' },
-    { key: 'subtype', label: '子类型', type: 'text', placeholder: 'sword/bow/helm/chest 等' },
-    { key: 'grip', label: '握持方式', type: 'text', placeholder: 'one_hand/two_hand 等（武器专用）' },
-    // P15-1031 口径：classEquipment.classRestriction 下游为数组（equipment checkClassRestriction
-    // 的 `.includes` 与 config 数据 ['warrior']），故统一用 multiselect，避免降级为单字符串写回。
-    { key: 'classRestriction', label: '职业限制', type: 'multiselect' },
-    { key: 'setId', label: '所属套装 ID', type: 'text', placeholder: '所属套装 ID，可空' },
-  ],
+  // P18-013：classEquipment 表单字段随该表退出 admin 可编辑列表一并移除
+  // （config_class_equipment 无运行时读路径，详见 ./types.ts 说明）
   classPassives: [
     { key: 'id', label: 'ID', type: 'text', required: true, placeholder: '唯一标识' },
     { key: 'name', label: '名称', type: 'text', required: true, placeholder: '被动技能名称' },
