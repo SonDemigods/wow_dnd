@@ -1,6 +1,6 @@
 # 当前待修复问题
 
-> 最近批次：2026-11-05 第十八轮 全项目玩法逻辑一致性与流程完整性复查，共 **30 项**（P1 3 项 / P2 12 项 / P3 15 项）；已分两批修复归档 —— 第一批「数据落库字段丢失」4 项（P18-001 / 002 / 003 / 015）、第二批「可刷取与经济 / 边界校验」5 项（P18-005 / 006 / 007 / 019 / 022），**剩余 21 项待修复（P2 8 项 / P3 13 项）**
+> 最近批次：2026-11-05 第十八轮 全项目玩法逻辑一致性与流程完整性复查，共 **30 项**（P1 3 项 / P2 12 项 / P3 15 项）；已分三批修复归档 —— 第一批「数据落库字段丢失」4 项（P18-001 / 002 / 003 / 015）、第二批「可刷取与经济 / 边界校验」5 项（P18-005 / 006 / 007 / 019 / 022）、第三批「口径一致性 / 边界钳制 / 无读路径配置」5 项（P18-004 / 011 / 012 / 013 / 025），**剩余 16 项待修复（P2 4 项 / P3 12 项）**
 > 本轮方法：五组并行深审（战斗核心 / 成长与物品 / 玩法循环 / 数据与配置 / UI 与横切）+ 主代理逐条回读源码复核；跨组独立命中同一问题（如装备 `effects` 落库缺失）视为高置信
 > 定位说明：第十七轮 31 项已全部清零并归档（见文末「已修复批次」），本轮为新一轮全量审查
 > 归档目录：[doc/fixed/](./)
@@ -9,31 +9,23 @@
 
 ## 分类索引
 
-> 首批（数据落库字段丢失 4 项）与次批（可刷取与经济 / 边界校验 5 项）的条目行已移出：
-> 分别见 [fixed_20261106085013.md](./fixed_20261106085013.md) 与 [fixed_20261106103733.md](./fixed_20261106103733.md)。
-> 剩余条目不再有跨类别重复归属，故下表项数之和（21）等于待修复总数。
+> 首批（数据落库字段丢失 4 项）、次批（可刷取与经济 / 边界校验 5 项）与第三批（口径一致性 5 项）的条目行已移出：
+> 分别见 [fixed_20261106085013.md](./fixed_20261106085013.md)、[fixed_20261106103733.md](./fixed_20261106103733.md)
+> 与 [fixed_20261106132321.md](./fixed_20261106132321.md)。
+> 剩余条目不再有跨类别重复归属，故下表项数之和（16）等于待修复总数。
 
 | 类别 | 编号 | 项数 |
 |------|------|------|
-| 前后端口径与规则一致性矛盾 | P18-004 / 025 | 2 |
 | 状态流转冲突与并发竞态 | P18-008 / 016 / 017 / 027 | 4 |
 | 异常分支未覆盖与静默失败 | P18-009 / 010 / 020 / 021 | 4 |
-| 边界条件与校验不完整 | P18-011 / 012 / 023 | 3 |
-| 死配置 / 死 API / 无读路径 | P18-013 / 024 / 026 / 029 | 4 |
+| 边界条件与校验不完整 | P18-023 | 1 |
+| 死配置 / 死 API / 无读路径 | P18-024 / 026 / 029 | 3 |
 | 交互断层与缓存/完成判定收口 | P18-014 / 018 / 028 | 3 |
 | 代码规范与门禁 | P18-030 | 1 |
 
 ---
 
-## P2（逻辑错误 / 明显体验问题，8 项）
-
-### P18-004 天赋资源消耗减免只作用于「扣除」，不作用于「校验」与 UI —— 临界资源时技能被误判不可用
-
-- 模块：战斗 / 职业资源
-- 位置：[usePlayerSkill.ts](file:///d:/openSource/wow_dnd/src/modules/combat/composables/usePlayerSkill.ts#L121-L129)（前置校验省略第 3 参）与 `:172`（实际扣除传 `ctx.talent.resourceCostReduction ?? 0`）；[skillResource.ts](file:///d:/openSource/wow_dnd/src/modules/combat/resources/skillResource.ts#L24-L47)（两函数均为 `costReduction = 0` 默认值）；`combat/store.ts` 的 `canCastSkill`（:712 附近）、`useCombatUiHelpers` 的 `canCastSkill` / `getSkillCostText`
-- 表现：权威施放链与扣除都按 `Math.ceil(cost * (1 - 减免))` 判定，但 `playerSkill()` 在进 `castSkill` 之前先用原价判 `hasEnoughSkillResource(...)` 并直接返回「资源不足」。设怒气上限 100、技能 `resourceCost=20`、减免 20%（折后 16）：怒气 16~19 时权威判定与扣除都允许施放，第 123 行却先拦截，回合与资源均不消耗。UI 侧按钮按原价置灰、消耗文案显示原价，而 `TalentsPanel` 向玩家承诺「消耗 -20%」。
-- 影响：玩家可见。该天赋点数的实际收益被吞，技能栏显示数值与真实扣减量不一致。
-- 修复建议：把减免值贯穿全部判定入口 —— `:123` 传 `ctx.talent.resourceCostReduction ?? 0`；`combat/store.ts` 的 `canCastSkill` 增加可选 `costReduction` 形参并透传；`useCombatUiHelpers` 按折后值计算与展示（可显示「原价 → 折后」）；删除 `:170` 那句与实现相反的注释「与 castSkill 校验同口径」。
+## P2（逻辑错误 / 明显体验问题，4 项）
 
 ### P18-008 区域切换「取消」后地图与探索进度口径分裂，且每次重进都重复弹窗
 
@@ -59,30 +51,6 @@
 - 影响：一旦第 3 步被 store 拒绝（配置/等级/查重任一口径与 UI 的 `canUnlock` 不完全一致，或抛错被 catch），玩家净损失一个技能位且新技能没记住，屏幕上先后出现两条互相矛盾的提示；持久化已完成，重开弹窗也无法回滚。
 - 修复建议：改为「先判定、后变更」——把 `equipSkill` 可行性预检抽成 store 纯函数 `canEquipSkill(skillId, slot)`，动 0 号槽前完成校验；或在 store 内提供原子化 `replaceSkillAtSlot(slot, skillId)`（内部先算后写、失败不留痕）。成功 toast 必须移到 `equipSkill` 返回 true 之后。
 
-### P18-011 天赋 `initialize` 钳制越界 rank 后未同步回退 `bonusStats` —— 差额永久虚高
-
-- 模块：角色 / 天赋
-- 位置：[talents/store.ts](file:///d:/openSource/wow_dnd/src/modules/character/talents/store.ts#L186-L211)
-- 表现：`initialize` 把越界 rank 钳制到 `maxRank` 后写 `allocations`，但 `bonusStats` 仍是从 DB 原样恢复的**未钳制**聚合值；按 P9-006 设计此处只对齐基线不重施加，于是 `lastAppliedStats = {...statBonuses.value}` 记录的是**钳制后**的较小值。
-- 影响：`未钳制值 − 钳制值` 的差额永久留在 `bonusStats` 并被后续 `persistCharacter` 固化；此后任何 `unlearn` / `resetAllAllocations` / `reset` 只按基线扣除，差额永不可回收 → 属性永久虚高，正是 P11-108 注释声称要解决的「虚高值永不自愈」。
-- 修复建议：`clamped.length > 0` 分支内按 `computeStatDiff(computeStatBonuses(savedAllocations), statBonuses.value)` 调 `characterStore.removeBonus(diff)` 并落库（与 P15-962 坐骑快照同法），再设置 `lastAppliedStats`。
-
-### P18-012 `removeBonus` 的 0 下限截断会吞掉其他来源的加成且不自愈
-
-- 模块：角色 / 属性口径
-- 位置：[character/service.ts](file:///d:/openSource/wow_dnd/src/modules/character/service.ts#L321-L327)（`computeBonusChange` 移除分支 `Math.max(0, current - delta)`）；配合 `character/store.ts:656-662`、`useEquipmentState.ts:153-181`
-- 表现：任何「扣除量 > 当前 `bonusStats[k]`」都会被 0 截断，而被截掉的那部分实际归属其他来源（装备/套装/坐骑）→ 这些来源的加成被静默吞掉。装备侧只在穿卸时才重新 `applyBonus`，不会自愈。基线错位入口客观存在：P18-011 的反向情形（DB `bonusStats` 未含天赋加成时 `unlearn` 超额扣）、旧存档无 `mountBonusApplied` 时 store.ts:991 回退为重算值、P15-200 对账只校验 HP/MP 四项不清洗 `bonusStats` 脏值。
-- 影响：穿戴中装备的属性永久性丢失，玩家表现为「装备在身上但没加成」，且无法通过任何操作恢复。
-- 修复建议：`removeBonus` 检测到 `bonusStats[k] < delta[k]` 时用 `errorReporter` 上报并回调 `equipmentStore.syncAppliedBonuses()` 做装备侧对账；中期方案是把 `bonusStats` 拆为按来源分账（`bonusBySource: { equipment, set, talent, mount, potion }`）后聚合，取消 0 下限。
-
-### P18-013 `config_class_equipment` 是可编辑表却无任何运行时读路径（后台改动永不生效）
-
-- 模块：后台管理 / 配置层
-- 位置：[admin/types.ts](file:///d:/openSource/wow_dnd/src/modules/admin/types.ts#L197)（`CONFIG_TABLES` 第 13 项，声明 B 层可编辑）、[initializer.ts](file:///d:/openSource/wow_dnd/src/modules/data/initializer.ts#L438-L442)（只有 `initTable` 写入）、`config/cache.ts`（`invalidate` 仅支持 `'talents' | 'passives' | 'sets'`）、[core.ts](file:///d:/openSource/wow_dnd/src/modules/data/core.ts#L188)
-- 表现：全库检索 `config_class_equipment` 的引用只有 5 类（Dexie 声明、备份/导入清单、后台默认数据与引用图、initializer 单向下种），**无任何 DbService / service / store 读取该表**；`CLASS_EQUIPMENT` 常量的引用方仅 `validate.ts` 与 `defaultData.ts`，`getClassEquipment()` 全库零调用方，即 initializer 注释所称「业务模块仍直接 import 静态常量」实际不存在。附证：该表索引声明了 `type`，但 `EquipmentItem` 无 `type` 字段（只有 `kind`/`subtype`），索引恒空，后台按 `type` 排序/筛选必然落空。
-- 影响：这 13 件职业专属武器所在的 B 层表是「只写不读」镜像表，后台在「职业装备」页的所有增删改（含恢复默认、批量导入）对运行时零影响，与 `CONFIG_TABLES` 的 B 层 Hybrid 契约直接冲突。且这批装备不在 `unifiedItemTemplateCache` 合并源里（`initializer.ts:323` 只种 `EQUIPMENT_ITEMS + SET_PARTS`），而 `validate.ts:513/518` 已把它们当作合法 `itemId` 参与引用校验 —— 一旦掉落/商店/任务奖励引用其 id，校验通过但运行时查不到模板。
-- 修复建议：二选一并同步文档。(a) 补读路径：`configCache` 增加 `classEquipment` 维度从 DB 读取、`invalidateConfigCache` 加对应分支（与 `talents/passives/sets` 同构），并把 `equipment/service.ts` 的 `checkClassRestriction` 数据源切到该缓存；(b) 若确认只是备份镜像，从 `CONFIG_TABLES` 移除该项（不再暴露给后台侧栏）、删掉 `core.ts:188` 的 `type` 索引，并把 `validate.ts` 的 `itemId` 全集收窄为统一缓存真实可见的 id。
-
 ### P18-014 导入备份 / 全量迁移后不失效模板缓存，也不发数据更新事件
 
 - 模块：数据层 / 存档管理
@@ -93,7 +61,7 @@
 
 ---
 
-## P3（影响低，13 项）
+## P3（影响低，12 项）
 
 ### P18-016 `enterArea` / `init` 未清理挂起态，`onBattleResult` 不校验区域归属
 
@@ -145,13 +113,6 @@
 - 表现：全仓检索 `HEAL_CRIT_MULTIPLIER` 仅命中定义行。其 `@see` 指向 `usePlayerSkill` 治疗分支，但该分支实际用 `rollPlayerCrit(...)` 的 `multiplier`（来源 `CRIT_DAMAGE_MULTIPLIER` + `crit_damage_multiplier` 属性修正）放大治疗量。调节该常量不改变任何行为（当前两者恰好同为 1.5 属巧合），治疗量实际被「暴伤」类词条间接放大，与配置名暗示的独立治疗暴击乘区不一致。
 - 修复建议：要么治疗分支改用 `HEAL_CRIT_MULTIPLIER`（并明确是否叠加 `crit_damage_multiplier`），要么删除该常量与 `@see` 注释，避免留下不可用的调参入口。
 
-### P18-025 玩家普攻的 `COMBAT_CRITICAL_HIT` 事件用未扣 Boss 护盾/无敌的伤害，与其余四条路径口径相反
-
-- 模块：战斗
-- 位置：[usePlayerAction.ts](file:///d:/openSource/wow_dnd/src/modules/combat/composables/usePlayerAction.ts#L352-L357)（`amount: finalDamage`）
-- 表现：同函数内 `:331` 站位减伤 → `:333 applyBossDefenseMechanics` 得 `actualDamage`；`:343-348` 的 `COMBAT_DEAL_DAMAGE` 与 `:364` 之后的日志都用 `actualDamage`（P3-94/P3-178 已统一为「防御后实际伤害」），唯独暴击事件传未扣吸收量的 `finalDamage`。对照 `usePlayerSkill.ts:348/492/705`、`usePlayerItem.ts:180-185`、`usePetAction.ts:382-387` 全部传实际值。触发条件：普攻打处于 `damage_shield`/`invulnerable` 的 Boss 并暴击。
-- 修复建议：`amount: finalDamage` → `amount: actualDamage`（同一局部变量已在 `:333` 可用），与其他四处 emitter 对齐。
-
 ### P18-026 `combatStore.consumeSkillResource` 是对外暴露的第二个资源扣除入口且不与主路径减免口径对齐
 
 - 模块：战斗
@@ -194,7 +155,7 @@
 
 1. ~~**第一批（数据损坏，须先做）**：P18-001 → P18-015（字段级补齐，是 P18-001 在老存档上生效的前提）→ P18-002 → P18-003~~ —— **已完成**（[fixed_20261106085013.md](./fixed_20261106085013.md)）
 2. ~~**第二批（可刷取与经济）**：P18-005 → P18-006 → P18-007 → P18-022 → P18-019~~ —— **已完成**（[fixed_20261106103733.md](./fixed_20261106103733.md)）
-3. **第三批（口径一致性）**：P18-004 → P18-011 → P18-012 → P18-013 → P18-025
+3. ~~**第三批（口径一致性）**：P18-004 → P18-011 → P18-012 → P18-013 → P18-025~~ —— **已完成**（[fixed_20261106132321.md](./fixed_20261106132321.md)）
 4. **第四批（状态流转与交互断层）**：P18-008 → P18-016 → P18-017 → P18-014 → P18-009 → P18-010 → P18-020 → P18-021 → P18-018 → P18-028 → P18-029
 5. **第五批（架构卫生）**：P18-023 → P18-024 → P18-026 → P18-027 → P18-030
 
@@ -282,6 +243,7 @@
 
 | 轮次 | 归档 | 项数 |
 |------|------|------|
+| 2026-11-06（第十八轮 第三批：口径一致性 5 项——天赋资源减免收口为 `getEffectiveSkillCost` 单一算式并贯穿前置校验 / `canCastSkill` / UI 折后文案、天赋 `initialize` 钳制越界 rank 后回退 `bonusStats` 差额并落库、`removeBonus` 下溢可观测化（新增 `computeSwallowedBonusRemoval` + `errorReporter` 上报）、普攻 `COMBAT_CRITICAL_HIT` 改防御后实际伤害、`config_class_equipment` 退出 `CONFIG_TABLES` 收口为备份镜像（15→14 张，同步引用图与 `validateItemRefs` 的 itemId 全集）；新增 2 测试文件 16 用例 + 既有 18 用例） | [fixed_20261106132321.md](./fixed_20261106132321.md) | 5 |
 | 2026-11-06（第十八轮 第二批：可刷取与经济 / 边界校验 5 项——商店买空不再全量重生成（保留刷新计时与限购计数）、消耗品改「消耗前置」根治白拿效果、`computeStackResult` 钳制超堆上限脏数据 + `initialize` 拆分对账 + `organizeInventory` 容量守卫、`addItem` 新增 `skipCollectNotify` 根治穿卸刷收集、商店商品生成按角色可穿戴等级过滤（新增 `SHOP_LEVEL_OVERBUY_SLACK`）；新增 22 用例） | [fixed_20261106103733.md](./fixed_20261106103733.md) | 5 |
 | 2026-11-06（第十八轮 第一批：数据落库字段丢失全 4 项——装备模板 `effects` 读写双侧补齐、`saveCharacterListItem` 改 Dexie 部分更新根治整行覆盖丢字段、后台「装备」恢复默认值补 `SET_PARTS` 数据源、新增 `SEED_FIELD_BACKFILL_VERSION` 驱动的既有行字段级补齐；新增 26 用例，含 4 条 DB 往返保真与 15 表 id 集合一致性防回归） | [fixed_20261106085013.md](./fixed_20261106085013.md) | 4 |
 | 2026-11-05（第十七轮 尾批：P2 功能完善度 7 项 + P3 余项 8 项——技能升级线、天赋机制化重平衡、坐骑获取成本与移动玩法、宠物养成侧补全、随机事件池扩充、模块深路径收敛、测试目录镜像统一，连同前批掉落钳制/装备调平/区域解锁/任务链/站位减伤/防御动作/普攻类型/迁移预备份；新增 103 用例，第十七轮 31 项全部清零） | [fixed_20261105161200.md](./fixed_20261105161200.md) | 15 |
@@ -306,5 +268,5 @@
 |------|------|
 | `vue-tsc --noEmit` | 0 错误 |
 | `eslint src test --ext .ts,.vue` | 1 error（P18-030 的 `no-irregular-whitespace`）/ 105 warnings（存量 `no-explicit-any` 等，未列入本轮清单） |
-| `vitest run` | **245 文件 / 6832 用例全绿**（172s；第二批修复后基线，第一批后为 244 文件 / 6810 用例，第十八轮修复前为 243 文件 / 6784 用例） |
-| 说明 | 第一批修复前的基线全绿而 P18-001（装备 `effects` 落库丢失）在生产路径必然失效，说明现有测试普遍直接构造运行时对象、绕过了「落库 → 读回」保真环节；第一批已成对补齐 DB 往返保真用例（P18-001 / 002）与逐表 id 集合一致性防回归（P18-003），第二批的 P18-005 沿用同一口径（fake-indexeddb 真实买空 → 读回）。第二批另一类教训：P18-006 这类「校验与变更的相对位置」缺陷，只能用**顺序断言**（共享调用数组）而非结果断言来锁住。 |
+| `vitest run` | **247 文件 / 6865 用例全绿**（第三批修复后基线；第二批后为 245 文件 / 6832 用例，第一批后为 244 文件 / 6810 用例，第十八轮修复前为 243 文件 / 6784 用例） |
+| 说明 | 第一批修复前的基线全绿而 P18-001（装备 `effects` 落库丢失）在生产路径必然失效，说明现有测试普遍直接构造运行时对象、绕过了「落库 → 读回」保真环节；第一批已成对补齐 DB 往返保真用例（P18-001 / 002）与逐表 id 集合一致性防回归（P18-003），第二批的 P18-005 沿用同一口径（fake-indexeddb 真实买空 → 读回）。第二批另一类教训：P18-006 这类「校验与变更的相对位置」缺陷，只能用**顺序断言**（共享调用数组）而非结果断言来锁住。第三批的教训是**口径类缺陷要收口成单一算式**：P18-004 不是把减免值补进第 123 行就完事，而是让校验与扣除共用 `getEffectiveSkillCost` 并把折后口径继续传到 `canCastSkill` 与 UI 文案，否则下一个入口还会再漏；P18-013 则说明「表能编辑」不等于「有读路径」，收口时连引用图的边（否则删除被不可编辑表永久阻断）与 `validate.ts` 的 itemId 全集一起改，才真正闭环。 |

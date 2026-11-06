@@ -60,7 +60,7 @@
 | 项 | 内容 |
 |----|------|
 | 定位 | 配置管理和数据管理后台 |
-| 核心职责 | 配置项 CRUD（含分页/排序/搜索）、数据表直管（CONFIG_TABLES 15 张）、批量导入/导出（JSON/CSV）、单表重置默认值、引用完整性检查（referenceGraph）、AdminQueryService 收口控制台跨模块查询 |
+| 核心职责 | 配置项 CRUD（含分页/排序/搜索）、数据表直管（CONFIG_TABLES 14 张）、批量导入/导出（JSON/CSV）、单表重置默认值、引用完整性检查（referenceGraph）、AdminQueryService 收口控制台跨模块查询 |
 | 模块文件 | types.ts / db.ts（getPaged/bulkPut/增强 search）/ service.ts（WRITABLE_TABLES 白名单/getPagedData/resetToDefaults）/ store.ts（分页/排序/导入/重置/ConfigCache 失效）/ queryService.ts / referenceGraph.ts / defaultData.ts |
 | UI 组件 | AdminLayout / DashboardPanel / AdminTable（分页/排序/列显隐/批量选择/行详情/行克隆）/ AdminForm（7 个 fields/ 子组件 + useFormValidation 校验）/ ConfigManager / ImportDialog + composables/（useConfigTableMeta / useConfigCrud / useFormValidation）+ config-meta/（columns / formFields / dictionaries） |
 | 依赖模块 | data、config |
@@ -518,6 +518,7 @@ AI 目标选择系统，替代简单的"攻击玩家"逻辑。
 | v3.0 | 2026-08-03 | System | 模块数量从 19 个更新为 21 个（新增 game 全局游戏状态模块，P3-116）；服务层 6 个减为 5 个（删除 ItemTemplateCache，ARCH-1）；音频 db.ts 删除、设置收敛 GameStore、audioService 懒加载（P3-141）；战斗资源系统扩至 13 种资源类型（P3-148）、效果管线 8 handler 文件（P3-146）、AOE 常量 0.7/0.8（P3-147）；控制台拆分为 console/commands/ 7 个命令文件；GameBootstrap 4 层并行初始化（P3-128）；数据库表修正为 config_ 15 / char_ 6 / runtime_ 6；EventBus 事件修正为 46 个 |
 | v4.0 | 2026-08-03 | System | 音频模块补充 QA-6 拆分架构（service.ts 生命周期协调 + effectChains.ts 节点工厂/效果链 + synth/sfxSynth.ts 52 种音效 + synth/bgmSynth.ts 6 种 BGM 场景，SfxType 52 种、SfxRoute 6 条）；动画函数数量修正为 15 个（animateHealGlow/animateManaGlow 为 const 导出，原 14 个为笔误）；数据模块关键文件修正（QA-11 拆分 initializer/backup/importer，service.ts 为 re-export 入口）；探索模块移除过时的「步数限制（初始 20 步）」描述；game/console/item-template/admin 模块、services 5 个服务、数据库表 15/6/6、EventBus 事件 46 个经源码核实与 v3.0 一致 |
 | v5.0 | 2026-08-13 | System | admin 模块全面升级：AdminQueryService 从 src/services/ 迁入 modules/admin/queryService.ts（services 目录减至 4 个文件）；admin 模块新增 queryService.ts / referenceGraph.ts / defaultData.ts 三文件；CONFIG_TABLES 从 11 张扩展到 15 张（补入 DATA-4 职业扩展 4 张）；UI 组件新增 DashboardPanel / ImportDialog + fields/ 7 个字段子组件 + config-meta/ 3 个元信息文件 + composables/ 新增 useFormValidation；AdminTable 增加分页/排序/列显隐/批量选择/行详情/行克隆；AdminForm 增加表单校验与键盘快捷键；ConfigManager 增加导出/导入/重置/批量删除 |
+| v5.1 | 2026-11-06 | System | P18-013：`classEquipment`（config_class_equipment）退出 admin 可编辑清单，CONFIG_TABLES 15→14 张（Dexie schema 与 initializer 下种保留为备份镜像，写操作被 WRITABLE_TABLES 拒绝）；注意 config_ 表总数仍为 15 张 |
 
 ---
 
