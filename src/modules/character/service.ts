@@ -308,6 +308,35 @@ export function computeBonusChange(currentBonus: Partial<Stats>, delta: Partial<
   return result;
 }
 
+/**
+ * 计算「移除量 > 当前值」时被 0 下限截掉的属性差额（P18-012）
+ *
+ * `bonusStats` 是装备/套装/坐骑/天赋/药剂多来源聚合后的**单值**，而
+ * {@link computeBonusChange} 的移除分支带 0 下限。任一来源的扣除量超过当前聚合值，
+ * 说明该来源的基线已错位（DB `bonusStats` 未含其加成、旧存档缺字段等），而被 0 截掉的
+ * 那部分实际归属**其他来源** —— 这些加成会被静默吞掉且无自愈路径（装备侧只在穿卸时
+ * 重新 applyBonus）。按来源分账（`bonusBySource`）后聚合是中期方案，本函数先把被吞的
+ * 量显式算出来，供 Store 层上报，使该缺陷从"静默"变为"可观测"。
+ *
+ * @param currentBonus - 移除前的 bonusStats
+ * @param delta - 本次移除量
+ * @returns 被截断的差额（仅 `delta[k] > currentBonus[k]` 的键；无截断时为空对象）
+ */
+export function computeSwallowedBonusRemoval(
+  currentBonus: Partial<Stats>,
+  delta: Partial<Stats>
+): Partial<Stats> {
+  const swallowed: Partial<Stats> = {};
+  // 与 computeBonusChange 同口径：Object.keys 返回 string[]，键已由 Partial<Stats> 类型保证
+  const keys = Object.keys(delta) as (keyof Stats)[];
+  for (const key of keys) {
+    const need = delta[key] || 0;
+    const have = currentBonus[key] || 0;
+    if (need > have) swallowed[key] = need - have;
+  }
+  return swallowed;
+}
+
 /** 根据有效 stats 重新计算 HP/MP 上限并修正当前值（上限变化时，当前值不超新上限） */
 export function recalculateHpMp(character: Character, effectiveStats: Stats): Character {
   const newMaxHp = calculateMaxHp(effectiveStats);

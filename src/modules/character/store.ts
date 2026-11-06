@@ -25,6 +25,7 @@ import {
   applyGoldChange,
   canAffordGold,
   computeBonusChange,
+  computeSwallowedBonusRemoval,
   computeInitialStats,
   recalculateHpMp,
   computeResurrection,
@@ -656,6 +657,23 @@ export const useCharacterStore = defineStore('character', () => {
   /** 移除属性加成（装备卸下等，供其他模块直接调用） */
   async function removeBonus(delta: Partial<Stats>): Promise<void> {
     if (!character.value) return;
+    // P18-012：扣除量 > 当前 bonusStats 时，computeBonusChange 的 0 下限会把归属其他来源
+    // （装备/套装/坐骑/天赋/药剂）的加成静默截掉，且装备侧只在穿卸时重新 applyBonus、
+    // 不会自愈。此处不改算式（按来源分账为中期方案），先把被吞的量上报出来使其可观测。
+    const swallowed = computeSwallowedBonusRemoval(bonusStats.value, delta);
+    if (Object.keys(swallowed).length > 0) {
+      const detail = (Object.keys(swallowed) as (keyof Stats)[])
+        .map(k => `${k} 多扣 ${swallowed[k]}（当前 ${bonusStats.value[k] ?? 0}，请求 ${delta[k]}）`)
+        .join('、');
+      errorReporter.report(
+        new Error(`bonusStats 移除下溢，已按 0 下限截断：${detail}`),
+        'manual',
+        {
+          context: '属性加成移除量超过当前聚合值，其他来源加成可能被吞',
+          characterId: currentCharacterId.value ?? undefined,
+        },
+      );
+    }
     bonusStats.value = computeBonusChange(bonusStats.value, delta, false);
     // P3-6：与 applyBonus 保持对称，仅当影响 HP/MP 的属性（体质/智力/感知）变化时才重算
     if (delta.con || delta.int || delta.wis) {

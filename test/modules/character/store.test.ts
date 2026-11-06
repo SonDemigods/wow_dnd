@@ -232,6 +232,16 @@ vi.mock('@/modules/character/service', () => ({
     }
     return result;
   }),
+  // P18-012：与真实实现同口径（delta[k] > current[k] 的差额即为被 0 下限截掉的部分）
+  computeSwallowedBonusRemoval: vi.fn((current: Partial<Stats>, delta: Partial<Stats>) => {
+    const swallowed: Partial<Stats> = {};
+    for (const key of Object.keys(delta) as (keyof Stats)[]) {
+      const need = delta[key] || 0;
+      const have = current[key] || 0;
+      if (need > have) swallowed[key] = need - have;
+    }
+    return swallowed;
+  }),
   computeInitialStats: vi.fn(() => ({ str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 })),
   recalculateHpMp: vi.fn((char: Character) => ({
     ...char,
@@ -1347,6 +1357,38 @@ describe('useCharacterStore - 角色 Store', () => {
       await store.removeBonus({ str: 5 });
       expect(computeBonusChange).not.toHaveBeenCalled();
       expect(characterDbService.saveCharacterData).not.toHaveBeenCalled();
+    });
+
+    // P18-012：bonusStats 是多来源聚合单值，扣除量超过当前值即说明基线错位，
+    // 被 0 下限截掉的部分归属其他来源且无自愈路径 —— 必须可观测
+    it('removeBonus：扣除量超过当前值时上报被截断的差额', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => undefined);
+      const store = setupLoggedInStore(makeChar());
+      store.$patch({ bonusStats: { str: 2, con: 3 } });
+
+      await store.removeBonus({ str: 5, con: 1 });
+
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      const [reported] = reportSpy.mock.calls[0];
+      expect(reported.message).toContain('str 多扣 3');
+      // con 未下溢，不出现在上报中
+      expect(reported.message).not.toContain('con');
+      expect(reported.message).toContain('按 0 下限截断');
+      // 变更与持久化仍照常执行（上报不阻断业务）
+      expect(computeBonusChange).toHaveBeenCalledWith({ str: 2, con: 3 }, { str: 5, con: 1 }, false);
+      expect(characterDbService.saveCharacterData).toHaveBeenCalledTimes(1);
+      reportSpy.mockRestore();
+    });
+
+    it('removeBonus：扣除量未超过当前值时不上报', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => undefined);
+      const store = setupLoggedInStore(makeChar());
+      store.$patch({ bonusStats: { str: 8 } });
+
+      await store.removeBonus({ str: 5 });
+
+      expect(reportSpy).not.toHaveBeenCalled();
+      reportSpy.mockRestore();
     });
   });
 

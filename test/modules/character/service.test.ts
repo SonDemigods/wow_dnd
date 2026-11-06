@@ -29,6 +29,7 @@ import {
   applyGoldChange,
   canAffordGold,
   computeBonusChange,
+  computeSwallowedBonusRemoval,
   recalculateHpMp,
   computeResurrection,
   allocateStat,
@@ -529,6 +530,27 @@ describe('computeBonusChange 加成变更', () => {
     const delta = { str: 100 };
     const result = computeBonusChange(current, delta, true);
     expect(result.str).toBe(MAX_STAT);
+  });
+});
+
+// P18-012：bonusStats 是多来源聚合单值，computeBonusChange 的 0 下限会静默吞掉
+// 归属其他来源的加成；computeSwallowedBonusRemoval 负责把被吞的量算出来供上报
+describe('computeSwallowedBonusRemoval 移除下溢差额', () => {
+  it('扣除量不超过当前值时返回空对象', () => {
+    expect(computeSwallowedBonusRemoval({ str: 10, dex: 3 }, { str: 10, dex: 1 })).toEqual({});
+  });
+
+  it('仅输出下溢的键及其被截断量', () => {
+    // str 请求 5、当前 2 → 被吞 3；con 请求 1、当前 4 → 不下溢
+    expect(computeSwallowedBonusRemoval({ str: 2, con: 4 }, { str: 5, con: 1 })).toEqual({ str: 3 });
+  });
+
+  it('当前值缺失（未登记该来源）时整笔扣除量都视为被吞', () => {
+    expect(computeSwallowedBonusRemoval({}, { str: 5 })).toEqual({ str: 5 });
+  });
+
+  it('空 delta 返回空对象', () => {
+    expect(computeSwallowedBonusRemoval({ str: 5 }, {})).toEqual({});
   });
 });
 
