@@ -306,6 +306,61 @@ describe('useTalentStore - 天赋 Store', () => {
       expect(mockCharacterStore.applyBonus).not.toHaveBeenCalled();
       expect(mockCharacterStore.removeBonus).not.toHaveBeenCalled();
     });
+
+    // P18-011 修复：钳制越界 rank 后必须把「未钳制聚合 − 钳制后聚合」的差额从 bonusStats 扣掉，
+    // 否则差额永久虚高（P9-006 之后 initialize 不重施加，后续 unlearn 只按钳制基线扣）
+    it('P18-011：钳制越界 rank 时回退 bonusStats 差额并落库', async () => {
+      // Arrange：t1 上限 2，存档 5 级；属性聚合按 rank×2 线性增长（未钳制 10 / 钳制后 4）
+      getTalentTreesByClassIdMock.mockReturnValue([{
+        id: 'warrior', name: '战士', classId: 'warrior', icon: 'i', description: 'd',
+        talents: [{ id: 't1', name: 'a', description: '', icon: '', tier: 1, col: 1, maxRank: 2, effects: [] }],
+      }]);
+      vi.mocked(getTalentStatBonuses).mockImplementation((_classId, alloc) => ({
+        str: (alloc?.t1 ?? 0) * 2,
+      }));
+      const store = useTalentStore();
+
+      // Act
+      await store.initialize('warrior', 10, { t1: 5 });
+
+      // Assert：rank 钳到上限，属性差额 10−4=6 被扣除（removeBonus 内部负责 persistCharacter）
+      expect(store.allocations).toEqual({ t1: 2 });
+      expect(mockCharacterStore.removeBonus).toHaveBeenCalledTimes(1);
+      expect(mockCharacterStore.removeBonus).toHaveBeenCalledWith({ str: 6 });
+      expect(mockCharacterStore.applyBonus).not.toHaveBeenCalled();
+      // 基线对齐到钳制后的较小聚合，后续 unlearn 只按该基线扣除
+      expect(store.statBonuses).toEqual({ str: 4 });
+    });
+
+    it('P18-011：存档等级未越界时不动 bonusStats（无差额不误扣）', async () => {
+      getTalentTreesByClassIdMock.mockReturnValue([{
+        id: 'warrior', name: '战士', classId: 'warrior', icon: 'i', description: 'd',
+        talents: [{ id: 't1', name: 'a', description: '', icon: '', tier: 1, col: 1, maxRank: 2, effects: [] }],
+      }]);
+      vi.mocked(getTalentStatBonuses).mockImplementation((_classId, alloc) => ({
+        str: (alloc?.t1 ?? 0) * 2,
+      }));
+      const store = useTalentStore();
+
+      await store.initialize('warrior', 10, { t1: 2 });
+
+      expect(store.allocations).toEqual({ t1: 2 });
+      expect(mockCharacterStore.removeBonus).not.toHaveBeenCalled();
+    });
+
+    it('P18-011：越界但属性聚合无差异时不调用 removeBonus', async () => {
+      getTalentTreesByClassIdMock.mockReturnValue([{
+        id: 'warrior', name: '战士', classId: 'warrior', icon: 'i', description: 'd',
+        talents: [{ id: 't1', name: 'a', description: '', icon: '', tier: 1, col: 1, maxRank: 2, effects: [] }],
+      }]);
+      vi.mocked(getTalentStatBonuses).mockReturnValue({ str: 4 });
+      const store = useTalentStore();
+
+      await store.initialize('warrior', 10, { t1: 5 });
+
+      expect(store.allocations).toEqual({ t1: 2 });
+      expect(mockCharacterStore.removeBonus).not.toHaveBeenCalled();
+    });
   });
 
   // -------------------- Action: learn 持久化 --------------------

@@ -27,6 +27,28 @@ import { errorReporter } from '@/utils/errorReport';
 import { useCharacterStore } from '@/modules/character/store';
 import type { Stats } from '@/modules/character/types';
 
+/** 参与天赋加成的基础属性键（与 applyStatBonusesToCharacter 的口径一致） */
+const STAT_KEYS: (keyof Stats)[] = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
+
+/**
+ * 计算「变更前聚合 − 变更后聚合」的正差部分（P18-011）
+ *
+ * 只输出需要**扣除**的属性（变更前 > 变更后的键），变更后更大的键被忽略——
+ * 天赋初始化不做重新施加，正向差额由 `applyStatBonusesToCharacter` 的 diff 机制处理。
+ *
+ * @param before - 变更前（存档原样、未钳制）的属性聚合
+ * @param after - 变更后（钳制后）的属性聚合
+ * @returns 需从角色 bonusStats 扣除的差额（无差额时为空对象）
+ */
+function computeStatExcess(before: Partial<Stats>, after: Partial<Stats>): Partial<Stats> {
+  const excess: Partial<Stats> = {};
+  for (const key of STAT_KEYS) {
+    const diff = (before[key] ?? 0) - (after[key] ?? 0);
+    if (diff > 0) excess[key] = diff;
+  }
+  return excess;
+}
+
 /**
  * 天赋 Store
  *
@@ -192,14 +214,25 @@ export const useTalentStore = defineStore('talent', () => {
         if (safeRank !== value) clamped.push(`${key}(${value}→${safeRank})`);
         if (safeRank > 0) filtered[key] = safeRank;
       }
+      allocations.value = filtered;
+
       if (clamped.length > 0) {
         // 与 P15-962 坐骑失效 ID 同口径：可自愈但需可感知，避免静默改档
         console.warn(`[TalentStore] 存档天赋等级超出当前配置上限，已钳制：${clamped.join(', ')}`);
         errorReporter.report(new Error(`天赋存档等级越界已钳制：${clamped.join(', ')}`), 'manual', {
           context: `TalentStore.initialize(${classId}) 天赋分配合法性校验`,
         });
+
+        // P18-011 修复：钳制越界 rank 后必须回退 bonusStats 中的差额并落库。
+        // DB 的 bonusStats 是按「未钳制 rank」聚合出来的历史值，而 P9-006 之后 initialize
+        // 只对齐 diff 基线、不重施加加成，于是「未钳制值 − 钳制值」的差额会永久留在
+        // bonusStats 里被后续 persistCharacter 固化；此后 unlearn / resetAllAllocations /
+        // reset 只按钳制后的基线扣除，差额永不可回收（正是 P11-108 声称要解决的「虚高永不自愈」）。
+        const excess = computeStatExcess(getTalentStatBonuses(classId, migrated), statBonuses.value);
+        if (Object.keys(excess).length > 0) {
+          await useCharacterStore().removeBonus(excess);
+        }
       }
-      allocations.value = filtered;
     } else {
       allocations.value = {};
     }
