@@ -51,7 +51,9 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
     await removeBonusesFromSlot(slot);
     equipment.value[slot] = null;
 
-    const added = cb.addItem()!(equippedItem.item.id, 1);
+    // P18-022 修复：卸下装备只是把同一件装备从装备槽搬回背包，不是新增来源，
+    // 传 skipCollectNotify 阻止其推进收集类任务进度（否则可零成本穿卸无限刷收集）
+    const added = cb.addItem()!(equippedItem.item.id, 1, { skipCollectNotify: true });
     if (added <= 0) {
       equipment.value[slot] = equippedItem;
       try {
@@ -95,7 +97,8 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
       }
     } catch (e) {
       console.error('[EquipmentStore] equipItem 卸下旧装备失败，回滚已移除的物品:', e);
-      if (cb.addItem()) cb.addItem()!(item.id, 1);
+      // P18-022：回滚入包同样不计入收集进度
+      if (cb.addItem()) cb.addItem()!(item.id, 1, { skipCollectNotify: true });
       // P9-029 修复：若 previousEquipped 已被卸下（doUnequip 成功但后续 weapon2 卸下失败），
       // 需重新装备 previousEquipped 到原槽位并恢复 bonus
       if (previousEquipped) {
@@ -128,7 +131,8 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
     } catch (e) {
       console.error('[EquipmentStore] equipItem applyBonus 失败，回滚装备状态:', e);
       equipment.value[slot] = null;
-      if (cb.addItem()) cb.addItem()!(item.id, 1);
+      // P18-022：回滚入包同样不计入收集进度
+      if (cb.addItem()) cb.addItem()!(item.id, 1, { skipCollectNotify: true });
       if (previousEquipped) {
         if (cb.removeItem()) cb.removeItem()!(previousEquipped.item.id, 1);
         equipment.value[slot] = previousEquipped;
@@ -164,7 +168,8 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
         console.error('[EquipmentStore] equipItem 回滚新装备 bonus 失败:', rollbackErr);
       }
       equipment.value[slot] = null;
-      if (cb.addItem()) cb.addItem()!(item.id, 1);
+      // P18-022：回滚入包同样不计入收集进度
+      if (cb.addItem()) cb.addItem()!(item.id, 1, { skipCollectNotify: true });
       if (previousEquipped) {
         if (cb.removeItem()) cb.removeItem()!(previousEquipped.item.id, 1);
         equipment.value[slot] = previousEquipped;
@@ -201,7 +206,8 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
         console.error('[EquipmentStore] equipItem 回滚新装备 bonus 失败:', rollbackErr);
       }
       equipment.value[slot] = null;
-      if (cb.addItem()) cb.addItem()!(item.id, 1);
+      // P18-022：回滚入包同样不计入收集进度
+      if (cb.addItem()) cb.addItem()!(item.id, 1, { skipCollectNotify: true });
       if (previousEquipped) {
         if (cb.removeItem()) cb.removeItem()!(previousEquipped.item.id, 1);
         equipment.value[slot] = previousEquipped;

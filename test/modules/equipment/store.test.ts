@@ -354,7 +354,7 @@ describe('useEquipmentStore - 装备 Store', () => {
       // 旧装备属性被移除
       expect(mocks.characterStore.removeBonus).toHaveBeenCalledWith({ str: 2 });
       // 旧装备放回背包
-      expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('old', 1);
+      expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('old', 1, { skipCollectNotify: true });
       // 新装备已写入
       expect(store.equipment.weapon1?.item.id).toBe('new');
       // 新装备属性已应用
@@ -407,7 +407,7 @@ describe('useEquipmentStore - 装备 Store', () => {
       expect(result).toEqual(equipped);
       expect(store.equipment.weapon1).toBeNull();
       expect(mocks.characterStore.removeBonus).toHaveBeenCalledWith({ str: 5 });
-      expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('w1', 1);
+      expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('w1', 1, { skipCollectNotify: true });
       expect(equipmentDbService.saveEquipment).toHaveBeenCalledTimes(1);
       expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(expect.objectContaining({
         message: '卸下了：铁剑',
@@ -904,7 +904,7 @@ describe('useEquipmentStore - 装备 Store', () => {
 
       expect(result).toBe(false);
       // 回滚：已从背包移除的新装备被放回背包
-      expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('new', 1);
+      expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('new', 1, { skipCollectNotify: true });
       errSpy.mockRestore();
     });
 
@@ -1132,7 +1132,7 @@ describe('useEquipmentStore - 装备 Store', () => {
         // 移除了 bonus
         expect(mocks.characterStore.removeBonus).toHaveBeenCalledWith({ str: 20 });
         // 装备放回背包
-        expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('two_handed_w', 1);
+        expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('two_handed_w', 1, { skipCollectNotify: true });
       });
 
       it('卸下双手武器后 weapon2 解锁，可正常装备', async () => {

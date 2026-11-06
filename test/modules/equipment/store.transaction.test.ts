@@ -164,7 +164,7 @@ describe('useEquipmentStore - 阶段二 DB-1/DB-2 跨表事务保护', () => {
       expect(store.equipment.weapon1).toBeNull();
       // 背包回滚（新装备放回背包）
       expect(mocks.inventoryCallbacks.removeItem).toHaveBeenCalledWith('w1', 1);
-      expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('w1', 1);
+      expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('w1', 1, { skipCollectNotify: true });
       // persistError 被设置
       expect(store.persistError).toBe('IndexedDB 写入失败');
       // removeBonus 被调用（移除新装备 bonus）
@@ -205,8 +205,8 @@ describe('useEquipmentStore - 阶段二 DB-1/DB-2 跨表事务保护', () => {
       // - 新装备先从背包移除（removed），再放回背包（addItem new）
       // - 旧装备先放回背包（doUnequip addItem old），再从背包移除（rollback removeItem old）
       expect(mocks.inventoryCallbacks.removeItem).toHaveBeenCalledWith('new', 1);
-      expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('new', 1);
-      expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('old', 1);
+      expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('new', 1, { skipCollectNotify: true });
+      expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('old', 1, { skipCollectNotify: true });
       expect(mocks.inventoryCallbacks.removeItem).toHaveBeenCalledWith('old', 1);
       // bonus 回滚：
       // - doUnequip 时移除旧装备 bonus { str: 2 }
@@ -311,7 +311,7 @@ describe('useEquipmentStore - 阶段二 DB-1/DB-2 跨表事务保护', () => {
       // 背包回滚：已放回的装备被移除
       // - doUnequip 先 addItem('w1', 1) 放回背包
       // - persist 失败后 removeItem('w1', 1) 移除已放回的装备
-      expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('w1', 1);
+      expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('w1', 1, { skipCollectNotify: true });
       expect(mocks.inventoryCallbacks.removeItem).toHaveBeenCalledWith('w1', 1);
       // 重新应用装备 bonus：doUnequip 移除 { str: 5 }，回滚时应用 { str: 5 }
       expect(mocks.characterStore.removeBonus).toHaveBeenCalledWith({ str: 5 });
