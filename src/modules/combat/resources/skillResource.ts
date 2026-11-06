@@ -14,6 +14,21 @@ interface SkillResourceFields {
 }
 
 /**
+ * 计算天赋资源消耗减免后的实际消耗量（T1-3 唯一口径）
+ *
+ * P18-004：校验（{@link hasEnoughSkillResource}）、扣除（{@link consumeSkillResourceBySystems}）
+ * 与 UI 展示（`useCombatUiHelpers`）必须共用本函数，否则会出现「按原价判定、按折后扣除」
+ * 的口径分裂 —— 临界资源时技能被误判不可用、技能栏数值与真实扣减量不一致。
+ *
+ * @param cost - 配置的原始消耗量（`Skill.resourceCost` / `Skill.mpCost`）
+ * @param costReduction - 资源消耗减免比例（0~1 小数）
+ * @returns 折后消耗量（ceil 取整，减免比例越界时钳制为非负）
+ */
+export function getEffectiveSkillCost(cost: number, costReduction = 0): number {
+  return Math.max(0, Math.ceil(cost * (1 - costReduction)));
+}
+
+/**
  * 检查技能专属资源是否足够
  *
  * @param systems - 当前战斗的资源系统列表
@@ -26,8 +41,7 @@ export function hasEnoughSkillResource(systems: ResourceSystem[], skill: SkillRe
   if (!resourceType || !resourceCost) return true;
   const sys = systems.find(s => s.type === resourceType);
   // T1-3：与实际消耗同口径（ceil 取整，减免后至少 1 点时按配置值非零保底）
-  const effectiveCost = Math.ceil(resourceCost * (1 - costReduction));
-  return sys ? sys.hasEnough(effectiveCost) : true;
+  return sys ? sys.hasEnough(getEffectiveSkillCost(resourceCost, costReduction)) : true;
 }
 
 /**
@@ -43,6 +57,5 @@ export function consumeSkillResourceBySystems(systems: ResourceSystem[], skill: 
   if (!resourceType || !resourceCost) return true;
   const sys = systems.find(s => s.type === resourceType);
   // T1-3：与校验同口径的折后消耗
-  const effectiveCost = Math.ceil(resourceCost * (1 - costReduction));
-  return sys ? sys.consume(effectiveCost) : true;
+  return sys ? sys.consume(getEffectiveSkillCost(resourceCost, costReduction)) : true;
 }

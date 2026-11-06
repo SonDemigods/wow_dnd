@@ -35,6 +35,9 @@ export {
 } from './service';
 
 export { useCombatStore } from './store';
+// P18-004：折后技能消耗量的唯一计算口径，供战斗 UI 侧（技能栏置灰与消耗文案）复用，
+// 避免 UI 自行按原价判定而与权威施放链的减免口径分裂。
+export { getEffectiveSkillCost } from './resources';
 export type { ICombatContext, ICombatQuery, ICombatCommand } from './combatContext';
 export { createCombatContext } from './combatContext';
 

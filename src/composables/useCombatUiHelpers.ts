@@ -1,11 +1,12 @@
 /**
  * @fileoverview 战斗 UI 辅助 Composable（P3-163 拆分自 CombatPopup.vue）
  * @description 封装战斗界面中纯展示性质的辅助函数，包括技能消耗文本、效果图标、伤害类型样式等。
- *              这些函数不依赖 DOM refs，仅依赖 combatStore / characterStore 数据。
+ *              这些函数不依赖 DOM refs，仅依赖 combatStore / characterStore / talentStore 数据。
  * @module composables
  */
-import { useCombatStore } from '@/modules/combat';
+import { useCombatStore, getEffectiveSkillCost } from '@/modules/combat';
 import { useCharacterStore } from '@/modules/character';
+import { useTalentStore } from '@/modules/character/talents';
 import { useSkillDisplay } from '@/composables/useSkillDisplay';
 import { describeEffect } from '@/modules/item/descriptors';
 import { EFFECT_ICONS as CONFIG_EFFECT_ICONS, EFFECT_ICON_FALLBACK } from '@/config/icons';
@@ -25,22 +26,38 @@ const EFFECT_ICONS = CONFIG_EFFECT_ICONS;
 export function useCombatUiHelpers() {
   const combatStore = useCombatStore();
   const characterStore = useCharacterStore();
+  const talentStore = useTalentStore();
   const { getSkillEffectBrief, getTargetTypeName } = useSkillDisplay();
 
+  /**
+   * P18-004：天赋「资源消耗减免」比例
+   *
+   * 置灰判定与消耗文案必须走与权威施放链（`usePlayerSkill` / `castSkill`）同一口径，
+   * 否则会出现「按钮按原价置灰、实际按折后扣除」，玩家在临界资源下无法点击技能。
+   */
+  function getCostReduction(): number {
+    return talentStore.effectSummary.resourceCostReduction ?? 0;
+  }
+
   function getSkillCostText(skill: Skill): string {
+    const reduction = getCostReduction();
     if (skill.resourceType && skill.resourceCost) {
-      return `${skill.resourceCost} ${RESOURCE_TYPE_NAMES[skill.resourceType] || ''}`;
+      const name = RESOURCE_TYPE_NAMES[skill.resourceType] || '';
+      const effective = getEffectiveSkillCost(skill.resourceCost, reduction);
+      return effective === skill.resourceCost
+        ? `${effective} ${name}`
+        : `${skill.resourceCost}→${effective} ${name}`;
     }
-    return `${skill.mpCost ?? 0} MP`;
+    const mpCost = skill.mpCost ?? 0;
+    const effectiveMp = getEffectiveSkillCost(mpCost, reduction);
+    return effectiveMp === mpCost ? `${effectiveMp} MP` : `${mpCost}→${effectiveMp} MP`;
   }
 
   function canCastSkill(skill: Skill): boolean {
-    if (characterStore.mana < (skill.mpCost ?? 0)) return false;
-    if (skill.resourceType && skill.resourceCost) {
-      const sys = combatStore.resourceSystems.find(s => s.type === skill.resourceType);
-      if (sys && !sys.hasEnough(skill.resourceCost)) return false;
-    }
-    return true;
+    const reduction = getCostReduction();
+    if (characterStore.mana < getEffectiveSkillCost(skill.mpCost ?? 0, reduction)) return false;
+    // P18-004：专属资源判定委托 combatStore，避免 UI 再内联一份按原价的重复实现
+    return combatStore.canCastSkill(skill, reduction);
   }
 
   function getHpPercent(e: { hp: number; maxHp: number }): number {

@@ -256,7 +256,7 @@ function makePetMock(opts: { hasActivePet?: boolean; activePet?: unknown } = {})
   } as never;
 }
 
-function makeMockCtx(): ICombatContext {
+function makeMockCtx(talentOverrides: Record<string, unknown> = {}): ICombatContext {
   return {
     character: {
       get name() { return characterMock.name; },
@@ -295,7 +295,7 @@ function makeMockCtx(): ICombatContext {
       useItem: inventoryStoreMock.useItem,
       addItem: inventoryStoreMock.addItem,
     },
-    talent: { damageMultiplier: 0, damageReduction: 0, resourceBonuses: {}, skillEnhancements: [], unlockedPets: [] },
+    talent: { damageMultiplier: 0, damageReduction: 0, resourceBonuses: {}, skillEnhancements: [], unlockedPets: [], ...talentOverrides },
     form: { damageMultiplier: 1, defenseMultiplier: 1, speedMultiplier: 1 },
   } as unknown as ICombatContext;
 }
@@ -732,6 +732,56 @@ describe('usePlayerSkill - 玩家技能 Composable（QA-9）', () => {
       ).playerSkill('sk1');
 
       expect(state.resourceSystems.value.length).toBe(0);
+    });
+
+    // P18-004：前置校验（进 castSkill 之前）必须与扣除同按折后消耗判定，
+    // 否则「折后刚好够用」的临界资源被误判资源不足，回合与资源均不消耗。
+    it('天赋减免下折后刚好够用不被前置拦截，且按折后量扣除', async () => {
+      const state = makeStateMock();
+      skillStoreMock.getSkill.mockReturnValue({
+        id: 'sk1', name: '怒击', targetType: 'self', resourceType: 'rage', resourceCost: 20,
+      } as never);
+      skillStoreMock.castSkill.mockResolvedValue({
+        success: true, type: 'health_restore', heal: 20,
+      } as never);
+      // 当前怒气 16：原价 20 不够、减免 20% 后的折后 16 刚好够
+      const resourceSys = {
+        type: 'rage', hasEnough: vi.fn((cost: number) => cost <= 16), consume: vi.fn(() => true),
+      };
+      state.resourceSystems.value = [resourceSys];
+
+      const result = await usePlayerSkill(
+        state, makeLogMock(), makeMockCtx({ resourceCostReduction: 0.2 }), makeInitiativeMock(), vi.fn(),
+        makeBossMock(), makeHelpersMock(), makePassiveMock(), makePetMock(),
+      ).playerSkill('sk1');
+
+      expect(result.success).toBe(true);
+      expect(skillStoreMock.castSkill).toHaveBeenCalledTimes(1);
+      // 前置校验与扣除都只以折后 16 询价，原价 20 从不下发
+      expect(resourceSys.hasEnough).toHaveBeenCalledWith(16);
+      expect(resourceSys.hasEnough).not.toHaveBeenCalledWith(20);
+      expect(resourceSys.consume).toHaveBeenCalledWith(16);
+    });
+
+    it('未点减免天赋时前置校验仍按原价判定（默认减免 0 语义不变）', async () => {
+      const state = makeStateMock();
+      skillStoreMock.getSkill.mockReturnValue({
+        id: 'sk1', name: '怒击', targetType: 'self', resourceType: 'rage', resourceCost: 20,
+      } as never);
+      const resourceSys = {
+        type: 'rage', hasEnough: vi.fn((cost: number) => cost <= 16), consume: vi.fn(() => true),
+      };
+      state.resourceSystems.value = [resourceSys];
+
+      const result = await usePlayerSkill(
+        state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(),
+        makeBossMock(), makeHelpersMock(), makePassiveMock(), makePetMock(),
+      ).playerSkill('sk1');
+
+      expect(result.success).toBe(false);
+      expect(result.message).toBe('资源不足');
+      expect(skillStoreMock.castSkill).not.toHaveBeenCalled();
+      expect(resourceSys.hasEnough).toHaveBeenCalledWith(20);
     });
   });
 

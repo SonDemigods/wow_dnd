@@ -707,11 +707,13 @@ export const useCombatStore = defineStore('combat', () => {
   /**
    * 检查技能资源是否足够（MP 仍由 skillsStore.castSkill 内部检查，此方法仅检查专属资源）
    * @param skill - 技能数据（含可选 resourceType/resourceCost 字段）
+   * @param costReduction - P18-004：天赋资源消耗减免比例（0~1 小数），须与施放侧同口径传入；
+   *                        省略等价于按原价判定，会让「折后刚好够用」的技能被误判不可用
    * @returns 是否有足够资源施放
    */
-  function canCastSkill(skill: Skill): boolean {
+  function canCastSkill(skill: Skill, costReduction = 0): boolean {
     // P14-010 修复：委托共享辅助函数，消除与 usePlayerSkill 的重复实现
-    return hasEnoughSkillResource(state.resourceSystems.value, skill);
+    return hasEnoughSkillResource(state.resourceSystems.value, skill, costReduction);
   }
 
   /**

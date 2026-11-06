@@ -1416,6 +1416,27 @@ describe('useCombatStore - 战斗 Store', () => {
       // rage 系统的 hasEnough 不应被调用
       expect(sys.hasEnough).not.toHaveBeenCalled();
     });
+
+    // P18-004：costReduction 必须透传给共享判定，否则 UI 按原价置灰、施放链按折后扣除
+    it('传入 costReduction 时按折后消耗量判定（ceil 取整）', () => {
+      const store = setupFightingStore([makeEnemy()]);
+      // 只有「折后 16」够用、「原价 20」不够用 —— 模拟玩家当前怒气 16
+      const sys = makeResourceSystem({
+        type: 'rage',
+        hasEnough: vi.fn((cost: number) => cost <= 16),
+      });
+      mocks.state!.resourceSystems.value = [sys];
+      const skill = {
+        id: 's1', name: '顺劈斩', resourceType: 'rage', resourceCost: 20,
+      } as unknown as Skill;
+
+      expect(store.canCastSkill(skill, 0.2)).toBe(true);
+      expect(sys.hasEnough).toHaveBeenCalledWith(16);
+
+      // 未传减免时仍按原价判定（回归保护：默认值 0 语义不变）
+      expect(store.canCastSkill(skill)).toBe(false);
+      expect(sys.hasEnough).toHaveBeenLastCalledWith(20);
+    });
   });
 
   describe('Actions：consumeSkillResource', () => {

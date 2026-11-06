@@ -97,6 +97,8 @@ export function usePlayerSkill(
    */
   async function playerSkill(skillId: string): Promise<CombatActionResult> {
     const skill = ctx.skill.getSkill(skillId);
+    // P18-004：天赋资源消耗减免的唯一起点，前置校验与实际扣除共用同一取值
+    const costReduction = ctx.talent.resourceCostReduction ?? 0;
 
     // P3-156 M4-4：需要激活宠物才能施放的技能（如 hunter_kill_command）
     // 无激活宠物时直接拒绝，不消耗资源与回合
@@ -120,7 +122,9 @@ export function usePlayerSkill(
 
     // BIZ-10：检查专属资源（怒气/能量/连击点等）是否足够（MP 由 castSkill 内部检查）
     // P14-010 修复：委托共享辅助函数，消除与 combat/store.ts 的重复实现
-    if (skill && !hasEnoughSkillResource(resourceSystems.value, skill)) {
+    // P18-004 修复：必须与下方扣除、castSkill 内部校验同按天赋减免后的折后消耗判定；
+    // 此前省略第 3 参等价按原价判定，导致「折后刚好够用」的临界资源被误判资源不足而拦截。
+    if (skill && !hasEnoughSkillResource(resourceSystems.value, skill, costReduction)) {
       return {
         success: false,
         type: 'skill',
@@ -167,9 +171,9 @@ export function usePlayerSkill(
 
     // BIZ-10：消耗专属资源（MP 已由 castSkill 内部消耗）
     // P14-010 修复：委托共享辅助函数
-    // T1-3：按天赋资源消耗减免折减（与 castSkill 校验同口径）
+    // T1-3：按天赋资源消耗减免折减
     if (skill) {
-      consumeSkillResourceBySystems(resourceSystems.value, skill, ctx.talent.resourceCostReduction ?? 0);
+      consumeSkillResourceBySystems(resourceSystems.value, skill, costReduction);
     }
 
     // 终结技：消耗全部副资源（castSkill 已用 consumedAmount 计算缩放伤害）
