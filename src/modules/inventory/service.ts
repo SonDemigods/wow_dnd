@@ -83,6 +83,13 @@ export function canStackItem(item: Item, existingItem: InventoryItem): boolean {
  *
  * 示例：existing=8, addQuantity=5, maxStack=10 → quantity=10, overflow=3
  *
+ * P18-007 修复：对「存档槽位 count 已大于当前 maxStack」的脏数据（导入旧档、
+ * 后台下调 `config_items.maxStack`、恢复默认值后与新值不一致）做钳制。
+ * 原实现 `available = maxStack - existing` 为负 → 返回的 quantity 小于 existing
+ * → 消费方算出的 delta 为负（凭空把该槽改小），added 随之为负又让追加新槽的
+ * 循环按 `quantity - added > quantity` 多塞物品，一次入包同时发生删除与复制。
+ * 现按「已满槽」处理：不动原槽，全部入包数量计为溢出。
+ *
  * @param existing - 已有数量
  * @param addQuantity - 要添加的数量
  * @param maxStack - 最大堆叠数
@@ -93,11 +100,11 @@ export function computeStackResult(
   addQuantity: number,
   maxStack: number
 ): { quantity: number; overflow: number } {
-  const available = maxStack - existing;
+  const available = Math.max(0, maxStack - existing);
   if (addQuantity <= available) {
     return { quantity: existing + addQuantity, overflow: 0 };
   }
-  return { quantity: maxStack, overflow: addQuantity - available };
+  return { quantity: Math.max(existing, maxStack), overflow: addQuantity - available };
 }
 
 // ==================== 纯函数：查找 ====================

@@ -20,9 +20,13 @@
  *  - service 层纯函数（computeStackResult / findItemIndex / sortAndFilterInventory / computeUseEffect）
  *    与常量（INVENTORY_SIZE / MAX_STACK / RARITY_ORDER）使用真实实现，与样板模式一致。
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ref } from 'vue';
-import { useInventoryStore } from '@/modules/inventory/store';
+import {
+  useInventoryStore,
+  setInventoryExternalCallbacks,
+  clearInventoryExternalCallbacks,
+} from '@/modules/inventory/store';
 import { createTestPinia } from '../../utils/setup';
 import { INVENTORY_SIZE, MAX_STACK } from '@/modules/inventory/service';
 // P15-302：上报断言需要 spy errorReporter 单例
@@ -779,6 +783,133 @@ describe('useInventoryStore - 背包 Store', () => {
     });
   });
 
+  // -------------------- P18-007：超堆叠上限脏数据的入包与对账 --------------------
+  describe('Actions: 超堆叠上限脏数据（P18-007）', () => {
+    it('addItem 遇超堆上限槽：既不删原槽也不复制，物品进新槽且返回正数', async () => {
+      // Arrange：槽位 count=12 > maxStack=10（导入旧档 / 后台下调 maxStack）
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useInventoryStore();
+      store.$patch({
+        inventory: [inv('p1', 12)],
+        itemTemplates: mapOf(makeItem({ stackable: true })),
+      });
+
+      // Act
+      expect(store.addItem('p1', 1)).toBe(1);
+      await Promise.resolve();
+
+      // Assert：原槽保持 12 不动，新槽 1 件（原实现会同时把原槽改小并塞入 3 件）
+      expect(store.inventory).toEqual([inv('p1', 12), inv('p1', 1)]);
+      expect(inventoryDbService.saveInventory).toHaveBeenCalledWith(
+        'char-1',
+        [inv('p1', 12), inv('p1', 1)]
+      );
+    });
+
+    it('addItem 跳过已满槽，继续堆叠到未满槽', () => {
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useInventoryStore();
+      store.$patch({
+        inventory: [inv('p1', MAX_STACK), inv('p1', 3)],
+        itemTemplates: mapOf(makeItem({ stackable: true })),
+      });
+
+      expect(store.addItem('p1', 4)).toBe(4);
+      expect(store.inventory).toEqual([inv('p1', MAX_STACK), inv('p1', 7)]);
+    });
+
+    it('initialize 把超堆上限槽拆分为合法堆叠并落库', async () => {
+      // Arrange
+      vi.mocked(inventoryDbService.getInventory).mockResolvedValueOnce([inv('p1', 12), inv('p1', 3)]);
+      vi.mocked(unifiedItemTemplateCache.getAll).mockResolvedValueOnce([makeItem({ stackable: true })]);
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useInventoryStore();
+
+      // Act
+      await store.initialize('char-1');
+
+      // Assert：12 → 10 + 2，原有 3 不受影响
+      expect(store.inventory).toEqual([inv('p1', MAX_STACK), inv('p1', 2), inv('p1', 3)]);
+      expect(inventoryDbService.saveInventory).toHaveBeenCalledWith('char-1', [
+        inv('p1', MAX_STACK), inv('p1', 2), inv('p1', 3),
+      ]);
+    });
+
+    it('initialize 对账结果超出背包容量时保持原样并上报', async () => {
+      // Arrange：满背包的超堆槽，拆分后必然超出 INVENTORY_SIZE
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => undefined);
+      const dirty: InventoryItem[] = Array.from({ length: INVENTORY_SIZE }, () => inv('p1', MAX_STACK + 1));
+      vi.mocked(inventoryDbService.getInventory).mockResolvedValueOnce(dirty);
+      vi.mocked(unifiedItemTemplateCache.getAll).mockResolvedValueOnce([makeItem({ stackable: true })]);
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useInventoryStore();
+
+      // Act
+      await store.initialize('char-1');
+
+      // Assert：背包保持原样（不静默销毁物品），并上报
+      expect(store.inventory).toHaveLength(INVENTORY_SIZE);
+      expect(store.inventory[0]).toEqual(inv('p1', MAX_STACK + 1));
+      expect(reportSpy).toHaveBeenCalled();
+      reportSpy.mockRestore();
+    });
+
+    it('organizeInventory 拆分结果超出背包容量时放弃整理，背包与 DB 不变', () => {
+      // Arrange
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => undefined);
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useInventoryStore();
+      store.$patch({
+        inventory: Array.from({ length: INVENTORY_SIZE }, () => inv('p1', MAX_STACK + 1)),
+        itemTemplates: mapOf(makeItem({ stackable: true })),
+      });
+      vi.mocked(inventoryDbService.saveInventory).mockClear();
+
+      // Act
+      store.organizeInventory();
+
+      // Assert
+      expect(store.inventory).toHaveLength(INVENTORY_SIZE);
+      expect(inventoryDbService.saveInventory).not.toHaveBeenCalled();
+      expect(reportSpy).toHaveBeenCalled();
+      reportSpy.mockRestore();
+    });
+  });
+
+  // -------------------- P18-022：收集进度上报口径 --------------------
+  describe('Actions: addItem 收集进度上报口径（P18-022）', () => {
+    const onItemCollected = vi.fn();
+    beforeEach(() => {
+      setInventoryExternalCallbacks({ onItemCollected });
+    });
+    afterEach(() => {
+      clearInventoryExternalCallbacks();
+    });
+
+    it('默认入包（拾取 / 奖励 / 购买）推进收集类任务进度', () => {
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useInventoryStore();
+      store.$patch({ itemTemplates: mapOf(makeItem({ stackable: true })) });
+
+      expect(store.addItem('p1', 2)).toBe(2);
+      expect(onItemCollected).toHaveBeenCalledWith('p1', 2);
+    });
+
+    it('skipCollectNotify 的回灌型入包（卸下装备 / 穿戴回滚）不推进收集进度', () => {
+      // Arrange：装备只是从装备槽搬回背包，不是新增来源
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useInventoryStore();
+      store.$patch({ itemTemplates: mapOf(makeItem({ stackable: true })) });
+
+      // Act
+      expect(store.addItem('p1', 1, { skipCollectNotify: true })).toBe(1);
+
+      // Assert：物品正常入包，但收集进度零增长（否则可零成本穿卸无限刷收集）
+      expect(store.inventory).toEqual([inv('p1', 1)]);
+      expect(onItemCollected).not.toHaveBeenCalled();
+    });
+  });
+
   // -------------------- Actions: 模板管理 / 重置 --------------------
   describe('Actions: 模板管理 / 重置', () => {
     it('addItemTemplate 写入缓存并持久化', async () => {
@@ -886,13 +1017,18 @@ describe('useInventoryStore - 背包 Store', () => {
         itemTemplates: mapOf(makeItem({ effects: [{ type: 'health_restore', value: 50 }] } as Partial<Item>)),
       });
       let resolveHeal!: () => void;
-      mocks.characterStore.receiveHeal.mockImplementationOnce(
-        () => new Promise<void>((resolve) => { resolveHeal = resolve; })
-      );
+      let healStarted = false;
+      mocks.characterStore.receiveHeal.mockImplementationOnce(() => {
+        healStarted = true;
+        return new Promise<void>((resolve) => { resolveHeal = resolve; });
+      });
 
       // Act：不 await 首个调用直接发起第二次（模拟 UI 连点）
       const first = store.useItemByIndex(0);
       const second = store.useItemByIndex(0);
+      // P18-006 消耗前置后，扣减落库先于效果结算，需推进微任务队列至 receiveHeal 被调用
+      for (let i = 0; i < 50 && !healStarted; i++) await Promise.resolve();
+      expect(healStarted).toBe(true);
       resolveHeal();
       const results = await Promise.all([first, second]);
 
@@ -1061,11 +1197,39 @@ describe('useInventoryStore - 背包 Store', () => {
     });
   });
 
-  // -------------------- P14-403/404：await 后槽位身份校验 / 初始化失败降级 --------------------
+  // -------------------- P14-403/404 + P18-006：消耗前置与 await 期间改写防护 / 初始化失败降级 --------------------
 
-  describe('Actions: await 期间背包被改写的防护（P14-403）', () => {
-    it('useItem 在效果应用后槽位身份已变化时中止消耗，不误扣', async () => {
-      // Arrange：effect 的 receiveHeal 期间背包被其他流程改写（同槽位堆叠数变化）
+  describe('Actions: await 期间背包被改写的防护（P14-403 / P18-006）', () => {
+    it('useItem：扣减并落库先于效果结算（消耗前置顺序断言）', async () => {
+      // Arrange：用共享数组记录「背包落库」与「效果结算」的先后
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const order: string[] = [];
+      vi.mocked(inventoryDbService.saveInventory).mockImplementation(async () => {
+        order.push('persist');
+      });
+      mocks.characterStore.receiveHeal.mockImplementation(async () => {
+        order.push('heal');
+      });
+      const store = useInventoryStore();
+      store.$patch({
+        inventory: [makeInventoryItem('p1', 2)] as InventoryItem[],
+        itemTemplates: mapOf(makeItem({ effects: [{ type: 'health_restore', value: 50 }] as never })),
+      });
+
+      // Act
+      expect(await store.useItem('p1')).toBe(true);
+
+      // Assert：先落库（count 已减 1），后结算效果
+      expect(order).toEqual(['persist', 'heal']);
+      expect(inventoryDbService.saveInventory).toHaveBeenCalledWith(
+        'char-1',
+        [makeInventoryItem('p1', 1)]
+      );
+    });
+
+    it('useItem：效果结算期间背包被改写，物品已扣除、效果只结算一次（不再白拿）', async () => {
+      // Arrange：receiveHeal 期间外部流程改写背包。原实现此时身份校验不通过 → return false，
+      // 但回复已生效已落库 → 白拿效果；消耗前置后此路径不存在
       mocks.gameStore.currentCharacterId = 'char-1';
       const store = useInventoryStore();
       store.$patch({
@@ -1077,28 +1241,57 @@ describe('useInventoryStore - 背包 Store', () => {
       });
 
       // Act
-      const ok = await store.useItem('p1');
+      expect(await store.useItem('p1')).toBe(true);
 
-      // Assert：中止消耗，外部改写的堆叠数保持原样
-      expect(ok).toBe(false);
-      expect(store.inventory).toEqual([makeInventoryItem('p1', 9)]);
+      // Assert：消耗已先行落库（count 2 → 1），效果恰好结算一次
+      expect(mocks.characterStore.receiveHeal).toHaveBeenCalledTimes(1);
+      expect(inventoryDbService.saveInventory).toHaveBeenCalledWith(
+        'char-1',
+        [makeInventoryItem('p1', 1)]
+      );
     });
 
-    it('useItem 在槽位物品被替换为其他物品时中止消耗', async () => {
+    it('useItem：效果类型不受支持时仍阻止消耗（P14-402 预校验未被削弱）', async () => {
+      // Arrange：未知效果类型
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => { /* 吞掉 DEV 告警输出 */ });
+      const store = useInventoryStore();
+      store.$patch({
+        inventory: [makeInventoryItem('p1', 1)] as InventoryItem[],
+        itemTemplates: mapOf(makeItem({ effects: [{ type: 'unknown_effect', value: 10 }] as never })),
+      });
+
+      // Act
+      expect(await store.useItem('p1')).toBe(false);
+
+      // Assert：物品未被消耗，也未落库
+      expect(store.inventory).toEqual([makeInventoryItem('p1', 1)]);
+      expect(inventoryDbService.saveInventory).not.toHaveBeenCalled();
+      warnSpy.mockRestore();
+    });
+
+    it('useItem：整槽唯一时先删槽落库，再结算效果', async () => {
       // Arrange
       mocks.gameStore.currentCharacterId = 'char-1';
       const store = useInventoryStore();
-      store.$patch({
-        inventory: [makeInventoryItem('p1', 2)] as InventoryItem[],
-        itemTemplates: mapOf(makeItem({ effects: [{ type: 'health_restore', value: 50 }] as never })),
+      const order: string[] = [];
+      vi.mocked(inventoryDbService.saveInventory).mockImplementation(async () => {
+        order.push(`persist:${store.inventory.length}`);
       });
-      mocks.characterStore.receiveHeal.mockImplementationOnce(async () => {
-        store.$patch({ inventory: [makeInventoryItem('other', 1)] as InventoryItem[] });
+      mocks.characterStore.changeMp.mockImplementation(async () => {
+        order.push('mana');
+      });
+      store.$patch({
+        inventory: [makeInventoryItem('p1', 1)] as InventoryItem[],
+        itemTemplates: mapOf(makeItem({ effects: [{ type: 'mana_restore', value: 30 }] as never })),
       });
 
-      // Act & Assert
-      await expect(store.useItem('p1')).resolves.toBe(false);
-      expect(store.inventory).toEqual([makeInventoryItem('other', 1)]);
+      // Act
+      expect(await store.useItem('p1')).toBe(true);
+
+      // Assert：落库时槽位已移除（长度 0），随后才结算法力
+      expect(order).toEqual(['persist:0', 'mana']);
+      expect(store.inventory).toEqual([]);
     });
 
     it('dropItemsByIndices 跳过 await 期间身份已变化的槽位，只删仍有效的槽位', async () => {

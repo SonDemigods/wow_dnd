@@ -94,49 +94,68 @@ export function useItemEffect(state: InventoryState) {
     // P14-402 修复：先验证所有非 stat 效果是否可处理，再统一应用，避免部分效果应用后 return false 导致物品未消耗
     // P16-004：伤害型效果是否可由本次调用消耗，取决于调用方是否声明会自行结算
     const settleDamage = options?.settleDamage === true;
+    const nonStatEffects = itemTemplate.kind === 'consumable'
+      ? itemTemplate.effects.filter(e => e.type !== 'stat')
+      : [];
 
-    if (itemTemplate.kind === 'consumable') {
-      const nonStatEffects = itemTemplate.effects.filter(e => e.type !== 'stat');
-      // 预校验：所有非 stat 效果必须为可处理的类型
-      for (const effect of nonStatEffects) {
-        const { type, value, percentValue } = effect;
-        const isDamageType = type === 'physical_damage' || type === 'magic_damage';
-        const isSupported =
-          (type === 'health_restore' && typeof value === 'number' && (value > 0 || (percentValue && percentValue > 0))) ||
-          (type === 'mana_restore' && typeof value === 'number' && (value > 0 || (percentValue && percentValue > 0))) ||
-          // P15-001 修复：伤害型效果由调用方（战斗侧 usePlayerItem）结算施加，背包侧只负责消耗，
-          // 预校验需放行，否则 P14-402 后攻击卷轴在任何入口都不可用。
-          // P16-004 修复：放行必须限定调用方声明 settleDamage。原实现对所有入口无条件放行，
-          // 战斗外在背包使用攻击卷轴会扣除物品、不结算任何伤害，还提示使用成功。
-          (isDamageType && settleDamage);
-        if (!isSupported) {
-          if (import.meta.env.DEV) {
-            console.warn(
-              isDamageType
-                // P16-004：伤害型效果只有在调用方声明会自行结算时才允许消耗
-                ? `[InventoryStore] 消耗品 ${itemTemplate.id} (${itemTemplate.name}) 的效果类型 ${type} 需由调用方结算，` +
-                  '本次调用未声明 settleDamage，已阻止消耗（伤害型物品仅限战斗内使用）。'
-                : `[InventoryStore] 消耗品 ${itemTemplate.id} (${itemTemplate.name}) 的效果类型 ${type} 未被处理，已阻止消耗。`
-            );
-          }
-          return false;
+    // 预校验：所有非 stat 效果必须为可处理的类型（同步，不产生任何 await）
+    for (const effect of nonStatEffects) {
+      const { type, value, percentValue } = effect;
+      const isDamageType = type === 'physical_damage' || type === 'magic_damage';
+      const isSupported =
+        (type === 'health_restore' && typeof value === 'number' && (value > 0 || (percentValue && percentValue > 0))) ||
+        (type === 'mana_restore' && typeof value === 'number' && (value > 0 || (percentValue && percentValue > 0))) ||
+        // P15-001 修复：伤害型效果由调用方（战斗侧 usePlayerItem）结算施加，背包侧只负责消耗，
+        // 预校验需放行，否则 P14-402 后攻击卷轴在任何入口都不可用。
+        // P16-004 修复：放行必须限定调用方声明 settleDamage。原实现对所有入口无条件放行，
+        // 战斗外在背包使用攻击卷轴会扣除物品、不结算任何伤害，还提示使用成功。
+        (isDamageType && settleDamage);
+      if (!isSupported) {
+        if (import.meta.env.DEV) {
+          console.warn(
+            isDamageType
+              // P16-004：伤害型效果只有在调用方声明会自行结算时才允许消耗
+              ? `[InventoryStore] 消耗品 ${itemTemplate.id} (${itemTemplate.name}) 的效果类型 ${type} 需由调用方结算，` +
+                '本次调用未声明 settleDamage，已阻止消耗（伤害型物品仅限战斗内使用）。'
+              : `[InventoryStore] 消耗品 ${itemTemplate.id} (${itemTemplate.name}) 的效果类型 ${type} 未被处理，已阻止消耗。`
+          );
         }
+        return false;
       }
-      // 全部通过校验后统一应用效果
-      for (const effect of nonStatEffects) {
-        const { type, value, percentValue } = effect;
-        const numValue = typeof value === 'number' ? value : 0;
-        if (type === 'health_restore') {
-          const percentHeal = percentValue
-            ? Math.floor(characterStore.maxHp * percentValue / 100)
-            : 0;
-          await characterStore.receiveHeal(numValue + percentHeal);
-        } else if (type === 'mana_restore') {
-          const percentHeal = percentValue
-            ? Math.floor(characterStore.maxMana * percentValue / 100)
-            : 0;
-          await characterStore.changeMp(numValue + percentHeal);
-        }
+    }
+
+    // P18-006 修复：消耗前置 —— 上述前置校验全部为同步操作（无任何 await），
+    // 因此从这里到扣减落库之间不存在 P14-403 所防范的「槽位身份漂移」窗口，
+    // 原消耗前的身份重校验已由「结构性保证」取代（等价恒真，故删除）。
+    // 原实现把消耗放在所有效果结算（含 receiveHeal / changeMp / applyPotionBonus 多次 await）之后，
+    // 身份校验不通过即 return false，但效果已生效且已落库、物品未扣，
+    // await 窗口内任何命中同一 itemId 的背包写入（探索掉落、穿卸装备、整理背包、商店购买）
+    // 都构成「白拿效果不扣物品」的可刷取漏洞，且与战斗侧 P15-001
+    // 「先消耗、消耗失败即 return，再进结算管线」的收口口径相反。
+    if (invItem.count > 1) {
+      inventory.value = inventory.value.map((item, i) =>
+        i === index ? { ...item, count: item.count - 1 } : item
+      );
+    } else {
+      inventory.value = inventory.value.filter((_, i) => i !== index);
+    }
+    // 先落库再结算效果：即便效果结算被打断，也不会留下「效果已得、物品未扣」的状态
+    await persistInventory();
+
+    // 全部通过校验并完成消耗后统一应用效果
+    for (const effect of nonStatEffects) {
+      const { type, value, percentValue } = effect;
+      const numValue = typeof value === 'number' ? value : 0;
+      if (type === 'health_restore') {
+        const percentHeal = percentValue
+          ? Math.floor(characterStore.maxHp * percentValue / 100)
+          : 0;
+        await characterStore.receiveHeal(numValue + percentHeal);
+      } else if (type === 'mana_restore') {
+        const percentHeal = percentValue
+          ? Math.floor(characterStore.maxMana * percentValue / 100)
+          : 0;
+        await characterStore.changeMp(numValue + percentHeal);
       }
     }
 
@@ -155,23 +174,6 @@ export function useItemEffect(state: InventoryState) {
       }
     }
 
-    // P14-403 修复：效果应用含 await，期间背包可能被装备/丢弃/整理等流程改写，
-    // 不可再直接用 await 前捕获的 index 与 count 落库。消耗前重新校验目标槽位身份，
-    // 身份（itemId 或堆叠数）已变化则中止，避免扣错槽位或凭空多扣。
-    const current = inventory.value[index];
-    if (!current || current.itemId !== invItem.itemId || current.count !== invItem.count) {
-      return false;
-    }
-
-    if (invItem.count > 1) {
-      inventory.value = inventory.value.map((item, i) =>
-        i === index ? { ...item, count: item.count - 1 } : item
-      );
-    } else {
-      inventory.value = inventory.value.filter((_, i) => i !== index);
-    }
-
-    await persistInventory();
     // P9-054 修复：await 异步日志写入，避免 fire-and-forget
     await logItemUsed(itemTemplate.name);
     return true;

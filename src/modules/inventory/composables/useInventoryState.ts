@@ -13,7 +13,7 @@ import { generateLogId } from '@/modules/log';
 import { useGameStore } from '@/modules/game';
 import { errorReporter } from '@/utils/errorReport';
 import { RARITY_CONFIG } from '../../../config/inventory';
-import { sortAndFilterInventory, INVENTORY_SIZE } from '../service';
+import { sortAndFilterInventory, INVENTORY_SIZE, MAX_STACK } from '../service';
 
 /** 物品收集通知回调类型（ARCH-2 修复：回调注入替代 inventory → quest 静态依赖） */
 type OnItemCollectedCallback = (itemId: string, quantity: number) => void;
@@ -135,6 +135,54 @@ export function useInventoryState() {
   }
 
   // ==================== 初始化 ====================
+
+  /**
+   * P18-007 修复：把「槽位 count 大于当前 maxStack」的脏数据拆分为合法堆叠
+   *
+   * 脏数据来源：导入旧存档、后台下调 `config_items.maxStack`、后台恢复默认值后
+   * 与既有存档不一致。这类槽位会让 `computeStackResult` 算出负可用容量，
+   * 并使 `organizeInventory` 的拆分突破 `INVENTORY_SIZE`。
+   * 口径：能安全拆分（结果不超背包容量）就自愈并落库；拆不开（会超容量，
+   * 意味着必然丢物品）则保持原样并上报，绝不静默销毁玩家资产。
+   */
+  async function reconcileOverstockedSlots(characterId: string): Promise<void> {
+    const overstocked = inventory.value.filter(slot => {
+      const template = itemTemplates.value.get(slot.itemId);
+      if (!template?.stackable) return false;
+      return slot.count > (template.maxStack ?? MAX_STACK);
+    });
+    if (overstocked.length === 0) return;
+
+    const reconciled: InventoryItem[] = [];
+    for (const slot of inventory.value) {
+      const template = itemTemplates.value.get(slot.itemId);
+      const maxStack = template?.stackable ? (template.maxStack ?? MAX_STACK) : 0;
+      if (!maxStack || slot.count <= maxStack) {
+        reconciled.push(slot);
+        continue;
+      }
+      let remaining = slot.count;
+      while (remaining > 0) {
+        const stackSize = Math.min(remaining, maxStack);
+        reconciled.push({ itemId: slot.itemId, count: stackSize });
+        remaining -= stackSize;
+      }
+    }
+
+    if (reconciled.length > INVENTORY_SIZE) {
+      errorReporter.report(new Error('背包超堆叠上限数据无法在容量内拆分，已保持原样'), 'manual', {
+        context: 'reconcileOverstockedSlots 拆分结果超出 INVENTORY_SIZE',
+        characterId,
+        overstockedIds: overstocked.map(s => s.itemId),
+        requiredSlots: reconciled.length,
+      });
+      return;
+    }
+
+    inventory.value = reconciled;
+    await persistInventory();
+  }
+
   async function initialize(characterId: string): Promise<void> {
     isLoading.value = true;
     // P15-300 修复：重新加载期间关闭门禁，避免用上一次会话的 loaded 状态放行写入
@@ -148,6 +196,8 @@ export function useInventoryState() {
       await loadItemTemplates();
       // P15-300 修复：仅当背包与模板全部加载成功才视为"已加载"，允许后续持久化
       isLoaded.value = true;
+      // P18-007 修复：对账「槽位 count > 当前 maxStack」的历史脏数据（可自愈 + 可感知）
+      await reconcileOverstockedSlots(characterId);
     } catch (err) {
       // P14-404 修复：加载失败时降级为空背包并上报，避免上层拿到半初始化状态却无任何线索；
       // 记录后重新抛出，保持调用方可捕获（与 admin/store P14-801 口径一致）

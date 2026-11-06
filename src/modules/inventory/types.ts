@@ -100,6 +100,17 @@ export interface ItemFilters {
   stackable?: boolean;
 }
 
+/**
+ * `addItem` 的入包选项（P18-022）
+ *
+ * @property skipCollectNotify - `true` 表示本次入包**不**推进收集类任务进度。
+ *   卸下装备、穿戴失败回滚等「物品只是换个位置」的入包必须置 `true`，
+ *   否则玩家可零成本穿卸无限刷收集进度；拾取 / 奖励 / 购买 / 掉落等真实新增来源保持缺省。
+ */
+export interface AddItemOptions {
+  skipCollectNotify?: boolean;
+}
+
 // ==================== 存储格式定义 ====================
 
 /**

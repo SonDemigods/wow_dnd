@@ -4,13 +4,27 @@
  * @module inventory/composables
  */
 import { computeStackResult, MAX_STACK, INVENTORY_SIZE, sortItems } from '../service';
+import type { AddItemOptions } from '../types';
+import { errorReporter } from '@/utils/errorReport';
 import type { InventoryState } from './useInventoryState';
 import type { InventoryItem } from '../types';
 
 export function useInventoryItems(state: InventoryState) {
   const { inventory, itemTemplates, currentCharacterId, persistInventory, logItemAcquired, logItemDropped, notifyItemCollected, sortBy, sortOrder } = state;
 
-  function addItem(itemId: string, quantity: number): number {
+  /**
+   * 向背包添加物品
+   *
+   * @param itemId   - 物品模板 ID
+   * @param quantity - 数量
+   * @param opts     - `skipCollectNotify: true` 表示本次入包不计入收集类任务进度。
+   *                   P18-022 修复：卸下装备、穿戴失败回滚等"物品只是换了个位置"的入包
+   *                   必须传入该标记，否则玩家可以「穿→卸」零成本无限刷收集进度
+   *                   （穿戴侧 removeItem 不回退收集进度，形成单向累加）。
+   *                   只有真正的新增来源（拾取 / 奖励 / 购买 / 掉落）才计入收集进度。
+   * @returns 实际入包数量
+   */
+  function addItem(itemId: string, quantity: number, opts?: AddItemOptions): number {
     if (!currentCharacterId.value || quantity <= 0) return 0;
     const itemTemplate = itemTemplates.value.get(itemId);
     if (!itemTemplate) return 0;
@@ -22,12 +36,13 @@ export function useInventoryItems(state: InventoryState) {
       // P9-013 修复：使用物品模板的 maxStack 替代硬编码 MAX_STACK
       const maxStack = itemTemplate.maxStack ?? MAX_STACK;
       for (let i = 0; i < newInventory.length && added < quantity; i++) {
-        if (newInventory[i].itemId === itemId) {
-          const result = computeStackResult(newInventory[i].count, quantity - added, maxStack);
-          const delta = result.quantity - newInventory[i].count;
-          newInventory[i] = { ...newInventory[i], count: result.quantity };
-          added += delta;
-        }
+        if (newInventory[i].itemId !== itemId) continue;
+        // P18-007 修复：已满槽（含脏数据的超堆上限槽）直接跳过，既不写槽也不计入 delta
+        if (newInventory[i].count >= maxStack) continue;
+        const result = computeStackResult(newInventory[i].count, quantity - added, maxStack);
+        const delta = result.quantity - newInventory[i].count;
+        newInventory[i] = { ...newInventory[i], count: result.quantity };
+        added += delta;
       }
     }
 
@@ -42,7 +57,10 @@ export function useInventoryItems(state: InventoryState) {
       inventory.value = newInventory;
       persistInventory();
       logItemAcquired(itemTemplate.name, added);
-      notifyItemCollected(itemId, added);
+      // P18-022 修复：仅"真实新增来源"推进收集类任务进度，回灌型入包按调用方标记跳过
+      if (opts?.skipCollectNotify !== true) {
+        notifyItemCollected(itemId, added);
+      }
     }
     return added;
   }
@@ -177,6 +195,17 @@ export function useInventoryItems(state: InventoryState) {
     });
 
     // P9-053 修复：整理后按用户排序偏好（sortBy/sortOrder）排序，而非硬编码稀有度+名称
+    // P18-007 修复：拆分后的槽位数超出背包容量时放弃本次整理。
+    // 原实现直接写入超出 INVENTORY_SIZE 的列表，破坏容量不变量（UI 出现超额格子）；
+    // 与其截断丢弃（静默销毁物品）不如保持原背包不动并上报。
+    if (newInventory.length > INVENTORY_SIZE) {
+      errorReporter.report(new Error('整理背包的拆分结果超出背包容量，已放弃本次整理'), 'manual', {
+        context: 'organizeInventory 拆分结果超出 INVENTORY_SIZE',
+        requiredSlots: newInventory.length,
+        capacity: INVENTORY_SIZE,
+      });
+      return;
+    }
     inventory.value = sortItems(newInventory, itemTemplates.value, sortBy.value, sortOrder.value);
     persistInventory();
   }

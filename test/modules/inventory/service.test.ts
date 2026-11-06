@@ -151,6 +151,19 @@ describe('computeStackResult 堆叠数量计算', () => {
     expect(result.quantity).toBe(7);
     expect(result.overflow).toBe(0);
   });
+
+  // P18-007 修复：存档 count 大于当前 maxStack 的脏数据不得算出负可用容量
+  it('已有数量超堆叠上限（脏存档）：槽位保持不动，入包量全部溢出', () => {
+    const result = computeStackResult(12, 1, 10);
+    expect(result.quantity).toBe(12);
+    expect(result.overflow).toBe(1);
+  });
+
+  it('已有数量超堆叠上限且添加量为 0：不产生负溢出', () => {
+    const result = computeStackResult(12, 0, 10);
+    expect(result.quantity).toBe(12);
+    expect(result.overflow).toBe(0);
+  });
 });
 
 describe('findItemIndex 物品查找', () => {
