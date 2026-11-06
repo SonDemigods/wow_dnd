@@ -27,7 +27,7 @@ export type {
   EquipmentState
 } from '@/modules/item';
 
-import type { Capability } from '@/modules/item';
+import type { Capability, ItemEffect } from '@/modules/item';
 
 // ============================================================================
 // 配置草稿类型
@@ -118,7 +118,7 @@ export interface EquipmentDataStorage {
  * @property {number | null} levelRequirement - 最低装备等级（null = 无限制）
  * @property {boolean} stackable - 是否可堆叠（装备恒为 false）
  * @property {string} template - 模板标识
- * @property {object} [effect] - 装备使用效果（仅部分装备包含）
+ * @property {object[]} [effects] - 装备主动/被动效果列表（法杖等可用品携带，P18-001 补上落库列）
  * @property {boolean} [consumable] - 是否为消耗品（装备恒为 false）
  * @property {string} [subtype] - 装备子类型（可空，旧数据无此列，P3.1 新增）
  * @property {string} [grip] - 武器握持方式（可空，旧数据无此列，P3.1 新增）
@@ -141,7 +141,18 @@ export interface EquipmentTemplateStorage {
   levelRequirement: number | null;
   stackable: boolean;
   template: string;
-  effect?: { type: string; value: number | Partial<Record<string, number>> } | null;
+  /**
+   * 装备携带的效果列表（法杖「持杖施法」等可用品的主动技能，P18-001 补齐落库列）
+   *
+   * 原接口只有旧幽灵字段 `effect?`（单效果，全仓零读写方），导致
+   * `saveEquipmentTemplate` 落库清单与 `mapTemplateToEquipmentItem` 读库清单
+   * 双侧都不含 `effects`，法杖技能在运行时恒为 undefined。
+   *
+   * 声明为可选以兼容既有 DB 行（老存档行无该列），读侧保持 undefined 语义
+   * 交由 P18-015 字段补齐回填，不在此处一律兜底为空数组——装备绝大多数无效果，
+   * 空数组与"未声明"对消费方（`item.effects ?? []`）等价，无兜底必要。
+   */
+  effects?: ItemEffect[];
   consumable?: boolean;
   /** 装备子类型（可空，旧数据无此列，P3.1 新增） */
   subtype?: string;

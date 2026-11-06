@@ -13,7 +13,7 @@
  * │ equipment: {    │       │ name, type, rarity, ...   │
  * │   weapon1: "sw1"│  ───→ │ subtype, grip, slots, ... │
  * │   weapon2: null │       │ occupies, bonus, value    │
- * │   helm: "ar2"   │       │ effect?, consumable?      │
+ * │   helm: "ar2"   │       │ effects?, consumable?     │
  * │   ... (7 槽)    │       └──────────────────────────┘
  * │ }               │
  * │ updatedAt       │
@@ -167,6 +167,10 @@ export class EquipmentDbService {
       // P3.1 新增可选字段直传（undefined 表示无限制/无套装）
       classRestriction: data.classRestriction,
       setId: data.setId,
+      // P18-001 修复：effects 透传。原读侧清单不含该字段，运行时装备模板恒无
+      // 主动技能，usePlayerItem / descriptors / CombatPopup 三条消费链全部落空。
+      // 保持 undefined 语义（不一律兜底 []），缺列行由 P18-015 字段补齐回填。
+      effects: data.effects,
       // plan.md §3.4：能力标签集合透传（配置层显式声明，不做 subtype 派生兜底）。
       // P16-005 修复：缺列时补空数组，与 inventory/db.ts 的 P6-052 口径一致。
       // 原直传 undefined 会让 hasCapability/getCapability 读 `undefined.includes` 抛
@@ -258,6 +262,9 @@ export class EquipmentDbService {
    * P3.1 升级：写入 subtype / grip / occupies / classRestriction / setId 新字段，
    * 确保新数据落库后包含完整派生信息，读取时无需重复推导。
    *
+   * P18-001 升级：补写 effects（装备主动技能），与 `mapTemplateToEquipmentItem`
+   * 读侧成对，杜绝"本方法写回即丢字段"。
+   *
    * @param item - 装备数据（运行时格式）
    */
   async saveEquipmentTemplate(item: EquipmentItem): Promise<void> {
@@ -283,6 +290,9 @@ export class EquipmentDbService {
         // P3.1 新增可选字段（undefined 不会写入 IndexedDB，读取时按 undefined 处理）
         classRestriction: item.classRestriction,
         setId: item.setId,
+        // P18-001 修复：effects 落库。原 put 清单不含该字段，法杖等可用品的主动技能
+        // 一旦被本方法写回即从 DB 行永久抹除（配置源常量本身带 effects，由补种原样写入）
+        effects: item.effects,
         // plan.md §3.4：能力标签集合落库（必填字段，配置层显式声明）
         capabilities: item.capabilities
       });

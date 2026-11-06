@@ -194,6 +194,59 @@ describe('EquipmentDbService - 装备数据层（fake-indexeddb 真实 CRUD）',
       expect(result!.stackable).toBe(false);
     });
 
+    // -------------------- P18-001：effects 读写双侧保真 --------------------
+    // 原缺陷：EquipmentTemplateStorage 无 effects 字段，put 清单与读库清单双侧都不含它，
+    // 运行时装备模板恒无主动技能（法杖「持杖施法」全线失效），且写回会把 DB 行的
+    // effects 永久抹除。以下两条用例走"真实落库 → 读回"，堵住单测直接构造
+    // 运行时对象而绕过 DB 层的盲区。
+    it('P18-001：saveEquipmentTemplate 落库 effects 并可读回（DB 往返保真）', async () => {
+      const effects = [{ type: 'magic_damage', value: 25 }] as EquipmentItem['effects'];
+      const staff = makeEquipmentItem({ id: 'oak_staff', subtype: 'staff', effects });
+
+      await equipmentDbService.saveEquipmentTemplate(staff);
+
+      // 写侧：DB 原始行确实带 effects 列（不是只在内存对象上存在）
+      const raw = await db.config_equipment_items.get('oak_staff');
+      expect(raw?.effects).toEqual([{ type: 'magic_damage', value: 25 }]);
+
+      // 读侧：mapTemplateToEquipmentItem 透传该列
+      const result = await equipmentDbService.getEquipmentTemplate('oak_staff');
+      expect(result?.effects).toEqual(effects);
+    });
+
+    it('P18-001：补种写入的裸种子行（未经 saveEquipmentTemplate）读回同样保留 effects', async () => {
+      // Arrange：模拟 initializer.seedMissingRows 的 bulkPut 原样常量写入
+      await db.config_equipment_items.put({
+        id: 'ash_staff',
+        name: '白橡木杖',
+        type: 'weapon',
+        rarity: 'common',
+        icon: 'game-icons:staff',
+        description: '',
+        bonus: {},
+        value: 30,
+        slots: ['weapon1'],
+        levelRequirement: 1,
+        stackable: false,
+        template: '',
+        subtype: 'staff',
+        grip: 'two_handed',
+        effects: [{ type: 'magic_damage', value: 20 }],
+      } as never);
+
+      // Act & Assert
+      const result = await equipmentDbService.getEquipmentTemplate('ash_staff');
+      expect(result?.effects).toEqual([{ type: 'magic_damage', value: 20 }]);
+    });
+
+    it('P18-001：无 effects 的装备读回保持 undefined（不被兜底成空数组）', async () => {
+      await equipmentDbService.saveEquipmentTemplate(makeEquipmentItem({ id: 'iron_sword' }));
+
+      const result = await equipmentDbService.getEquipmentTemplate('iron_sword');
+      expect(result).not.toBeNull();
+      expect(result!.effects).toBeUndefined();
+    });
+
     it('装备不存在时 getEquipmentTemplate 返回 null', async () => {
       const result = await equipmentDbService.getEquipmentTemplate('non-existent');
       expect(result).toBeNull();
