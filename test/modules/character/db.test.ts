@@ -718,5 +718,35 @@ describe('CharacterDbService - 角色数据层（fake-indexeddb 真实 CRUD）',
       expect(stored).not.toBeNull();
       expect(stored!.mountBonusApplied).toEqual({ str: 6 });
     });
+
+    it('P18-002：列表项更新保留 petData 与 mountPurchasedTiers（不整行覆盖清零）', async () => {
+      // Arrange：完整数据带宠物解锁/养成进度与已购坐骑档位
+      const petData = {
+        unlockedPets: ['pet_wolf'],
+        growth: { pet_wolf: { exp: 50, bonusLevel: 1, affinity: 10 } },
+      };
+      const fullData = makeStorageData({
+        characterId: 'char-p18-002',
+        petData,
+        mountPurchasedTiers: [0, 1, 2],
+      });
+      await characterDbService.saveCharacterData(fullData);
+
+      // Act：走启动自动恢复/切角色都会经过的列表项写入
+      await characterDbService.saveCharacterListItem(
+        makeListItem({ id: 'char-p18-002', name: '更新名' })
+      );
+
+      // Assert：DB 行未被整行覆盖，两个字段原样保留
+      const stored = await db.char_data.get('char-p18-002');
+      expect(stored?.name).toBe('更新名');
+      expect(stored?.petData).toEqual(petData);
+      expect(stored?.mountPurchasedTiers).toEqual([0, 1, 2]);
+
+      // 读回链路不退化成"无宠物/仅已选档位"
+      const character = characterDbService.fromStorageFormat(stored!);
+      expect(character.petData?.unlockedPets).toEqual(['pet_wolf']);
+      expect(character.mountPurchasedTiers).toEqual([0, 1, 2]);
+    });
   });
 });

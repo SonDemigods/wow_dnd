@@ -20,16 +20,40 @@ import { computeEffectiveStats, recalculateHpMp } from './service';
 export class CharacterDbService {
   /**
    * 保存角色列表项（写入 char_data，仅更新列表字段）
-   * 注：因 char_data 表同时存储完整角色数据，需要先读出已有数据以避免覆盖非列表字段
+   *
+   * P18-002 修复：既有行改走 Dexie 部分更新（`table.update`），只写本方法拥有的
+   * 7 个列表字段 + updatedAt，其余字段由 IndexedDB 原地保留。
+   *
+   * 原实现是"读出整行 → 逐字段显式构造 → put 整行覆盖"，保留清单必须与
+   * `CharacterDataStorage` 手工同步，已三次漏改（P15-962 mountBonusApplied、
+   * P17-014 mountPurchasedTiers、本项 petData / mountPurchasedTiers）：
+   * 每次切角色与启动自动恢复都会整行覆盖，把未列入清单的字段静默清零，
+   * 且在下次完整落库前关页面即永久丢失。部分更新从结构上消除该漏改类别。
+   *
+   * P3-107 的"显式构造以剔除脏字段"顾虑在此不成立：部分更新只覆盖调用方本就
+   * 拥有的字段，比白名单重建更少丢数据；残留的无读路径历史列本身无害。
+   *
+   * 新建角色场景（行尚不存在）保留原占位写入语义：P15-118 依赖该占位行存在，
+   * 首存失败时按它做回滚删除，紧随其后的 saveCharacterData 会写入完整数据。
+   *
    * @param character - 角色列表项
    */
   async saveCharacterListItem(character: CharacterListItem): Promise<void> {
     await dbService.withRetry(async () => {
-      const existing = await gameDb.char_data.get(character.id) as Partial<CharacterDataStorage> | undefined;
-      // P3-107 修复：显式构造对象，逐字段从 existing 中提取需要保留的字段，
-      // 避免 `{ ...existing, ...data }` spread 合并可能保留 existing 中的脏字段
-      // （如历史遗留字段或意外写入的临时字段）。
-      // 新建场景下 existing 不存在，使用合理默认值占位（随后 persistCharacter 会写入完整数据覆盖）。
+      const modified = await gameDb.char_data.update(character.id, {
+        name: character.name,
+        factionId: character.factionId,
+        raceId: character.raceId,
+        classId: character.classId,
+        level: character.level,
+        createdTime: character.createdTime,
+        lastPlayedTime: character.lastPlayedTime,
+        updatedAt: Date.now()
+      });
+      if (modified > 0) return;
+
+      // 行不存在 → 新建角色的占位记录（随后 persistCharacter 写入完整数据覆盖）。
+      // 新建场景下无任何既有字段需要保留，全部使用合理默认值占位。
       const defaultStats: Stats = { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 };
       // P14-305 修复：工厂函数替代单一常量，避免共享引用
       const createZeroStats = (): Stats => ({ str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 });
@@ -40,29 +64,23 @@ export class CharacterDbService {
         raceId: character.raceId,
         classId: character.classId,
         level: character.level,
-        // 以下字段来自 existing，保留以避免覆盖完整角色数据
-        exp: existing?.exp ?? 0,
-        // P15-115 修复：满级角色以 null 落盘（Infinity 无法 JSON 序列化），
-        // 列表字段更新时须原样保留该 null，否则会被占位值 100 覆盖导致满级语义丢失；
-        // 仅 existing 不存在（新建占位）时才使用 100 占位
-        expToNextLevel: existing ? existing.expToNextLevel ?? null : 100,
-        gold: existing?.gold ?? 0,
-        baseStats: existing?.baseStats ?? defaultStats,
-        // 四层属性新字段：existing 存在则保留，否则初始化为 0（新角色或旧存档由 fromStorageFormat 迁移）
-        potionStats: existing?.potionStats ?? createZeroStats(),
-        allocatedStats: existing?.allocatedStats ?? createZeroStats(),
-        unallocatedPoints: existing?.unallocatedPoints ?? 0,
-        currentHp: existing?.currentHp ?? 100,
-        maxHp: existing?.maxHp ?? 100,
-        currentMp: existing?.currentMp ?? 50,
-        maxMp: existing?.maxMp ?? 50,
-        bonusStats: existing?.bonusStats ?? {},
-        // 坐骑配置：existing 存在则保留，否则初始化为全 null（旧存档由 fromStorageFormat 迁移）
-        mountChoices: existing?.mountChoices ?? [null, null, null, null, null],
-        // P15-962：坐骑固化加成快照为坐骑详情的组成部分，列表字段更新时同样需保留，避免被覆盖丢失
-        mountBonusApplied: existing?.mountBonusApplied ?? {},
-        talentAllocations: existing?.talentAllocations ?? {},
-        talentPresets: existing?.talentPresets ?? [],
+        exp: 0,
+        // P15-115：新建占位用 100，满级 null 语义只在既有行上才可能承载
+        expToNextLevel: 100,
+        gold: 0,
+        baseStats: defaultStats,
+        potionStats: createZeroStats(),
+        allocatedStats: createZeroStats(),
+        unallocatedPoints: 0,
+        currentHp: 100,
+        maxHp: 100,
+        currentMp: 50,
+        maxMp: 50,
+        bonusStats: {},
+        mountChoices: [null, null, null, null, null],
+        mountBonusApplied: {},
+        talentAllocations: {},
+        talentPresets: [],
         createdTime: character.createdTime,
         lastPlayedTime: character.lastPlayedTime,
         updatedAt: Date.now()
