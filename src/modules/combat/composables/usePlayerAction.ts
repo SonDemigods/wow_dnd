@@ -349,8 +349,11 @@ export function usePlayerAction(
 
     // 暴击事件（视觉特效 + 暴击音效）
     if (isCrit) {
+      // P18-025 修复：与 COMBAT_DEAL_DAMAGE / 日志同口径传「防御后实际伤害」。
+      // 原传 finalDamage（未扣站位减伤与 Boss 护盾/无敌），暴击飘字会大于真实扣血量，
+      // 与 usePlayerSkill / usePlayerItem / usePetAction 四条路径的口径相反。
       eventBus.emit(GameEvents.COMBAT_CRITICAL_HIT, {
-        amount: finalDamage,
+        amount: actualDamage,
         damageType: eventDamageType,
         targetName: target.name || '敌人',
         actorType: 'player'

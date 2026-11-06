@@ -509,6 +509,41 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       expect(result.damage).toBe(30);
     });
 
+    // P18-025：普攻暴击事件的 amount 必须是「站位减伤 + Boss 护盾/无敌之后」的实际伤害，
+    // 与 COMBAT_DEAL_DAMAGE / 战斗日志同口径（此前传未扣吸收量的 finalDamage）
+    it('普攻暴击时 COMBAT_CRITICAL_HIT 传防御后实际伤害', async () => {
+      const enemy = makeEnemy({ id: 'e1', name: '石甲 Boss' });
+      const state = makeStateMock({ target: enemy, alive: [enemy] });
+      const boss = {
+        initBossFeatures: vi.fn(),
+        applyMechanicEffect: vi.fn(),
+        scaleBossEffectValue: vi.fn(),
+        // Boss 处于伤害吸收态：30 点攻击只落地 8 点
+        applyBossDefenseMechanics: vi.fn(() => ({ damage: 8, blocked: true })),
+        applyBossCounterMechanics: vi.fn(),
+        checkBossRevive: vi.fn(() => false),
+      } as never;
+      pipeResultMock.finalDamage = 20;
+      rollPlayerCritMock.mockReturnValue({ isCrit: true, multiplier: 1.5 });
+      enemyStoreMock.takeDamage.mockReturnValue(false);
+      enemyStoreMock.getEnemyById.mockReturnValue(enemy);
+
+      const action = usePlayerAction(
+        state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(),
+        makePassiveMock(), boss, makePetMock(),
+      );
+      action.playerAttack();
+
+      const { eventBus, GameEvents } = await import('@/modules/bus');
+      expect(eventBus.emit).toHaveBeenCalledWith(GameEvents.COMBAT_CRITICAL_HIT, expect.objectContaining({
+        amount: 8,
+        actorType: 'player',
+      }));
+      expect(eventBus.emit).toHaveBeenCalledWith(GameEvents.COMBAT_DEAL_DAMAGE, expect.objectContaining({
+        amount: 8,
+      }));
+    });
+
     it('敌人死亡且无存活敌人时调用 endCombat("victory")', () => {
       const enemy = makeEnemy({ id: 'e1' });
       // 攻击后敌人死亡，aliveEnemies 变空
