@@ -17,7 +17,9 @@ import { saveGameState, deleteGameState } from './gameStateHelper';
 import { eventBus, GameEvents } from '@/modules/bus';
 // P15-912 修复：初始化标记需记录补种时的数据版本，复用 CURRENT_DATA_VERSION 常量口径，
 // 不新增独立版本常量（seedDataVersion 与 DATA_VERSION 同源）
-import { CURRENT_DATA_VERSION } from '@/config/version';
+// P18-015 修复：种子字段级补齐走 SEED_FIELD_BACKFILL_VERSION 独立版本线，
+// 不复用 DATA_VERSION（后者会强制既有存档走主菜单迁移门禁）
+import { CURRENT_DATA_VERSION, SEED_FIELD_BACKFILL_VERSION } from '@/config/version';
 import type { BossStorage } from '@/modules/boss';
 import type { SkillTemplateStorage } from '@/modules/skill';
 import {
@@ -43,6 +45,41 @@ import {
 
 // P8-020 修复：模块级互斥锁，防止并发重复初始化
 let initPromise: Promise<void> | null = null;
+
+/**
+ * 种子字段补齐规格（P18-015）
+ *
+ * @property table - 目标 Dexie 表
+ * @property seedRows - 种子行来源，必须与对应 initXxx 的补种口径完全一致
+ * @property fields - 允许回填的字段白名单（只补这些列，其余列一律不动）
+ */
+interface SeedFieldBackfillSpec {
+  table: Table;
+  seedRows: () => readonly unknown[];
+  fields: readonly string[];
+}
+
+/**
+ * 各配置表的字段补齐规格（P18-015）
+ *
+ * config_equipment_items 是本轮确认的受害表：写侧 `saveEquipmentTemplate` 与
+ * 读侧 `mapTemplateToEquipmentItem` 双侧都不含 P3.1/P3.4 新增列，任何一次写回
+ * 都会把既有行的这些列抹掉（effects 尤其致命——法杖主动技能全线失效）。
+ * 补齐只按白名单进行，且只填"DB 行为 undefined 而种子行有值"的列，
+ * 因此不会覆盖用户在后台改过的配置行。
+ *
+ * 以函数形式提供而非模块级常量：避免模块求值期就访问 Dexie 表属性，
+ * 让规格只在真正需要补齐时构造。
+ */
+function getSeedFieldBackfillSpecs(): readonly SeedFieldBackfillSpec[] {
+  return [
+    {
+      table: db.config_equipment_items,
+      seedRows: () => [...EQUIPMENT_ITEMS, ...SET_PARTS],
+      fields: ['effects', 'capabilities', 'subtype', 'grip', 'occupies', 'classRestriction', 'setId']
+    }
+  ];
+}
 
 /**
  * 数据初始化服务类
@@ -111,6 +148,9 @@ export class DataInitializer {
         initializedAt: new Date().toISOString(),
         // P15-912：标记关联数据版本，升级后据此触发幂等补种
         seedDataVersion: CURRENT_DATA_VERSION,
+        // P18-015：本次写入的行来自完整种子常量，字段本就齐全，
+        // 直接盖满补齐版本，避免刚补完种又跑一遍字段回填
+        seedFieldBackfillVersion: SEED_FIELD_BACKFILL_VERSION
       },
       this.initFlagKey
     );
@@ -170,6 +210,10 @@ export class DataInitializer {
           }
         }
       );
+
+      // P18-015 修复：补种只处理"整行缺失"，既有行的缺列（老写回路径抹掉的字段）
+      // 需字段级补齐。放在 GAME_DATA_UPDATED 事件之前，让下游缓存拿到补齐后的行。
+      await this.backfillSeedFields();
 
       if (import.meta.env.DEV) console.log('游戏数据初始化完成');
 
@@ -255,6 +299,95 @@ export class DataInitializer {
     });
     if (missing.length > 0) {
       await table.bulkPut(missing);
+    }
+  }
+
+  /**
+   * 判断是否需要执行种子字段级补齐（P18-015 修复）
+   *
+   * 与 needsReseed() 是两条独立判定：needsReseed 管"整行有没有补种过"，
+   * 本方法管"既有行的缺列有没有回填过"。未初始化的库由 initializeData
+   * 的另一分支处理（种子行本身字段齐全），此处一律返回 false。
+   */
+  private async needsFieldBackfill(): Promise<boolean> {
+    const flag = await db.runtime_gameState.get(this.initFlagKey);
+    if (flag === undefined) {
+      return false;
+    }
+    const done = flag.seedFieldBackfillVersion;
+    if (typeof done !== 'number' || !Number.isFinite(done)) {
+      return true;
+    }
+    return done < SEED_FIELD_BACKFILL_VERSION;
+  }
+
+  /**
+   * 回填既有配置行缺失的种子字段（P18-015 修复）
+   *
+   * 背景：seedMissingRows 用 bulkGet 判重后 bulkPut，语义是"只补种、不覆盖既有行"，
+   * 因此升级后既有的行永远不会被重新写入。而写侧存在字段白名单 put 的路径
+   * （典型是 equipment/db.ts 的 saveEquipmentTemplate 曾长期不落 effects、capabilities 等列），
+   * 任何一次写回就把这些列从 DB 行上永久抹除，读侧只能拿到 undefined。
+   * 补种无法自愈这种"行在、列缺"的损坏，必须由本方法按字段级补齐。
+   *
+   * 安全性：只处理白名单列，且只填"DB 行为 undefined 而种子行有值"的列，
+   * 用户在后台改过的值（列存在）一律不动；补齐完成后在初始化标记上盖版本，
+   * 同一版本只跑一次。中途失败不盖版本，下次启动重跑（幂等）。
+   */
+  private async backfillSeedFields(): Promise<void> {
+    if (!(await this.needsFieldBackfill())) {
+      return;
+    }
+
+    for (const spec of getSeedFieldBackfillSpecs()) {
+      await this.backfillTableFields(spec);
+    }
+
+    await saveGameState(
+      { seedFieldBackfillVersion: SEED_FIELD_BACKFILL_VERSION },
+      this.initFlagKey
+    );
+  }
+
+  /**
+   * 按规格补齐单表的缺列字段
+   *
+   * 以种子行按主键点查（一次 bulkGet），对既有的行按白名单合并缺失列后 bulkPut。
+   * 合并起点是 DB 里的整行对象，因此除白名单外的列原样保留。
+   *
+   * @param spec - 补齐规格
+   */
+  private async backfillTableFields(spec: SeedFieldBackfillSpec): Promise<void> {
+    const seedById = new Map<string, Record<string, unknown>>();
+    for (const row of spec.seedRows() as Array<Record<string, unknown>>) {
+      if (typeof row?.id === 'string') {
+        seedById.set(row.id, row);
+      }
+    }
+    if (seedById.size === 0) return;
+
+    const keys = [...seedById.keys()];
+    const existingRows = await spec.table.bulkGet(keys);
+
+    const patched: Array<Record<string, unknown>> = [];
+    keys.forEach((key, index) => {
+      const existing = existingRows[index] as Record<string, unknown> | undefined;
+      if (!existing) return;
+      const seed = seedById.get(key) as Record<string, unknown>;
+
+      const row = { ...existing };
+      let changed = false;
+      for (const field of spec.fields) {
+        if (row[field] === undefined && seed[field] !== undefined) {
+          row[field] = seed[field];
+          changed = true;
+        }
+      }
+      if (changed) patched.push(row);
+    });
+
+    if (patched.length > 0) {
+      await spec.table.bulkPut(patched);
     }
   }
 

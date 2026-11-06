@@ -1,11 +1,12 @@
 /**
  * @fileoverview 版本号统一源
  * @description
- *   三层版本号体系：
+ *   版本号体系（各线独立演进，互不干扰）：
  *   - APP_VERSION：语义化版本，与 package.json 同步，UI 展示与备份文件头使用
  *   - DATA_VERSION：数据格式版本，整数递增，管数据字段演进
  *   - CURRENT_DATA_VERSION：当前代码期望的数据版本（= DATA_VERSION）
  *   - DB_SCHEMA_VERSION：Dexie schema 版本（Dexie version(N) 的最大值），仅管表结构演进
+ *   - SEED_FIELD_BACKFILL_VERSION：种子字段补齐版本，管配置表既有行的缺列回填
  *
  *   APP_VERSION 与 DATA_VERSION 解耦——发版可能不改数据格式，
  *   也可能一个版本内多次数据格式变更。
@@ -32,3 +33,20 @@ export const CURRENT_DATA_VERSION = DATA_VERSION;
  *      runtime_shopSoldItemsByChar 复合主键表并搬迁删除旧表（P16-001）
  */
 export const DB_SCHEMA_VERSION = 3;
+/**
+ * 种子字段补齐版本（P18-015）
+ *
+ * 第四条独立版本线，写在初始化标记记录（runtime_gameState.data_initialized）的
+ * seedFieldBackfillVersion 字段上，与 seedDataVersion / gameState.dataVersion 互不干扰：
+ * - seedDataVersion 管"整行有没有补种过"（bulkPut 幂等补种）
+ * - dataVersion 管"存档字段格式需不需要走迁移链"（触发主菜单迁移门禁）
+ * - 本常量管"既有配置行缺失的种子字段有没有回填过"
+ *
+ * 之所以不复用 DATA_VERSION：动它会让全部既有存档被强制拦到主菜单等人工点"数据迁移"，
+ * 而字段回填是幂等、无破坏性的自动修复，不值得走那套门禁。
+ *
+ * 升版记录：
+ * - 1：回填 config_equipment_items 的 effects / capabilities / subtype / grip /
+ *   occupies / classRestriction / setId（P18-001 修复后，老存档行需一次性回填）
+ */
+export const SEED_FIELD_BACKFILL_VERSION = 1;

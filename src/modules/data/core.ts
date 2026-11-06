@@ -52,6 +52,8 @@ export interface GameStateStorage {
   appVersion?: string;
   /** 写入时的 DATA_VERSION（数据格式版本，整数递增，迁移服务据此判断是否需要迁移） */
   dataVersion?: number;
+  /** P18-015：已完成的种子字段补齐版本（仅 data_initialized 标记记录使用） */
+  seedFieldBackfillVersion?: number;
   /** P3-116：游戏设置（含音频设置），合并原 audio_settings 键的数据 */
   gameSettings?: {
     masterVolume: number;

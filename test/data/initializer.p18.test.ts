@@ -1,0 +1,205 @@
+/**
+ * @fileoverview P18-015 回归测试：data/initializer.ts 种子字段级补齐（backfill）
+ *
+ * 背景：seedMissingRows 的补种语义是"bulkGet 判重 → 只 bulkPut 缺失的整行"，
+ * 因此既有配置行永远不会被重新写入。而写侧存在字段白名单 put 的路径
+ * （equipment/db.ts 的 saveEquipmentTemplate 曾长期不落 effects 等列），
+ * 一次写回就把这些列从 DB 行上永久抹除，形成"行在、列缺"的损坏，补种无法自愈。
+ *
+ * 覆盖：
+ * - 版本落后的既有缺列行：白名单列按种子常量回填，其余列原样保留
+ * - 后台改过的值（列存在）不被覆盖
+ * - 白名单外的列不回填
+ * - 补齐版本已盖时不重复执行（同一版本只跑一次）
+ * - 全新库首次初始化把补齐版本随初始化标记一并写满
+ */
+import 'fake-indexeddb/auto';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { db } from '@/modules/data/core';
+import type { GameStateStorage } from '@/modules/data/core';
+import { SEED_FIELD_BACKFILL_VERSION } from '@/config/version';
+import { DataInitializer } from '@/modules/data/initializer';
+
+// ============================================================================
+// Mock：@/data 种子数据（可控，装备种子行携带 effects / capabilities 等白名单列）
+// ============================================================================
+
+const { mockSeedData } = vi.hoisted(() => ({
+  mockSeedData: {
+    FACTIONS: [{ id: 'faction_p18', name: '阵营', icon: 'i', color: '#000', description: '' }],
+    RACES: [{ id: 'race_p18', name: '种族', factionId: 'faction_p18', icon: 'i', description: '' }],
+    CLASSES: [{ id: 'class_p18', name: '职业', primaryStat: 'strength', icon: 'i', description: '' }],
+    LOOT_ITEMS: [{ id: 'item_p18', name: '物品', type: 'consumable', rarity: 'common' }],
+    EQUIPMENT_ITEMS: [
+      {
+        id: 'eq_p18',
+        name: '奥术法杖',
+        type: 'weapon',
+        rarity: 'rare',
+        icon: 'game-icons:staff',
+        description: '可持杖施法',
+        bonus: { int: 3 },
+        value: 120,
+        slots: ['weapon1'],
+        levelRequirement: 1,
+        stackable: false,
+        template: '',
+        subtype: 'staff',
+        grip: 'two_handed',
+        occupies: ['weapon1'],
+        setId: 'set_p18',
+        effects: [{ type: 'magic_damage', value: 25 }],
+        capabilities: ['describable', 'equippable', 'usable'],
+      },
+    ],
+    SET_PARTS: [] as unknown[],
+    MOBS: [{ id: 'mob_p18', name: '怪物', dangerLevel: '安全' }],
+    BOSSES: [
+      { id: 'boss_p18', name: 'Boss', icon: 'i', maxHp: 100, damage: [10, 20], xp: 50, gold: 25, dangerLevel: '危险' },
+    ],
+    CONTINENTS: [{ id: 'cont_p18', name: '大陆', type: 'continent', position: 'west', color: '#000', icon: 'i', description: '' }],
+    LOCATIONS: [{ id: 'loc_p18', name: '地点', type: 'location', continent: 'cont_p18' }],
+    SHOPS: [{ id: 'shop_p18', name: '商店' }],
+    QUESTS: [{ id: 'quest_p18', boardId: 'board_1', type: 'kill', name: '任务' }],
+    CLASS_ABILITIES: [
+      {
+        class_id: 'class_p18',
+        skills: [
+          { id: 'skill_p18', name: '技能', icon: 'i', description: '', mpCost: 0, type: 'physical_damage', effect: { type: 'physical_damage', value: 1 }, unlockLevel: 1, cooldown: 0, targetType: 'single' },
+        ],
+      },
+    ],
+    MONSTER_ABILITIES: [] as unknown[],
+    CLASS_EQUIPMENT: [{ id: 'class_eq_p18', name: '职业装备', type: 'weapon', rarity: 'rare' }],
+    CLASS_PASSIVES: [{ id: 'passive_p18', classId: 'class_p18', trigger: 'on_attack', name: '被动' }],
+    CLASS_TALENT_TREES: [{ id: 'talent_p18', classId: 'class_p18', name: '天赋树' }],
+    SET_DEFINITIONS: [{ id: 'set_p18', classRestriction: 'class_p18', name: '套装' }],
+    MAX_LEVEL: 60,
+  },
+}));
+
+vi.mock('@/data', () => mockSeedData);
+vi.mock('@/config/character', () => ({ MAX_LEVEL: mockSeedData.MAX_LEVEL }));
+
+/** 测试间需清空的表 */
+const TABLES_TO_CLEAR = [
+  db.config_factions, db.config_races, db.config_classes, db.config_items,
+  db.config_equipment_items, db.config_mobs, db.config_bosses, db.config_locations,
+  db.config_shops, db.config_quests, db.config_skills, db.config_class_equipment,
+  db.config_class_passives, db.config_class_talents, db.config_set_definitions,
+  db.runtime_gameState, db.runtime_mapState,
+] as const;
+
+/** 把补齐版本退回旧值，模拟"本次修复之前种下的存档" */
+async function markBackfillStale(): Promise<void> {
+  const flag = await db.runtime_gameState.get('data_initialized');
+  await db.runtime_gameState.put({
+    ...flag,
+    id: 'data_initialized',
+    seedFieldBackfillVersion: SEED_FIELD_BACKFILL_VERSION - 1,
+  } as GameStateStorage);
+}
+
+/** 模拟老写回路径抹除字段后的"行在、列缺"装备行 */
+async function writeStrippedEquipmentRow(patch: Record<string, unknown> = {}): Promise<void> {
+  await db.config_equipment_items.put({
+    id: 'eq_p18',
+    name: '后台改名',
+    type: 'weapon',
+    rarity: 'rare',
+    icon: 'game-icons:staff',
+    description: '可持杖施法',
+    bonus: { int: 3 },
+    value: 120,
+    slots: ['weapon1'],
+    levelRequirement: 1,
+    stackable: false,
+    template: '',
+    // 白名单列一律缺失（P18-001 修复前 saveEquipmentTemplate 的 put 清单就是这样）
+    ...patch,
+  } as never);
+}
+
+describe('P18-015 种子字段级补齐', () => {
+  let initializer: DataInitializer;
+
+  beforeEach(async () => {
+    await Promise.all(TABLES_TO_CLEAR.map((t) => t.clear()));
+    initializer = new DataInitializer();
+  });
+
+  it('缺列的既有行按白名单回填种子字段，非白名单列原样保留', async () => {
+    // Arrange：初始化后行被老写回路径抹去白名单列，且补齐版本落后
+    await initializer.initializeData();
+    await writeStrippedEquipmentRow();
+    await markBackfillStale();
+
+    // Act
+    await initializer.initializeData();
+
+    // Assert：白名单列全部回填
+    const row = await db.config_equipment_items.get('eq_p18');
+    expect(row?.effects).toEqual([{ type: 'magic_damage', value: 25 }]);
+    expect(row?.capabilities).toEqual(['describable', 'equippable', 'usable']);
+    expect(row?.subtype).toBe('staff');
+    expect(row?.grip).toBe('two_handed');
+    expect(row?.setId).toBe('set_p18');
+    // 非白名单列（含后台改过的 name）不被种子值覆盖
+    expect(row?.name).toBe('后台改名');
+    // 补齐版本随完成而推进
+    const flag = await db.runtime_gameState.get('data_initialized');
+    expect(flag?.seedFieldBackfillVersion).toBe(SEED_FIELD_BACKFILL_VERSION);
+  });
+
+  it('列已存在（后台改过值）时不被种子值覆盖', async () => {
+    // Arrange：effects 列存在且是后台自定义值
+    await initializer.initializeData();
+    await writeStrippedEquipmentRow({ effects: [{ type: 'magic_damage', value: 999 }] });
+    await markBackfillStale();
+
+    // Act
+    await initializer.initializeData();
+
+    // Assert：只补缺，不覆盖
+    const row = await db.config_equipment_items.get('eq_p18');
+    expect(row?.effects).toEqual([{ type: 'magic_damage', value: 999 }]);
+  });
+
+  it('白名单外的列缺失不回填', async () => {
+    // Arrange：value 不在补齐白名单内
+    await initializer.initializeData();
+    await writeStrippedEquipmentRow({ value: undefined });
+    await markBackfillStale();
+
+    // Act
+    await initializer.initializeData();
+
+    // Assert：白名单列补上了，白名单外的缺列保持缺失
+    const row = await db.config_equipment_items.get('eq_p18');
+    expect(row?.effects).toBeDefined();
+    expect(row?.value).toBeUndefined();
+  });
+
+  it('补齐版本已是最新时不重复执行（同一版本只跑一次）', async () => {
+    // Arrange：首次初始化已把补齐版本写满
+    await initializer.initializeData();
+    expect((await db.config_equipment_items.get('eq_p18'))?.effects).toBeDefined();
+    // 之后 effects 又被抹掉（模拟新的写回缺陷），但补齐版本仍是最新
+    await db.config_equipment_items.update('eq_p18', { effects: undefined });
+
+    // Act
+    await initializer.initializeData();
+
+    // Assert：门禁生效，未再次回填
+    expect((await db.config_equipment_items.get('eq_p18'))?.effects).toBeUndefined();
+  });
+
+  it('全新库首次初始化把补齐版本随初始化标记一并写满', async () => {
+    // Act
+    await initializer.initializeData();
+
+    // Assert
+    const flag = await db.runtime_gameState.get('data_initialized');
+    expect(flag?.seedFieldBackfillVersion).toBe(SEED_FIELD_BACKFILL_VERSION);
+  });
+});
