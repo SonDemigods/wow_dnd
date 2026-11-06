@@ -14,7 +14,8 @@ import {
 import type { ShopConfig, ShopType } from '@/modules/shop/types';
 import type { Item, ItemKind, ItemRarity } from '@/modules/inventory/types';
 import type { Character } from '@/modules/character/types';
-import { RARITY_PRICE_MULTIPLIER, RARITY_SELL_DISCOUNT } from '@/config/inventory';
+import { RARITY_PRICE_MULTIPLIER, RARITY_SELL_DISCOUNT, SHOP_LEVEL_OVERBUY_SLACK } from '@/config/inventory';
+import { defaultRng } from '@/utils/rng';
 
 /**
  * 旧 ItemType → 新判别联合字段的映射表
@@ -446,5 +447,53 @@ describe('generateShopItems', () => {
     expect(itemIds).not.toContain('s1');
     expect(itemIds).not.toContain('f1');
     expect(itemIds).not.toContain('m1');
+  });
+
+  // P18-019：装备商品按角色可穿戴等级过滤（与 P17-011 掉落侧同口径）
+  it('传入角色等级：超出「等级+上浮档位」的装备不上架', () => {
+    const shop = makeShopConfig({ type: 'equipment' });
+    const items = [
+      makeItem({ id: 'w_low', type: 'weapon', rarity: 'common', value: 100, levelRequirement: 1 }),
+      makeItem({ id: 'w_high', type: 'weapon', rarity: 'epic', value: 9999, levelRequirement: 50 }),
+    ];
+    const shopItems = generateShopItems(shop, items, defaultRng, 1);
+    const itemIds = shopItems.map(si => si.itemId);
+    expect(itemIds).toContain('w_low');
+    expect(itemIds).not.toContain('w_high');
+  });
+
+  it('上浮档位内的装备仍可上架（保留超前购买空间）', () => {
+    const shop = makeShopConfig({ type: 'equipment' });
+    const items = [
+      makeItem({ id: 'w_edge', type: 'weapon', rarity: 'common', value: 100, levelRequirement: 1 + SHOP_LEVEL_OVERBUY_SLACK }),
+    ];
+    const shopItems = generateShopItems(shop, items, defaultRng, 1);
+    expect(shopItems.map(si => si.itemId)).toContain('w_edge');
+  });
+
+  it('非装备不受等级过滤（补给与收集物与等级无关）', () => {
+    const shop = makeShopConfig({ type: 'general' });
+    const items = [
+      makeItem({ id: 'p_rare', type: 'potion', rarity: 'common', value: 100, levelRequirement: 99 }),
+    ];
+    const shopItems = generateShopItems(shop, items, defaultRng, 1);
+    expect(shopItems.map(si => si.itemId)).toContain('p_rare');
+  });
+
+  it('等级过滤会让货架全空时回退到未过滤池（商店不空转）', () => {
+    const shop = makeShopConfig({ type: 'equipment' });
+    const items = [
+      makeItem({ id: 'w_high', type: 'weapon', rarity: 'epic', value: 9999, levelRequirement: 50 }),
+    ];
+    const shopItems = generateShopItems(shop, items, defaultRng, 1);
+    expect(shopItems.map(si => si.itemId)).toContain('w_high');
+  });
+
+  it('未传角色等级时保持旧口径，不做等级过滤', () => {
+    const shop = makeShopConfig({ type: 'equipment' });
+    const items = [
+      makeItem({ id: 'w_high', type: 'weapon', rarity: 'epic', value: 9999, levelRequirement: 50 }),
+    ];
+    expect(generateShopItems(shop, items).map(si => si.itemId)).toContain('w_high');
   });
 });

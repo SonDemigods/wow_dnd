@@ -86,6 +86,17 @@ export const SHOP_RARITY_PURCHASE_LIMIT: Partial<Record<ItemRarity, number>> = {
 };
 
 /**
+ * 商店装备可售等级上浮档位（P18-019）
+ *
+ * 与 P17-011 掉落侧「装备穿戴等级 ≤ 角色等级」同口径收口商店商品生成：
+ * 商店只上架 `levelRequirement ≤ 角色等级 + 本档位` 的装备，
+ * 保留适度超前购买空间（升级后即可用上），避免把高级装备摆给低级角色当金币陷阱。
+ *
+ * @see src/modules/shop/service.ts generateShopItems
+ */
+export const SHOP_LEVEL_OVERBUY_SLACK = 5;
+
+/**
  * 单商店回购物品条目（不同 itemId）数量上限（P15-511）
  *
  * 防止 soldItems 无界增长耗尽内存与持久化空间，超限的出售请求将被拒绝并提示。

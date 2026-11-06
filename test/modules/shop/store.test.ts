@@ -80,6 +80,8 @@ const mocks = vi.hoisted(() => ({
     getCharacterId: vi.fn(() => 'char_1'),
     spendGold: vi.fn().mockResolvedValue(true),
     gainGold: vi.fn().mockResolvedValue(undefined),
+    // P18-019：regenerateItems 读取角色等级用于装备商品过滤
+    level: 1,
   },
   inventoryStore: {
     addItem: vi.fn(() => 1),
@@ -828,6 +830,26 @@ describe('useShopStore - 商店 Store', () => {
       // Assert
       expect(generateShopItems).not.toHaveBeenCalled();
       expect(store.currentItems.find(i => i.itemId === 'bread')?.purchasedCount).toBe(2);
+    });
+  });
+
+  // -------------------- P18-019：商品生成携带角色等级 --------------------
+  describe('P18-019：商品生成按角色可穿戴等级过滤', () => {
+    it('openShop 触发生成时把角色等级传给 generateShopItems', async () => {
+      // Arrange
+      mocks.characterStore.level = 7;
+
+      // Act
+      const store = useShopStore();
+      await store.openShop('general_goods');
+
+      // Assert：第 4 参为角色等级（service 侧据此过滤 levelRequirement 超出的装备）
+      expect(generateShopItems).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'general_goods' }),
+        [],
+        expect.anything(),
+        7
+      );
     });
   });
 

@@ -21,7 +21,8 @@ import {
   SHOP_ITEM_COUNT_MAX,
   SHOP_ITEM_QUANTITY_MIN,
   SHOP_ITEM_QUANTITY_MAX,
-  SHOP_RARITY_PURCHASE_LIMIT
+  SHOP_RARITY_PURCHASE_LIMIT,
+  SHOP_LEVEL_OVERBUY_SLACK
 } from '@/config/inventory';
 import { defaultRng, type Rng } from '@/utils/rng';
 import { isWeaponSubtype } from '@/modules/equipment';
@@ -178,6 +179,25 @@ function getSellDiscount(rarity: string): number {
 }
 
 /**
+ * 按角色可穿戴等级过滤商店物品池（P18-019）
+ *
+ * - 装备：仅保留 `levelRequirement ≤ 角色等级 + SHOP_LEVEL_OVERBUY_SLACK`，
+ *   保留适度超前购买空间（升几级即可用上），但不摆出永久用不上的高级货
+ * - 非装备（消耗品 / 材料 / 任务物 / 杂项）：不过滤，补给与收集物与等级无关
+ * - 过滤后货架会空时回退到未过滤池：宁可摆出高级装备，也不能让商店整店空转
+ *
+ * @param items - 已按商店分类匹配的物品池
+ * @param characterLevel - 角色等级，未传（无角色语境）时不做过滤
+ * @returns 过滤后的物品池
+ */
+function filterByWearableLevel(items: Item[], characterLevel?: number): Item[] {
+  if (characterLevel === undefined) return items;
+  const ceiling = characterLevel + SHOP_LEVEL_OVERBUY_SLACK;
+  const kept = items.filter(item => item.kind !== 'equipment' || (item.levelRequirement ?? 0) <= ceiling);
+  return kept.length > 0 ? kept : items;
+}
+
+/**
  * 为指定商店生成商品列表
  *
  * 算法流程：
@@ -194,18 +214,28 @@ function getSellDiscount(rarity: string): number {
  * P3.3：旧版用 `SHOP_TYPE_ITEM_TYPE_MAP[type].includes(item.type)` 按扁平 ItemType 筛选，
  * 新版用 `SHOP_CATEGORIES[type].some(cat => cat.match(item))` 按判别联合 kind+subtype 筛选。
  *
- * @param shopConfig - 商店配置
- * @param allItems   - 所有物品模板列表
- * @param rng        - 随机数生成器，默认 `defaultRng`。传入确定性 RNG 可复现商品列表
+ * @param shopConfig    - 商店配置
+ * @param allItems      - 所有物品模板列表
+ * @param rng           - 随机数生成器，默认 `defaultRng`。传入确定性 RNG 可复现商品列表
+ * @param characterLevel - 角色等级（P18-019：装备商品按可穿戴等级过滤），缺省不做等级过滤
  * @returns 生成的商品列表，物品池为空时返回空数组
  */
-export function generateShopItems(shopConfig: ShopConfig, allItems: Item[], rng: Rng = defaultRng): ShopItem[] {
+export function generateShopItems(
+  shopConfig: ShopConfig,
+  allItems: Item[],
+  rng: Rng = defaultRng,
+  characterLevel?: number
+): ShopItem[] {
   const categories = SHOP_CATEGORIES[shopConfig.type];
 
   // 筛选出该商店可售分类的物品模板（匹配任一分类即入选）
-  const availableItems = allItems.filter(item =>
+  const matched = allItems.filter(item =>
     categories.some(cat => cat.match(item))
   );
+  // P18-019 修复：装备商品按角色可穿戴等级过滤，与 P17-011 掉落侧同口径。
+  // 原实现只看分类不看等级，铁匠铺会把 20 级史诗装备摆给 1 级角色且可购买，
+  // 玩家花光金币买回永久用不上的装备（金币陷阱），商店侧零提示零门禁。
+  const availableItems = filterByWearableLevel(matched, characterLevel);
 
   // 随机选择商品（数量区间取自配置常量 SHOP_ITEM_COUNT_MIN/MAX，物品池不足时按池大小取）
   const count = Math.min(rng.int(SHOP_ITEM_COUNT_MIN, SHOP_ITEM_COUNT_MAX), availableItems.length);

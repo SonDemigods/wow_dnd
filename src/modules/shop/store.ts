@@ -34,6 +34,7 @@ import { generateLogId } from '@/modules/log';
 import { useCharacterStore } from '@/modules/character';
 import { useInventoryStore } from '@/modules/inventory';
 import { generateShopItems, canAffordItem, computeSellPrice, shopBuysCategory } from './service';
+import { defaultRng } from '@/utils/rng';
 // P17-018 修复：Store 层不再静态引用 composables/useToast（会与 composables → shop
 // 方向构成目录级值导入互指环），改用类型导入 + 回调注入（ARCH-2 模式，
 // 由 GameBootstrap 装配层注入，未注入时静默跳过，不影响业务流程）
@@ -237,22 +238,29 @@ export const useShopStore = defineStore('shop', () => {
    * BIZ-20：从 DB 加载商品时同步恢复 `lastRefresh` 时间戳，避免页面刷新后
    * 刷新检查被跳过（玩家通过刷新页面重置商店刷新计时器的漏洞）。
    *
+   * P18-005 修复：区分「DB 无记录」与「记录存在但 items 已被买空」。
+   * 原实现以 `items.length > 0` 作为复用条件，玩家买空整店后存下空数组，
+   * 下次进店即被判为「无记录」而直接全量重生成 —— 既绕过 BIZ-20 刷新周期，
+   * 又把 `purchasedCount` 归零绕过 BIZ-21 限购。现改为：只要记录存在就复用
+   * （即便为空），刷新与限购计数统一由 `loadItemsByRefreshCycle` 按周期收口。
+   *
    * @param shopId - 商店ID
    * @returns 商品列表
    */
   async function loadOrGenerateItems(shopId: string): Promise<ShopItem[]> {
     // 读取完整 storage（包含 lastRefresh 元数据）
     const storage = await shopDbService.getShopItemsStorage(shopId, _currentCharacterId());
-    if (storage && storage.items && storage.items.length > 0) {
+    if (storage) {
       // BIZ-20: 恢复 lastRefresh 到内存 Map（与 init 中的恢复幂等，确保最新）
       // P11-308 修复：通过 _replaceLastRefresh 触发 Vue 响应式
       if (typeof storage.lastRefresh === 'number') {
         _replaceLastRefresh(newMap => newMap.set(shopId, storage.lastRefresh));
       }
-      return storage.items;
+      // P18-005：记录存在即复用，空数组代表「已被买空」而非「从未生成」
+      return storage.items ?? [];
     }
 
-    // 重新生成
+    // 仅当 DB 确无该商店记录时才首次生成
     return await regenerateItems(shopId);
   }
 
@@ -272,7 +280,10 @@ export const useShopStore = defineStore('shop', () => {
 
     const inventoryStore = useInventoryStore();
     const allTemplates = inventoryStore.getAllItems();
-    const items = generateShopItems(config, allTemplates);
+    // P18-019 修复：把角色等级传给商品生成，装备商品按可穿戴等级过滤，
+    // 避免把玩家当前等级穿不上（且永远买回来用不了）的高级装备摆上货架
+    const characterLevel = useCharacterStore().level;
+    const items = generateShopItems(config, allTemplates, defaultRng, characterLevel);
 
     // BIZ-20: 统一内存与 DB 中的 lastRefresh 时间戳
     // P11-308 修复：通过 _replaceLastRefresh 触发 Vue 响应式
