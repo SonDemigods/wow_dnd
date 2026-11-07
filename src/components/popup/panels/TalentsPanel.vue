@@ -391,7 +391,14 @@ async function savePreset(): Promise<void> {
 /** 应用方案（洗点重排，消耗洗点费用） */
 async function applyPreset(index: number): Promise<void> {
   try {
-    await talentStore.applyPreset(index);
+    // P18-021：applyPreset 改为「扣费前校验」并返回落地情况，未落地的点数必须让玩家看到
+    const result = await talentStore.applyPreset(index);
+    if (result.droppedPoints > 0) {
+      showToast(
+        `已按可学部分应用方案 ${index + 1}（${result.appliedPoints}/${result.wantedPoints} 点），剩余 ${result.droppedPoints} 点无法投入`
+      );
+      return;
+    }
     showToast(`已应用方案 ${index + 1}`);
   } catch (e) {
     console.error('[TalentsPanel] applyPreset 应用方案失败:', e);

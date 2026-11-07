@@ -23,6 +23,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { createTestPinia } from '../../../utils/setup';
 import type { TalentTree } from '@/modules/character/talents/types';
+import { errorReporter } from '@/utils/errorReport';
 
 // P3-156 M4-2：mock 宠物 Store，使用 hoisted 确保单例引用可断言
 const { mockPetStore } = vi.hoisted(() => ({
@@ -553,6 +554,14 @@ describe('useTalentStore - 天赋 Store', () => {
       vi.mocked(calculateSpentPoints).mockImplementation(alloc =>
         Object.values(alloc).reduce((s: number, v) => s + (v as number), 0)
       );
+      // P18-021：applyPreset 现在先对预设做合法性归一化，需要职业天赋树提供 maxRank
+      getTalentTreesByClassIdMock.mockReturnValue([{
+        id: 'arms', name: '武器', classId: 'warrior', description: '', icon: '',
+        talents: [
+          { id: 't1', name: 'a', description: '', icon: '', tier: 1, col: 1, maxRank: 3, effects: [] },
+          { id: 't2', name: 'b', description: '', icon: '', tier: 2, col: 1, maxRank: 3, effects: [] },
+        ],
+      } as unknown as TalentTree]);
     });
 
     it('savePreset：保存当前分配为预设并持久化', async () => {
@@ -601,6 +610,76 @@ describe('useTalentStore - 天赋 Store', () => {
       const store = useTalentStore();
       await store.initialize('warrior', 10);
       await expect(store.applyPreset(3)).rejects.toThrow('构筑预设不存在');
+    });
+
+    // -------------------- P18-021：预设归一化 + 扣费前 dry-run --------------------
+    it('P18-021：预设含旧 ID / 超额 rank / 已删除项时先归一化再应用，并写回预设', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const store = useTalentStore();
+      await store.initialize('warrior', 13); // 13 级 → 8 点
+      store.$patch({ presets: [{ legacy_talent: 1, t1: 9, ghost_talent: 2 }] });
+
+      const result = await store.applyPreset(0);
+
+      // legacy_talent→t1 合并后 t1 = 10 → 钳到 maxRank 3；ghost_talent 不在树内被丢弃
+      expect(store.allocations).toEqual({ t1: 3 });
+      expect(store.presets[0]).toEqual({ t1: 3 });
+      expect(mockCharacterStore.persistCharacter).toHaveBeenCalled();
+      expect(result).toEqual({ wantedPoints: 3, appliedPoints: 3, droppedPoints: 0 });
+      expect(reportSpy.mock.calls.some(c => String(c[2]?.context).includes('预设合法性归一化'))).toBe(true);
+      reportSpy.mockRestore();
+    });
+
+    it('P18-021：预设一点都学不了时抛错中止，不扣洗点费、不动现有构筑', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      vi.mocked(canLearnTalent).mockReturnValue({ canLearn: false, reason: '前置未满足' });
+      const store = useTalentStore();
+      await store.initialize('warrior', 11);
+      store.$patch({ allocations: { t1: 2 }, presets: [{ t1: 2, t2: 2 }] });
+
+      // 原实现：先 resetAllAllocations（已扣金币、已洗构筑），learn 返回值被丢弃
+      await expect(store.applyPreset(0)).rejects.toThrow('未消耗洗点费用');
+
+      expect(mockCharacterStore.spendGold).not.toHaveBeenCalled();
+      expect(store.allocations).toEqual({ t1: 2 });
+      expect(reportSpy.mock.calls.some(c => String(c[2]?.context).includes('已中止且不扣洗点费'))).toBe(true);
+      reportSpy.mockRestore();
+    });
+
+    it('P18-021：只能部分落地时返回未落地点数并上报（界面无需再靠猜）', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      // 只有 t1 可学：dry-run 只规划出 t1 一点，t2 两点注定落不进
+      vi.mocked(canLearnTalent).mockImplementation((id) =>
+        id === 't1' ? { canLearn: true, reason: '' } : { canLearn: false, reason: '前置未满足' }
+      );
+      const store = useTalentStore();
+      await store.initialize('warrior', 11);
+      store.$patch({ presets: [{ t1: 1, t2: 2 }] });
+
+      const result = await store.applyPreset(0);
+
+      expect(result).toEqual({ wantedPoints: 3, appliedPoints: 1, droppedPoints: 2 });
+      expect(store.allocations).toEqual({ t1: 1 });
+      expect(reportSpy.mock.calls.some(c => String(c[2]?.context).includes('有天赋点未能投入'))).toBe(true);
+      reportSpy.mockRestore();
+    });
+
+    it('P18-021：dry-run 与 learn 同谓词，规划顺序满足前置（低层先点）', async () => {
+      // 前置口径：t2 需要先有 t1（模拟真实 canLearnTalent 的前置规则）
+      vi.mocked(canLearnTalent).mockImplementation((id, _classId, alloc) =>
+        id === 't2'
+          ? { canLearn: (alloc['t1'] || 0) >= 1, reason: '' }
+          : { canLearn: true, reason: '' }
+      );
+      const store = useTalentStore();
+      await store.initialize('warrior', 11);
+      // 预设键序刻意把 t2 放在前面：旧实现按 Object.entries 顺序逐点尝试，t2 会被静默跳过
+      store.$patch({ presets: [{ t2: 2, t1: 2 }] });
+
+      const result = await store.applyPreset(0);
+
+      expect(result).toEqual({ wantedPoints: 4, appliedPoints: 4, droppedPoints: 0 });
+      expect(store.allocations).toEqual({ t2: 2, t1: 2 });
     });
 
     it('removePreset：删除指定预设并持久化', async () => {

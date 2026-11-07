@@ -49,6 +49,72 @@ function computeStatExcess(before: Partial<Stats>, after: Partial<Stats>): Parti
   return excess;
 }
 
+/** 存档 / 构筑预设天赋分配的归一化结果（P18-021：initialize 与 applyPreset 共用同一口径） */
+interface NormalizedAllocations {
+  /** 仅做 ID 迁移、未过滤未钳制的分配（P18-011 计算属性差额时用） */
+  migrated: TalentAllocation;
+  /** 迁移 + 存在性过滤 + maxRank 钳制后的可学分配 */
+  allocations: TalentAllocation;
+  /** 发生迁移的条目（`旧ID→新ID`） */
+  migratedKeys: string[];
+  /** 被钳制的条目（`id(原值→钳制值)`） */
+  clamped: string[];
+}
+
+/**
+ * 归一化一份天赋分配（纯函数，不上报、不改状态）
+ *
+ * 步骤与 P11-108 / T4-1 在 `initialize` 内确立的口径完全一致：
+ * 旧 ID 按 `TALENT_ID_MIGRATIONS` 合并 → 丢弃当前职业树不存在的 ID → 按 `maxRank` 钳制并去掉 0 级。
+ *
+ * P18-021：`allocations` 走这套口径，但 `talentPresets` 原样透传就直接进 `applyPreset`，
+ * 预设里的旧 ID / 超额 rank / 已删除项要等金币已扣、旧构筑已洗之后才被 `learn` 悄悄拒绝，
+ * 故把口径收成一个函数，两条路径共用，不再各算各的。
+ *
+ * @param classId - 职业 ID
+ * @param raw - 待归一化的原始分配（存档或预设）
+ */
+function normalizeAllocations(classId: string, raw: TalentAllocation): NormalizedAllocations {
+  const migrated: TalentAllocation = {};
+  const migratedKeys: string[] = [];
+  for (const [key, value] of Object.entries(raw)) {
+    const targetId = TALENT_ID_MIGRATIONS[key] ?? key;
+    if (targetId !== key) migratedKeys.push(`${key}→${targetId}`);
+    migrated[targetId] = (migrated[targetId] || 0) + value;
+  }
+
+  const maxRankMap = new Map<string, number>();
+  // 配置树尚未加载（或后台清空）时按空树处理：归一化结果为空 → 调用方拒绝变更，
+  // 而不是在遍历时抛 TypeError（applyPreset 的这条路径必须在扣费前安全退出）
+  for (const tree of configCache.getTalentTreesByClassId(classId) ?? []) {
+    for (const talent of tree.talents) {
+      maxRankMap.set(talent.id, talent.maxRank);
+    }
+  }
+
+  const allocations: TalentAllocation = {};
+  const clamped: string[] = [];
+  for (const [key, value] of Object.entries(migrated)) {
+    const maxRank = maxRankMap.get(key);
+    if (maxRank === undefined) continue;
+    const safeRank = Math.min(Math.max(0, Math.floor(value) || 0), maxRank);
+    if (safeRank !== value) clamped.push(`${key}(${value}→${safeRank})`);
+    if (safeRank > 0) allocations[key] = safeRank;
+  }
+
+  return { migrated, allocations, migratedKeys, clamped };
+}
+
+/** `applyPreset` 的应用结果（P18-021：让调用方能提示「已按可学部分应用，剩余 X 点」） */
+export interface ApplyPresetResult {
+  /** 预设归一化后请求投入的总点数 */
+  wantedPoints: number;
+  /** 实际投入的点数 */
+  appliedPoints: number;
+  /** 未能投入的点数（前置不满足 / 点数不足等） */
+  droppedPoints: number;
+}
+
 /**
  * 天赋 Store
  *
@@ -185,34 +251,12 @@ export const useTalentStore = defineStore('talent', () => {
     // 超档等级会原样进入 statBonuses → stat_bonus 按超档算进 bonusStats，
     // 而 P9-006 之后 initialize 只对齐 diff 基线不重施加加成，虚高值永不自愈。
     if (savedAllocations) {
-      // T4-1：配置版本化迁移——先按 TALENT_ID_MIGRATIONS 将旧 ID 等级迁移到新 ID，
-      // 已删除且无映射的天赋由下方过滤回收（点数自动退还），不再静默丢失。
-      const migrated: TalentAllocation = {};
-      const migratedKeys: string[] = [];
-      for (const [key, value] of Object.entries(savedAllocations)) {
-        const targetId = TALENT_ID_MIGRATIONS[key] ?? key;
-        if (targetId !== key) migratedKeys.push(`${key}→${targetId}`);
-        migrated[targetId] = (migrated[targetId] || 0) + value;
-      }
+      // T4-1：配置版本化迁移 + P11-108 越界钳制（口径收口在 normalizeAllocations，
+      // 与 P18-021 的 applyPreset 共用同一实现）
+      const { migrated, allocations: filtered, migratedKeys, clamped } =
+        normalizeAllocations(classId, savedAllocations);
       if (migratedKeys.length > 0) {
         console.warn(`[TalentStore] 存档天赋 ID 已按迁移映射转换：${migratedKeys.join(', ')}`);
-      }
-
-      const maxRankMap = new Map<string, number>();
-      const trees = configCache.getTalentTreesByClassId(classId);
-      for (const tree of trees) {
-        for (const talent of tree.talents) {
-          maxRankMap.set(talent.id, talent.maxRank);
-        }
-      }
-      const filtered: TalentAllocation = {};
-      const clamped: string[] = [];
-      for (const [key, value] of Object.entries(migrated)) {
-        const maxRank = maxRankMap.get(key);
-        if (maxRank === undefined) continue;
-        const safeRank = Math.min(Math.max(0, Math.floor(value) || 0), maxRank);
-        if (safeRank !== value) clamped.push(`${key}(${value}→${safeRank})`);
-        if (safeRank > 0) filtered[key] = safeRank;
       }
       allocations.value = filtered;
 
@@ -512,22 +556,113 @@ export const useTalentStore = defineStore('talent', () => {
   }
 
   /**
+   * 模拟「洗点后从空分配重排」的可学习顺序（P18-021 dry-run）
+   *
+   * 谓词与 `learn` 完全同源（`canLearnTalent`），不另立一套判定，因此规划出来的点数
+   * 就是洗点后注定能落地的点数。前置依赖要求低层先点，故多轮扫描直至本轮无进展
+   * （与 applyRecommendedBuild 同法）。
+   *
+   * @param target - 归一化后的目标分配
+   * @returns 逐点学习顺序（天赋 ID 序列）
+   */
+  function planPresetLearning(target: TalentAllocation): string[] {
+    const classId = currentClassId.value;
+    if (!classId) return [];
+
+    const left = new Map<string, number>(Object.entries(target));
+    const totalWanted = [...left.values()].reduce((sum, rank) => sum + rank, 0);
+    let simulated: TalentAllocation = {};
+    // 洗点后全部点数可用（resetAllAllocations 会清空 allocations）
+    let points = totalPoints.value;
+    const plan: string[] = [];
+
+    for (let pass = 0; pass <= totalWanted && points > 0; pass++) {
+      let progressed = false;
+      for (const [talentId, want] of [...left]) {
+        let remain = want;
+        while (remain > 0 && points > 0) {
+          if (!canLearnTalent(talentId, classId, simulated, points).canLearn) break;
+          simulated = learnTalent(simulated, talentId);
+          points--;
+          remain--;
+          plan.push(talentId);
+          progressed = true;
+        }
+        left.set(talentId, remain);
+      }
+      if (!progressed) break;
+    }
+    return plan;
+  }
+
+  /**
    * 应用构筑预设（T3-2b）：洗点后按预设逐点重排
    *
-   * 复用洗点收费（resetAllAllocations，金币不足抛错）；
-   * 预设中已失效的天赋（配置变更）由 learn 校验自动跳过。
+   * 复用洗点收费（resetAllAllocations，金币不足抛错）。
+   *
+   * P18-021 修复（改为「先判定、后变更」）：
+   * 1. 预设先过 `normalizeAllocations`（旧 ID 迁移 + 存在性过滤 + maxRank 钳制），
+   *    与 `initialize` 同口径；归一化有变化时写回预设并落库（自愈，避免每次应用重复上报）；
+   * 2. 扣费前用 `learn` 同款谓词做 dry-run 规划，一点都学不了时直接抛错中止 ——
+   *    原实现先 `resetAllAllocations`（金币已扣、旧构筑已洗）再逐点 `learn` 且丢弃返回值，
+   *    玩家付了洗点费却可能只剩空构筑，剩余天赋点滞留且界面无提示。
    *
    * @param index - 预设下标
+   * @returns 应用结果（请求 / 实际 / 未落地点数），供调用方提示「已按可学部分应用，剩余 X 点」
    */
-  async function applyPreset(index: number): Promise<void> {
+  async function applyPreset(index: number): Promise<ApplyPresetResult> {
     const preset = presets.value[index];
     if (!preset) throw new Error('构筑预设不存在');
-    await resetAllAllocations();
-    for (const [talentId, rank] of Object.entries(preset)) {
-      for (let i = 0; i < rank && availablePoints.value > 0; i++) {
-        await learn(talentId);
-      }
+    if (!currentClassId.value) throw new Error('天赋系统未初始化');
+
+    const { allocations: normalized, clamped, migratedKeys } =
+      normalizeAllocations(currentClassId.value, preset);
+    if (clamped.length > 0 || migratedKeys.length > 0) {
+      const detail = [...migratedKeys, ...clamped].join(', ');
+      console.warn(`[TalentStore] 构筑预设 #${index + 1} 含失效天赋条目，已归一化：${detail}`);
+      errorReporter.report(new Error(`构筑预设含失效天赋条目：${detail}`), 'manual', {
+        context: `applyPreset(#${index + 1}) 预设合法性归一化`,
+      });
+      presets.value = presets.value.map((p, i) => (i === index ? { ...normalized } : p));
+      await syncPresetsToCharacter();
     }
+
+    const wantedPoints = Object.values(normalized).reduce((sum, rank) => sum + rank, 0);
+    if (wantedPoints <= 0) {
+      throw new Error('该预设没有可学习的天赋（配置已变更），未消耗洗点费用');
+    }
+
+    const plan = planPresetLearning(normalized);
+    if (plan.length === 0) {
+      errorReporter.report(new Error(`构筑预设 #${index + 1} dry-run 无可学习天赋`), 'manual', {
+        context: 'applyPreset 扣费前校验：预设当前一点都学不了，已中止且不扣洗点费',
+        wantedPoints,
+        classId: currentClassId.value ?? undefined,
+        totalPoints: totalPoints.value,
+      });
+      throw new Error('该预设当前无可应用的天赋（前置等级或职业配置已变更），未消耗洗点费用');
+    }
+
+    await resetAllAllocations();
+    let appliedPoints = 0;
+    for (const talentId of plan) {
+      if (await learn(talentId)) appliedPoints++;
+    }
+
+    const droppedPoints = wantedPoints - appliedPoints;
+    if (droppedPoints > 0) {
+      errorReporter.report(
+        new Error(`构筑预设应用不完整：请求 ${wantedPoints} 点，实际 ${appliedPoints} 点`),
+        'manual',
+        {
+          context: 'applyPreset 有天赋点未能投入（剩余点数滞留）',
+          wantedPoints,
+          appliedPoints,
+          droppedPoints,
+        },
+      );
+    }
+    return { wantedPoints, appliedPoints, droppedPoints };
   }
 
   /**
