@@ -558,6 +558,11 @@ export function validateItemRefs(): number {
  * 校验规则：
  * - 天赋 `skill_enhance.targetSkill` / `active_unlock.skillId` 必须存在于技能全集（职业技能 + 怪物技能）
  * - 天赋树 / 职业被动的 `classId` 与套装 `classRestriction` 必须存在于 CLASSES
+ * - 装备与套装部件的 `classRestriction` 数组每一项必须存在于 CLASSES（P18-023）
+ *
+ * P18-023：装备侧的 `classRestriction` 是职业 ID 数组（区别于套装的单值），由
+ * `checkClassRestriction` 做成员判定 —— 数组里出现不存在的职业 ID 时该条目永不命中，
+ * 对应装备对全职业都不可装备，且此前零告警，属静默配置失效，故纳入本函数校验。
  *
  * @returns 校验通过的引用条数；若存在无效引用，会在控制台输出错误日志
  */
@@ -613,6 +618,26 @@ export function validateTalentAndClassRefs(): number {
     } else {
       validCount++;
     }
+  }
+
+  // P18-023：装备 / 套装部件的职业限制数组。缺失或空数组等价于「无职业限制」，与
+  // checkClassRestriction 的判定口径保持一致，故不计入错误也不计入有效数。
+  const validateRestrictionList = (label: string, list: string[] | undefined): void => {
+    if (!list || list.length === 0) return;
+    let listValid = true;
+    for (const restriction of list) {
+      if (!classIds.has(restriction)) {
+        errors.push(`${label} 的 classRestriction 包含不存在的职业 "${restriction}"`);
+        listValid = false;
+      }
+    }
+    if (listValid) validCount++;
+  };
+  for (const item of CLASS_EQUIPMENT) {
+    validateRestrictionList(`装备 ${item.id} (${item.name})`, item.classRestriction);
+  }
+  for (const part of SET_PARTS) {
+    validateRestrictionList(`套装部件 ${part.id} (${part.name})`, part.classRestriction);
   }
 
   if (errors.length > 0) {

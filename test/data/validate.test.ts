@@ -8,7 +8,7 @@
  *    - 返回值为有效地点数量
  * 2. validateItemSets —— 套装 ID 唯一性 + parts 槽位不重复 + bonusTiers 门槛严格递增（P15-219）
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { validateLocationData, validateQuestData, validateItemSets, validateItemRefs, validateTalentAndClassRefs, validateQuestLocationRefs } from '@/data/validate';
 import { LOCATIONS } from '@/data/config_locations';
 import { MOBS } from '@/data/config_mobs';
@@ -642,6 +642,133 @@ describe('validateItemRefs 物品全集口径（P18-013）', () => {
     const logged = errSpy.mock.calls.flat().map(String).join('\n');
     expect(logged).toContain('掉落物 "class_only_sword" 不存在于物品配置');
 
+    errSpy.mockRestore();
+  });
+});
+
+// ==================== P18-023：装备 / 套装部件职业限制数组 ====================
+
+/**
+ * 注入最小数据集后重新导入 validate（validate 只吃静态常量，无从外部注入入参）。
+ * 除三个职业限制相关数据源外，其余数据源全部置空，隔离 DEV 顶层块里其它校验器的输出，
+ * 使 console.error 断言只反映 validateTalentAndClassRefs 的职业限制分支。
+ */
+async function importValidateWithClassRefs(options: {
+  CLASSES?: ReadonlyArray<{ id: string }>;
+  CLASS_EQUIPMENT?: ReadonlyArray<{ id: string; name: string; classRestriction?: string[] }>;
+  SET_PARTS?: ReadonlyArray<{ id: string; name: string; classRestriction?: string[] }>;
+}): Promise<typeof import('@/data/validate')> {
+  vi.resetModules();
+  vi.doMock('@/data/config_classes', () => ({ CLASSES: options.CLASSES ?? [] }));
+  vi.doMock('@/data/config_class_equipment', () => ({ CLASS_EQUIPMENT: options.CLASS_EQUIPMENT ?? [] }));
+  vi.doMock('@/data/config_set_parts', () => ({ SET_PARTS: options.SET_PARTS ?? [] }));
+  vi.doMock('@/data/config_locations', () => ({ LOCATIONS: [] }));
+  vi.doMock('@/data/config_mobs', () => ({ MOBS: [] }));
+  vi.doMock('@/data/config_bosses', () => ({ BOSSES: [] }));
+  vi.doMock('@/data/config_quests', () => ({ QUESTS: [] }));
+  vi.doMock('@/data/config_items', () => ({ LOOT_ITEMS: [] }));
+  vi.doMock('@/data/config_equipment_items', () => ({ EQUIPMENT_ITEMS: [] }));
+  vi.doMock('@/data/config_set_definitions', () => ({ SET_DEFINITIONS: [] }));
+  vi.doMock('@/data/config_skills', () => ({ CLASS_ABILITIES: [], MONSTER_ABILITIES: [] }));
+  vi.doMock('@/data/config_class_talents', () => ({ CLASS_TALENT_TREES: [] }));
+  vi.doMock('@/data/config_class_passives', () => ({ CLASS_PASSIVES: [] }));
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  return await import('@/data/validate');
+}
+
+describe('validateTalentAndClassRefs 职业限制数组（P18-023）', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('装备的 classRestriction 含不存在的职业 ID 时计入错误并不计入有效数', async () => {
+    // 1. Arrange：一件限制合法、一件职业 ID 拼错
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { validateTalentAndClassRefs } = await importValidateWithClassRefs({
+      CLASSES: [{ id: 'warrior' }],
+      CLASS_EQUIPMENT: [
+        { id: 'e_ok', name: '战士剑', classRestriction: ['warrior'] },
+        { id: 'e_bad', name: '拼错剑', classRestriction: ['wariror'] },
+      ],
+    });
+
+    // 2. Act
+    const count = validateTalentAndClassRefs();
+
+    // 3. Assert：修复前该条目对全职业 checkClassRestriction 恒 false 且零告警
+    expect(count).toBe(1);
+    const logged = errSpy.mock.calls.flat().map(String).join('\n');
+    expect(logged).toContain('装备 e_bad (拼错剑) 的 classRestriction 包含不存在的职业 "wariror"');
+    errSpy.mockRestore();
+  });
+
+  it('套装部件的 classRestriction 含不存在的职业 ID 时同样计入错误', async () => {
+    // 1. Arrange：195 件部件与职业装备同为数组形态声明
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { validateTalentAndClassRefs } = await importValidateWithClassRefs({
+      CLASSES: [{ id: 'warrior' }],
+      SET_PARTS: [{ id: 'p_bad', name: '圣仪护腕', classRestriction: ['paladin'] }],
+    });
+
+    // 2. Act
+    const count = validateTalentAndClassRefs();
+
+    // 3. Assert
+    expect(count).toBe(0);
+    const logged = errSpy.mock.calls.flat().map(String).join('\n');
+    expect(logged).toContain('套装部件 p_bad (圣仪护腕) 的 classRestriction 包含不存在的职业 "paladin"');
+    errSpy.mockRestore();
+  });
+
+  it('未声明或空数组视为无职业限制，既不计错误也不计有效数', async () => {
+    // 1. Arrange：与 checkClassRestriction 的「无限制」口径对齐
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { validateTalentAndClassRefs } = await importValidateWithClassRefs({
+      CLASSES: [{ id: 'warrior' }],
+      CLASS_EQUIPMENT: [
+        { id: 'e_none', name: '无限制' },
+        { id: 'e_empty', name: '空数组', classRestriction: [] },
+        { id: 'e_ok', name: '有效', classRestriction: ['warrior'] },
+      ],
+    });
+
+    // 2. Act
+    const count = validateTalentAndClassRefs();
+
+    // 3. Assert：仅 e_ok 计入
+    expect(count).toBe(1);
+    expect(errSpy).not.toHaveBeenCalled();
+    errSpy.mockRestore();
+  });
+
+  it('同一条目内的多个非法职业逐条上报且整条不计有效数', async () => {
+    // 1. Arrange
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { validateTalentAndClassRefs } = await importValidateWithClassRefs({
+      CLASSES: [{ id: 'warrior' }],
+      CLASS_EQUIPMENT: [
+        { id: 'e_multi', name: '多职业', classRestriction: ['warrior', 'mage', 'monk'] },
+      ],
+    });
+
+    // 2. Act
+    const count = validateTalentAndClassRefs();
+
+    // 3. Assert：合法项不掩盖非法项
+    expect(count).toBe(0);
+    const logged = errSpy.mock.calls.flat().map(String).join('\n');
+    expect(logged).toContain('包含不存在的职业 "mage"');
+    expect(logged).toContain('包含不存在的职业 "monk"');
+    expect(logged).not.toContain('"warrior"');
+    errSpy.mockRestore();
+  });
+
+  it('真实配置数据集的职业限制数组全部有效', () => {
+    // 全量真实数据：26 件职业专属装备 + 195 件套装部件 + 套装单值
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const count = validateTalentAndClassRefs();
+    expect(errSpy).not.toHaveBeenCalled();
+    expect(count).toBeGreaterThan(0);
     errSpy.mockRestore();
   });
 });
