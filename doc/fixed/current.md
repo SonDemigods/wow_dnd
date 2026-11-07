@@ -1,6 +1,6 @@
 # 当前待修复问题
 
-> 最近批次：2026-11-05 第十八轮 全项目玩法逻辑一致性与流程完整性复查，共 **30 项**（P1 3 项 / P2 12 项 / P3 15 项）；已分三批修复归档 —— 第一批「数据落库字段丢失」4 项（P18-001 / 002 / 003 / 015）、第二批「可刷取与经济 / 边界校验」5 项（P18-005 / 006 / 007 / 019 / 022）、第三批「口径一致性 / 边界钳制 / 无读路径配置」5 项（P18-004 / 011 / 012 / 013 / 025），**剩余 16 项待修复（P2 4 项 / P3 12 项）**
+> 最近批次：2026-11-05 第十八轮 全项目玩法逻辑一致性与流程完整性复查，共 **30 项**（P1 3 项 / P2 12 项 / P3 15 项）；已分四批修复归档 —— 第一批「数据落库字段丢失」4 项（P18-001 / 002 / 003 / 015）、第二批「可刷取与经济 / 边界校验」5 项（P18-005 / 006 / 007 / 019 / 022）、第三批「口径一致性 / 边界钳制 / 无读路径配置」5 项（P18-004 / 011 / 012 / 013 / 025）、第四批「状态流转断层 / 先变更后校验 / 交互缺口」11 项（P18-008 / 009 / 010 / 014 / 016 / 017 / 018 / 020 / 021 / 028 / 029），**剩余 5 项待修复（全部 P3）**
 > 本轮方法：五组并行深审（战斗核心 / 成长与物品 / 玩法循环 / 数据与配置 / UI 与横切）+ 主代理逐条回读源码复核；跨组独立命中同一问题（如装备 `effects` 落库缺失）视为高置信
 > 定位说明：第十七轮 31 项已全部清零并归档（见文末「已修复批次」），本轮为新一轮全量审查
 > 归档目录：[doc/fixed/](./)
@@ -9,94 +9,21 @@
 
 ## 分类索引
 
-> 首批（数据落库字段丢失 4 项）、次批（可刷取与经济 / 边界校验 5 项）与第三批（口径一致性 5 项）的条目行已移出：
-> 分别见 [fixed_20261106085013.md](./fixed_20261106085013.md)、[fixed_20261106103733.md](./fixed_20261106103733.md)
-> 与 [fixed_20261106132321.md](./fixed_20261106132321.md)。
-> 剩余条目不再有跨类别重复归属，故下表项数之和（16）等于待修复总数。
+> 首批（数据落库字段丢失 4 项）、次批（可刷取与经济 / 边界校验 5 项）、第三批（口径一致性 5 项）与第四批（状态流转与交互断层 11 项）的条目行已移出：
+> 分别见 [fixed_20261106085013.md](./fixed_20261106085013.md)、[fixed_20261106103733.md](./fixed_20261106103733.md)、
+> [fixed_20261106132321.md](./fixed_20261106132321.md) 与 [fixed_20261107103726.md](./fixed_20261107103726.md)。
+> 剩余条目不再有跨类别重复归属，故下表项数之和（5）等于待修复总数。
 
 | 类别 | 编号 | 项数 |
 |------|------|------|
-| 状态流转冲突与并发竞态 | P18-008 / 016 / 017 / 027 | 4 |
-| 异常分支未覆盖与静默失败 | P18-009 / 010 / 020 / 021 | 4 |
+| 状态流转冲突与并发竞态 | P18-027 | 1 |
 | 边界条件与校验不完整 | P18-023 | 1 |
-| 死配置 / 死 API / 无读路径 | P18-024 / 026 / 029 | 3 |
-| 交互断层与缓存/完成判定收口 | P18-014 / 018 / 028 | 3 |
+| 死配置 / 死 API / 无读路径 | P18-024 / 026 | 2 |
 | 代码规范与门禁 | P18-030 | 1 |
 
 ---
 
-## P2（逻辑错误 / 明显体验问题，4 项）
-
-### P18-008 区域切换「取消」后地图与探索进度口径分裂，且每次重进都重复弹窗
-
-- 模块：地图 / 探索 / UI
-- 位置：[MapView.vue](file:///d:/openSource/wow_dnd/src/components/MapView.vue#L309-L321)、[map/store.ts](file:///d:/openSource/wow_dnd/src/modules/map/store.ts#L220-L254)（`enterZone` 第 234 行同步改 `currentLocation` 并立即落库）、[ExplorationView.vue](file:///d:/openSource/wow_dnd/src/components/ExplorationView.vue#L467-L508)（`@cancel` 仅 `pendingSwitchAreaId = null`）
-- 表现：玩家在区域 A 有未完成进度 → 地图页点区域 B 确认 → `enterZone(B)` 已把 `currentLocation` 改为 B 并写 DB → 切到探索页签 → `initExploration` 发现 `currentAreaId(A) !== B` 且进度未完成 → 弹「切换将丢弃进度」确认 → 玩家点**取消**，`enterArea` 未调用，网格仍是 A。但顶栏「区域:」、`ProgressPopup :current-area` 显示 B，探索区配色主题（取 `currentAreaId`）是 A；此后每次从地图切回探索都再弹一次同样的确认（`currentAreaId` 永不追平）。
-- 影响：确认框语义是「是否放弃旧区域进度」，但「是否进入新区域」在地图页签已既成事实且已持久化 —— 取消并不能真正取消。玩家看到「区域: B」却在 A 的格子上刷进度，区域日志落点（`addItem` 记录 `currentLocation.name`）与显示错位，重复弹窗构成流程死循环。
-- 修复建议：二选一。(a) 把未完成进度确认前移到 `MapView.onConfirmEnter` 内（`enterZone` 之前），取消则根本不写 `currentLocation`；(b) `@cancel` 改为调用真正的回退函数（`mapStore` 提供 `revertLocation(areaId)`，同步改内存 + `saveCurrentLocationId`），不要只用 `pendingSwitchAreaId = null` 收尾。
-
-### P18-009 战斗内「解散宠物」失败被完全静默，按钮可点但无任何反应
-
-- 模块：战斗 / 宠物 / UI
-- 位置：[CombatPopup.vue](file:///d:/openSource/wow_dnd/src/components/popup/CombatPopup.vue#L725-L730)（`handlePetDismiss` 缺 `else` 分支）；对照同文件 `handlePetSummon`（:712-722，P15-991 已补 toast）；`combat/store.ts` 的 `dismissPet`（四条拒绝分支均带中文 `message`）；`PetSummonPopup.vue` 的 `dismiss-btn` 仅按 `hasActivePet` 渲染
-- 表现：`handlePetDismiss` 只在 `result.success` 时关窗。`dismissPet` 的四种拒绝（非本回合 / 初始化中 / 正在执行行动 / 被控制）的 `message` 全部丢弃。且 `openPetSummonPopup` 只校验 `canAct = isPlayerTurn && isFighting && !isAnimating`，**不含** store 侧 `effectRegistry.getDisabledActions(...).skipTurn` 控制检查，玩家被眩晕/冰冻时按钮仍高亮可点，点击后 store 拒绝 → 既无 toast 也不关窗。
-- 影响：与 P15-991 同一模式的漏项，玩家会反复点击、认为界面卡死。
-- 修复建议：补 `else { useToast().show({ message: result.message || '解散宠物失败', type: 'danger' }) }` 并与 `handlePetSummon` 对称关窗；更彻底做法是给 `PetSummonPopup` 增加 `canDismiss` prop，由 CombatPopup 用含 `skipTurn` 的同口径判定驱动按钮 `disabled`。
-
-### P18-010 技能槽满时「记忆」先遗忘旧技能并先弹成功提示，装备失败造成不可逆丢失
-
-- 模块：技能 / UI
-- 位置：[SkillsPopup.vue](file:///d:/openSource/wow_dnd/src/components/popup/SkillsPopup.vue#L232-L262)（槽满分支 :240-256）；`useSkillBar.equipSkill` 存在多条 `return false` 拒绝路径
-- 表现：4 槽全满时 `findEmptySlot()` 返回 `-1` → 走替换分支：第 244 行 `await unequipSkill(skillAtSlot0)` 已把 0 号槽技能遗忘并持久化 → 第 246-252 行**无条件**弹「已记忆「新」，并替换「旧」」→ 第 253 行才 `await equipSkill(skillId, 0)`，返回 false 时第 257 行再弹「技能记忆失败」。
-- 影响：一旦第 3 步被 store 拒绝（配置/等级/查重任一口径与 UI 的 `canUnlock` 不完全一致，或抛错被 catch），玩家净损失一个技能位且新技能没记住，屏幕上先后出现两条互相矛盾的提示；持久化已完成，重开弹窗也无法回滚。
-- 修复建议：改为「先判定、后变更」——把 `equipSkill` 可行性预检抽成 store 纯函数 `canEquipSkill(skillId, slot)`，动 0 号槽前完成校验；或在 store 内提供原子化 `replaceSkillAtSlot(slot, skillId)`（内部先算后写、失败不留痕）。成功 toast 必须移到 `equipSkill` 返回 true 之后。
-
-### P18-014 导入备份 / 全量迁移后不失效模板缓存，也不发数据更新事件
-
-- 模块：数据层 / 存档管理
-- 位置：[ArchiveManagerPopup.vue](file:///d:/openSource/wow_dnd/src/components/popup/ArchiveManagerPopup.vue#L189-L192)（`refreshData()` 只做 `baseStore.loadAllData()` + `loadCharacterList()`）、`migrations/service.ts:121-129`；全库唯一缓存失效入口是 `admin/store.ts` 的 `invalidateConfigCache`（:297-309）
-- 表现：`DATA_IMPORTED` 的唯一订阅方是 `audio/service.ts`（播音效）；`GAME_DATA_UPDATED` 仅由 `initializeData` / `reinitializeData` 发出。导入与迁移两条全量改写路径都不经过任何缓存失效入口。
-- 影响：导入一份改过配置的存档（或跑完版本迁移）后，DB 已是新配置而内存仍是旧代 —— 物品/装备模板（名称、图标、`bonus`、`capabilities`）、天赋树、职业被动、套装定义继续按旧值渲染与结算；期间任何落库（如 `persistCharacter` 按旧模板算出的 `bonusStats`）都会把旧配置固化进玩家 C 层数据，只有刷新页面才一致。
-- 修复建议：在 `data` 模块导出公共入口 `invalidateAllConfigCaches()`（`unifiedItemTemplateCache.invalidate()` + `configCache.invalidate()` + `inventoryStore.loadItemTemplates()`），在 `ImportService.importData` 成功后、`MigrationService.runStartupMigration` 成功后各调一次，并收口 `DATA_IMPORTED` 的订阅方，避免「只有 initializer 会通知」的分叉。
-
----
-
-## P3（影响低，12 项）
-
-### P18-016 `enterArea` / `init` 未清理挂起态，`onBattleResult` 不校验区域归属
-
-- 模块：探索 / 战斗衔接
-- 位置：[exploration/store.ts](file:///d:/openSource/wow_dnd/src/modules/exploration/store.ts#L497-L506)（`enterArea` 只重置 areaId/grid/位置/visitedCells/campUsed/bossDefeated/completion/isExploring）与 `reset()`（:855-872 清全）、`onBattleResult`（:780-833）
-- 表现：`enterArea` 与 `init` 都不清理 `pendingBattleCell` / `previousPosition` / `pendingEventCell` / `pendingEvents`，而 `ExplorationView.vue` 是直接调 `enterArea` 切区域、不经过 `reset()`；`onBattleResult` 仅按坐标 `grid.value[y]?.[x]` 取格，不校验坐标是否属于登记时的网格。战斗挂起期间切区域（或 init 重载网格）后，迟到的 `COMBAT_END` 会把**新区域同坐标格**误标 `completed`；若该格为 Boss 格则直接 `bossDefeated = true` → `checkCompletion` 判定完成 → `mapStore.markZoneCompleted` 回写通关态。`previousPosition` 残留还会把失败回退传送到上一区域的旧坐标。
-- 修复建议：`enterArea` 起始处显式清理四项挂起态（或复用 `reset()` 的状态收口子集）；`pendingBattleCell` 增设 `areaId` 字段，`onBattleResult` 首行校验 `cellCoords.areaId === currentAreaId.value`，不匹配则丢弃并 `errorReporter.report`。
-
-### P18-017 战斗中刷新页面丢失 `pendingBattleCell` / `previousPosition`，怪物格状态与战斗结果不一致
-
-- 模块：探索 / 存档
-- 位置：[exploration/store.ts](file:///d:/openSource/wow_dnd/src/modules/exploration/store.ts#L741-L748)（移动到怪物格先推进 `playerPosition` 并 `persistState`，而挂起态为运行时态不入库）、`onBattleResult` 首行 `if (!cellCoords) return`（:781-782）
-- 表现：战斗中刷新页面后，玩家恢复时**站在未击败的怪物格上**（`explored=true, completed=false`），两个挂起态双双丢失。站在怪物格上时 UI 点击当前格只放行 shop/board/rest（:724-729）→ 返回 false，必须先离开再走回来才能重新挑战，交互表现错乱；`previousPosition` 丢失使「失败回退到原位」语义失效。若战斗侧另有恢复并补发 `COMBAT_END`，`onBattleResult` 会静默丢弃结果，怪物格永不 `completed`，与战斗已发奖励不一致。
-- 修复建议：怪物/Boss 格触发战斗时改为「不落库位置推进」——把 `playerPosition` 推进与 `pendingBattleCell` 一起作为运行时态，战斗结果确定后再落库最终位置；或在 storage 中持久化两者，`init` 恢复时对二者做一致性校验。
-
-### P18-018 `revealGrid` 的死亡分支漏调 `checkCompletion()`
-
-- 模块：探索
-- 位置：[exploration/store.ts](file:///d:/openSource/wow_dnd/src/modules/exploration/store.ts#L670-L677)（`shouldHandleDeath` 分支 `refreshGrid + persistState` 后直接 `return true`）；对照正常路径 :692、失败/胜利路径 :811/:828、Boss 路径 :1120
-- 表现：该分支前一行已把最后一格置 `explored=true` 并递增 `visitedCells`，但完成判定被跳过。`checkCompletion` 全库仅 4 个调用点，`init` 不调用，`explorationComplete` 也不会重算 —— 玩家在「只剩最后一格未探索」时被陷阱/事件打死，若此后不再产生成功移动或就此退出，`explorationComplete` 与 `mapStore.markZoneCompleted` 均不回写，区域在大地图上停留「未完成」，下游解锁链受影响。
-- 修复建议：`return true` 前补 `checkCompletion()`（与 :692/:811/:828 同口径），或把 `checkCompletion()` 上移到 `refreshGrid()` 之前统一收口。
-
-### P18-020 库存扣减 best-effort 失败时把空列表写入 `currentItems`，商店面板瞬间清空
-
-- 模块：商店
-- 位置：[shop/store.ts](file:///d:/openSource/wow_dnd/src/modules/shop/store.ts#L568-L605)（生成商品路径中 `storage` 为 null 或缺该 `itemId` 时 `generated` 保持 null，购买仍放行）、`:670-673`（`currentItems.value = mergeItems([])`）
-- 表现：两个失败分支（注释明示 best-effort 不回滚）之后，`currentGenerated` 为 null → 当前商品列表被置空。玩家看到商店被搬空，重新 `openShop` 后商品又全部出现（DB 未变），易诱发重复购买同一物品。
-- 修复建议：失败分支不把 null 写入 `currentItems` —— `const currentGenerated = isBuyback ? await getShopItems(...) : (generated ?? await shopDbService.getShopItems(shopId, ...))`，取不到 DB 数据时保留原 `currentItems` 不动。
-
-### P18-021 `applyPreset` 先扣费洗点后逐点 `learn` 且丢弃返回值，预设未过迁移与钳制
-
-- 模块：角色 / 天赋
-- 位置：[talents/store.ts](file:///d:/openSource/wow_dnd/src/modules/character/talents/store.ts#L489-L498)（扣费在 :432-441；`presets` 在 :214-215 是 `charData.talentPresets` 原样透传）
-- 表现：`applyPreset` 先 `await resetAllAllocations()`（内部 `spendGold` 已扣金币、旧构筑已清空），再逐点 `learn`，布尔返回值被完全丢弃；而 `presets` 未过 `TALENT_ID_MIGRATIONS` 与 `maxRank` 钳制（`allocations` 走了，预设没走）。预设含旧 ID / 超额 rank / 已删除项时，金币已付、旧构筑已洗、新构筑只落地一部分，剩余天赋点滞留且界面无提示，玩家只能再付一次洗点费。
-- 修复建议：`applyPreset` 前对 preset 复用 `initialize` 的迁移 + 钳制逻辑；`learn` 返回 false 累计计数，结束后 `spentPoints < 预设总点数` 时 `errorReporter` 上报 + toast 明确「已按可学部分应用，剩余 X 点」；更严格做法是先 dry-run 校验可完整应用再扣费。
+## P3（影响低，5 项）
 
 ### P18-023 装备 / 套装部件的 `classRestriction` 数组未纳入配置校验
 
@@ -127,20 +54,6 @@
 - 表现：双击保存或连按 Ctrl+S 会并发进入两次 `saveRecord`；新建模式下第二次命中主键冲突抛错 → 被 catch 成「保存失败，请查看控制台」，而此时第一次已成功、列表已刷新，玩家看到凭空一条失败提示，无法判断是否存进去。重置全部配置执行期间再次点击「重置全部配置」→ 第二轮 `resetTable` 与第一轮并发交错（未跑完的表被再次 clear + 写入）；恢复同理可并发触发第二个导入流。
 - 修复建议：`useConfigCrud` 增加 `saving = ref(false)` 并在 `handleFormSubmit` 首行守卫、`finally` 复位；透传给 `AdminForm` 新增 `submitting` prop 用于按钮 `:disabled` 与 Ctrl+S 提前 return。`DashboardPanel` 增加 `resetting` / `importing` ref 绑定 `:disabled` 并显示「重置中 (n/15)」进度（参照 `ArchiveManagerPopup.vue:204` 已有的 `busy` 模式）。
 
-### P18-028 顶栏玩家信息区有可点击 affordance 但无任何点击行为
-
-- 模块：UI
-- 位置：[GameMain.vue](file:///d:/openSource/wow_dnd/src/components/GameMain.vue#L4-L13)（`player-info` 无 `@click`）与 `:372-384`（`cursor: pointer` + `:hover` 高亮）
-- 表现：头像 + 名字 + 等级 + 金币在样式上给了标准可点击暗示，模板却未绑定任何事件，点击与悬停均无反应，而同样信息只在「角色」面板可见。
-- 修复建议：补 `@click="openPopup('character')"`（复用 `useGameActions` 已有 `openPopup`，与底部导航「角色」同一路径）并保留 hover；或直接删掉 `cursor: pointer` 与 `:hover` 规则去掉虚假 affordance。建议前者。
-
-### P18-029 `swapSkills` 只有 store 实现、UI 完全无入口，无法把技能移动到指定已占用槽
-
-- 模块：技能 / UI
-- 位置：[useSkillBar.ts](file:///d:/openSource/wow_dnd/src/modules/skill/composables/useSkillBar.ts#L52-L66)（实现并导出）、`skill/store.ts:64`、`skill/types.ts:245`（`@see swapSkills`）；`SkillsPopup.vue:217-230`
-- 表现：全库 `swapSkills` 除定义/导出/类型注释外零调用方，技能栏模板无任何 `draggable`/`@dragstart` 绑定。目标槽为空时可「选中技能 → 点空槽 → 记忆」，但只要目标槽已被占用，点它会同时把右侧详情切到那个已装备技能、记忆按钮消失 —— 没有任何 UI 路径能把技能移动到指定已占用槽或交换两槽顺序，只能逐个遗忘再重记，且重记会落到第一个空槽（或触发 P18-010 的 0 号槽替换），顺序不可控。
-- 修复建议：优先补 UI —— 点槽位后详情面板出现「移动到该槽」按钮，内部调 `skillsStore.swapSkills` / `equipSkill(skillId, index)`；若确认不做该功能，则删除 `useSkillBar.swapSkills`、`store.ts:64` 导出与 `types.ts:245` 的 `@see` 引用，避免死 API 被当作有效能力引用。
-
 ### P18-030 `config_classes.ts` 文件头累积 4 个 BOM，唯一一条 ESLint error 使 lint 门禁失败
 
 - 模块：配置 / 代码规范
@@ -156,7 +69,7 @@
 1. ~~**第一批（数据损坏，须先做）**：P18-001 → P18-015（字段级补齐，是 P18-001 在老存档上生效的前提）→ P18-002 → P18-003~~ —— **已完成**（[fixed_20261106085013.md](./fixed_20261106085013.md)）
 2. ~~**第二批（可刷取与经济）**：P18-005 → P18-006 → P18-007 → P18-022 → P18-019~~ —— **已完成**（[fixed_20261106103733.md](./fixed_20261106103733.md)）
 3. ~~**第三批（口径一致性）**：P18-004 → P18-011 → P18-012 → P18-013 → P18-025~~ —— **已完成**（[fixed_20261106132321.md](./fixed_20261106132321.md)）
-4. **第四批（状态流转与交互断层）**：P18-008 → P18-016 → P18-017 → P18-014 → P18-009 → P18-010 → P18-020 → P18-021 → P18-018 → P18-028 → P18-029
+4. ~~**第四批（状态流转与交互断层）**：P18-008 → P18-016 → P18-017 → P18-014 → P18-009 → P18-010 → P18-020 → P18-021 → P18-018 → P18-028 → P18-029~~ —— **已完成**（[fixed_20261107103726.md](./fixed_20261107103726.md)）
 5. **第五批（架构卫生）**：P18-023 → P18-024 → P18-026 → P18-027 → P18-030
 
 长线课题（非缺陷）：商店价格曲线统一经济重平衡。
@@ -243,6 +156,7 @@
 
 | 轮次 | 归档 | 项数 |
 |------|------|------|
+| 2026-11-07（第十八轮 第四批：状态流转断层 / 先变更后校验 / 交互缺口 11 项——探索页取消区域切换改为真正回退 `currentLocation`（新增 `mapStore.revertLocation` + `persistCurrentLocationId` 收口落库）、挂起态清理收口为 `clearPendingStates`（`enterArea` / `reset` / `dispose` 同一子集）+ `pendingBattleCell.areaId` 区域归属守卫、P18-017 反转 P15-613 落库时机（战斗不落库，由 `onBattleResult` 收尾）、`revealGrid` 死亡分支补 `checkCompletion`、新增装配层 `RuntimeCacheService` 并把 `DATA_IMPORTED` 收口到数据层（导入 / 迁移 / 修复基础数据三路径共用）、`handlePetDismiss` 补对称失败反馈、商店 best-effort 取不到权威列表不再清空 `currentItems`、`applyPreset` 改先归一化 + dry-run 后扣费（新增 `normalizeAllocations` / `planPresetLearning` / `ApplyPresetResult`）、技能槽满改 `replaceSkillAtSlot` 原子替换（先判定后变更）、顶栏玩家信息区接上「角色」面板、`swapSkills` 补「替换/交换槽位」UI 入口；新增 2 测试文件 8 用例 + 既有 41 用例） | [fixed_20261107103726.md](./fixed_20261107103726.md) | 11 |
 | 2026-11-06（第十八轮 第三批：口径一致性 5 项——天赋资源减免收口为 `getEffectiveSkillCost` 单一算式并贯穿前置校验 / `canCastSkill` / UI 折后文案、天赋 `initialize` 钳制越界 rank 后回退 `bonusStats` 差额并落库、`removeBonus` 下溢可观测化（新增 `computeSwallowedBonusRemoval` + `errorReporter` 上报）、普攻 `COMBAT_CRITICAL_HIT` 改防御后实际伤害、`config_class_equipment` 退出 `CONFIG_TABLES` 收口为备份镜像（15→14 张，同步引用图与 `validateItemRefs` 的 itemId 全集）；新增 2 测试文件 16 用例 + 既有 18 用例） | [fixed_20261106132321.md](./fixed_20261106132321.md) | 5 |
 | 2026-11-06（第十八轮 第二批：可刷取与经济 / 边界校验 5 项——商店买空不再全量重生成（保留刷新计时与限购计数）、消耗品改「消耗前置」根治白拿效果、`computeStackResult` 钳制超堆上限脏数据 + `initialize` 拆分对账 + `organizeInventory` 容量守卫、`addItem` 新增 `skipCollectNotify` 根治穿卸刷收集、商店商品生成按角色可穿戴等级过滤（新增 `SHOP_LEVEL_OVERBUY_SLACK`）；新增 22 用例） | [fixed_20261106103733.md](./fixed_20261106103733.md) | 5 |
 | 2026-11-06（第十八轮 第一批：数据落库字段丢失全 4 项——装备模板 `effects` 读写双侧补齐、`saveCharacterListItem` 改 Dexie 部分更新根治整行覆盖丢字段、后台「装备」恢复默认值补 `SET_PARTS` 数据源、新增 `SEED_FIELD_BACKFILL_VERSION` 驱动的既有行字段级补齐；新增 26 用例，含 4 条 DB 往返保真与 15 表 id 集合一致性防回归） | [fixed_20261106085013.md](./fixed_20261106085013.md) | 4 |
@@ -267,6 +181,6 @@
 | 项 | 结果 |
 |------|------|
 | `vue-tsc --noEmit` | 0 错误 |
-| `eslint src test --ext .ts,.vue` | 1 error（P18-030 的 `no-irregular-whitespace`）/ 105 warnings（存量 `no-explicit-any` 等，未列入本轮清单） |
-| `vitest run` | **247 文件 / 6865 用例全绿**（第三批修复后基线；第二批后为 245 文件 / 6832 用例，第一批后为 244 文件 / 6810 用例，第十八轮修复前为 243 文件 / 6784 用例） |
-| 说明 | 第一批修复前的基线全绿而 P18-001（装备 `effects` 落库丢失）在生产路径必然失效，说明现有测试普遍直接构造运行时对象、绕过了「落库 → 读回」保真环节；第一批已成对补齐 DB 往返保真用例（P18-001 / 002）与逐表 id 集合一致性防回归（P18-003），第二批的 P18-005 沿用同一口径（fake-indexeddb 真实买空 → 读回）。第二批另一类教训：P18-006 这类「校验与变更的相对位置」缺陷，只能用**顺序断言**（共享调用数组）而非结果断言来锁住。第三批的教训是**口径类缺陷要收口成单一算式**：P18-004 不是把减免值补进第 123 行就完事，而是让校验与扣除共用 `getEffectiveSkillCost` 并把折后口径继续传到 `canCastSkill` 与 UI 文案，否则下一个入口还会再漏；P18-013 则说明「表能编辑」不等于「有读路径」，收口时连引用图的边（否则删除被不可编辑表永久阻断）与 `validate.ts` 的 itemId 全集一起改，才真正闭环。 |
+| `eslint src test --ext .ts,.vue` | 1 error（P18-030 的 `no-irregular-whitespace`）/ 107 warnings（存量 `no-explicit-any` / `no-unused-vars` 等，未列入本轮清单；第四批逐文件 lint 为 0 error / 0 warning） |
+| `vitest run` | **249 文件 / 6907 用例全绿**（第四批修复后基线；第三批后为 247 文件 / 6865 用例，第二批后为 245 文件 / 6832 用例，第一批后为 244 文件 / 6810 用例，第十八轮修复前为 243 文件 / 6784 用例） |
+| 说明 | 第一批修复前的基线全绿而 P18-001（装备 `effects` 落库丢失）在生产路径必然失效，说明现有测试普遍直接构造运行时对象、绕过了「落库 → 读回」保真环节；第一批已成对补齐 DB 往返保真用例（P18-001 / 002）与逐表 id 集合一致性防回归（P18-003），第二批的 P18-005 沿用同一口径（fake-indexeddb 真实买空 → 读回）。第二批另一类教训：P18-006 这类「校验与变更的相对位置」缺陷，只能用**顺序断言**（共享调用数组）而非结果断言来锁住。第三批的教训是**口径类缺陷要收口成单一算式**：P18-004 不是把减免值补进第 123 行就完事，而是让校验与扣除共用 `getEffectiveSkillCost` 并把折后口径继续传到 `canCastSkill` 与 UI 文案，否则下一个入口还会再漏；P18-013 则说明「表能编辑」不等于「有读路径」，收口时连引用图的边（否则删除被不可编辑表永久阻断）与 `validate.ts` 的 itemId 全集一起改，才真正闭环。第四批的教训有两条：一是**「先判定后变更」要在 store 内原子化**，只在 UI 调整 toast 与调用的先后顺序挡不住不可逆落库 —— P18-010 与 P18-021 都靠把校验抽成纯函数（`canEquipSkill` / `normalizeAllocations` + `planPresetLearning`）后与变更共用同一实现才真正闭环，回归断言要落在「拒绝时状态不变 + 不落库」而不是「提示语正确」；二是**清理与通知的收口点要唯一**，挂起态（P18-016 的 `clearPendingStates`）、数据变更信号（P18-014 的 `DATA_IMPORTED` 由数据层单点发出）一旦由各调用点各写一份子集，漏的那一处就是 bug；反之把收口点放错层（`data` 模块反向依赖 `config` / `inventory`）会制造互指环，应放装配层。 |
