@@ -26,7 +26,9 @@
       <div class="form-footer">
         <span class="shortcut-hint">Esc 取消 · Ctrl+S 保存</span>
         <button class="btn btn-secondary" @click="$emit('cancel')">取消</button>
-        <button class="btn btn-primary" @click="handleSubmit">保存</button>
+        <button class="btn btn-primary" :disabled="submitting" @click="handleSubmit">
+          {{ submitting ? '保存中…' : '保存' }}
+        </button>
       </div>
     </div>
   </div>
@@ -86,6 +88,11 @@ const props = defineProps<{
    * 避免"改 ID → 提交假成功、实际仍写回旧 ID"。
    */
   readOnlyKeys?: string[];
+  /**
+   * P18-027：父级保存是否在途。为 true 时禁用保存按钮并让 Ctrl+S 提前返回，
+   * 避免双击 / 连按快捷键并发进入两次 saveRecord。
+   */
+  submitting?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -198,6 +205,8 @@ function onKeydown(e: KeyboardEvent): void {
   // Ctrl+S / Cmd+S → 保存
   if ((e.ctrlKey || e.metaKey) && e.key === 's') {
     e.preventDefault();
+    // P18-027：保存途中连按快捷键不重复提交（按钮已由 :disabled 拦截鼠标路径）
+    if (props.submitting) return;
     handleSubmit();
   }
 }
@@ -328,6 +337,11 @@ function handleSubmit() {
 
 .btn {
   .admin-btn-base(@spacing-4xl);
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
 
   &-primary {
     background: @accent-color;

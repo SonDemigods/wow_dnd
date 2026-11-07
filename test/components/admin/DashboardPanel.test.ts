@@ -7,6 +7,7 @@
  * 3. 数据概览：总记录数、Top3、空表列表、游戏版本、数据版本（P15-1051）
  * 4. navigate 事件：点击卡片触发
  * 5. 统计加载失败态（P15-1051）：错误横幅渲染、不以 0 冒充空表、errorReporter 中文上报
+ * 6. 批量操作防重入与进度（P18-027）：重置/恢复/备份在途期间的守卫、禁用态与进度文案
  *
  * 使用 createStubPinia 隔离 store，mock backupService/importService。
  */
@@ -16,6 +17,7 @@ import DashboardPanel from '@/components/admin/DashboardPanel.vue';
 import { useAdminStore, CONFIG_TABLES } from '@/modules/admin';
 import { createStubPinia } from '../../utils/setup';
 import { errorReporter } from '@/utils/errorReport';
+import { backupService, importService } from '@/modules/data';
 
 // Mock backupService / importService（从 @/modules/data 统一导出）
 vi.mock('@/modules/data', () => ({
@@ -259,6 +261,95 @@ describe('DashboardPanel 仪表盘面板组件', () => {
       const warning = wrapper.find('.reference-warning');
       expect(warning.exists()).toBe(true);
       expect(warning.text()).toContain('跨表引用');
+    });
+  });
+
+  /**
+   * P18-027：三项快捷操作都是批量写入，此前既无防重入也无进度反馈 ——
+   * 重置全部期间再点一次会让两轮 resetTable 并发交错（未跑完的表被再次 clear + 写入），
+   * 恢复可并发触发第二个导入流，备份连点会导出两份文件。
+   */
+  describe('批量操作防重入与进度（P18-027）', () => {
+    it('重置执行中按钮禁用并显示进度，连点确认不会启动第二轮', async () => {
+      // 1. Arrange：首张表的 resetTable 挂起，等待放行
+      const pinia = createStubPinia();
+      const store = useAdminStore(pinia);
+      let release: () => void = () => {};
+      const gate = new Promise<boolean>(resolve => {
+        release = () => resolve(true);
+      });
+      vi.mocked(store.resetTable).mockReturnValueOnce(gate).mockResolvedValue(true);
+      const wrapper = shallowMount(DashboardPanel, { global: { plugins: [pinia] } });
+
+      // 2. Act：打开确认框 → 连点两次「确认重置全部」
+      const resetBtn = () => wrapper.findAll('.btn-action').find(b => b.text().includes('重置'))!;
+      await resetBtn().trigger('click');
+      const confirmBtn = wrapper.find('.confirm-footer .btn-danger');
+      await confirmBtn.trigger('click');
+      await confirmBtn.trigger('click');
+      await flushPromises();
+
+      // 3. Assert：第二轮被守卫丢弃，按钮进入进度态且禁用
+      expect(store.resetTable).toHaveBeenCalledTimes(1);
+      expect(resetBtn().text()).toContain(`重置中 (0/${CONFIG_TABLES.length})`);
+      expect((resetBtn().element as HTMLButtonElement).disabled).toBe(true);
+
+      release();
+      await flushPromises();
+      expect(store.resetTable).toHaveBeenCalledTimes(CONFIG_TABLES.length);
+      expect(resetBtn().text()).toContain('重置全部配置');
+      expect((resetBtn().element as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('恢复在途时再次选择文件不会触发第二个导入流，文件框被禁用', async () => {
+      // 1. Arrange：importBackup 挂起
+      const pinia = createStubPinia();
+      let release: () => void = () => {};
+      const gate = new Promise<{ success: boolean; error: string }>(resolve => {
+        release = () => resolve({ success: true, error: '' });
+      });
+      vi.mocked(importService.importBackup).mockReturnValueOnce(gate);
+      const wrapper = shallowMount(DashboardPanel, { global: { plugins: [pinia] } });
+      const input = wrapper.find('.hidden-file-input');
+      const file = new File(['{}'], 'backup.json', { type: 'application/json' });
+      Object.defineProperty(input.element, 'files', { value: [file], configurable: true });
+
+      // 2. Act：连选两次文件
+      await input.trigger('change');
+      await input.trigger('change');
+
+      // 3. Assert：第二次被守卫丢弃，输入框在途期间禁用
+      expect(importService.importBackup).toHaveBeenCalledTimes(1);
+      expect((input.element as HTMLInputElement).disabled).toBe(true);
+
+      release();
+      await flushPromises();
+      expect((input.element as HTMLInputElement).disabled).toBe(false);
+    });
+
+    it('备份在途时连点不会导出两份文件', async () => {
+      // 1. Arrange：exportBackup 挂起
+      const pinia = createStubPinia();
+      let release: () => void = () => {};
+      const gate = new Promise<void>(resolve => {
+        release = () => resolve();
+      });
+      vi.mocked(backupService.exportBackup).mockReturnValueOnce(gate);
+      const wrapper = shallowMount(DashboardPanel, { global: { plugins: [pinia] } });
+      const exportBtn = () => wrapper.findAll('.btn-action').find(b => b.text().includes('备份'))!;
+
+      // 2. Act
+      await exportBtn().trigger('click');
+      await exportBtn().trigger('click');
+      await flushPromises();
+
+      // 3. Assert
+      expect(backupService.exportBackup).toHaveBeenCalledTimes(1);
+      expect((exportBtn().element as HTMLButtonElement).disabled).toBe(true);
+
+      release();
+      await flushPromises();
+      expect((exportBtn().element as HTMLButtonElement).disabled).toBe(false);
     });
   });
 });

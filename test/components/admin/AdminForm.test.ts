@@ -369,4 +369,51 @@ describe('AdminForm 通用表单弹窗组件', () => {
       expect(wrapper.find('.field-error').exists()).toBe(false);
     });
   });
+
+  /**
+   * P18-027：保存按钮此前无 :disabled、Ctrl+S 无守卫，双击或连按快捷键会并发进入
+   * 两次 saveRecord（新建模式第二次撞主键 → 凭空一条「保存失败」提示）。
+   * 现由父级透传 submitting 关闭这两条重入路径。
+   */
+  describe('保存中防重入（submitting，P18-027）', () => {
+    it('submitting 时保存按钮禁用且文案切到「保存中…」', () => {
+      // Arrange & Act
+      const wrapper = mount(AdminForm, {
+        props: { visible: true, title: '新建', fields: baseFields, submitting: true },
+      });
+
+      // Assert
+      const btn = wrapper.find('.form-footer .btn-primary');
+      expect((btn.element as HTMLButtonElement).disabled).toBe(true);
+      expect(btn.text()).toContain('保存中');
+    });
+
+    it('submitting 时点击保存不再 emit submit', async () => {
+      const wrapper = mount(AdminForm, {
+        props: { visible: true, title: '新建', fields: baseFields, submitting: true },
+      });
+
+      await wrapper.find('.form-footer .btn-primary').trigger('click');
+
+      expect(wrapper.emitted('submit')).toBeUndefined();
+    });
+
+    it('submitting 时 Ctrl+S 提前返回，未提交时仍可正常保存', async () => {
+      // Arrange：保存中
+      const wrapper = mount(AdminForm, {
+        props: { visible: true, title: '新建', fields: baseFields, submitting: true },
+      });
+
+      // Act：连按 Ctrl+S
+      await wrapper.find('.form-dialog').trigger('keydown', { ctrlKey: true, key: 's' });
+
+      // Assert：快捷键路径同样被拦截
+      expect(wrapper.emitted('submit')).toBeUndefined();
+
+      // 复位后（父级 saving 归 false）同一实例仍可正常提交
+      await wrapper.setProps({ submitting: false });
+      await wrapper.find('.form-dialog').trigger('keydown', { ctrlKey: true, key: 's' });
+      expect(wrapper.emitted('submit')).toHaveLength(1);
+    });
+  });
 });

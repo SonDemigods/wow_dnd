@@ -123,6 +123,7 @@
       :fields="currentFormFields"
       :initial-data="store.editingRecord"
       :read-only-keys="formReadOnlyKeys"
+      :submitting="saving"
       @submit="handleFormSubmit"
       @cancel="store.closeForm"
     />
@@ -165,6 +166,7 @@ const { currentColumns, currentFormFields, currentDbTable } = useConfigTableMeta
 const {
   showDeleteConfirm,
   referenceWarning,
+  saving,
   handleCreate,
   handleEdit,
   handleDelete,

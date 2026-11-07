@@ -71,15 +71,25 @@
     <div class="quick-actions-section">
       <h3 class="section-title">快捷操作</h3>
       <div class="quick-actions">
-        <button class="btn btn-action" @click="handleExportBackup">
-          全局备份
+        <button class="btn btn-action" :disabled="exporting" @click="handleExportBackup">
+          {{ exporting ? '备份中…' : '全局备份' }}
         </button>
-        <label class="btn btn-action">
-          全局恢复
-          <input type="file" accept=".json" class="hidden-file-input" @change="handleImportBackup" />
+        <label class="btn btn-action" :class="{ 'btn-busy': importing }">
+          {{ importing ? '恢复中…' : '全局恢复' }}
+          <input
+            type="file"
+            accept=".json"
+            class="hidden-file-input"
+            :disabled="importing"
+            @change="handleImportBackup"
+          />
         </label>
-        <button class="btn btn-action btn-danger" @click="showResetAllConfirm = true">
-          重置全部配置
+        <button
+          class="btn btn-action btn-danger"
+          :disabled="resetting"
+          @click="showResetAllConfirm = true"
+        >
+          {{ resetting ? `重置中 (${resetDone}/${configTables.length})` : '重置全部配置' }}
         </button>
       </div>
     </div>
@@ -202,23 +212,43 @@ const emptyTables = computed(() => {
 
 // ==================== 快捷操作 ====================
 
+/**
+ * P18-027：三项快捷操作都是「不可中途干预」的批量写入，此前无任何 in-flight 守卫：
+ * - 重置全部：确认框立刻关闭后 for 串行 await resetTable 15 次，期间再点一次会让第二轮
+ *   resetTable 与第一轮并发交错（未跑完的表被再次 clear + 写入）；
+ * - 全局恢复：文件选择框可再次打开，第二个导入流可与第一个交错；
+ * - 全局备份：连点会并发导出两份文件。
+ * 三个标志同时充当按钮禁用态与进度文案来源（参照 ArchiveManagerPopup 的 busy 模式）。
+ */
+const exporting = ref(false);
+const importing = ref(false);
+const resetting = ref(false);
+/** 重置进度：已完成表数（按钮文案显示「重置中 (n/15)」） */
+const resetDone = ref(0);
+
 /** 全局备份 */
 async function handleExportBackup(): Promise<void> {
+  if (exporting.value) return;
+  exporting.value = true;
   try {
     await backupService.exportBackup();
     useToast().show({ message: '全局备份已下载', type: 'success', duration: 2000 });
   } catch (e) {
     console.error('[DashboardPanel] 全局备份失败:', e);
     useToast().show({ message: '备份失败，请查看控制台', type: 'danger', duration: 3000 });
+  } finally {
+    exporting.value = false;
   }
 }
 
 /** 全局恢复 */
 async function handleImportBackup(e: Event): Promise<void> {
+  if (importing.value) return;
   const target = e.target as HTMLInputElement;
   const file = target.files?.[0];
   if (!file) return;
   target.value = '';
+  importing.value = true;
 
   try {
     const result = await importService.importBackup(file);
@@ -232,40 +262,50 @@ async function handleImportBackup(e: Event): Promise<void> {
   } catch (e) {
     console.error('[DashboardPanel] 全局恢复失败:', e);
     useToast().show({ message: '恢复失败，请查看控制台', type: 'danger', duration: 3000 });
+  } finally {
+    importing.value = false;
   }
 }
 
 /** 确认重置全部配置 */
 async function confirmResetAll(): Promise<void> {
+  if (resetting.value) return;
   showResetAllConfirm.value = false;
+  resetting.value = true;
+  resetDone.value = 0;
   let success = 0;
   let fail = 0;
 
-  for (let i = 0; i < configTables.length; i++) {
-    try {
-      const result = await store.resetTable(configTables[i].key);
-      if (result) success++;
-      else fail++;
-    } catch {
-      fail++;
+  try {
+    for (let i = 0; i < configTables.length; i++) {
+      try {
+        const result = await store.resetTable(configTables[i].key);
+        if (result) success++;
+        else fail++;
+      } catch {
+        fail++;
+      }
+      resetDone.value = i + 1;
     }
-  }
 
-  if (fail > 0) {
-    useToast().show({
-      message: `重置完成：成功 ${success} 表，失败 ${fail} 表`,
-      type: 'danger',
-      duration: 4000,
-    });
-  } else {
-    useToast().show({
-      message: `已重置全部 ${success} 张配置表`,
-      type: 'success',
-      duration: 2000,
-    });
-  }
+    if (fail > 0) {
+      useToast().show({
+        message: `重置完成：成功 ${success} 表，失败 ${fail} 表`,
+        type: 'danger',
+        duration: 4000,
+      });
+    } else {
+      useToast().show({
+        message: `已重置全部 ${success} 张配置表`,
+        type: 'success',
+        duration: 2000,
+      });
+    }
 
-  await refreshStats();
+    await refreshStats();
+  } finally {
+    resetting.value = false;
+  }
 }
 </script>
 
@@ -466,6 +506,17 @@ async function confirmResetAll(): Promise<void> {
 
     &:hover {
       background: rgba(255, 68, 68, 0.25);
+    }
+  }
+
+  // P18-027：批量操作在途期间的禁用态（label 无法用 :disabled，故用 .btn-busy）
+  &:disabled,
+  &-busy {
+    opacity: 0.5;
+    cursor: not-allowed;
+
+    &:hover {
+      opacity: 0.5;
     }
   }
 }
