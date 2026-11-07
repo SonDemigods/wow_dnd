@@ -752,6 +752,85 @@ describe('useExplorationStore - 探索 Store', () => {
     });
   });
 
+  // -------------------- 挂起态收口与迟到战斗结果守卫（P18-016） --------------------
+  describe('挂起态收口与迟到战斗结果守卫（P18-016）', () => {
+    it('enterArea 换新网格时清理挂起战斗（旧坐标不再阻塞新区域移动）', async () => {
+      const store = useExplorationStore();
+      store.$patch({
+        currentAreaId: 'forest',
+        pendingBattleCell: { x: 2, y: 0, areaId: 'forest' },
+      });
+
+      await store.enterArea('azuremyst');
+
+      expect(store.pendingBattleCell).toBeNull();
+      // 挂起战斗未清理时 movePlayer 会一律返回 false（探索死锁）
+      expect(await store.movePlayer(1, 0)).toBe(true);
+    });
+
+    it('enterArea 关键内容查询抛错时保留挂起态（失败路径不改状态，旧网格仍可正常结算）', async () => {
+      vi.mocked(crossModuleQuery.getLocationData).mockRejectedValueOnce(new Error('查询失败'));
+      const store = useExplorationStore();
+      store.$patch({
+        currentAreaId: 'forest',
+        pendingBattleCell: { x: 0, y: 0, areaId: 'forest' },
+      });
+
+      await expect(store.enterArea('azuremyst')).rejects.toThrow('查询失败');
+
+      // P15-955 的"失败路径不改状态"同样适用于挂起态：旧区域网格仍在，
+      // 迟到的战斗结果仍应能落到原格子上
+      expect(store.pendingBattleCell).toEqual({ x: 0, y: 0, areaId: 'forest' });
+    });
+
+    it('战斗结果区域归属不符时丢弃、上报且不改新区域同坐标格', async () => {
+      const errSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const store = useExplorationStore();
+      const monsterCell = makeCell({ x: 0, y: 0, type: 'monster', accessible: true, monsterId: 'goblin' });
+      store.$patch({ grid: makeSingleCellGrid(monsterCell), currentAreaId: 'forest' });
+      await store.revealGrid(0, 0);
+      // 战斗挂起期间切到另一区域：同坐标这次是 Boss 格
+      const bossCell = makeCell({ x: 0, y: 0, type: 'boss', accessible: true, monsterId: 'dragon' });
+      store.$patch({ currentAreaId: 'azuremyst', grid: makeSingleCellGrid(bossCell) });
+
+      await store.onBattleResult(true);
+
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(String(errSpy.mock.calls[0][2]?.context)).toContain('战斗结果区域归属不符');
+      // 新区域同坐标格未被误标，Boss 未被判击败，通关态未回写
+      expect(store.getGridCell(0, 0)?.completed).toBe(false);
+      expect(store.bossDefeated).toBe(false);
+      expect(store.explorationComplete).toBe(false);
+      expect(mocks.mapStore.markZoneCompleted).not.toHaveBeenCalled();
+      expect(explorationDbService.saveExplorationData).not.toHaveBeenCalled();
+      expect(store.pendingBattleCell).toBeNull();
+      errSpy.mockRestore();
+    });
+  });
+
+  // -------------------- 死亡分支完成判定（P18-018） --------------------
+  describe('死亡分支完成判定（P18-018）', () => {
+    it('最后一格探索中死亡仍收口完成判定并回写 completedZones', async () => {
+      vi.mocked(dispatchCellEvent).mockResolvedValueOnce({ completed: true, shouldHandleDeath: true });
+      const store = useExplorationStore();
+      store.$patch({
+        currentAreaId: 'forest',
+        grid: makeSingleCellGrid(makeCell({ x: 0, y: 0, type: 'trap', accessible: true })),
+        playerPosition: { x: 0, y: 0 },
+        visitedCells: 0,
+      });
+
+      const revealed = await store.revealGrid(0, 0);
+
+      expect(revealed).toBe(true);
+      // 漏调 checkCompletion 时：该格已置 explored 且是最后一格，但区域停留「未完成」
+      expect(store.getGridCell(0, 0)?.explored).toBe(true);
+      expect(store.explorationComplete).toBe(true);
+      expect(mocks.mapStore.markZoneCompleted).toHaveBeenCalledWith('forest');
+      expect(mocks.characterStore.handleDeath).toHaveBeenCalledTimes(1);
+    });
+  });
+
   // -------------------- Actions：useCamp --------------------
   describe('Actions：useCamp', () => {
     it('campUsed 已为 true 时直接返回不执行', async () => {
@@ -1596,11 +1675,12 @@ describe('useExplorationStore - 探索 Store', () => {
     });
   });
 
-  // -------------------- Actions：战斗/移动挂起时的持久化时机（P15-613） --------------------
-  describe('Actions：战斗/移动挂起时的持久化时机（P15-613）', () => {
-    it('揭示 boss 格触发战斗后立即持久化（战斗中刷新不回退）', async () => {
-      // Arrange：已登录角色 + 可访问的 boss 格（pendingBattleCell 为运行时态不入库，
-      // explored/挂起状态必须先落库，否则战斗中刷新会回退并可重触发战斗）
+  // -------------------- Actions：战斗/移动挂起时的持久化时机（P15-613 / P18-017） --------------------
+  describe('Actions：战斗/移动挂起时的持久化时机（P15-613 / P18-017）', () => {
+    it('揭示 boss 格触发战斗时不落库（P18-017 反转 P15-613：刷新后回到战前位置而非站上怪物格）', async () => {
+      // Arrange：已登录角色 + 可访问的 boss 格。战斗状态本身不入档，刷新必然丢战斗，
+      // 若把"已推进到 boss 格"先行落库，恢复后玩家会站在未击败的 boss 格上且
+      // 点当前格被 movePlayer 拒绝（只放行 shop/board/rest），必须先走开再走回来
       mocks.gameStore.currentCharacterId = 'char_1';
       const saveSpy = vi.mocked(explorationDbService.saveExplorationData);
       const store = useExplorationStore();
@@ -1615,10 +1695,65 @@ describe('useExplorationStore - 探索 Store', () => {
       // Act：揭示 boss 格 → 挂起战斗
       const revealed = await store.revealGrid(0, 0);
 
-      // Assert：战斗挂起（返回 true）且探索数据已按当前角色落库
+      // Assert：战斗挂起（返回 true）但探索数据一次都没落库
       expect(revealed).toBe(true);
+      expect(saveSpy).not.toHaveBeenCalled();
+    });
+
+    it('movePlayer 移动到未击败怪物格全程不落库，胜利后才写入最终位置（P18-017）', async () => {
+      mocks.gameStore.currentCharacterId = 'char_1';
+      const saveSpy = vi.mocked(explorationDbService.saveExplorationData);
+      const store = useExplorationStore();
+      store.$patch({
+        grid: [
+          [
+            makeCell({ x: 0, y: 0, type: 'start', explored: true }),
+            makeCell({ x: 1, y: 0, type: 'monster', monsterId: 'goblin', accessible: true }),
+          ],
+        ],
+        currentAreaId: 'forest',
+        playerPosition: { x: 0, y: 0 },
+      });
+      vi.mocked(isPassable).mockReturnValue(true);
+
+      // Act：走进怪物格 → 挂起战斗
+      const moved = await store.movePlayer(1, 0);
+      // Assert：挂起期间 DB 仍是"战前位置 + 未揭示怪物格"
+      expect(moved).toBe(true);
+      expect(saveSpy).not.toHaveBeenCalled();
+      expect(store.getGridCell(1, 0)?.explored).toBe(false);
+
+      // Act：战斗胜利
+      await store.onBattleResult(true);
+
+      // Assert：最终位置与格子状态由结算一次性落库
       expect(saveSpy).toHaveBeenCalledTimes(1);
-      expect(saveSpy.mock.calls[0][0]).toBe('char_1');
+      expect(saveSpy.mock.calls[0][1].playerPosition).toEqual({ x: 1, y: 0 });
+      expect(store.getGridCell(1, 0)?.completed).toBe(true);
+    });
+
+    it('战斗失败时按 previousPosition 回退并落库（P18-017 收口口径）', async () => {
+      mocks.gameStore.currentCharacterId = 'char_1';
+      const saveSpy = vi.mocked(explorationDbService.saveExplorationData);
+      const store = useExplorationStore();
+      store.$patch({
+        grid: [
+          [
+            makeCell({ x: 0, y: 0, type: 'start', explored: true }),
+            makeCell({ x: 1, y: 0, type: 'monster', monsterId: 'goblin', accessible: true }),
+          ],
+        ],
+        currentAreaId: 'forest',
+        playerPosition: { x: 0, y: 0 },
+      });
+      vi.mocked(isPassable).mockReturnValue(true);
+      await store.movePlayer(1, 0);
+
+      await store.onBattleResult(false);
+
+      expect(store.playerPosition).toEqual({ x: 0, y: 0 });
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(saveSpy.mock.calls[0][1].playerPosition).toEqual({ x: 0, y: 0 });
     });
 
     it('movePlayer 穿过 completed 格后位置推进落库', async () => {

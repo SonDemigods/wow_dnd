@@ -76,8 +76,14 @@ export const useExplorationStore = defineStore('exploration', () => {
 
   /** 当前选中的角色 ID（只读代理，由 GameStore 统一管理） */
   const currentCharacterId = computed<string | null>(() => gameStore.currentCharacterId);
-  /** 当前等待战斗结果的格子坐标 */
-  const pendingBattleCell = ref<{ x: number; y: number } | null>(null);
+  /**
+   * 当前等待战斗结果的格子坐标（含登记时的区域归属）
+   *
+   * P18-016：areaId 用于校验"迟到战斗结果"的归属。战斗挂起期间玩家切区域会换一张
+   * 全新网格，若 COMBAT_END 仍按裸坐标套用，会把新区域同坐标格误标 completed
+   * （Boss 格则直接判通关并回写 completedZones）。
+   */
+  const pendingBattleCell = ref<{ x: number; y: number; areaId: string | null } | null>(null);
   /**
    * 战斗前玩家原位置（阶段二：战斗落点回退）
    *
@@ -219,6 +225,26 @@ export const useExplorationStore = defineStore('exploration', () => {
    */
   function clearPersistError(): void {
     persistFailed.value = false;
+  }
+
+  /**
+   * 清理战斗 / 事件挂起态（P18-016）
+   *
+   * 这四项都是「坐标 + 运行时数据」，只在登记时的那张网格内有效：换一张网格
+   * （enterArea）、退出探索（reset）或模块回收（dispose）后，旧坐标要么指向
+   * 另一区域的同坐标格，要么指向已不存在的格子，迟到的 COMBAT_END / 事件结算
+   * 会据此改错格子状态（Boss 格甚至会直接判通关并回写 completedZones）。
+   *
+   * 注意与 init 的边界：init 从 DB 重载的是**同一区域**的已落库网格（格子类型在
+   * 生成时即固定，坐标仍有效），故 init 不清理挂起态 —— 否则「战斗中切页签再切回」
+   * 会把挂起态抹掉、战斗结果被静默丢弃，怪物格永不 completed，反而制造新的不一致。
+   */
+  function clearPendingStates(): void {
+    pendingBattleCell.value = null;
+    previousPosition.value = null;
+    pendingEventCell.value = null;
+    // P15-611 修复：切换/退出区域时清空多选项事件 pending 登记表
+    pendingEvents.value.clear();
   }
 
   /**
@@ -496,6 +522,10 @@ export const useExplorationStore = defineStore('exploration', () => {
 
     // 5. 找到起点并更新状态（P15-955：currentAreaId 延后到关键内容齐备后才赋值，失败路径无需回滚）
     const startPos = findStartPosition(newGrid);
+    // P18-016 修复：换新网格前收口清理旧区域的挂起态（战斗格 / 战前位置 / 事件格 / 事件登记表）。
+    // ExplorationView 切区域是直接调 enterArea、不经过 reset()，旧坐标会一直指向另一区域的
+    // 同坐标格，迟到的 COMBAT_END 会把新区域那一格误标 completed（Boss 格直接判通关）。
+    clearPendingStates();
     currentAreaId.value = areaId;
     grid.value = newGrid;
     playerPosition.value = startPos;
@@ -572,12 +602,15 @@ export const useExplorationStore = defineStore('exploration', () => {
         ? (areaConfig.bossPool[0] ?? 'boss_dragon_whelp')
         : (areaConfig.monsterPool[0] ?? 'mob_gnoll'));
       triggerBattle(battleId);
-      // 记录待处理的战斗格子，COMBAT_END 事件回调会消费此坐标
-      pendingBattleCell.value = { x, y };
-      // P15-613 修复：怪物/Boss 分支挂起战斗后立即持久化（对齐文件内既有 persist 模式）——
-      // movePlayer 已先推进 playerPosition，若不在此落库，战斗中刷新会回退到上一持久格
-      // 并可重触发战斗（pendingBattleCell 为运行时态不入库， explored/位置推进必须先行落库）
-      await persistState();
+      // 记录待处理的战斗格子，COMBAT_END 事件回调会消费此坐标（含区域归属，见 pendingBattleCell）
+      pendingBattleCell.value = { x, y, areaId: currentAreaId.value };
+      // P18-017 修复（反转 P15-613 的落库时机）：怪物/Boss 格触发战斗时**不**落库位置推进。
+      // 战斗状态本身不入档（runtime_combatLogs 只存日志），刷新页面必然丢战斗，
+      // 若把"已推进到怪物格"先行落库，恢复后玩家会站在未击败的怪物格上：
+      // 点当前格只放行 shop/board/rest（movePlayer 直接返回 false），必须先走开再走回来
+      // 才能重新挑战，且 previousPosition 已丢失。改为不落库后，DB 始终是"战前位置 +
+      // 未揭示怪物格"，恢复后重新踏入即可再战（本场战斗未结算，不构成刷取）；
+      // 战斗结果确定后由 onBattleResult 按胜/败落库最终位置与格子状态。
       return true;
     }
 
@@ -671,6 +704,12 @@ export const useExplorationStore = defineStore('exploration', () => {
       // BIZ-9 修复：探索中死亡需手动触发 handleDeath（战斗中由 endCombat 统一处理）
       // 先更新网格状态以反映 cell.completed，再触发死亡处理
       refreshGrid();
+      // P18-018 修复：死亡分支同样要收口完成判定（与本方法正常路径、onBattleResult 胜/败
+      // 路径同口径）。
+      // 上面已把最后一格置 explored 并递增 visitedCells，漏调 checkCompletion 会让
+      // 「只剩最后一格未探索时被打死」的区域永久停留「未完成」，completedZones 不回写，
+      // 下游解锁链受影响（此后不再有成功移动，也没有任何路径会重算 explorationComplete）
+      checkCompletion();
       await persistState();
       await characterStore.handleDeath();
       return true;
@@ -781,6 +820,20 @@ export const useExplorationStore = defineStore('exploration', () => {
     const cellCoords = pendingBattleCell.value;
     if (!cellCoords) return;
 
+    // P18-016 修复：战斗结果必须属于登记时的同一张网格。区域切换已在 enterArea 清理挂起态，
+    // 此处是最后一道守卫（例如挂起期间 init 从 DB 重载了另一区域的网格）：
+    // 按裸坐标套用会把新区域同坐标格误标 completed，Boss 格更会直接判通关并回写 completedZones。
+    if (cellCoords.areaId !== currentAreaId.value) {
+      errorReporter.report(new Error('战斗结果与挂起战斗格不属于同一区域'), 'manual', {
+        context: `战斗结果区域归属不符，已丢弃（登记=${cellCoords.areaId}，当前=${currentAreaId.value}）`,
+        characterId: currentCharacterId.value ?? undefined,
+        x: cellCoords.x,
+        y: cellCoords.y,
+      });
+      clearPendingStates();
+      return;
+    }
+
     const { x, y } = cellCoords;
     const cell = grid.value[y]?.[x];
 
@@ -863,13 +916,10 @@ export const useExplorationStore = defineStore('exploration', () => {
     visitedCells.value = 1; // P5-014 修复：无网格时为 1（起点占位，与 enterArea 的 3 区分）
     bossDefeated.value = false;
     explorationComplete.value = false;
-    pendingBattleCell.value = null;
-    previousPosition.value = null;
+    // P18-016：挂起态收口到 clearPendingStates（与 enterArea / dispose 同一子集）
+    clearPendingStates();
     currentAreaConfig.value = null;
     assignedShopId.value = '';
-    pendingEventCell.value = null;
-    // P15-611 修复：切换/退出区域时清空多选项事件 pending 登记表
-    pendingEvents.value.clear();
 
     eventBus.emit(GameEvents.EXPLORATION_END, { characterId: currentCharacterId.value });
 
@@ -1137,12 +1187,8 @@ export const useExplorationStore = defineStore('exploration', () => {
     // 2. 清理 UI 回调
     uiCallbacks.value = null;
 
-    // 3. 重置挂起的战斗格子坐标与战斗前位置
-    pendingBattleCell.value = null;
-    previousPosition.value = null;
-    pendingEventCell.value = null;
-    // P15-611 修复：模块回收时同步清空多选项事件 pending 登记表
-    pendingEvents.value.clear();
+    // 3. 重置挂起的战斗格子坐标、战前位置与事件登记（P18-016 收口到同一子集）
+    clearPendingStates();
   }
 
   // ==================== 导出 ====================
