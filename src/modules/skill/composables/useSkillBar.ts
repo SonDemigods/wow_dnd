@@ -11,11 +11,22 @@ import type { SkillSlotIndex } from '../types';
 export function useSkillBar(state: SkillState) {
   const { skills, skillBar, skillTemplates, persist } = state;
 
-  async function equipSkill(skillId: string, slotIndex: SkillSlotIndex): Promise<boolean> {
+  /** 解析可装备的技能（已学列表优先，其次模板），解析不到返回 null */
+  function resolveEquipableSkill(skillId: string) {
+    return skills.value.find(s => s.id === skillId) || skillTemplates.value.get(skillId) || null;
+  }
+
+  /**
+   * 装备可行性预检：只做判定不改动任何状态
+   *
+   * P18-010：把原先内联在 equipSkill 里的四道校验（槽位合法 / 技能可解析 /
+   * 等级达标 / 未重复装备）抽成纯函数，供 equipSkill 与 replaceSkillAtSlot
+   * 共用同一口径，避免 UI 侧「先遗忘再判定」时口径分叉。
+   */
+  function canEquipSkill(skillId: string, slotIndex: SkillSlotIndex): boolean {
     if (!validateSkillBarSlot(slotIndex)) return false;
 
-    const skill = skills.value.find(s => s.id === skillId)
-      || skillTemplates.value.get(skillId);
+    const skill = resolveEquipableSkill(skillId);
     if (!skill) return false;
 
     const characterStore = useCharacterStore();
@@ -24,12 +35,46 @@ export function useSkillBar(state: SkillState) {
     // P15-413 修复：同一技能已装备时拒绝再次装备，否则同一技能可占满 4 个槽位
     if (isSkillEquipped(skillBar.value, skillId)) return false;
 
+    return true;
+  }
+
+  /** 通过预检后写入槽位并落库；调用方必须先用 canEquipSkill 判定 */
+  function writeEquippedSkill(skillId: string, slotIndex: SkillSlotIndex): void {
+    const skill = resolveEquipableSkill(skillId);
+    if (!skill) return;
+
     if (!skills.value.some(s => s.id === skillId)) {
       // P17-010：从模板直接装备时自动入列的技能默认 rank 1（与 learnSkill 同口径）
       skills.value.push({ ...skill, rank: 1 });
     }
 
     skillBar.value.slots[slotIndex] = skillId;
+  }
+
+  async function equipSkill(skillId: string, slotIndex: SkillSlotIndex): Promise<boolean> {
+    if (!canEquipSkill(skillId, slotIndex)) return false;
+
+    writeEquippedSkill(skillId, slotIndex);
+    await persist();
+    return true;
+  }
+
+  /**
+   * 原子替换指定槽位（P18-010）
+   *
+   * 槽满时的替换语义：先在目标槽位上完成全部可行性校验，再一次性写入新技能，
+   * 校验不通过时槽位保持原技能不变（不会先遗忘旧的再报失败），因此不存在
+   * 「旧技能已持久化遗忘、新技能没记住」的不可逆丢失。
+   *
+   * @param slotIndex - 被替换的槽位
+   * @param skillId - 要装备的技能
+   * @returns `true` = 替换成功并已落库
+   */
+  async function replaceSkillAtSlot(slotIndex: SkillSlotIndex, skillId: string): Promise<boolean> {
+    if (!canEquipSkill(skillId, slotIndex)) return false;
+
+    // 被顶替的技能仍留在已学列表中，玩家可随时重新装备
+    writeEquippedSkill(skillId, slotIndex);
     await persist();
     return true;
   }
@@ -63,5 +108,5 @@ export function useSkillBar(state: SkillState) {
     return true;
   }
 
-  return { equipSkill, unequipSkill, swapSkills };
+  return { equipSkill, replaceSkillAtSlot, unequipSkill, swapSkills };
 }

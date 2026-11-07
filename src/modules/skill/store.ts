@@ -60,6 +60,8 @@ export const useSkillStore = defineStore('skills', () => {
 
     // 技能栏
     equipSkill: bar.equipSkill,
+    // P18-010：槽位原子替换（先判定后变更，失败不留痕）
+    replaceSkillAtSlot: bar.replaceSkillAtSlot,
     unequipSkill: bar.unequipSkill,
     swapSkills: bar.swapSkills,
 

@@ -251,8 +251,8 @@ describe('SkillsPopup 技能面板弹窗组件', () => {
     });
     // P15-984：改为 await 按返回值反馈后，需预设成功返回值，
     // 否则 stub 默认 undefined 会触发失败 toast 覆盖槽满 warning
-    vi.mocked(skillsStore.unequipSkill).mockResolvedValue(true);
-    vi.mocked(skillsStore.equipSkill).mockResolvedValue(true);
+    // P18-010：替换改走 store 原子入口 replaceSkillAtSlot，不再单独调 unequipSkill
+    vi.mocked(skillsStore.replaceSkillAtSlot).mockResolvedValue(true);
 
     const wrapper = mount(SkillsPopup, {
       props: { visible: true },
@@ -268,9 +268,49 @@ describe('SkillsPopup 技能面板弹窗组件', () => {
     expect(toast.message.value).toContain('技能槽已满');
     expect(toast.message.value).toContain('治疗术');
     expect(toast.type.value).toBe('warning');
-    // 替换行为仍然发生但被显式告知：卸下 0 号槽并装备到 0 号槽
-    expect(skillsStore.unequipSkill).toHaveBeenCalledWith('x1');
-    expect(skillsStore.equipSkill).toHaveBeenCalledWith('s2', 0);
+    // P18-010：单次原子替换（不再先遗忘、先弹成功）
+    expect(skillsStore.replaceSkillAtSlot).toHaveBeenCalledWith(0, 's2');
+    expect(skillsStore.unequipSkill).not.toHaveBeenCalled();
+    expect(skillsStore.equipSkill).not.toHaveBeenCalled();
+  });
+
+  // P18-010 修复：槽满替换必须先判定后变更，store 拒绝时不得先遗忘旧技能、不得弹成功
+  it('P18-010：槽满替换被 store 拒绝时只弹失败提示，且不遗忘旧技能', async () => {
+    const pinia = createStubPinia();
+    const gameStore = useGameStore();
+    const skillsStore = useSkillStore();
+    gameStore.$patch((state) => {
+      state.currentCharacterId = 'char1';
+    });
+    vi.mocked(skillsStore.getSkillTemplatesByClass).mockResolvedValue([
+      {
+        id: 's2', name: '治疗术', icon: 'heal', description: '恢复生命',
+        mpCost: 3, type: 'health_restore',
+        effect: { type: 'health_restore', value: 5 }, unlockLevel: 1,
+      },
+    ]);
+    skillsStore.$patch((state) => {
+      state.skillBar = { slots: ['x1', 'x2', 'x3', 'x4'] };
+    });
+    vi.mocked(skillsStore.replaceSkillAtSlot).mockResolvedValue(false);
+
+    const wrapper = mount(SkillsPopup, {
+      props: { visible: true },
+      global: { plugins: [pinia] },
+    });
+    await flushPromises();
+    await wrapper.find('.skill-slot').trigger('click');
+    await wrapper.find('.action-btn.memorize').trigger('click');
+    await flushPromises();
+
+    const toast = useToast();
+    // 只有失败提示，不再出现互相矛盾的"已记忆并替换"成功文案
+    expect(toast.message.value).toContain('技能记忆失败');
+    expect(toast.type.value).toBe('danger');
+    // 旧技能没有被提前遗忘（原实现先 unequipSkill 落库，重开弹窗也无法回滚）
+    expect(skillsStore.unequipSkill).not.toHaveBeenCalled();
+    expect(skillsStore.equipSkill).not.toHaveBeenCalled();
+    expect(wrapper.vm.barRenderKey).toBe(0);
   });
 
   it('BasePopup 关闭按钮触发 close 事件', async () => {
@@ -352,6 +392,145 @@ describe('SkillsPopup 技能面板弹窗组件', () => {
       resolveEquip?.(true);
       await flushPromises();
       expect(wrapper.vm.barRenderKey).toBe(1);
+    });
+  });
+
+  // -------------------- P18-029：已占用槽的移动/交换入口 --------------------
+  describe('P18-029：技能移动到已占用槽', () => {
+    /** 构造技能模板（默认单技能 s1） */
+    function setupTemplates(templates: Array<Record<string, unknown>>) {
+      const pinia = createStubPinia();
+      const gameStore = useGameStore();
+      const skillsStore = useSkillStore();
+      gameStore.$patch((state) => {
+        state.currentCharacterId = 'char1';
+      });
+      vi.mocked(skillsStore.getSkillTemplatesByClass).mockResolvedValue(templates as never);
+      return { pinia, skillsStore };
+    }
+
+    const TEMPLATE_S1 = {
+      id: 's1', name: '火球术', icon: 'fire', description: '发射火球',
+      mpCost: 5, type: 'magic_damage',
+      effect: { type: 'magic_damage', value: 10 }, unlockLevel: 1,
+    };
+    const TEMPLATE_S9 = {
+      id: 's9', name: '寒冰箭', icon: 'ice', description: '发射寒冰箭',
+      mpCost: 6, type: 'magic_damage',
+      effect: { type: 'magic_damage', value: 12 }, unlockLevel: 1,
+    };
+
+    it('选中未装备技能后点已占用槽 → 出现「替换槽位 N」，点击走原子替换并提示', async () => {
+      const { pinia, skillsStore } = setupTemplates([TEMPLATE_S1]);
+      skillsStore.$patch((state) => {
+        state.skillBar = { slots: ['x1', 'x2', 'x3', 'x4'] };
+      });
+      vi.mocked(skillsStore.replaceSkillAtSlot).mockResolvedValue(true);
+      const uiClickSpy = vi.fn();
+      eventBus.on(GameEvents.UI_CLICK, uiClickSpy);
+
+      const wrapper = mount(SkillsPopup, {
+        props: { visible: true },
+        global: { plugins: [pinia] },
+      });
+      await flushPromises();
+      await wrapper.find('.skill-slot').trigger('click');
+      await wrapper.findAll('.bar-slot')[2].trigger('click');
+
+      const moveBtn = wrapper.find('.action-btn.move');
+      expect(moveBtn.exists()).toBe(true);
+      expect(moveBtn.text()).toContain('替换槽位 3');
+
+      await moveBtn.trigger('click');
+      await flushPromises();
+
+      expect(skillsStore.replaceSkillAtSlot).toHaveBeenCalledWith(2, 's1');
+      expect(uiClickSpy).toHaveBeenCalledWith({ source: 'skill_move' });
+      const toast = useToast();
+      expect(toast.message.value).toContain('火球术');
+      expect(toast.type.value).toBe('warning');
+      expect(wrapper.vm.barRenderKey).toBe(1);
+    });
+
+    it('选中已装备技能后点另一已占用槽 → 「与槽位 N 交换」调 swapSkills 并提示成功', async () => {
+      const { pinia, skillsStore } = setupTemplates([TEMPLATE_S1]);
+      skillsStore.$patch((state) => {
+        state.skillBar = { slots: ['s1', 'x2', 'x3', 'x4'] };
+      });
+      vi.mocked(skillsStore.swapSkills).mockResolvedValue(true);
+
+      const wrapper = mount(SkillsPopup, {
+        props: { visible: true },
+        global: { plugins: [pinia] },
+      });
+      await flushPromises();
+      await wrapper.find('.skill-slot.equipped').trigger('click');
+      await wrapper.findAll('.bar-slot')[2].trigger('click');
+
+      const moveBtn = wrapper.find('.action-btn.move');
+      expect(moveBtn.exists()).toBe(true);
+      expect(moveBtn.text()).toContain('与槽位 3 交换');
+
+      await moveBtn.trigger('click');
+      await flushPromises();
+
+      expect(skillsStore.swapSkills).toHaveBeenCalledWith(0, 2);
+      const toast = useToast();
+      expect(toast.message.value).toContain('已交换');
+      expect(toast.type.value).toBe('success');
+    });
+
+    it('swapSkills 被拒时给失败提示且不递增 barRenderKey', async () => {
+      const { pinia, skillsStore } = setupTemplates([TEMPLATE_S1]);
+      skillsStore.$patch((state) => {
+        state.skillBar = { slots: ['s1', 'x2', 'x3', 'x4'] };
+      });
+      vi.mocked(skillsStore.swapSkills).mockResolvedValue(false);
+
+      const wrapper = mount(SkillsPopup, {
+        props: { visible: true },
+        global: { plugins: [pinia] },
+      });
+      await flushPromises();
+      await wrapper.find('.skill-slot.equipped').trigger('click');
+      await wrapper.findAll('.bar-slot')[2].trigger('click');
+      await wrapper.find('.action-btn.move').trigger('click');
+      await flushPromises();
+
+      const toast = useToast();
+      expect(toast.message.value).toContain('技能槽调整失败');
+      expect(toast.type.value).toBe('danger');
+      expect(wrapper.vm.barRenderKey).toBe(0);
+    });
+
+    it('点已占用槽不再劫持详情面板；点空槽不出现移动按钮（由「记忆」承接）', async () => {
+      const { pinia, skillsStore } = setupTemplates([TEMPLATE_S1, TEMPLATE_S9]);
+      // s9 已学并装备在 0 号槽，s1 未装备
+      skillsStore.$patch((state) => {
+        state.skills = [{ ...TEMPLATE_S9, rank: 1 } as never];
+        state.skillBar = { slots: ['s9', null, null, null] };
+      });
+
+      const wrapper = mount(SkillsPopup, {
+        props: { visible: true },
+        global: { plugins: [pinia] },
+      });
+      await flushPromises();
+
+      // 选中未装备的 s1（网格按 unlockLevel 升序，同级保持原序 → 第 1 个）
+      await wrapper.findAll('.skill-slot')[0].trigger('click');
+      expect(wrapper.find('.detail-info h3').text()).toBe('火球术');
+
+      // 点已占用的 0 号槽：详情仍为 s1，出现替换入口
+      await wrapper.findAll('.bar-slot')[0].trigger('click');
+      expect(wrapper.find('.detail-info h3').text()).toBe('火球术');
+      expect(wrapper.find('.action-btn.move').text()).toContain('替换槽位 1');
+
+      // 点空槽：不出现移动按钮，详情保持不变，仍可用「记忆」装备到该空槽
+      await wrapper.findAll('.bar-slot')[1].trigger('click');
+      expect(wrapper.find('.action-btn.move').exists()).toBe(false);
+      expect(wrapper.find('.detail-info h3').text()).toBe('火球术');
+      expect(wrapper.find('.action-btn.memorize').exists()).toBe(true);
     });
   });
 });

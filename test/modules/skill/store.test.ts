@@ -1446,6 +1446,93 @@ describe('useSkillStore - 技能 Store', () => {
     });
   });
 
+  // -------------------- P18-010：槽位原子替换 --------------------
+  describe('P18-010：replaceSkillAtSlot 先判定后变更', () => {
+    it('替换成功：新技能入槽、被顶替技能保留在已学列表、落库一次', async () => {
+      // Arrange：4 槽全满，待装备的 s9 已学但未装备
+      const s1 = makeSkill({ id: 's1' });
+      const s9 = makeSkill({ id: 's9', name: '新技能' });
+      const store = useSkillStore();
+      store.$patch({
+        skills: [{ ...s1, rank: 1 }, { ...s9, rank: 1 }],
+        skillBar: { slots: ['s1', 's2', 's3', 's4'] },
+      });
+
+      // Act
+      const result = await store.replaceSkillAtSlot(0, 's9');
+
+      // Assert
+      expect(result).toBe(true);
+      expect(store.skillBar.slots).toEqual(['s9', 's2', 's3', 's4']);
+      expect(store.skills.map(s => s.id)).toContain('s1');
+      expect(skillsDbService.saveSkillsData).toHaveBeenCalledTimes(1);
+    });
+
+    it('等级不足：返回 false，槽位保持原技能、不落库（不会先遗忘再失败）', async () => {
+      // Arrange：s9 需要 10 级，玩家只有 1 级
+      const s1 = makeSkill({ id: 's1' });
+      const s9 = makeSkill({ id: 's9', unlockLevel: 10 });
+      mocks.characterStore.level = 1;
+      const store = useSkillStore();
+      store.$patch({
+        skills: [{ ...s1, rank: 1 }],
+        skillBar: { slots: ['s1', 's2', 's3', 's4'] },
+      });
+      store.skillTemplates.set('s9', s9);
+
+      // Act
+      const result = await store.replaceSkillAtSlot(0, 's9');
+
+      // Assert：旧实现会先 unequipSkill('s1') 并落库，玩家净损失一个技能位
+      expect(result).toBe(false);
+      expect(store.skillBar.slots).toEqual(['s1', 's2', 's3', 's4']);
+      expect(store.skills.map(s => s.id)).toEqual(['s1']);
+      expect(skillsDbService.saveSkillsData).not.toHaveBeenCalled();
+    });
+
+    it('查重命中：目标槽保持不变、不落库（与 equipSkill 同口径）', async () => {
+      const s2 = makeSkill({ id: 's2' });
+      const store = useSkillStore();
+      store.$patch({
+        skills: [{ ...s2, rank: 1 }],
+        skillBar: { slots: ['s1', 's2', 's3', 's4'] },
+      });
+
+      // Act：s2 已装备在 1 号槽，替换到 0 号槽会形成重复
+      const result = await store.replaceSkillAtSlot(0, 's2');
+
+      expect(result).toBe(false);
+      expect(store.skillBar.slots).toEqual(['s1', 's2', 's3', 's4']);
+      expect(skillsDbService.saveSkillsData).not.toHaveBeenCalled();
+    });
+
+    it('非法槽位与无法解析的技能：均返回 false 且不落库', async () => {
+      const store = useSkillStore();
+      store.$patch({ skillBar: { slots: ['s1', null, null, null] } });
+
+      const badSlot = await store.replaceSkillAtSlot(9 as SkillSlotIndex, 'unknown');
+      const unknownSkill = await store.replaceSkillAtSlot(0, 'unknown');
+
+      expect(badSlot).toBe(false);
+      expect(unknownSkill).toBe(false);
+      expect(store.skillBar.slots).toEqual(['s1', null, null, null]);
+      expect(skillsDbService.saveSkillsData).not.toHaveBeenCalled();
+    });
+
+    it('从模板直接替换：自动入列且默认 rank 1（与 equipSkill 同口径）', async () => {
+      const s9 = makeSkill({ id: 's9' });
+      const store = useSkillStore();
+      store.skillTemplates.set('s9', s9);
+      store.$patch({ skillBar: { slots: ['s1', 's2', 's3', 's4'] } });
+
+      const result = await store.replaceSkillAtSlot(2, 's9');
+
+      expect(result).toBe(true);
+      expect(store.skills).toEqual([{ ...s9, rank: 1 }]);
+      expect(store.skillBar.slots[2]).toBe('s9');
+    });
+  });
+
   // -------------------- P15-421：持久化角色归属可观测 --------------------
   describe('P15-421：persist 的角色归属可观测性', () => {
     it('无当前角色：persist 跳过写入并上报，且同一轮只上报一次', async () => {

@@ -243,6 +243,7 @@ export interface SkillUseResult {
  * @see equipSkill 装备技能到指定槽位
  * @see unequipSkill 卸下指定技能（按 ID 查找槽位）
  * @see swapSkills 交换两个槽位的技能
+ * @see replaceSkillAtSlot 原子替换指定槽位（先校验后写入，P18-010）
  */
 export interface SkillBar {
   slots: [string | null, string | null, string | null, string | null];

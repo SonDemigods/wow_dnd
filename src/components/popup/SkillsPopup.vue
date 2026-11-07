@@ -68,6 +68,14 @@
                 >
                   记忆
                 </button>
+                <!-- P18-029：目标槽已占用时提供移动/交换入口（此前无任何 UI 路径） -->
+                <button 
+                  v-if="moveTargetSlot !== null"
+                  class="action-btn move"
+                  @click="moveSelectedSkillToSlot(moveTargetSlot)"
+                >
+                  {{ moveTargetLabel }}
+                </button>
               </div>
             </div>
             <p class="detail-desc">{{ selectedSkill.description }}</p>
@@ -221,11 +229,77 @@ function selectSkill(skill: Skill) {
 }
 
 function selectBarSlot(index: number) {
-  selectedSlotIndex.value = index as SkillSlotIndex;
-  eventBus.emit(GameEvents.UI_CLICK, { source: 'skill_bar_slot' });
+  // P18-029：已选中「另一个」技能时，点槽位视为指定目标槽（配合「移动/交换」按钮），
+  // 不再劫持详情面板；再次点击同一槽位才查看该槽内技能
   const slot = skillBarSlots.value[index];
-  if (slot.skill) {
+  const isSameSlot = selectedSlotIndex.value === index;
+  selectedSlotIndex.value = index as SkillSlotIndex;
+  if (!slot.skill) return;
+  if (!selectedSkill.value || selectedSkill.value.id === slot.skill.id || isSameSlot) {
     selectedSkill.value = slot.skill;
+  }
+  eventBus.emit(GameEvents.UI_CLICK, { source: 'skill_bar_slot' });
+}
+
+/**
+ * P18-029：可「移动/交换」到的目标槽（仅目标槽已被占用时才有意义）
+ *
+ * 空槽由「记忆」按钮按 selectedSlotIndex 直接装备，无需额外入口；
+ * 已占用槽此前没有任何 UI 路径可以顶替或交换，只能逐个遗忘再重记，
+ * 顺序不可控，并会退化成 P18-010 的 0 号槽替换。此处补上入口，
+ * 让 `swapSkills` 不再是死 API。
+ */
+const moveTargetSlot = computed<SkillSlotIndex | null>(() => {
+  const slotIndex = selectedSlotIndex.value;
+  const skill = selectedSkill.value;
+  if (slotIndex === null || !skill) return null;
+  if (!canUnlock(skill)) return null;
+  if (!skillsStore.skillBar.slots[slotIndex]) return null;
+  const currentSlot = skillsStore.skillBar.slots.findIndex(id => id === skill.id);
+  if (currentSlot === slotIndex) return null;
+  return slotIndex;
+});
+
+/** 移动按钮文案：选中技能尚未装备 = 替换；已装备在别的槽 = 交换 */
+const moveTargetLabel = computed(() => {
+  const slotIndex = moveTargetSlot.value;
+  if (slotIndex === null) return '';
+  const skill = selectedSkill.value;
+  const equipped = skill ? skillsStore.skillBar.slots.some(id => id === skill.id) : false;
+  return equipped ? `与槽位 ${slotIndex + 1} 交换` : `替换槽位 ${slotIndex + 1}`;
+});
+
+/**
+ * P18-029：把选中技能放到已占用的指定槽位
+ *
+ * - 选中技能未装备 → `replaceSkillAtSlot` 原子替换（P18-010：先判定后变更，失败不留痕）
+ * - 选中技能已在另一槽 → `swapSkills` 交换两槽顺序
+ */
+async function moveSelectedSkillToSlot(slotIndex: SkillSlotIndex) {
+  const skill = selectedSkill.value;
+  if (!skill) return;
+  eventBus.emit(GameEvents.UI_CLICK, { source: 'skill_move' });
+  try {
+    const occupant = skillsStore.skillBar.slots[slotIndex];
+    const fromSlot = skillsStore.skillBar.slots.findIndex(id => id === skill.id);
+    const success = fromSlot === -1
+      ? await skillsStore.replaceSkillAtSlot(slotIndex, skill.id)
+      : await skillsStore.swapSkills(fromSlot as SkillSlotIndex, slotIndex);
+    if (!success) {
+      toast.show({ message: '技能槽调整失败，请重试', type: 'danger' });
+      return;
+    }
+    const occupantName = occupant ? skillsStore.getSkill(occupant)?.name || '原技能' : '空槽';
+    if (fromSlot === -1) {
+      toast.show({ message: `已用「${skill.name}」替换「${occupantName}」`, type: 'warning' });
+    } else {
+      toast.show({ message: `已交换「${skill.name}」与「${occupantName}」`, type: 'success' });
+    }
+    selectedSlotIndex.value = null;
+    barRenderKey.value++;
+  } catch (err) {
+    console.error('[SkillsPopup] moveSelectedSkillToSlot 失败:', err);
+    toast.show({ message: '技能槽调整失败，请重试', type: 'danger' });
   }
 }
 
@@ -239,18 +313,20 @@ async function activateSkill(skillId: string) {
     const targetSlot = selectedSlotIndex.value ?? findEmptySlot();
     let success = false;
     if (targetSlot === null) {
-      const skillAtSlot0 = skillsStore.skillBar.slots[0];
-      if (skillAtSlot0) {
-        await skillsStore.unequipSkill(skillAtSlot0);
-        // P14-903 修复：技能槽已满时原实现静默替换 0 号槽技能，现明确提示被替换的技能
-        const replacedName = skillsStore.getSkill(skillAtSlot0)?.name || '原技能';
+      // P18-010 修复：原实现先 unequipSkill(0 号槽) 落库、再无条件弹成功、最后才 equipSkill，
+      // store 一旦拒绝（等级/查重/配置口径不一致）玩家净损失一个技能位且无法回滚。
+      // 现改为 store 侧原子替换：先完成全部校验再写入，失败时槽位保持原技能不变。
+      const replacedId = skillsStore.skillBar.slots[0];
+      success = await skillsStore.replaceSkillAtSlot(0, skillId);
+      if (success && replacedId) {
+        // P14-903 修复：技能槽已满时明确提示被替换的技能；P18-010：仅在替换成功后提示
+        const replacedName = skillsStore.getSkill(replacedId)?.name || '原技能';
         const newSkillName = skillsStore.getSkill(skillId)?.name || selectedSkill.value?.name || '新技能';
         toast.show({
           message: `技能槽已满，已记忆「${newSkillName}」并替换「${replacedName}」`,
           type: 'warning'
         });
       }
-      success = await skillsStore.equipSkill(skillId, 0);
     } else {
       success = await skillsStore.equipSkill(skillId, targetSlot);
     }
@@ -581,6 +657,11 @@ onMounted(async () => {
 
 .action-btn.forget {
   background: linear-gradient(135deg, @damage-physical, #ee5a24);
+  color: @popup-text-color;
+}
+
+.action-btn.move {
+  background: linear-gradient(135deg, @damage-magic, #7c3aed);
   color: @popup-text-color;
 }
 
