@@ -1,66 +1,19 @@
 # 当前待修复问题
 
-> 最近批次：2026-11-05 第十八轮 全项目玩法逻辑一致性与流程完整性复查，共 **30 项**（P1 3 项 / P2 12 项 / P3 15 项）；已分四批修复归档 —— 第一批「数据落库字段丢失」4 项（P18-001 / 002 / 003 / 015）、第二批「可刷取与经济 / 边界校验」5 项（P18-005 / 006 / 007 / 019 / 022）、第三批「口径一致性 / 边界钳制 / 无读路径配置」5 项（P18-004 / 011 / 012 / 013 / 025）、第四批「状态流转断层 / 先变更后校验 / 交互缺口」11 项（P18-008 / 009 / 010 / 014 / 016 / 017 / 018 / 020 / 021 / 028 / 029），**剩余 5 项待修复（全部 P3）**
+> 最近批次：2026-11-05 第十八轮 全项目玩法逻辑一致性与流程完整性复查，共 **30 项**（P1 3 项 / P2 12 项 / P3 15 项）；已分五批修复归档并**全部清零** —— 第一批「数据落库字段丢失」4 项（P18-001 / 002 / 003 / 015）、第二批「可刷取与经济 / 边界校验」5 项（P18-005 / 006 / 007 / 019 / 022）、第三批「口径一致性 / 边界钳制 / 无读路径配置」5 项（P18-004 / 011 / 012 / 013 / 025）、第四批「状态流转断层 / 先变更后校验 / 交互缺口」11 项（P18-008 / 009 / 010 / 014 / 016 / 017 / 018 / 020 / 021 / 028 / 029）、第五批「架构卫生」5 项（P18-023 / 024 / 026 / 027 / 030），**剩余 0 项**
 > 本轮方法：五组并行深审（战斗核心 / 成长与物品 / 玩法循环 / 数据与配置 / UI 与横切）+ 主代理逐条回读源码复核；跨组独立命中同一问题（如装备 `effects` 落库缺失）视为高置信
-> 定位说明：第十七轮 31 项已全部清零并归档（见文末「已修复批次」），本轮为新一轮全量审查
+> 定位说明：第十七轮 31 项与第十八轮 30 项均已全部清零并归档（见文末「已修复批次」）；下一轮为新一轮全量审查，本文件将重新填充
 > 归档目录：[doc/fixed/](./)
 
 ---
 
 ## 分类索引
 
-> 首批（数据落库字段丢失 4 项）、次批（可刷取与经济 / 边界校验 5 项）、第三批（口径一致性 5 项）与第四批（状态流转与交互断层 11 项）的条目行已移出：
-> 分别见 [fixed_20261106085013.md](./fixed_20261106085013.md)、[fixed_20261106103733.md](./fixed_20261106103733.md)、
-> [fixed_20261106132321.md](./fixed_20261106132321.md) 与 [fixed_20261107103726.md](./fixed_20261107103726.md)。
-> 剩余条目不再有跨类别重复归属，故下表项数之和（5）等于待修复总数。
-
-| 类别 | 编号 | 项数 |
-|------|------|------|
-| 状态流转冲突与并发竞态 | P18-027 | 1 |
-| 边界条件与校验不完整 | P18-023 | 1 |
-| 死配置 / 死 API / 无读路径 | P18-024 / 026 | 2 |
-| 代码规范与门禁 | P18-030 | 1 |
-
----
-
-## P3（影响低，5 项）
-
-### P18-023 装备 / 套装部件的 `classRestriction` 数组未纳入配置校验
-
-- 模块：配置校验
-- 位置：[validate.ts](file:///d:/openSource/wow_dnd/src/data/validate.ts#L225-L257)（`validateItemSetReferences` 只查 `setId`）、`validate.ts:562-623`（`validateTalentAndClassRefs` 只查 `tree.classId` / `passive.classId` / `set.classRestriction` 标量）
-- 表现：`config_set_parts.ts` 的 195 件部件与 `config_class_equipment.ts:501-503` 均以 `classRestriction: ['warrior']` 数组形态声明职业限制，并由 `equipment/service.ts` 的 `checkClassRestriction` 做成员判定，但 `validate.ts` 中 `CLASSES` 从未与该数组比对。
-- 影响：职业 id 拼错或职业重命名时，对应装备对全职业 `checkClassRestriction` 返回 false → 永久不可装备，DEV 控制台零告警、后台无提示，属静默配置失效。
-- 修复建议：在 `validateTalentAndClassRefs` 追加 `CLASS_EQUIPMENT` 与 `SET_PARTS` 的 `classRestriction?.every(c => classIds.has(c))` 校验，与既有 `set.classRestriction` 分支同构计入 `validCount`/`errors`（该函数已在 DEV 自执行块内，无需新增调用点）。
-
-### P18-024 `HEAL_CRIT_MULTIPLIER` 是零消费点的死配置，其 `@see` 指向的分支实际用暴伤倍率
-
-- 模块：配置 / 战斗
-- 位置：[config/combat.ts](file:///d:/openSource/wow_dnd/src/config/combat.ts#L167)；`usePlayerSkill.ts:686/692`
-- 表现：全仓检索 `HEAL_CRIT_MULTIPLIER` 仅命中定义行。其 `@see` 指向 `usePlayerSkill` 治疗分支，但该分支实际用 `rollPlayerCrit(...)` 的 `multiplier`（来源 `CRIT_DAMAGE_MULTIPLIER` + `crit_damage_multiplier` 属性修正）放大治疗量。调节该常量不改变任何行为（当前两者恰好同为 1.5 属巧合），治疗量实际被「暴伤」类词条间接放大，与配置名暗示的独立治疗暴击乘区不一致。
-- 修复建议：要么治疗分支改用 `HEAL_CRIT_MULTIPLIER`（并明确是否叠加 `crit_damage_multiplier`），要么删除该常量与 `@see` 注释，避免留下不可用的调参入口。
-
-### P18-026 `combatStore.consumeSkillResource` 是对外暴露的第二个资源扣除入口且不与主路径减免口径对齐
-
-- 模块：战斗
-- 位置：`combat/store.ts:722-725`（实现）与 `:798`（导出）
-- 表现：`consumeSkillResourceBySystems(state.resourceSystems.value, skill)` 省略第三参等价于 `costReduction = 0`，而主路径 `usePlayerSkill.ts:172` 传入天赋减免。全库检索仅命中定义与导出两处，无调用方。即 store 对外暴露了一个「会按原价扣资源」的公共 API，一旦后续有 UI/新动作接入就会与主路径产生两套扣费口径（多扣玩家资源）。
-- 修复建议：删除该实现与导出（与 `enemy/store.ts:389` 注释里「从未被调用的入口不保留」的既有处置口径一致）；若需保留则改为传入 `ctx.talent.resourceCostReduction ?? 0`，并与 P18-004 一并收口到 `skillResource.ts` 单一入口。
-
-### P18-027 后台破坏性批量操作无防重入、无进度反馈
-
-- 模块：后台管理 / UI
-- 位置：[AdminForm.vue](file:///d:/openSource/wow_dnd/src/components/admin/AdminForm.vue#L29)（保存按钮无 `:disabled`）与 `:198-202`（Ctrl+S 同无守卫）、`useConfigCrud.ts:113-123`（`handleFormSubmit` 仅 try/catch，无 in-flight 标志）；[DashboardPanel.vue](file:///d:/openSource/wow_dnd/src/components/admin/DashboardPanel.vue#L239-L266)（`confirmResetAll` 立刻关框后 `for` 串行 `await resetTable` 15 次，期间无 loading/禁用；`:206-236` 导入导出同样无守卫）
-- 表现：双击保存或连按 Ctrl+S 会并发进入两次 `saveRecord`；新建模式下第二次命中主键冲突抛错 → 被 catch 成「保存失败，请查看控制台」，而此时第一次已成功、列表已刷新，玩家看到凭空一条失败提示，无法判断是否存进去。重置全部配置执行期间再次点击「重置全部配置」→ 第二轮 `resetTable` 与第一轮并发交错（未跑完的表被再次 clear + 写入）；恢复同理可并发触发第二个导入流。
-- 修复建议：`useConfigCrud` 增加 `saving = ref(false)` 并在 `handleFormSubmit` 首行守卫、`finally` 复位；透传给 `AdminForm` 新增 `submitting` prop 用于按钮 `:disabled` 与 Ctrl+S 提前 return。`DashboardPanel` 增加 `resetting` / `importing` ref 绑定 `:disabled` 并显示「重置中 (n/15)」进度（参照 `ArchiveManagerPopup.vue:204` 已有的 `busy` 模式）。
-
-### P18-030 `config_classes.ts` 文件头累积 4 个 BOM，唯一一条 ESLint error 使 lint 门禁失败
-
-- 模块：配置 / 代码规范
-- 位置：[config_classes.ts](file:///d:/openSource/wow_dnd/src/data/config_classes.ts#L1)（首行为 4 个连续 `U+FEFF`）
-- 表现：`eslint src test` 全量结果 **1 error / 105 warnings**，唯一的 error 即该文件 `1:1 Irregular whitespace not allowed (no-irregular-whitespace)`，导致 `pnpm lint` 退出码 1。单个 BOM 尚可解释为编辑器写入，出现 4 个说明每次工具/脚本改写该文件都在开头**追加**而非复用 BOM，属会持续增长的模式。
-- 影响：lint 门禁无法作为「0 error」的通过判据（本轮基线只能记为「存量 1 error」）；BOM 位于模块最前，若未来有脚本按原文拼接配置或对文件做字节级校验，会带不可见字符。
-- 修复建议：删除首行 4 个 BOM（保留无 BOM 的 UTF-8）；确认写入工具/脚本以无 BOM 方式落盘。`eslint --fix` 不会自动修 BOM 类的 `no-irregular-whitespace`，需手工删一次即可长期消失。
+> 五批条目行已全部移出：
+> 第一批见 [fixed_20261106085013.md](./fixed_20261106085013.md)、第二批见 [fixed_20261106103733.md](./fixed_20261106103733.md)、
+> 第三批见 [fixed_20261106132321.md](./fixed_20261106132321.md)、第四批见 [fixed_20261107103726.md](./fixed_20261107103726.md)、
+> 第五批见 [fixed_20261107105215.md](./fixed_20261107105215.md)。
+> **第十八轮 30 项已全部清零，故本文件不再有分类索引与条目正文**；下方保留「修复建议顺序」「验证后排除项」「设计保留项」与本轮基线，供下一轮审查沿用。
 
 ---
 
@@ -70,7 +23,7 @@
 2. ~~**第二批（可刷取与经济）**：P18-005 → P18-006 → P18-007 → P18-022 → P18-019~~ —— **已完成**（[fixed_20261106103733.md](./fixed_20261106103733.md)）
 3. ~~**第三批（口径一致性）**：P18-004 → P18-011 → P18-012 → P18-013 → P18-025~~ —— **已完成**（[fixed_20261106132321.md](./fixed_20261106132321.md)）
 4. ~~**第四批（状态流转与交互断层）**：P18-008 → P18-016 → P18-017 → P18-014 → P18-009 → P18-010 → P18-020 → P18-021 → P18-018 → P18-028 → P18-029~~ —— **已完成**（[fixed_20261107103726.md](./fixed_20261107103726.md)）
-5. **第五批（架构卫生）**：P18-023 → P18-024 → P18-026 → P18-027 → P18-030
+5. ~~**第五批（架构卫生）**：P18-023 → P18-024 → P18-026 → P18-027 → P18-030~~ —— **已完成**（[fixed_20261107105215.md](./fixed_20261107105215.md)），本轮 30 项清零
 
 长线课题（非缺陷）：商店价格曲线统一经济重平衡。
 
@@ -156,6 +109,7 @@
 
 | 轮次 | 归档 | 项数 |
 |------|------|------|
+| 2026-11-07（第十八轮 第五批：架构卫生 5 项——`validateTalentAndClassRefs` 纳入装备 / 套装部件的 `classRestriction` 数组校验（26 件职业装备 + 195 件部件，与 `checkClassRestriction` 的「空数组=无限制」同口径）、删除零读路径的 `HEAL_CRIT_MULTIPLIER` 死配置并把「治疗暴击与伤害暴击共用倍率」写进注释与用例、删除 `combatStore.consumeSkillResource` 第二扣费入口（减免恒 0）并同步 4 份设计文档 7 处提及、后台三项破坏性批量操作补防重入与进度（`useConfigCrud.saving` + `AdminForm.submitting` + `DashboardPanel` 的 `exporting` / `importing` / `resetting` 与「重置中 (n/14)」）、按字节剥离 `config_classes.ts` 的 4 个 BOM 与扫描新发现的 `config_factions.ts` 单个 BOM（单个被 ESLint 词法层吞掉、lint 门禁对其失明）；新增 1 测试文件 3 用例 + 既有 16 用例、删除 3 用例；**本轮 30 项全部清零**） | [fixed_20261107105215.md](./fixed_20261107105215.md) | 5 |
 | 2026-11-07（第十八轮 第四批：状态流转断层 / 先变更后校验 / 交互缺口 11 项——探索页取消区域切换改为真正回退 `currentLocation`（新增 `mapStore.revertLocation` + `persistCurrentLocationId` 收口落库）、挂起态清理收口为 `clearPendingStates`（`enterArea` / `reset` / `dispose` 同一子集）+ `pendingBattleCell.areaId` 区域归属守卫、P18-017 反转 P15-613 落库时机（战斗不落库，由 `onBattleResult` 收尾）、`revealGrid` 死亡分支补 `checkCompletion`、新增装配层 `RuntimeCacheService` 并把 `DATA_IMPORTED` 收口到数据层（导入 / 迁移 / 修复基础数据三路径共用）、`handlePetDismiss` 补对称失败反馈、商店 best-effort 取不到权威列表不再清空 `currentItems`、`applyPreset` 改先归一化 + dry-run 后扣费（新增 `normalizeAllocations` / `planPresetLearning` / `ApplyPresetResult`）、技能槽满改 `replaceSkillAtSlot` 原子替换（先判定后变更）、顶栏玩家信息区接上「角色」面板、`swapSkills` 补「替换/交换槽位」UI 入口；新增 2 测试文件 8 用例 + 既有 41 用例） | [fixed_20261107103726.md](./fixed_20261107103726.md) | 11 |
 | 2026-11-06（第十八轮 第三批：口径一致性 5 项——天赋资源减免收口为 `getEffectiveSkillCost` 单一算式并贯穿前置校验 / `canCastSkill` / UI 折后文案、天赋 `initialize` 钳制越界 rank 后回退 `bonusStats` 差额并落库、`removeBonus` 下溢可观测化（新增 `computeSwallowedBonusRemoval` + `errorReporter` 上报）、普攻 `COMBAT_CRITICAL_HIT` 改防御后实际伤害、`config_class_equipment` 退出 `CONFIG_TABLES` 收口为备份镜像（15→14 张，同步引用图与 `validateItemRefs` 的 itemId 全集）；新增 2 测试文件 16 用例 + 既有 18 用例） | [fixed_20261106132321.md](./fixed_20261106132321.md) | 5 |
 | 2026-11-06（第十八轮 第二批：可刷取与经济 / 边界校验 5 项——商店买空不再全量重生成（保留刷新计时与限购计数）、消耗品改「消耗前置」根治白拿效果、`computeStackResult` 钳制超堆上限脏数据 + `initialize` 拆分对账 + `organizeInventory` 容量守卫、`addItem` 新增 `skipCollectNotify` 根治穿卸刷收集、商店商品生成按角色可穿戴等级过滤（新增 `SHOP_LEVEL_OVERBUY_SLACK`）；新增 22 用例） | [fixed_20261106103733.md](./fixed_20261106103733.md) | 5 |
@@ -181,6 +135,6 @@
 | 项 | 结果 |
 |------|------|
 | `vue-tsc --noEmit` | 0 错误 |
-| `eslint src test --ext .ts,.vue` | 1 error（P18-030 的 `no-irregular-whitespace`）/ 107 warnings（存量 `no-explicit-any` / `no-unused-vars` 等，未列入本轮清单；第四批逐文件 lint 为 0 error / 0 warning） |
-| `vitest run` | **249 文件 / 6907 用例全绿**（第四批修复后基线；第三批后为 247 文件 / 6865 用例，第二批后为 245 文件 / 6832 用例，第一批后为 244 文件 / 6810 用例，第十八轮修复前为 243 文件 / 6784 用例） |
-| 说明 | 第一批修复前的基线全绿而 P18-001（装备 `effects` 落库丢失）在生产路径必然失效，说明现有测试普遍直接构造运行时对象、绕过了「落库 → 读回」保真环节；第一批已成对补齐 DB 往返保真用例（P18-001 / 002）与逐表 id 集合一致性防回归（P18-003），第二批的 P18-005 沿用同一口径（fake-indexeddb 真实买空 → 读回）。第二批另一类教训：P18-006 这类「校验与变更的相对位置」缺陷，只能用**顺序断言**（共享调用数组）而非结果断言来锁住。第三批的教训是**口径类缺陷要收口成单一算式**：P18-004 不是把减免值补进第 123 行就完事，而是让校验与扣除共用 `getEffectiveSkillCost` 并把折后口径继续传到 `canCastSkill` 与 UI 文案，否则下一个入口还会再漏；P18-013 则说明「表能编辑」不等于「有读路径」，收口时连引用图的边（否则删除被不可编辑表永久阻断）与 `validate.ts` 的 itemId 全集一起改，才真正闭环。第四批的教训有两条：一是**「先判定后变更」要在 store 内原子化**，只在 UI 调整 toast 与调用的先后顺序挡不住不可逆落库 —— P18-010 与 P18-021 都靠把校验抽成纯函数（`canEquipSkill` / `normalizeAllocations` + `planPresetLearning`）后与变更共用同一实现才真正闭环，回归断言要落在「拒绝时状态不变 + 不落库」而不是「提示语正确」；二是**清理与通知的收口点要唯一**，挂起态（P18-016 的 `clearPendingStates`）、数据变更信号（P18-014 的 `DATA_IMPORTED` 由数据层单点发出）一旦由各调用点各写一份子集，漏的那一处就是 bug；反之把收口点放错层（`data` 模块反向依赖 `config` / `inventory`）会制造互指环，应放装配层。 |
+| `eslint src test --ext .ts,.vue` | **0 error** / 107 warnings（第十八轮开场唯一的 error —— `config_classes.ts:1:1 no-irregular-whitespace`（首行 4 个 BOM）已由 P18-030 消除，门禁自本批起可作为「0 error」通过判据；107 条 warning 为存量 `no-explicit-any` / `no-unused-vars` 等，未列入本轮清单） |
+| `vitest run` | **250 文件 / 6923 用例全绿**（第五批修复后基线；第四批后为 249 文件 / 6907 用例，第三批后为 247 文件 / 6865 用例，第二批后为 245 文件 / 6832 用例，第一批后为 244 文件 / 6810 用例，第十八轮修复前为 243 文件 / 6784 用例） |
+| 说明 | 第一批修复前的基线全绿而 P18-001（装备 `effects` 落库丢失）在生产路径必然失效，说明现有测试普遍直接构造运行时对象、绕过了「落库 → 读回」保真环节；第一批已成对补齐 DB 往返保真用例（P18-001 / 002）与逐表 id 集合一致性防回归（P18-003），第二批的 P18-005 沿用同一口径（fake-indexeddb 真实买空 → 读回）。第二批另一类教训：P18-006 这类「校验与变更的相对位置」缺陷，只能用**顺序断言**（共享调用数组）而非结果断言来锁住。第三批的教训是**口径类缺陷要收口成单一算式**：P18-004 不是把减免值补进第 123 行就完事，而是让校验与扣除共用 `getEffectiveSkillCost` 并把折后口径继续传到 `canCastSkill` 与 UI 文案，否则下一个入口还会再漏；P18-013 则说明「表能编辑」不等于「有读路径」，收口时连引用图的边（否则删除被不可编辑表永久阻断）与 `validate.ts` 的 itemId 全集一起改，才真正闭环。第四批的教训有两条：一是**「先判定后变更」要在 store 内原子化**，只在 UI 调整 toast 与调用的先后顺序挡不住不可逆落库 —— P18-010 与 P18-021 都靠把校验抽成纯函数（`canEquipSkill` / `normalizeAllocations` + `planPresetLearning`）后与变更共用同一实现才真正闭环，回归断言要落在「拒绝时状态不变 + 不落库」而不是「提示语正确」；二是**清理与通知的收口点要唯一**，挂起态（P18-016 的 `clearPendingStates`）、数据变更信号（P18-014 的 `DATA_IMPORTED` 由数据层单点发出）一旦由各调用点各写一份子集，漏的那一处就是 bug；反之把收口点放错层（`data` 模块反向依赖 `config` / `inventory`）会制造互指环，应放装配层。第五批的教训是**「存在但无效」只能按读路径判定，不能按定义判定**：P18-024 的常量与 P18-026 的 store 方法都有实现、有导出、有文档引用，唯一可靠判据是「有无真实读路径 + 语义是否与主路径同源」，故处置是删除并把口径写进注释与用例，而非留着「以后可能用」；P18-023 反过来提醒，判定方的口径（`checkClassRestriction` 把空数组当「无限制」）必须原样搬进校验方，否则校验会把合法配置报成错误；P18-030 说明**门禁本身也有盲区**（单个前导 BOM 被 ESLint 词法层吞掉，4 个才报警），要固化「源码无 BOM」只能靠自己的用例扫源码，不能只信 lint。 |
