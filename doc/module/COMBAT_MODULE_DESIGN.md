@@ -1599,7 +1599,7 @@ async function playerSkill(skillId: string): Promise<CombatActionResult>;
 **playerSkill 流程**：
 1. 检查专属资源是否足够（`resourceSys.hasEnough`）
 2. 调用 `ctx.skill.castSkill(skillId, true)`（skipAdventureLog=true）
-3. 消耗专属资源（`consumeSkillResource`）
+3. 消耗专属资源（`consumeSkillResourceBySystems`，与检查同按天赋减免后的折后消耗量）
 4. 根据技能 targetType 分支：
    - `all_enemies`：AOE 伤害（`Math.round(result.damage × PLAYER_AOE_DAMAGE_PENALTY)`=0.7，每敌独立走管线+独立暴击判定+Boss 机制+荆棘）
    - `self`：伤害技能不可对自身使用
@@ -1708,8 +1708,7 @@ export function computeThornsDamage(thorns: number, multiplier: number): number;
 | **Action** | `advanceTurn()` | function | 推进到下一个行动者 |
 | **Action** | `toggleCombatSpeed()` | function | 切换战斗速度 |
 | **Action** | `addEffectToPlayer(effect)` | function | 为玩家添加效果 |
-| **Action** | `canCastSkill(skill)` | function | 检查技能资源是否足够（仅检查专属资源，MP 由 skillsStore.castSkill 内部检查） |
-| **Action** | `consumeSkillResource(skill)` | function | 消耗技能专属资源（MP 由 skillsStore 内部处理） |
+| **Action** | `canCastSkill(skill, costReduction?)` | function | 检查技能资源是否足够（仅检查专属资源，MP 由 skillsStore.castSkill 内部检查；须与施放侧同口径传入天赋减免比例） |
 | **Action** | `dispose()` | function | 释放 Store 资源（角色切换时调用，内部执行 cleanup） |
 
 ---

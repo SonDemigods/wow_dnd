@@ -252,7 +252,7 @@
 | 架构特色 | 14 个 composables 拆分（useCombatState/useCombatLog/useBossMechanics/useEnemyAction/useInitiative/usePlayerAction/usePassiveSkills/usePlayerSkill/usePlayerItem/useLootHandler/useCombatSpeed/useCombatAutoClose/useBossIntroOverlay/useCombatAnimations）、`combatContext.ts`（ICombatContext 上下文工厂，S2 修复）、effects 子系统（pipeline+container+handler）、ai 子系统（strategies+targetSelection）、resources 子系统（职业资源）、forms 子系统（德鲁伊变形）、pets 子系统（术士召唤） |
 | ICombatContext | `createCombatContext()` 是 combat 模块内唯一引用 6 个外部 Store（character/skill/enemy/quest/log/inventory）的位置。拆分为 `ICombatQuery`（只读）与 `ICombatCommand`（写入），composable 可按需声明读/写意图（S2 修复） |
 | IBossContext | combat/store.ts 实现 `IBossContext` 接口（`getPlayerName`/`createMinion`/`rebuildInitiativeOrder`）并注入到 `useBossMechanics`，boss 不再直接 import combat Store（S3 修复） |
-| 关键接口 | `startCombat(enemies)`、`playerAction(action)`、`enemyTurn()`、`endCombat(result)`、`skipTurn()`、`toggleCombatSpeed()`、`canCastSkill`、`consumeSkillResource` |
+| 关键接口 | `startCombat(enemies)`、`playerAction(action)`、`enemyTurn()`、`endCombat(result)`、`skipTurn()`、`toggleCombatSpeed()`、`canCastSkill(skill, costReduction?)`（专属资源扣除只在施放链单点发生，Store 不设扣除入口） |
 | 存储表 | `runtime_combatLogs`（combatId） |
 | AI 策略 | aggressive（50% 技能）、defensive（HP<40% 治疗，20% 技能）、balanced（HP<50% 60% 治疗，30% 技能）、boss_phase（HP<20% 狂暴必定技能；半血以下激进模式 60% 技能） |
 | 伤害公式 | `floor(attack × 0.4) + random(0-9)`，防御减免 `min(baseDamage × 0.3, defense)`，暴击 1.5x，逃跑 `0.5 + dex × 0.01`；AOE 每目标伤害 = 面板伤害 × 玩家 0.7 / 敌方 0.8（P3-147，常量抽离至 `@/config/combat`） |

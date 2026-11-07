@@ -21,7 +21,7 @@ import { eventBus, GameEvents } from '@/modules/bus';
 import { generateLogId } from '@/modules/log';
 import { generateCombatId } from './service';
 import { createEmptyContainer } from './effects';
-import { ResourceSystemFactory, hasEnoughSkillResource, consumeSkillResourceBySystems } from './resources';
+import { ResourceSystemFactory, hasEnoughSkillResource } from './resources';
 
 import { createCombatContext, type ICombatContext } from './combatContext';
 import { useCombatState } from './composables/useCombatState';
@@ -716,15 +716,9 @@ export const useCombatStore = defineStore('combat', () => {
     return hasEnoughSkillResource(state.resourceSystems.value, skill, costReduction);
   }
 
-  /**
-   * 消耗技能专属资源（MP 由 skillsStore.castSkill 内部处理）
-   * @param skill - 技能数据
-   * @returns 是否消耗成功
-   */
-  function consumeSkillResource(skill: Skill): boolean {
-    // P14-010 修复：委托共享辅助函数，消除与 usePlayerSkill 的重复实现
-    return consumeSkillResourceBySystems(state.resourceSystems.value, skill);
-  }
+  // P18-026：原 consumeSkillResource（专属资源扣除）已删除。扣除的唯一入口是施放链
+  // usePlayerSkill 直调 consumeSkillResourceBySystems 并传入天赋减免，本 Store 不再提供
+  // 第二个「按原价扣费」的公共 API（与 enemy/store 的「从未被调用的入口不保留」口径一致）。
 
   // ==================== 资源释放 ====================
 
@@ -797,7 +791,7 @@ export const useCombatStore = defineStore('combat', () => {
     addEffectToPlayer: state.addEffectToPlayer,
     // 资源系统辅助方法
     canCastSkill,
-    consumeSkillResource,
+    // P18-026：consumeSkillResource 已删除（第二个按原价扣费的入口）
     // P3-156：宠物召唤/解散
     summonPet,
     dismissPet,

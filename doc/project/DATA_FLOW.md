@@ -161,7 +161,7 @@ sequenceDiagram
 | 触发时机 | 资源系统钩子 | 被动技能触发 | 说明 |
 |----------|-------------|-------------|------|
 | `startCombat` | `ResourceSystemFactory.create(classId)` + `reset()` | `loadPassives()` + `onCombatStart()` | 按职业创建资源系统实例（怒气/能量+连击点/灵魂碎片/真气），加载并触发战斗开始被动 |
-| 玩家攻击/技能命中 | `sys.onAttack?.()` | `passive.onAttack(damage)` | 生成资源 + 触发吸血/腐蚀等被动；技能施放前经 `canCastSkill`/`consumeSkillResource` 检查与消耗专属资源 |
+| 玩家攻击/技能命中 | `sys.onAttack?.()` | `passive.onAttack(damage)` | 生成资源 + 触发吸血/腐蚀等被动；技能施放前经 `canCastSkill` 检查、施放链内经 `consumeSkillResourceBySystems` 消耗专属资源 |
 | 玩家受伤（`applyEnemyDamageToPlayer`） | `sys.onDamaged?.(amount)` | `passive.onDamaged(amount)` | 受伤获取怒气 + 触发复仇类被动；附带 `on_low_hp`（HP<30%）检查 |
 | 玩家回合开始（`advanceToNextUnit`） | `sys.onTurnStart?.()` | `passive.onTurnStart()` | 能量/真气被动回复 + 回合开始被动（含低血量检查） |
 | 战斗胜利（`endCombat('victory')`） | `sys.onKill?.()` | `passive.onKill()` | 击杀获取资源 + 击杀类被动 |
@@ -502,7 +502,7 @@ flowchart TD
 
     CastSkill[玩家施放技能] --> Check{canCastSkill<br/>检查 resourceType/resourceCost}
     Check -- 资源不足 --> Block[阻止施放]
-    Check -- 资源充足 --> Consume[consumeSkillResource<br/>sys.consume cost]
+    Check -- 资源充足 --> Consume[consumeSkillResourceBySystems<br/>sys.consume 折后 cost]
     Consume --> Value
     End[combatStore.endCombat] --> ResetAll[资源系统随战斗结束销毁]
 
@@ -519,7 +519,7 @@ flowchart TD
 1. **工厂模式创建**：`ResourceSystemFactory.create` 返回 `ResourceSystem[]`，潜行者等双资源职业返回多实例数组，未实现专属资源的职业返回空数组由战斗 Store 回退 MP 系统。
 2. **钩子驱动生成**：资源生成不主动调用，而是由 combatStore 在 `onAttack`/`onDamaged`/`onTurnStart`/`onKill` 等时机遍历 `resourceSystems.value` 调用对应钩子，各实现类按 `ResourceSource` 差异化处理获取量上限。
 3. **响应式资源条**：每个资源系统暴露 `valueRef`/`maxValueRef`，UI 直接绑定渲染资源条，无需 EventBus 中转。
-4. **技能消耗预留扩展**：`canCastSkill`/`consumeSkillResource` 通过 `skill.resourceType`/`resourceCost` 字段匹配资源系统类型并检查/扣减；当前 `Skill` 类型尚未包含这两个字段，接口扩展后自动生效。
+4. **技能消耗收口单点**：检查经 `hasEnoughSkillResource`（UI 置灰侧由 `combatStore.canCastSkill` 透传减免），扣除经 `consumeSkillResourceBySystems`，两者均按 `skill.resourceType`/`resourceCost` 匹配资源系统类型并下发同一折后消耗量；战斗 Store 不再另设扣除入口（P18-026）。
 
 ---
 

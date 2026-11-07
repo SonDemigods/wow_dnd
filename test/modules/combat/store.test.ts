@@ -10,7 +10,7 @@
  *    - endCombat（重入 guard / 空敌人短路 / victory / defeat / fled 五条分支）
  *    - reset / advanceTurn / toggleCombatSpeed / addEffectToPlayer（委托与 guard）
  *    - playerAction（guard / 控制效果 / attack / skill 无 id / flee / 未知类型）
- *    - canCastSkill / consumeSkillResource（资源系统检查与消耗）
+ *    - canCastSkill（专属资源检查；P18-026 后 store 不再暴露扣除入口）
  *
  * Mock 策略（遵循 code_rule 隔离原则）：
  *  - 7 个 composable 全量 mock（useCombatState 返回真实 ref + 真实 computed getter）。
@@ -1371,7 +1371,7 @@ describe('useCombatStore - 战斗 Store', () => {
     });
   });
 
-  // -------------------- Actions：canCastSkill / consumeSkillResource --------------------
+  // -------------------- Actions：canCastSkill --------------------
   describe('Actions：canCastSkill', () => {
     it('技能无 resourceType/resourceCost 时返回 true（默认 MP 系统）', () => {
       const store = setupFightingStore([makeEnemy()]);
@@ -1439,36 +1439,15 @@ describe('useCombatStore - 战斗 Store', () => {
     });
   });
 
-  describe('Actions：consumeSkillResource', () => {
-    it('技能无 resourceType/resourceCost 时返回 true（不消耗）', () => {
-      const store = setupFightingStore([makeEnemy()]);
-      const skill = { id: 's1', name: '火球术' } as unknown as Skill;
-      expect(store.consumeSkillResource(skill)).toBe(true);
-    });
+  // P18-026：store 曾是第二个专属资源扣除入口（内部省略 costReduction 等价于按原价扣费），
+  // 与施放链 usePlayerSkill 的天赋减免口径分叉且全库无调用方 → 实现与导出一并删除。
+  describe('专属资源扣除入口（P18-026）', () => {
+    it('store 不再暴露 consumeSkillResource，检查侧保留', () => {
+      const store = useCombatStore() as unknown as Record<string, unknown>;
 
-    it('匹配资源系统时调用 consume 并返回其结果', () => {
-      const store = setupFightingStore([makeEnemy()]);
-      const sys = makeResourceSystem({ type: 'rage', consume: vi.fn(() => true) });
-      mocks.state!.resourceSystems.value = [sys];
-      const skill = {
-        id: 's1', name: '顺劈斩', resourceType: 'rage', resourceCost: 20,
-      } as unknown as Skill;
-
-      expect(store.consumeSkillResource(skill)).toBe(true);
-      expect(sys.consume).toHaveBeenCalledWith(20);
-    });
-
-    it('技能 resourceType 不匹配任何资源系统时返回 true（不消耗专属资源）', () => {
-      const store = setupFightingStore([makeEnemy()]);
-      const sys = makeResourceSystem({ type: 'rage', consume: vi.fn(() => false) });
-      mocks.state!.resourceSystems.value = [sys];
-      const skill = {
-        id: 's1', name: '连击技能', resourceType: 'combo', resourceCost: 5,
-      } as unknown as Skill;
-
-      // 无匹配资源系统，不消耗专属资源，返回 true
-      expect(store.consumeSkillResource(skill)).toBe(true);
-      expect(sys.consume).not.toHaveBeenCalled();
+      expect(store.consumeSkillResource).toBeUndefined();
+      // UI 置灰仍需要检查侧（减免透传口径见上方 costReduction 用例）
+      expect(typeof store.canCastSkill).toBe('function');
     });
   });
 

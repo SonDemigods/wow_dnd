@@ -402,7 +402,7 @@ sequenceDiagram
                 CS->>Player: playerSkill
                 CS->>CS: canCastSkill 检查专属资源
                 Player->>Player: castSkill 校验 MP/冷却
-                CS->>CS: consumeSkillResource 消耗专属资源
+                Player->>Player: consumeSkillResourceBySystems 消耗专属资源（含天赋减免）
                 Player->>Player: 单体/AOE 伤害管线
                 Player->>Player: 施加 buff/debuff 效果
                 Note over CS,RS: 技能施放成功后触发钩子
@@ -526,7 +526,7 @@ sequenceDiagram
 
 **关键实现**：
 - 上下文工厂：`src/modules/combat/combatContext.ts` 的 `createCombatContext`（聚合 6 个外部 Store 为 `ICombatContext`，拆分 `ICombatQuery` 只读 + `ICombatCommand` 写入）
-- 编排入口：`src/modules/combat/store.ts` 的 `startCombat`、`playerAction`、`endCombat`、`consumeSkillResource`
+- 编排入口：`src/modules/combat/store.ts` 的 `startCombat`、`playerAction`、`endCombat`（专属资源扣除只在施放链 `usePlayerSkill` 内经 `consumeSkillResourceBySystems` 单点发生）
 - 先攻调度：`src/modules/combat/composables/useInitiative.ts`（`buildInitiativeOrder` 按速度降序，`advanceToNextUnit` 推进并触发 `onTurnStart` 钩子，`tickAllEffects` 在新一轮开始时统一结算）
 - 玩家行动：`src/modules/combat/composables/usePlayerAction.ts`（攻击/技能/物品/逃跑四类分支，经 `passive.getStatModifiers()` 传入管线与暴击判定）
 - 敌人 AI：`src/modules/combat/composables/useEnemyAction.ts`（策略模式 `AggressiveStrategy` / `DefensiveStrategy` / `BalancedStrategy` / `BossPhaseStrategy`，受伤时触发 `onDamaged` 钩子，AOE 按 `ENEMY_AOE_DAMAGE_MULTIPLIER` 缩放）
