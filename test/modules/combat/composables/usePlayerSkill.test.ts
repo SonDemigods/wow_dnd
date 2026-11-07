@@ -695,6 +695,52 @@ describe('usePlayerSkill - 玩家技能 Composable（QA-9）', () => {
         amount: 20,
       }));
     });
+
+    // P18-024：HEAL_CRIT_MULTIPLIER 是零消费点的死配置，治疗量实际由 rollPlayerCrit 的
+    // 暴伤乘区放大。两条断言把这个口径锁住，防止再增设「看起来能调、实际无效」的常量。
+    it('治疗暴击的治疗量取自 rollPlayerCrit 返回的倍率', async () => {
+      // 1. Arrange：治疗 30，暴击倍率 1.8（healBonus / 套装治疗加成 / 形态倍率均为默认）
+      rollPlayerCritMock.mockReturnValue({ isCrit: true, multiplier: 1.8 });
+      const ctx = makeMockCtx();
+      const state = makeStateMock();
+      skillStoreMock.getSkill.mockReturnValue({ id: 'sk1', name: '治疗术', targetType: 'self' });
+      skillStoreMock.castSkill.mockResolvedValue({
+        success: true, type: 'health_restore', heal: 30,
+      });
+
+      // 2. Act
+      await usePlayerSkill(
+        state, makeLogMock(), ctx, makeInitiativeMock(), vi.fn(), makeBossMock(), makeHelpersMock(), makePassiveMock(), makePetMock(),
+      ).playerSkill('sk1');
+
+      // 3. Assert：floor(30 × 1.8) = 54，非配置里的独立治疗暴击倍率
+      expect(ctx.character.receiveHeal).toHaveBeenCalledWith(54);
+    });
+
+    it('治疗暴击判定传入被动与天赋的暴伤词条（与伤害侧同源）', async () => {
+      // 1. Arrange：被动给暴伤倍率、天赋给暴击率，两者应合并后下发给同一判定入口
+      const passive = makePassiveMock();
+      passive.getStatModifiers.mockReturnValue([{ stat: 'crit_damage_multiplier', value: 0.5 }]);
+      const ctx = makeMockCtx({ statModifiers: [{ stat: 'crit_chance', value: 0.1 }] });
+      rollPlayerCritMock.mockReturnValue({ isCrit: false, multiplier: 1 });
+      const state = makeStateMock();
+      skillStoreMock.getSkill.mockReturnValue({ id: 'sk1', name: '治疗术', targetType: 'self' });
+      skillStoreMock.castSkill.mockResolvedValue({
+        success: true, type: 'health_restore', heal: 30,
+      });
+
+      // 2. Act
+      await usePlayerSkill(
+        state, makeLogMock(), ctx, makeInitiativeMock(), vi.fn(), makeBossMock(), makeHelpersMock(), passive, makePetMock(),
+      ).playerSkill('sk1');
+
+      // 3. Assert：治疗分支只走 rollPlayerCrit 一个入口，且词条顺序为被动 → 天赋
+      expect(rollPlayerCritMock).toHaveBeenCalledTimes(1);
+      expect(rollPlayerCritMock.mock.calls[0][2]).toEqual([
+        { stat: 'crit_damage_multiplier', value: 0.5 },
+        { stat: 'crit_chance', value: 0.1 },
+      ]);
+    });
   });
 
   describe('资源消耗', () => {

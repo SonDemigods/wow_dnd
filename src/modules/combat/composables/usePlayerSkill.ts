@@ -675,6 +675,7 @@ export function usePlayerSkill(
     } else if (result.heal) {
       // 生命恢复：castSkill 已计算基础治疗量（含天赋加成），此处应用 healBonus + 暴击
       // P5-006 修复：治疗暴击使用 rollPlayerCrit 返回的 multiplier（含被动 crit_damage_multiplier 加成）
+      // P18-024：该乘区与伤害暴击同源（CRIT_DAMAGE_MULTIPLIER + 暴伤词条），治疗侧无独立常量
       // P5-001 修复：mana_restore 也设置 heal 字段以进入此分支并结束回合
       const isManaRestore = result.type === 'mana_restore';
       // P14-307：治疗判定融合套装 passive 修正（crit_chance）

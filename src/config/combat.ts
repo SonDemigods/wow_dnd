@@ -152,19 +152,13 @@ export const HEAL_BONUS_DIVISOR = 100;
  *
  * 暴击时最终伤害 = floor(管线最终伤害 × 该倍率)。
  *
+ * P18-024：治疗暴击与伤害暴击共用本倍率（见 critCalc.rollPlayerCrit 的 multiplier），
+ * 原 P4-017 引入的 `HEAL_CRIT_MULTIPLIER` 从未被任何读路径消费，已删除。治疗侧要单独
+ * 调强度请改走 healing_multiplier 专乘区，不要再增设独立治疗暴击常量。
+ *
  * @see src/modules/combat/composables/helpers/critCalc.ts rollPlayerCrit
  */
 export const CRIT_DAMAGE_MULTIPLIER = 1.5;
-
-/**
- * 治疗暴击倍率
- *
- * 治疗暴击时最终治疗量 = floor(基础治疗 × 该倍率)。
- * P4-017 修复：从 CRIT_DAMAGE_MULTIPLIER 独立出来，便于单独调整治疗暴击强度。
- *
- * @see src/modules/combat/composables/usePlayerSkill.ts 治疗分支
- */
-export const HEAL_CRIT_MULTIPLIER = 1.5;
 
 /**
  * 灼烧（burn）伤害倍率
