@@ -12,6 +12,7 @@
  * - 白名单外的列不回填
  * - 补齐版本已盖时不重复执行（同一版本只跑一次）
  * - 全新库首次初始化把补齐版本随初始化标记一并写满
+ * - P18-014：reinitializeData（修复基础数据）成功后发 DATA_IMPORTED 收口信号
  */
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -19,6 +20,7 @@ import { db } from '@/modules/data/core';
 import type { GameStateStorage } from '@/modules/data/core';
 import { SEED_FIELD_BACKFILL_VERSION } from '@/config/version';
 import { DataInitializer } from '@/modules/data/initializer';
+import { eventBus, GameEvents } from '@/modules/bus';
 
 // ============================================================================
 // Mock：@/data 种子数据（可控，装备种子行携带 effects / capabilities 等白名单列）
@@ -201,5 +203,34 @@ describe('P18-015 种子字段级补齐', () => {
     // Assert
     const flag = await db.runtime_gameState.get('data_initialized');
     expect(flag?.seedFieldBackfillVersion).toBe(SEED_FIELD_BACKFILL_VERSION);
+  });
+});
+
+/**
+ * P18-014：修复基础数据同样是「config 表全量清空重种」，必须与导入 / 迁移共用
+ * DATA_IMPORTED 收口，让运行时缓存（物品与装备模板、天赋树、职业被动、套装定义）
+ * 一起失效重建。原实现只发 GAME_DATA_UPDATED，而它的订阅方只有 baseStore
+ * （重载阵营/种族/职业）与 UI，其余缓存停在旧代配置。
+ */
+describe('P18-014 修复基础数据后发 DATA_IMPORTED 收口信号', () => {
+  let initializer: DataInitializer;
+
+  beforeEach(async () => {
+    await Promise.all(TABLES_TO_CLEAR.map((t) => t.clear()));
+    initializer = new DataInitializer();
+  });
+
+  it('reinitializeData 成功：GAME_DATA_UPDATED 与 DATA_IMPORTED 各发一次', async () => {
+    const emitSpy = vi.spyOn(eventBus, 'emit');
+
+    await initializer.reinitializeData();
+
+    expect(
+      emitSpy.mock.calls.filter(([event]) => event === GameEvents.GAME_DATA_UPDATED),
+    ).toHaveLength(1);
+    const signals = emitSpy.mock.calls.filter(([event]) => event === GameEvents.DATA_IMPORTED);
+    expect(signals).toHaveLength(1);
+    expect(signals[0][1]).toBeNull();
+    emitSpy.mockRestore();
   });
 });

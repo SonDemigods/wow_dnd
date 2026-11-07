@@ -16,6 +16,7 @@ import { useToast } from '@/composables/useToast'
 import { setCharacterStoreToast } from '@/modules/character'
 import { setShopStoreToast } from '@/modules/shop'
 import { setQuestStoreToast } from '@/modules/quest'
+import { setupRuntimeCacheInvalidation } from '@/services/RuntimeCacheService'
 import './styles/popup.less'
 import './styles/animations.less'
 import './styles/icon-gradients.less'
@@ -137,6 +138,9 @@ async function initApp() {
   const pinia = createPinia()
 
   app.use(pinia)
+  // P18-014：装配「全量改写落库 → 运行时配置缓存失效重建」收口（导入 / 迁移 / 修复共用同一信号）。
+  // 必须在 app.use(pinia) 之后：监听回调内要 useInventoryStore() 重建物品模板缓存。
+  setupRuntimeCacheInvalidation()
   app.use(MotionPlugin)
   app.use(VueVirtualScroller)
 

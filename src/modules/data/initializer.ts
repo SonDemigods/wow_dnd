@@ -671,6 +671,10 @@ export class DataInitializer {
 
       // BIZ-9：跨模块业务通知例外（参考 code_rule.md §一.5）
       eventBus.emit(GameEvents.GAME_DATA_UPDATED, { type: 'repair', action: 'bulk', id: '*' });
+      // P18-014 修复：修复基础数据同样是「config 表全量清空重种」，
+      // 与导入/迁移共用 DATA_IMPORTED 收口，让运行时缓存（模板/天赋/被动/套装）一起失效重建。
+      // 此前只有 baseStore 经 GAME_DATA_UPDATED 重载阵营/种族/职业，其余缓存仍是旧代。
+      eventBus.emit(GameEvents.DATA_IMPORTED, null);
     } catch (error) {
       console.error('修复基础数据失败:', error);
       throw error;

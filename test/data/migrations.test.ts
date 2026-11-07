@@ -7,6 +7,7 @@
  * 3. MigrationService.runStartupMigration：存档已是最新版本时返回 migratedRecords: 0
  * 4. P15-920：真实迁移路径先留存预备份且早于数据写回；P17-031：预备份双通道
  *    （localStorage 暂存 + 下载导出）至少一路成功即放行，两路皆失败才中止不改写数据
+ * 5. P18-014：真实迁移写回成功后发 DATA_IMPORTED（运行时缓存收口信号），中止迁移时不发
  *
  * 版本基线重构后 DATA_VERSION = 1 为基线，迁移链为空。
  * 未来版本变更时新增 Migration 文件并在此测试中补充对应用例。
@@ -24,6 +25,7 @@ import { CURRENT_DATA_VERSION } from '@/config/version';
 import { db } from '@/modules/data/core';
 import { BackupService } from '@/modules/data/backup';
 import { ImportService } from '@/modules/data/importer';
+import { eventBus, GameEvents } from '@/modules/bus';
 import type { BackupData } from '@/modules/data/types';
 
 /** 构造最小化的有效 BackupData（所有字段为空） */
@@ -144,6 +146,44 @@ describe('migrations 迁移框架', () => {
 
       backupSpy.mockRestore();
       importSpy.mockRestore();
+    });
+
+    // -------------------- P18-014：迁移写回后通知运行时缓存收口 --------------------
+    it('P18-014：真实迁移写回成功后发一次 DATA_IMPORTED', async () => {
+      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 0 });
+      vi.spyOn(BackupService.prototype, 'exportPreMigrationBackup').mockResolvedValue({
+        localStored: true,
+        downloadStored: true,
+      });
+      const emitSpy = vi.spyOn(eventBus, 'emit');
+
+      const service = new MigrationService();
+      const result = await service.runStartupMigration();
+
+      expect(result.success).toBe(true);
+      const signals = emitSpy.mock.calls.filter(([event]) => event === GameEvents.DATA_IMPORTED);
+      expect(signals).toHaveLength(1);
+      expect(signals[0][1]).toBeNull();
+
+      emitSpy.mockRestore();
+    });
+
+    it('P18-014：预备份双通道皆失败中止迁移时不发 DATA_IMPORTED（未改写数据）', async () => {
+      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 0 });
+      vi.spyOn(BackupService.prototype, 'exportPreMigrationBackup').mockRejectedValue(
+        new Error('双通道均失败'),
+      );
+      const emitSpy = vi.spyOn(eventBus, 'emit');
+
+      const service = new MigrationService();
+      const result = await service.runStartupMigration();
+
+      expect(result.success).toBe(false);
+      expect(
+        emitSpy.mock.calls.filter(([event]) => event === GameEvents.DATA_IMPORTED),
+      ).toHaveLength(0);
+
+      emitSpy.mockRestore();
     });
 
     it('P17-031：下载导出失败但 localStorage 暂存成功时迁移放行', async () => {

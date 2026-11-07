@@ -14,6 +14,7 @@ import type { AdventureLogData, LogEntry } from '@/modules/log';
 import { BACKUP_CONFIG } from '@/config/database';
 import { CURRENT_DATA_VERSION } from '@/config/version';
 import { runMigrations } from './migrations';
+import { eventBus, GameEvents } from '@/modules/bus';
 // P17-028 口径：data 位于 services 依赖闭包下游（services → @/modules/db → 各模块 db
 // → data），此处保持对 services 叶文件的引用——走 @/services 聚合入口会形成
 // services/index ↔ data 的文件级运行时环；模块层消费方统一走 @/services
@@ -567,6 +568,13 @@ export class ImportService implements IImportService {
           }
         }
       );
+
+      // P18-014 修复：全量改写已落库 → 发 DATA_IMPORTED 最小信号（code_rule §一.5 跨模块
+      // 业务通知例外）。导入 / 后台导入 / 数据迁移（复用本方法）三条路径由此共用同一收口，
+      // 由装配层监听失效物品/装备模板、天赋树、职业被动、套装定义等运行时缓存。
+      // 通知点收口在此而非各 UI：原实现只有 ArchiveManagerPopup 手动 emit，
+      // 后台仪表盘导入与迁移两条路径完全不通知，内存停在旧代配置。
+      eventBus.emit(GameEvents.DATA_IMPORTED, null);
 
       return { success: true, importedStores, skippedStores };
     } catch (error) {

@@ -306,7 +306,8 @@ async function confirmImport() {
     }
 
     if (result.success) {
-      eventBus.emit(GameEvents.DATA_IMPORTED, null);
+      // P18-014 修复：DATA_IMPORTED 已由 ImportService.importData 在落库事务成功后统一发出
+      // （迁移/后台导入共用同一收口），此处不再重复 emit，避免音效双播与「谁想起来谁发」的分叉
       // 刷新数据和角色列表
       // P14-904 修复：DB 导入已成功，refreshData 失败单独提示刷新异常，
       // 原实现被外层 catch 吞掉并向用户显示"导入失败"，否定了已完成的导入结果

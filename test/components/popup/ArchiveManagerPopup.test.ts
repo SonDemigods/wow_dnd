@@ -166,14 +166,14 @@ describe('ArchiveManagerPopup 存档管理弹窗组件', () => {
         skippedStores: [],
       } as ImportResult);
       vi.mocked(baseStore.loadAllData).mockRejectedValue(new Error('刷新失败'));
-      const importedSpy = vi.fn();
-      eventBus.on(GameEvents.DATA_IMPORTED, importedSpy);
 
       const wrapper = mountComp({ visible: true });
       await selectAndConfirmImport(wrapper);
 
-      // 导入本身已成功：DATA_IMPORTED 已发出
-      expect(importedSpy).toHaveBeenCalledTimes(1);
+      // P18-014：DATA_IMPORTED 已收口到 ImportService.importData 内部（本用例 stub 了
+      // importBackup，故此处只验弹窗确实把导入委托给了 Store），
+      // 事件收口本身见 test/data/importer.p18.test.ts
+      expect(characterStore.importBackup).toHaveBeenCalledTimes(1);
       const titles = wrapper.findAll('.confirm-modal h3');
       const resultTitle = titles.map(h => h.text()).find(t => t.includes('导入'));
       expect(resultTitle).toContain('导入成功');
