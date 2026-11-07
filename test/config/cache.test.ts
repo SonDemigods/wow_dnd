@@ -6,6 +6,7 @@
  * 2. P14-705：invalidate 与 in-flight 加载竞态 —— invalidate 后先前发起但
  *    尚未完成的加载结果不得回填缓存，下次 load 必须重新查库
  * 3. setDefinitions 同类竞态回归
+ * 4. P19-004：refresh 的「失效 + 回填」合一（按分类 / 全量、旧代在途读不污染、抛错上抛）
  *
  * Mock 策略：
  *  - mock '@/modules/data' 的 db 单例，toArray 返回受控 Promise
@@ -145,6 +146,61 @@ describe('configCache - 统一配置缓存（P14-705 竞态回归）', () => {
 
       // Assert：invalidate 后的旧结果未回填
       expect(configCache.getSetDefinitions()).toEqual([]);
+    });
+  });
+
+  // P19-004：写库方只 invalidate 不回填 → 同步 getter 长期返回空集。
+  // refresh 把「失效 + 回填」合一，结构上禁止调用方只调 invalidate。
+  describe('refresh（P19-004 失效 + 回填合一）', () => {
+    it('refresh("talents")：回填后同步 getter 立即可见新配置，且不牵动其它两类查库', async () => {
+      // Arrange：先加载旧配置
+      vi.mocked(db.config_class_talents.toArray).mockResolvedValueOnce([makeTree('warrior')]);
+      await configCache.loadTalentTrees();
+      vi.clearAllMocks();
+      vi.mocked(db.config_class_talents.toArray).mockResolvedValue([makeTree('warrior'), makeTree('mage')]);
+
+      // Act
+      await configCache.refresh('talents');
+
+      // Assert：同步 getter 拿到的是写库后的新快照（旧口径此处会返回空数组）
+      expect(db.config_class_talents.toArray).toHaveBeenCalledTimes(1);
+      expect(configCache.getTalentTreesByClassId('mage')).toHaveLength(1);
+      expect(db.config_class_passives.toArray).not.toHaveBeenCalled();
+      expect(db.config_set_definitions.toArray).not.toHaveBeenCalled();
+    });
+
+    it('refresh() 缺省为全量：三类均重新查库回填', async () => {
+      await configCache.refresh();
+
+      expect(db.config_class_talents.toArray).toHaveBeenCalledTimes(1);
+      expect(db.config_class_passives.toArray).toHaveBeenCalledTimes(1);
+      expect(db.config_set_definitions.toArray).toHaveBeenCalledTimes(1);
+    });
+
+    it('refresh 前发起的在途读不污染回填结果（沿用 P14-705 代际号语义）', async () => {
+      // Arrange：一次「失效之前发起」的加载保持在途，携带旧数据
+      let resolveStale: ((value: ItemSet[]) => void) | null = null;
+      vi.mocked(db.config_set_definitions.toArray).mockImplementationOnce(
+        () => new Promise<ItemSet[]>(resolve => { resolveStale = resolve; })
+      );
+      const staleLoading = configCache.loadSetDefinitions();
+
+      // Act：写库完成 → refresh（内含 invalidate + 回填，回填读新快照）
+      vi.mocked(db.config_set_definitions.toArray).mockResolvedValueOnce([{ id: 'fresh' } as unknown as ItemSet]);
+      await configCache.refresh('sets');
+      if (resolveStale) resolveStale([{ id: 'stale' } as unknown as ItemSet]);
+      await staleLoading;
+
+      // Assert：旧代加载结果被丢弃，缓存仍是 refresh 回填的新快照
+      expect(configCache.getSetDefinitions().map(s => s.id)).toEqual(['fresh']);
+    });
+
+    it('回填抛错向上抛出，由调用方决定提示口径', async () => {
+      vi.mocked(db.config_class_passives.toArray).mockRejectedValueOnce(new Error('DB read failed'));
+
+      await expect(configCache.refresh('passives')).rejects.toThrow('DB read failed');
+      // 失效已生效（不回填则同步 getter 为空兜底）
+      expect(configCache.getPassivesByClassId('warrior')).toEqual([]);
     });
   });
 });

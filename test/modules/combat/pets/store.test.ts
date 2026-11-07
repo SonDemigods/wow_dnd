@@ -817,4 +817,59 @@ describe('usePetStore 宠物召唤 Store', () => {
       expect(store.activePet).toBeNull();
     });
   });
+
+  // ============================================================
+  // P19-007：养成数据的生命周期
+  // ============================================================
+
+  describe('养成数据生命周期（P19-007）', () => {
+    const growthFixture = { imp: { exp: 120, bonusLevel: 2, affinity: 50 } };
+    const saveFixture = {
+      unlockedPets: ['imp'],
+      growth: growthFixture,
+      lastPetType: 'imp',
+    } as const;
+
+    it('reset（一场战斗结束）保留养成数据，避免落库把空养成写回存档', () => {
+      store.initialize(1, undefined, 'warlock');
+      store.importPetData(saveFixture);
+
+      store.reset();
+
+      const exported = store.exportPetData();
+      expect(exported.growth).toEqual(growthFixture);
+      expect(exported.lastPetType).toBe('imp');
+    });
+
+    it('resetForCharacter（角色切换）连养成与最近参战宠物一并清空', () => {
+      store.initialize(1, undefined, 'warlock');
+      store.importPetData(saveFixture);
+
+      store.resetForCharacter();
+
+      const exported = store.exportPetData();
+      expect(exported.growth).toEqual({});
+      expect(exported.lastPetType).toBeNull();
+    });
+
+    it('importPetData 空数据即重置养成（新角色不再继承上一角色的亲密度与经验）', () => {
+      store.initialize(1, undefined, 'warlock');
+      store.importPetData(saveFixture);
+
+      store.importPetData(undefined);
+
+      const exported = store.exportPetData();
+      expect(exported.growth).toEqual({});
+      expect(exported.lastPetType).toBeNull();
+    });
+
+    it('importPetData 有存档时按快照覆盖养成', () => {
+      store.initialize(1, undefined, 'warlock');
+      store.setGrowth({ voidwalker: { exp: 1, bonusLevel: 0, affinity: 3 } });
+
+      store.importPetData(saveFixture);
+
+      expect(store.exportPetData().growth).toEqual(growthFixture);
+    });
+  });
 });

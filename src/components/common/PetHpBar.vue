@@ -50,7 +50,9 @@ import { computed, ref, watch, onUnmounted } from 'vue';
 import BaseIcon from '@/components/common/BaseIcon.vue';
 import { FALLBACK_ICON } from '@/config/icons';
 import { useSkillDisplay } from '@/composables/useSkillDisplay';
-import { PET_BUFF_EFFECT_TYPES, getAffinityMultiplier, type PetInstance } from '@/modules/combat/pets';
+import { getAffinityMultiplier, type PetInstance } from '@/modules/combat/pets';
+// P19-015：buff / debuff 分类改用 effects 层的单一来源（与战斗弹窗、驱散同口径）
+import { isBuffEffectType } from '@/modules/combat/effects';
 
 const props = defineProps<{
   pet: PetInstance;
@@ -107,7 +109,7 @@ const effectChips = computed(() =>
   props.pet.effects.effects.map(e => ({
     id: e.id,
     label: `${getEffectTypeName(e.type)}${e.remainingTurns > 0 ? `·${e.remainingTurns}` : ''}`,
-    isBuff: PET_BUFF_EFFECT_TYPES.has(e.type),
+    isBuff: isBuffEffectType(e.type),
   }))
 );
 

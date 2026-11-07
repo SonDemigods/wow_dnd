@@ -6,6 +6,7 @@
  * 2. P15-210：移除循环半途失败 → 本次已减除条目原数加回 + 中文上报 + 上抛，appliedSetBonuses 基线不变
  * 3. P15-213：percent_stat / resource 两档无归属方 → 按 setId+kind 去重上报一次；stat / trigger 不上报
  * 4. syncAppliedBonuses：仅对齐基线，不触碰 applyBonus / removeBonus
+ * 5. P19-016：restoreAppliedBonuses 读档按落库快照做双向 diff（上调补齐 / 未变幂等 / 旧存档回退）
  *
  * Mock 策略（遵循 code_rule 隔离原则）：
  *  - setService 以 importOriginal 展开，只把 getAllSetProgresses 替换为 vi.fn 注入进度；
@@ -303,6 +304,77 @@ describe('useSetBonus 套装奖励 diff', () => {
     expect(mocks.characterStore.removeBonus).not.toHaveBeenCalled();
     expect(state.appliedSetBonuses.value).toEqual([
       { setId: 'sync_set', stat: 'str', value: 5, requiredPieces: 2, tierIndex: 0 },
+    ]);
+  });
+
+  // -------------------- P19-016：读档按落库快照做双向 diff --------------------
+  it('restoreAppliedBonuses：有落库快照且后台上调档位数值 → 扣旧加新并把新快照落库（P19-016）', async () => {
+    // Arrange：存档侧快照为 2 件套 str+5（旧配置值），当前配置同一档位已上调为 str+8
+    const state = useEquipmentState();
+    const setBonus = useSetBonus(state);
+    mocks.gameStore.currentCharacterId = 'char_p19_016_up';
+    state.hasSavedSetBaseline.value = true;
+    state.appliedSetBonuses.value = [
+      { setId: 'p19_up_set', stat: 'str', value: 5, requiredPieces: 2, tierIndex: 0 },
+    ];
+    stubProgresses([
+      makeProgress('p19_up_set', [{ kind: 'stat', stat: 'str', value: 8, description: '2件：力量 +8' }]),
+    ]);
+
+    // Act
+    await setBonus.restoreAppliedBonuses();
+
+    // Assert：旧值扣除、新值施加（原口径只 sync → 上调部分永不施加）
+    expect(mocks.characterStore.removeBonus).toHaveBeenCalledWith({ str: 5 });
+    expect(mocks.characterStore.applyBonus).toHaveBeenCalledWith({ str: 8 });
+    expect(state.appliedSetBonuses.value).toEqual([
+      { setId: 'p19_up_set', stat: 'str', value: 8, requiredPieces: 2, tierIndex: 0 },
+    ]);
+    // Assert：新快照随装备落库，否则下次登录会以旧快照再 diff 一次造成重复结算
+    expect(mocks.equipmentDb.saveEquipment).toHaveBeenCalledWith(
+      'char_p19_016_up',
+      expect.anything(),
+      [{ setId: 'p19_up_set', stat: 'str', value: 8, requiredPieces: 2, tierIndex: 0 }],
+    );
+  });
+
+  it('restoreAppliedBonuses：有落库快照且配置未变 → 不做增减也不回写快照（P19-016 幂等）', async () => {
+    const state = useEquipmentState();
+    const setBonus = useSetBonus(state);
+    mocks.gameStore.currentCharacterId = 'char_p19_016_stable';
+    state.hasSavedSetBaseline.value = true;
+    state.appliedSetBonuses.value = [
+      { setId: 'p19_stable_set', stat: 'str', value: 5, requiredPieces: 2, tierIndex: 0 },
+    ];
+    stubProgresses([
+      makeProgress('p19_stable_set', [{ kind: 'stat', stat: 'str', value: 5, description: '2件：力量 +5' }]),
+    ]);
+
+    await setBonus.restoreAppliedBonuses();
+
+    // Assert：P9-006 语义保持 —— 快照与当前配置一致时不重复施加
+    expect(mocks.characterStore.removeBonus).not.toHaveBeenCalled();
+    expect(mocks.characterStore.applyBonus).not.toHaveBeenCalled();
+    expect(mocks.equipmentDb.saveEquipment).not.toHaveBeenCalled();
+  });
+
+  it('restoreAppliedBonuses：旧存档无落库快照 → 回退为只对齐基线（P19-016 回退路径）', async () => {
+    const state = useEquipmentState();
+    const setBonus = useSetBonus(state);
+    mocks.gameStore.currentCharacterId = 'char_p19_016_legacy';
+    // 旧存档：getAppliedSetBonuses 返回 null → hasSavedSetBaseline 保持 false
+    state.hasSavedSetBaseline.value = false;
+    stubProgresses([
+      makeProgress('p19_legacy_set', [{ kind: 'stat', stat: 'con', value: 4, description: '2件：体质 +4' }]),
+    ]);
+
+    await setBonus.restoreAppliedBonuses();
+
+    // Assert：历史施加值无从重算时不得凭空扣加，只对齐基线
+    expect(mocks.characterStore.removeBonus).not.toHaveBeenCalled();
+    expect(mocks.characterStore.applyBonus).not.toHaveBeenCalled();
+    expect(state.appliedSetBonuses.value).toEqual([
+      { setId: 'p19_legacy_set', stat: 'con', value: 4, requiredPieces: 2, tierIndex: 0 },
     ]);
   });
 });

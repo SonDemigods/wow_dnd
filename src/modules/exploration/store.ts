@@ -248,6 +248,28 @@ export const useExplorationStore = defineStore('exploration', () => {
   }
 
   /**
+   * 清空探索运行时内存态（P19-025：与 P18-016 的 `clearPendingStates` 同一收口手法）
+   *
+   * 三处共用：`init` 的「无存档」分支、`reset()`、`dispose()`。
+   * 原 init 分支只重置八项、漏 `currentAreaConfig` 与 `assignedShopId`，而 `reset()` 清十项、
+   * `dispose()` 只清挂起态，三份口径各不相同，跨角色切换会残留上一角色的区域配置与商店分配。
+   * 收口为单点后，新增运行时状态只需改这一处，不会再有第三处漏改。
+   */
+  function clearRuntimeState(): void {
+    currentAreaId.value = null;
+    grid.value = [];
+    campUsed.value = false;
+    isExploring.value = false;
+    playerPosition.value = { x: 0, y: 0 };
+    visitedCells.value = 1; // P5-014 修复：无网格时为 1（起点占位，与 enterArea 的 3 区分）
+    bossDefeated.value = false;
+    explorationComplete.value = false;
+    currentAreaConfig.value = null;
+    assignedShopId.value = '';
+    clearPendingStates();
+  }
+
+  /**
    * 检查探索是否完成（P15-612 修复：按"任一条件"OR 判定）
    *
    * 判定依据：EXPLORATION_MODULE_DESIGN.md FR-EXP-010 明确为
@@ -461,14 +483,8 @@ export const useExplorationStore = defineStore('exploration', () => {
       // refreshGrid 基于当前 playerPosition 重新计算视线，确保 discovered 状态正确。
       refreshGrid();
     } else {
-      currentAreaId.value = null;
-      grid.value = [];
-      campUsed.value = false;
-      isExploring.value = false;
-      playerPosition.value = { x: 0, y: 0 };
-      visitedCells.value = 1; // P5-014 修复：无网格时为 1（起点占位，与 enterArea 的 3 区分）
-      bossDefeated.value = false;
-      explorationComplete.value = false;
+      // P19-025：无存档即全新会话，运行时态收口到 clearRuntimeState（原漏清区域配置与商店分配）
+      clearRuntimeState();
     }
 
     // 设置跨模块监听（仅 COMBAT_END 战斗结算）
@@ -908,18 +924,8 @@ export const useExplorationStore = defineStore('exploration', () => {
   function reset(): void {
     const hadActiveExploration = currentAreaId.value !== null;
 
-    currentAreaId.value = null;
-    grid.value = [];
-    campUsed.value = false;
-    isExploring.value = false;
-    playerPosition.value = { x: 0, y: 0 };
-    visitedCells.value = 1; // P5-014 修复：无网格时为 1（起点占位，与 enterArea 的 3 区分）
-    bossDefeated.value = false;
-    explorationComplete.value = false;
-    // P18-016：挂起态收口到 clearPendingStates（与 enterArea / dispose 同一子集）
-    clearPendingStates();
-    currentAreaConfig.value = null;
-    assignedShopId.value = '';
+    // P19-025：内存态收口到 clearRuntimeState（与 init 无存档分支 / dispose 同一子集）
+    clearRuntimeState();
 
     eventBus.emit(GameEvents.EXPLORATION_END, { characterId: currentCharacterId.value });
 
@@ -1187,8 +1193,9 @@ export const useExplorationStore = defineStore('exploration', () => {
     // 2. 清理 UI 回调
     uiCallbacks.value = null;
 
-    // 3. 重置挂起的战斗格子坐标、战前位置与事件登记（P18-016 收口到同一子集）
-    clearPendingStates();
+    // 3. 清空运行时内存态（P19-025：含挂起态 + 区域配置 + 商店分配，与 reset 同一子集。
+    //    原先只清挂起态，角色切换后 currentAreaConfig / assignedShopId 残留为上一角色的值）
+    clearRuntimeState();
   }
 
   // ==================== 导出 ====================

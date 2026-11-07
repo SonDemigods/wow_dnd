@@ -12,7 +12,7 @@
  *    - stun_player：添加 stun 效果到 playerEffects + 日志
  *    - silence_player：添加 silence 效果到 playerEffects + 日志
  *    - debuff_aura：按 Boss 等级缩放后添加减益效果 + 日志
- *    - healing_zone：直接修改 e.hp（上限 maxHp）+ 日志
+ *    - healing_zone：经 bossCtx.healEnemy 回血 + 按实际增量写日志（P19-014）
  *    - aoe_attack / default：不修改状态
  *    - summon_minions：异步召唤小怪（前排优先分配位置）
  * 4. applyBossDefenseMechanics：Boss 防御机制（阶段九迁移）
@@ -78,6 +78,8 @@ function makeBossCtxMock(overrides: Partial<IBossContext> = {}): IBossContext {
     createMinion: vi.fn().mockResolvedValue(null),
     rebuildInitiativeOrder: vi.fn(),
     applyDamageToPlayer: vi.fn(),
+    // P19-014：healing_zone 的回血入口（默认不改 HP，需要验证增量的用例自行覆盖）
+    healEnemy: vi.fn(),
     ...overrides,
   };
 }
@@ -402,12 +404,21 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
       expect(state.playerEffects.value.effects[0].remainingTurns).toBe(3);
     });
 
-    it('healing_zone：直接修改 e.hp（上限 maxHp），并记录治疗日志', () => {
+    /**
+     * P19-014：healing_zone 改走 bossCtx.healEnemy，并按实际增量写日志。
+     * 下列用例的 healEnemy 复刻 enemyStore.receiveHeal 的钳制语义（就地改 hp、上限 maxHp）。
+     */
+    it('healing_zone：走 bossCtx.healEnemy 回血，并以实际增量写治疗日志', () => {
       const state = makeStateMock();
       const log = makeLogMock();
-      const boss = useBossMechanics(state, log, makeBossCtxMock());
-
       const enemy = makeBossEnemy({ name: '治疗Boss', hp: 100, maxHp: 1000 });
+      const healEnemy = vi.fn((id: string, amount: number) => {
+        if (id !== enemy.id) return;
+        enemy.hp = Math.min(enemy.maxHp, enemy.hp + amount);
+      });
+      const bossCtx = makeBossCtxMock({ healEnemy });
+      const boss = useBossMechanics(state, log, bossCtx);
+
       const bossInstance = wrapAsBossInstance(enemy);
       const phase = makePhase({
         mechanics: [{ type: 'healing_zone', intervalTurns: 2, params: { healPerTurn: 50 } }],
@@ -415,7 +426,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
 
       boss.applyMechanicEffect(bossInstance, 'healing_zone', phase);
 
-      // wrapAsBossInstance 保持 base 与 enemy 同引用，enemy.hp 同步更新
+      expect(healEnemy).toHaveBeenCalledWith(enemy.id, 50);
       expect(enemy.hp).toBe(150);
       expect(log.addCombatLog).toHaveBeenCalledTimes(1);
       const logCall = log.addCombatLog.mock.calls[0][0];
@@ -424,12 +435,16 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
       expect(logCall.targetName).toBe('治疗Boss');
     });
 
-    it('healing_zone：治疗量超过 maxHp 时截断为 maxHp', () => {
+    it('P19-014：healing_zone 治疗量被 maxHp 截断时，日志写实际增量而非配置值', () => {
       const state = makeStateMock();
       const log = makeLogMock();
-      const boss = useBossMechanics(state, log, makeBossCtxMock());
-
       const enemy = makeBossEnemy({ name: '治疗Boss', hp: 980, maxHp: 1000 });
+      const healEnemy = vi.fn((id: string, amount: number) => {
+        if (id !== enemy.id) return;
+        enemy.hp = Math.min(enemy.maxHp, enemy.hp + amount);
+      });
+      const boss = useBossMechanics(state, log, makeBossCtxMock({ healEnemy }));
+
       const bossInstance = wrapAsBossInstance(enemy);
       const phase = makePhase({
         mechanics: [{ type: 'healing_zone', intervalTurns: 2, params: { healPerTurn: 50 } }],
@@ -438,14 +453,44 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
       boss.applyMechanicEffect(bossInstance, 'healing_zone', phase);
 
       expect(enemy.hp).toBe(1000);
+      expect(log.addCombatLog).toHaveBeenCalledTimes(1);
+      const message = log.addCombatLog.mock.calls[0][0].message as string;
+      expect(message).toContain('20');
+      expect(message).not.toContain('50');
+    });
+
+    it('P19-014：healing_zone 在 Boss 满血时不回血也不写治疗日志', () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const enemy = makeBossEnemy({ name: '治疗Boss', hp: 1000, maxHp: 1000 });
+      const healEnemy = vi.fn((id: string, amount: number) => {
+        if (id !== enemy.id) return;
+        enemy.hp = Math.min(enemy.maxHp, enemy.hp + amount);
+      });
+      const boss = useBossMechanics(state, log, makeBossCtxMock({ healEnemy }));
+
+      const bossInstance = wrapAsBossInstance(enemy);
+      const phase = makePhase({
+        mechanics: [{ type: 'healing_zone', intervalTurns: 2, params: { healPerTurn: 50 } }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, 'healing_zone', phase);
+
+      expect(healEnemy).toHaveBeenCalledWith(enemy.id, 50);
+      expect(enemy.hp).toBe(1000);
+      expect(log.addCombatLog).not.toHaveBeenCalled();
     });
 
     it('healing_zone：params.healPerTurn 缺失时默认 5', () => {
       const state = makeStateMock();
       const log = makeLogMock();
-      const boss = useBossMechanics(state, log, makeBossCtxMock());
-
       const enemy = makeBossEnemy({ name: 'Boss', hp: 100, maxHp: 1000 });
+      const healEnemy = vi.fn((id: string, amount: number) => {
+        if (id !== enemy.id) return;
+        enemy.hp = Math.min(enemy.maxHp, enemy.hp + amount);
+      });
+      const boss = useBossMechanics(state, log, makeBossCtxMock({ healEnemy }));
+
       const bossInstance = wrapAsBossInstance(enemy);
       const phase = makePhase({
         mechanics: [{ type: 'healing_zone', intervalTurns: 2 }],
@@ -453,6 +498,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
 
       boss.applyMechanicEffect(bossInstance, 'healing_zone', phase);
 
+      expect(healEnemy).toHaveBeenCalledWith(enemy.id, 5);
       expect(enemy.hp).toBe(105);
     });
 

@@ -52,6 +52,13 @@ export interface IBossContext {
   rebuildInitiativeOrder(): void;
   /** 对玩家造成伤害（Boss 反弹/反击机制） */
   applyDamageToPlayer(amount: number): void;
+  /**
+   * 治疗敌人（P19-014：healing_zone 走敌人 Store 的回血入口）
+   *
+   * 原实现 `base.hp = Math.min(...)` 直改 HP，绕过了 `enemy.receiveHeal` 的钳制与
+   * 后续钩子扩展点，且日志固定写「恢复了 N 点」而非实际增量（Boss 满血时仍播报回血）。
+   */
+  healEnemy(id: string, amount: number): void;
 }
 
 export function useBossMechanics(
@@ -402,13 +409,20 @@ export function useBossMechanics(
         // P5-007 修复：使用 ?? 替代 || 避免 0 值被吞；Number() 对 undefined 返回 NaN 故先判空
         const rawHeal = params?.healPerTurn;
         const healAmount = rawHeal != null && Number.isFinite(Number(rawHeal)) ? Number(rawHeal) : 5;
-        base.hp = Math.min(base.maxHp, base.hp + healAmount);
-        log.addCombatLog({
-          actorType: 'system', actorId: 'system', actorName: '系统',
-          eventType: 'combat_heal', targetType: 'enemy', targetId: base.id,
-          targetName: base.name, isCrit: false, isDodge: false,
-          message: `${base.name} 从生命恢复区域恢复了 ${healAmount} 点生命值！`
-        });
+        // P19-014 修复：改走敌人 Store 的 receiveHeal（与 P3-184 的敌方 regen 同入口），
+        // 并按「回血前后的实际增量」写日志。原实现直改 base.hp 且固定播报 healAmount，
+        // Boss 满血时仍写「恢复了 N 点生命值」，玩家据此判断血量会误判。
+        const hpBefore = base.hp;
+        bossCtx.healEnemy(base.id, healAmount);
+        const healed = base.hp - hpBefore;
+        if (healed > 0) {
+          log.addCombatLog({
+            actorType: 'system', actorId: 'system', actorName: '系统',
+            eventType: 'combat_heal', targetType: 'enemy', targetId: base.id,
+            targetName: base.name, isCrit: false, isDodge: false,
+            message: `${base.name} 从生命恢复区域恢复了 ${healed} 点生命值！`
+          });
+        }
         break;
       }
       default:

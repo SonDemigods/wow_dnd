@@ -31,6 +31,8 @@ import {
   // P15-114 修复：补入 map / combat 两个此前遗漏的清理对象（runtime_mapState、runtime_combatLogs）
   mapDbService,
   combatDbService,
+  // P19-023：补入商店两张按角色复合键表（runtime_shopItemsByChar、runtime_shopSoldItemsByChar）
+  shopDbService,
 } from '@/modules/db';
 import type { Skill, SkillBar } from '@/modules/skill';
 
@@ -102,7 +104,7 @@ export class CharacterLifecycleService {
    * 级联删除角色所有关联数据
    *
    * 收口 deleteCharacter 中的跨模块清理：
-   * 并行删除 8 个模块的角色关联数据，确保无孤儿数据残留。
+   * 并行删除 9 个模块的角色关联数据，确保无孤儿数据残留。
    *
    * 删除范围：
    * - skill：char_skills 表
@@ -113,6 +115,7 @@ export class CharacterLifecycleService {
    * - quest：char_quests 表
    * - map：runtime_mapState 表（P15-114 补充）
    * - combat：runtime_combatLogs 表（P15-114 补充）
+   * - shop：runtime_shopItemsByChar / runtime_shopSoldItemsByChar 两张复合键表（P19-023 补充）
    *
    * @param characterId - 角色 ID
    *
@@ -138,6 +141,9 @@ export class CharacterLifecycleService {
       // P15-114 修复：补清理此前遗漏的 runtime_mapState 与 runtime_combatLogs 表
       mapDbService.clearMapState(characterId),
       combatDbService.deleteCharacterCombatLogs(characterId),
+      // P19-023 修复：P16-001 把商店两张表改成 [characterId+shopId] 复合键后级联清单未同步，
+      // 商品快照与回购清单永久残留（只删本角色行，无归属公共行不动）
+      shopDbService.deleteCharacterShopData(characterId),
     ]);
     // 汇总失败结果，任一失败则抛出聚合错误（保留全部失败信息便于诊断）
     const failures = results.filter(

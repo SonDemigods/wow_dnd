@@ -229,23 +229,40 @@ onUnmounted(() => {
 });
 
 /**
+ * P19-033：选择角色的重入守卫。
+ * `selectCharacter` 内有多个 await（两次 DB 读 + 落库），窗口期内选择界面仍可点击；
+ * 本标志让重复点击直接丢弃（store 侧另有单飞锁兜底），避免重复广播 CHARACTER_LOGOUT
+ * 与「点 A 进 B」的交错竞态。
+ */
+const selectingCharacter = ref(false);
+
+/**
  * 选择角色并进入游戏
  * @param {string} characterId - 选中的角色ID
  */
 async function handleCharacterSelect(characterId: string) {
-  if (import.meta.env.DEV) console.log('选择角色:', characterId);
-  transitionName.value = 'view-forward';
-  // P1-26 修复：检查 selectCharacter 返回值，失败时提示用户并保持在角色选择界面
-  const success = await characterStore.selectCharacter(characterId);
-  if (!success) {
-    toast.show({
-      message: '角色加载失败，请重试',
-      type: 'danger',
-      duration: 3000
-    });
+  if (selectingCharacter.value) {
+    if (import.meta.env.DEV) console.log('选择角色进行中，忽略重复点击:', characterId);
     return;
   }
-  gameState.value = 'game';
+  selectingCharacter.value = true;
+  try {
+    if (import.meta.env.DEV) console.log('选择角色:', characterId);
+    transitionName.value = 'view-forward';
+    // P1-26 修复：检查 selectCharacter 返回值，失败时提示用户并保持在角色选择界面
+    const success = await characterStore.selectCharacter(characterId);
+    if (!success) {
+      toast.show({
+        message: '角色加载失败，请重试',
+        type: 'danger',
+        duration: 3000
+      });
+      return;
+    }
+    gameState.value = 'game';
+  } finally {
+    selectingCharacter.value = false;
+  }
 }
 
 /** 角色创建完成后关闭弹窗并刷新列表 */

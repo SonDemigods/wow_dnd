@@ -362,6 +362,93 @@ describe('useTalentStore - 天赋 Store', () => {
       expect(store.allocations).toEqual({ t1: 2 });
       expect(mockCharacterStore.removeBonus).not.toHaveBeenCalled();
     });
+
+    // P19-009 修复：存在性过滤丢弃的失效 ID 也是一等差额来源。
+    // 原实现 `if (maxRank === undefined) continue;` 既不进 clamped 也不上报，
+    // 其历史上写入 bonusStats 的 stat_bonus 只按过滤后基线扣除 → 属性永久虚高不自愈。
+    it('P19-009：失效天赋 ID（已挪到别的职业树）按全局索引回退属性差额并上报', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      // 当前职业树只有 t1；ghost_talent 已被挪到别的职业（全局索引仍可命中）
+      getTalentTreesByClassIdMock.mockReturnValue([{
+        id: 'warrior', name: '战士', classId: 'warrior', icon: 'i', description: 'd',
+        talents: [{ id: 't1', name: 'a', description: '', icon: '', tier: 1, col: 1, maxRank: 2, effects: [] }],
+      }]);
+      const ghostTree: TalentTree = {
+        id: 'mage_fire', name: '火焰', classId: 'mage', icon: 'i', description: 'd',
+        talents: [{
+          id: 'ghost_talent', name: 'g', description: '', icon: '', tier: 1, maxRank: 3,
+          effects: [{ type: 'stat_bonus', stat: 'dex', valuePerRank: 2 }],
+        }],
+      };
+      getTalentByIdMock.mockImplementation((id) =>
+        id === 'ghost_talent' ? { talent: ghostTree.talents[0], tree: ghostTree } : undefined,
+      );
+      // 聚合按当前职业树算：ghost_talent 不在 warrior 树内 → 贡献 0
+      vi.mocked(getTalentStatBonuses).mockImplementation((_classId, alloc) => ({
+        str: (alloc?.t1 ?? 0) * 2,
+      }));
+      const store = useTalentStore();
+
+      // Act：t1 合规（2/2），ghost_talent 3 级失效
+      await store.initialize('warrior', 10, { t1: 2, ghost_talent: 3 });
+
+      // Assert：失效 ID 从分配表剔除
+      expect(store.allocations).toEqual({ t1: 2 });
+      // Assert：按全局索引还原的历史贡献 dex 2×3=6 被回退
+      expect(mockCharacterStore.removeBonus).toHaveBeenCalledTimes(1);
+      expect(mockCharacterStore.removeBonus).toHaveBeenCalledWith({ dex: 6 });
+      // Assert：失效 ID 上报可观测
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      const message = (reportSpy.mock.calls[0][0] as Error).message;
+      expect(message).toContain('ghost_talent(3)');
+      expect(message).toContain('配置中已不存在');
+      reportSpy.mockRestore();
+      warnSpy.mockRestore();
+    });
+
+    it('P19-009：失效天赋条目已被彻底删除时仍上报，不凭空扣除（差额无从重算）', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      getTalentTreesByClassIdMock.mockReturnValue([{
+        id: 'warrior', name: '战士', classId: 'warrior', icon: 'i', description: 'd',
+        talents: [{ id: 't1', name: 'a', description: '', icon: '', tier: 1, col: 1, maxRank: 2, effects: [] }],
+      }]);
+      getTalentByIdMock.mockReturnValue(undefined);
+      vi.mocked(getTalentStatBonuses).mockImplementation((_classId, alloc) => ({
+        str: (alloc?.t1 ?? 0) * 2,
+      }));
+      const store = useTalentStore();
+
+      await store.initialize('warrior', 10, { t1: 2, deleted_talent: 4 });
+
+      // Assert：配置条目已删除 → 历史属性无从重算，不得凭空扣减
+      expect(store.allocations).toEqual({ t1: 2 });
+      expect(mockCharacterStore.removeBonus).not.toHaveBeenCalled();
+      // Assert：但「分配表被改档」必须可观测
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      expect((reportSpy.mock.calls[0][0] as Error).message).toContain('deleted_talent(4)');
+      reportSpy.mockRestore();
+      warnSpy.mockRestore();
+    });
+
+    it('P19-009：无失效 ID 时不上报、不动 bonusStats（避免噪声）', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      getTalentTreesByClassIdMock.mockReturnValue([{
+        id: 'warrior', name: '战士', classId: 'warrior', icon: 'i', description: 'd',
+        talents: [{ id: 't1', name: 'a', description: '', icon: '', tier: 1, col: 1, maxRank: 2, effects: [] }],
+      }]);
+      vi.mocked(getTalentStatBonuses).mockImplementation((_classId, alloc) => ({
+        str: (alloc?.t1 ?? 0) * 2,
+      }));
+      const store = useTalentStore();
+
+      await store.initialize('warrior', 10, { t1: 2 });
+
+      expect(reportSpy).not.toHaveBeenCalled();
+      expect(mockCharacterStore.removeBonus).not.toHaveBeenCalled();
+      reportSpy.mockRestore();
+    });
   });
 
   // -------------------- Action: learn 持久化 --------------------

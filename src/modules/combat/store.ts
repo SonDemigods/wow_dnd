@@ -71,6 +71,8 @@ export const useCombatStore = defineStore('combat', () => {
     createMinion: (dataId, level) => ctx.enemy.createEnemy(dataId, level),
     rebuildInitiativeOrder: () => initiativeHolder.current?.buildInitiativeOrder(),
     applyDamageToPlayer: (amount) => ctx.character.takeDamage(amount),
+    // P19-014：healing_zone 改走敌人 Store 的回血入口，不再直改 Boss HP
+    healEnemy: (id, amount) => ctx.enemy.receiveHeal(id, amount),
   };
 
   // 4. Boss 机制层（通过 bossCtx 接口访问玩家名称、创建小怪、重建先攻）
@@ -83,7 +85,13 @@ export const useCombatStore = defineStore('combat', () => {
   // P3-182：注入 boss，使宠物攻击接入 Boss 防御/反击机制
   // P9-068 修复：注入 petStore 引用，替代 usePetAction 内部直接 import usePetStore
   const petStore = usePetStore();
-  const pet = usePetAction(state, log, ctx, boss, petStore);
+  // P19-013：宠物暴击需吃主人侧的暴伤词条（被动 + 套装）。setBonusHooks 晚于 pet 创建，
+  // 故用 holder 延迟绑定（与下方 playerHolder 同一手法），仅在宠物实际造成伤害时取值。
+  const setBonusHooksHolder: { current: ReturnType<typeof useSetBonusHooks> | null } = { current: null };
+  const pet = usePetAction(state, log, ctx, boss, petStore, (targetId) => [
+    ...passive.getStatModifiers(targetId),
+    ...(setBonusHooksHolder.current?.getPassiveStatModifiers() ?? []),
+  ]);
 
   // 6. 敌人行动层（注入 passive 以便在玩家受伤时触发 onDamaged 被动）
   // P0-3：注入宠物接口（嘲讽目标选择 + 宠物承伤）
@@ -99,6 +107,8 @@ export const useCombatStore = defineStore('combat', () => {
       void ctx.character.changeMp(Math.floor(ctx.character.maxMana * percent));
     },
   );
+  // P19-013：套装钩子层已就位，绑定到 holder 供宠物侧暴伤词条取值（延迟绑定，见上方 setBonusHooksHolder）
+  setBonusHooksHolder.current = setBonusHooks;
 
   // P2-36 修复：player 延迟绑定容器
   // 结构性循环依赖：endCombat 调用 player.handleLoot，而 player 又依赖 endCombat（用于 playerFlee 等）。
@@ -732,7 +742,9 @@ export const useCombatStore = defineStore('combat', () => {
   function dispose(): void {
     state.cleanup();
     // P3-183：重置宠物系统，避免角色切换时 petStore 状态残留
-    pet.petStore.reset();
+    // P19-007：角色切换需连养成数据（growth / lastParticipated）一并清空，
+    // 战斗结束用的是 pet.reset()（保留养成），二者不可混用
+    pet.petStore.resetForCharacter();
   }
 
   // ==================== 导出 ====================

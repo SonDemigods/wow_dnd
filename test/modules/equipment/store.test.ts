@@ -56,6 +56,8 @@ const mocks = vi.hoisted(() => ({
     getEquipment: vi.fn().mockResolvedValue({
       weapon1: null, weapon2: null, helm: null, chest: null, gloves: null, legs: null, boots: null,
     }),
+    // P19-016：读档回读上次落库的套装加成快照（默认 null = 旧存档，走「只对齐基线」旧口径）
+    getAppliedSetBonuses: vi.fn().mockResolvedValue(null),
     deleteEquipment: vi.fn().mockResolvedValue(undefined),
     saveEquipmentTemplate: vi.fn().mockResolvedValue(undefined),
     getEquipmentTemplate: vi.fn().mockResolvedValue(null),

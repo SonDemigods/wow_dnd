@@ -9,7 +9,7 @@
  *   无需 mock service 模块，断言 rng.bool 调用入参即可验证归一化逻辑。
  */
 import { describe, it, expect, vi } from 'vitest';
-import { rollPlayerCrit } from '@/modules/combat/composables/helpers/critCalc';
+import { rollPlayerCrit, resolveCritMultiplier } from '@/modules/combat/composables/helpers/critCalc';
 import { CRIT_DAMAGE_MULTIPLIER } from '@/config/combat';
 import type { Rng } from '@/utils/rng';
 import type { Attributes } from '@/modules/character';
@@ -115,6 +115,46 @@ describe('critCalc helper（QA-12）', () => {
   describe('CRIT_DAMAGE_MULTIPLIER 常量', () => {
     it('值为 1.5（与原硬编码保持一致，QA-12）', () => {
       expect(CRIT_DAMAGE_MULTIPLIER).toBe(1.5);
+    });
+  });
+
+  // -------------------- P19-013：倍率解析共享通道 --------------------
+
+  describe('resolveCritMultiplier（P19-013 共享倍率通道）', () => {
+    it('未暴击时恒为 1，即使有暴伤词条', () => {
+      expect(resolveCritMultiplier(false, [{ stat: 'crit_damage_multiplier', value: 0.5 }])).toBe(1);
+    });
+
+    it('无词条时取基础倍率', () => {
+      expect(resolveCritMultiplier(true)).toBe(CRIT_DAMAGE_MULTIPLIER);
+      expect(resolveCritMultiplier(true, [])).toBe(CRIT_DAMAGE_MULTIPLIER);
+    });
+
+    it('吃 crit_damage_multiplier 词条（宠物侧原硬取常量，暴伤词条完全失效）', () => {
+      expect(resolveCritMultiplier(true, [{ stat: 'crit_damage_multiplier', value: 0.5 }]))
+        .toBeCloseTo(CRIT_DAMAGE_MULTIPLIER * 1.5, 10);
+    });
+
+    it('多条词条累加，且不超过 4 倍上限钳制', () => {
+      expect(resolveCritMultiplier(true, [
+        { stat: 'crit_damage_multiplier', value: 0.3 },
+        { stat: 'crit_damage_multiplier', value: 0.2 },
+      ])).toBeCloseTo(CRIT_DAMAGE_MULTIPLIER * 1.5, 10);
+      expect(resolveCritMultiplier(true, [{ stat: 'crit_damage_multiplier', value: 99 }]))
+        .toBe(CRIT_DAMAGE_MULTIPLIER * 4);
+    });
+
+    it('非有限值词条被忽略（与 extractCritModifiers 同口径）', () => {
+      expect(resolveCritMultiplier(true, [{ stat: 'crit_damage_multiplier', value: NaN }]))
+        .toBe(CRIT_DAMAGE_MULTIPLIER);
+    });
+
+    it('与 rollPlayerCrit 的倍率同源（同一入参两侧结果一致）', () => {
+      const modifiers = [{ stat: 'crit_damage_multiplier', value: 0.4 }];
+      const rng = makeRngMock({ boolResult: true });
+      const rolled = rollPlayerCrit(makeAttrs(100), rng, modifiers);
+      expect(rolled.isCrit).toBe(true);
+      expect(rolled.multiplier).toBe(resolveCritMultiplier(true, modifiers));
     });
   });
 });

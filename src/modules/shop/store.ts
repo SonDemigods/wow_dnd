@@ -356,30 +356,36 @@ export const useShopStore = defineStore('shop', () => {
         await gameStore.setCurrentShopId(null);
       }
 
-      // BIZ-16: 恢复回购列表（持久化数据 → 内存 Map，通过 _replaceSoldItems 触发响应式）
+      // BIZ-16: 恢复回购列表（持久化数据 → 内存 Map）
       // P15-513：按当前角色过滤，不加载其他角色的私有数据（旧公共数据仍可见）
+      // P19-008 修复：由「以旧 Map 为基底增量 set」改为**整体替换**。原实现从不删除他角色键，
+      // 而 shopStore 不在装配层的 initialize / dispose 清单内（init 由 ShopPopup 挂载时触发），
+      // 角色 B 打开与 A 相同的 shopId 时会看到 A 出售的物品并按 A 的卖价买回（跨角色复制物品）。
+      // 现每次 init 从空 Map 重建，只装本次查询命中的行（未选角色时查询不做角色过滤，行为同旧）。
       const allSoldItems = await shopDbService.getAllSoldItems(_currentCharacterId());
-      _replaceSoldItems(newMap => {
-        for (const record of allSoldItems) {
-          const innerMap = new Map<string, SoldItemEntry>();
-          for (const entry of record.soldItems) {
-            innerMap.set(entry.itemId, { ...entry });
-          }
-          newMap.set(record.shopId, innerMap);
+      const nextSoldItems = new Map<string, Map<string, SoldItemEntry>>();
+      for (const record of allSoldItems) {
+        const innerMap = new Map<string, SoldItemEntry>();
+        for (const entry of record.soldItems) {
+          innerMap.set(entry.itemId, { ...entry });
         }
-      });
+        nextSoldItems.set(record.shopId, innerMap);
+      }
+      soldItems.value = nextSoldItems;
 
       // BIZ-20: 恢复各商店上次刷新时间戳，避免页面刷新后刷新检查被跳过
-      // P11-308 修复：通过 _replaceLastRefresh 触发 Vue 响应式
+      // P11-308 修复：赋新 Map 实例触发 Vue 响应式
       // P15-513：按当前角色过滤，不恢复其他角色的刷新计时器
+      // P19-008 修复：同上新增，改整体替换；否则 B 继承 A 的刷新计时，
+      // 下一次 saveSoldItems 会把污染固化进 B 的行
       const allStorages = await shopDbService.getAllShopItemsStorage(_currentCharacterId());
-      _replaceLastRefresh(newMap => {
-        for (const storage of allStorages) {
-          if (typeof storage.lastRefresh === 'number') {
-            newMap.set(storage.shopId, storage.lastRefresh);
-          }
+      const nextLastRefresh = new Map<string, number>();
+      for (const storage of allStorages) {
+        if (typeof storage.lastRefresh === 'number') {
+          nextLastRefresh.set(storage.shopId, storage.lastRefresh);
         }
-      });
+      }
+      lastRefresh.value = nextLastRefresh;
     } catch (err) {
       console.error('[ShopStore] 初始化失败:', err);
       errorHandler.report(err, '加载商店失败');

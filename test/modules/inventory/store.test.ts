@@ -940,6 +940,59 @@ describe('useInventoryStore - 背包 Store', () => {
       await Promise.resolve();
       expect(inventoryDbService.saveInventory).toHaveBeenCalledWith('char-1', []);
     });
+
+    // P19-020 修复：统一模板缓存的代际号只丢弃「失效之前发起」的在途读。
+    // 原实现先 invalidate 再 await 写库 → 「失效之后、DB 提交之前」发起的读会把
+    // 不含新条目的旧快照回填并置 loaded，此后不再有失效点，新物品长期不掉落/不生效。
+    it('addItemTemplate：写库提交前不得失效统一缓存（P19-020）', async () => {
+      const store = useInventoryStore();
+      let resolveSave = (): void => {};
+      vi.mocked(inventoryDbService.saveItemTemplate).mockImplementationOnce(
+        () => new Promise<void>((resolve) => { resolveSave = resolve; }),
+      );
+
+      const pending = store.addItemTemplate(makeItem({ id: 'p19_020' }));
+      await Promise.resolve();
+      // 写库尚未提交 → 此刻失效会让并发读回填旧快照
+      expect(mocks.unifiedCache.invalidate).not.toHaveBeenCalled();
+
+      resolveSave();
+      await pending;
+      expect(mocks.unifiedCache.invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it('removeItemTemplate：写库提交后失效统一缓存（P19-020）', async () => {
+      const store = useInventoryStore();
+      store.$patch({ itemTemplates: mapOf(makeItem({ id: 'p19_020_rm' })) });
+      let resolveDelete = (): void => {};
+      vi.mocked(inventoryDbService.deleteItemTemplate).mockImplementationOnce(
+        () => new Promise<void>((resolve) => { resolveDelete = resolve; }),
+      );
+
+      const pending = store.removeItemTemplate('p19_020_rm');
+      await Promise.resolve();
+      expect(mocks.unifiedCache.invalidate).not.toHaveBeenCalled();
+
+      resolveDelete();
+      await pending;
+      expect(mocks.unifiedCache.invalidate).toHaveBeenCalledTimes(1);
+    });
+
+    it('addItemTemplate：写库失败也失效统一缓存且不向外抛出（P19-020 失败分支）', async () => {
+      const store = useInventoryStore();
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      vi.mocked(inventoryDbService.saveItemTemplate).mockRejectedValueOnce(new Error('写库失败'));
+
+      await expect(store.addItemTemplate(makeItem({ id: 'p19_020_fail' }))).resolves.toBeUndefined();
+
+      expect(mocks.unifiedCache.invalidate).toHaveBeenCalledTimes(1);
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      // 必须还原：errorReporter.report 的真实实现内部会 console.error，
+      // 留一个 noop spy 会让后续依赖该输出的用例（P15-300 / P8-206）误判
+      reportSpy.mockRestore();
+      errSpy.mockRestore();
+    });
   });
 
   // -------------------- Actions: initialize / loadInventory --------------------

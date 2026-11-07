@@ -36,9 +36,9 @@ import {
   type EffectContainer,
   type EffectContext,
   type EffectType,
+  // P19-015：驱散的增益/减益分类与 UI 展示共用 effects 层的单一分类来源
+  isBuffEffectType,
 } from '../effects';
-// P17-006：驱散的增益/减益分类复用宠物驱散同款口径
-import { PET_BUFF_EFFECT_TYPES } from '../pets';
 import { rollPlayerCrit } from './helpers/critCalc';
 import { usePlayerSkill } from './usePlayerSkill';
 import { usePlayerItem } from './usePlayerItem';
@@ -127,7 +127,7 @@ export function usePlayerAction(
     const dispelFrom = (container: EffectContainer, effectCtx: EffectContext): void => {
       for (const effect of [...container.effects]) {
         if (removed >= count) break;
-        const isBuff = PET_BUFF_EFFECT_TYPES.has(effect.type);
+        const isBuff = isBuffEffectType(effect.type);
         if (isBuff === isBuffKind) {
           removeEffectFromContainer(container, effect.type, effectRegistry, effectCtx);
           removed++;

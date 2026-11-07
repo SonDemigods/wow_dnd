@@ -1685,6 +1685,71 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
     });
   });
 
+  // -------------------- P19-003：控制判定前置于阶段机制与冷却推进 --------------------
+
+  /**
+   * 原顺序为「Boss 阶段机制 → 冷却推进 → 控制检查 → 行动」，skipTurn 只拦住最后的行动，
+   * 被眩晕 / 冰冻的 Boss 仍会照常触发 arena_hazard（直接对玩家扣血）、stun_player /
+   * silence_player / debuff_aura、召唤与分裂 —— 玩家看到「被控制，无法行动」却又挨了一下。
+   */
+  describe('P19-003：被控敌人回合不触发 Boss 阶段机制', () => {
+    it('Boss 被眩晕时不触发机制、不行动，但冷却照常推进', () => {
+      // 1. Arrange：带 arena_hazard 机制的 Boss 处于被控状态
+      const state = makeStateMock();
+      const phase = {
+        hpThreshold: 0.5,
+        name: '狂暴阶段',
+        mechanics: [{ type: 'arena_hazard', intervalTurns: 1 }],
+      } as unknown as BossPhase;
+      const bossEnemy = makeEnemy({ id: 'boss1', isBoss: true, hp: 30, maxHp: 100 });
+      bossEnemy.phases = [phase];
+      state.enemies = computed(() => [bossEnemy]);
+      state.initiativeOrder.value = ['player', 'boss1'];
+      state.currentInitiativeIndex.value = 1;
+      state.bossPhaseManagers.set('boss1', {
+        getCurrentPhase: vi.fn(() => ({ phase, changed: false })),
+        reset: vi.fn(),
+      });
+      state.bossInstances.set('boss1', wrapAsBossInstance(bossEnemy));
+      vi.mocked(processBossPhaseMechanics).mockClear().mockReturnValue(['arena_hazard']);
+      // 仅 Boss 容器命中 skipTurn（玩家容器不受影响，与真实效果系统一致）
+      const bossContainer = {
+        effects: [{
+          effectId: 'stun_1', type: 'stun', source: 'player', sourceId: 'player',
+          duration: 2, stacking: { maxStacks: 1, refreshOnReapply: true },
+        }],
+        hasEffect: () => true,
+        tickTurn: vi.fn(() => ({ expiredIds: [], dotDamage: 0, regenAmount: 0 })),
+      };
+      state.enemyEffects.value = { boss1: bossContainer };
+      // 仅 Boss 容器命中 skipTurn（玩家容器不受影响，与真实效果系统一致）；
+      // 必须与 state.enemyEffects.value.boss1 比较（ref 会把对象包成响应式代理，与裸对象不等）
+      vi.mocked(state.effectRegistry.getDisabledActions).mockImplementation(
+        (container: unknown) => ({ skipTurn: container === state.enemyEffects.value.boss1, types: [] }),
+      );
+      const boss = makeBossMock();
+      vi.mocked(boss.applyMechanicEffect).mockClear();
+      const ctx = makeMockCtx();
+      const enemyAction = makeEnemyActionMock();
+      const log = makeLogMock();
+      const init = useInitiative(state, log, ctx, enemyAction, boss, vi.fn(), makePassiveMock());
+
+      // 2. Act
+      init.singleEnemyTurn('boss1');
+
+      // 3. Assert：机制与行动全部跳过；冷却推进（回合照样过去）与跳过日志照常
+      expect(processBossPhaseMechanics).not.toHaveBeenCalled();
+      expect(boss.applyMechanicEffect).not.toHaveBeenCalled();
+      expect(enemyAction.enemyAction).not.toHaveBeenCalled();
+      expect(ctx.enemy.tickCooldowns).toHaveBeenCalledWith('boss1');
+      expect(log.addCombatLog).toHaveBeenCalledWith(expect.objectContaining({
+        message: expect.stringContaining('被控制'),
+      }));
+      // 回合指针照常推进到玩家
+      expect(state.currentInitiativeIndex.value).toBe(0);
+    });
+  });
+
   // -------------------- P15-020：回合切换时未行动单位按当前速度重排 --------------------
 
   describe('P15-020：回合切换时按当前有效速度重排未行动单位', () => {
@@ -1750,11 +1815,10 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
 
       init.buildInitiativeOrder();
 
-      // 新序列：m1(20) > player(10) > boss1(5)
-      expect(state.initiativeOrder.value).toEqual(['m1', 'player', 'boss1']);
-      // 索引定位到 boss1（旧行为为玩家位 1）
-      expect(state.currentInitiativeIndex.value).toBe(2);
-      // Boss 正常结束回合：推进至下一未行动单位（回绕到 m1），不回拨玩家回合
+      // P19-001：已行动前缀（player、boss1）原样保留，新召唤的小怪只进待行动后缀
+      expect(state.initiativeOrder.value).toEqual(['player', 'boss1', 'm1']);
+      expect(state.currentInitiativeIndex.value).toBe(1);
+      // Boss 正常结束回合：推进至下一未行动单位 m1，不回拨玩家回合、不让 player 二次行动
       expect(init.advanceTurn().unitId).toBe('m1');
     });
 
@@ -1783,6 +1847,56 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
 
       // e1(15) 快于 player(10)，索引仍应指向玩家位 1
       expect(state.initiativeOrder.value).toEqual(['e1', 'player']);
+      expect(state.currentInitiativeIndex.value).toBe(1);
+    });
+  });
+
+  // -------------------- P19-001：先攻重建保留「本轮已行动前缀」 --------------------
+
+  /**
+   * 原实现按速度全量重排整张先攻表，本轮已在回绕后行动过的单位（索引在当前指针之前）
+   * 会被重排到当前指针之后，`advanceTurn` 纯取模推进于是让它同一回合再行动一次，
+   * 而 turnCount 并未进位 —— 玩家凭空多承受一整轮敌方伤害。
+   */
+  describe('P19-001：先攻重建不让本轮已行动单位二次行动', () => {
+    it('Boss 召唤小怪后，本轮已行动过的敌人不被重排回待行动区', () => {
+      const state = makeStateMock();
+      // 本轮已回绕过一次：eA（回绕位 0）与 eB 均已行动，现在是 boss 的回合（索引 2）
+      const eA = makeEnemy({ id: 'eA', stats: { str: 5, dex: 15, con: 5, int: 5, wis: 5, cha: 5 } });
+      const eB = makeEnemy({ id: 'eB', stats: { str: 5, dex: 5, con: 5, int: 5, wis: 5, cha: 5 } });
+      const boss = makeEnemy({ id: 'boss1', stats: { str: 5, dex: 10, con: 5, int: 5, wis: 5, cha: 5 } });
+      const minion = makeEnemy({ id: 'm1', stats: { str: 5, dex: 20, con: 5, int: 5, wis: 5, cha: 5 } });
+      state.enemies = computed(() => [eA, eB, boss, minion]);
+      // 本轮已回绕过一次：eA（回绕位 0）、player、eB 均已行动，现在轮到 boss（索引 3）
+      state.initiativeOrder.value = ['eA', 'player', 'eB', 'boss1'];
+      state.currentInitiativeIndex.value = 3;
+      const init = useInitiative(state, makeLogMock(), makeMockCtx(), makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
+
+      init.buildInitiativeOrder();
+
+      // 已行动前缀保持原位，小怪只追加到待行动后缀
+      // （旧行为：整表按速度重排把 eA/eB 拉到 boss 之后，二者本轮再行动一次）
+      expect(state.initiativeOrder.value).toEqual(['eA', 'player', 'eB', 'boss1', 'm1']);
+      expect(state.currentInitiativeIndex.value).toBe(3);
+      // Boss 结束回合 → 新召唤的小怪行动 → 再回绕，eA 的第二次行动属下一回合
+      expect(init.advanceTurn().unitId).toBe('m1');
+      const turnCountBefore = state.turnCount.value;
+      expect(init.advanceTurn().unitId).toBe('eA');
+      expect(state.turnCount.value).toBeGreaterThan(turnCountBefore);
+    });
+
+    it('前缀中的阵亡单位被剔除，不参与保留', () => {
+      const state = makeStateMock();
+      const survivor = makeEnemy({ id: 'e2', stats: { str: 5, dex: 5, con: 5, int: 5, wis: 5, cha: 5 } });
+      state.enemies = computed(() => [survivor]);
+      // e1 已阵亡离场，但其行动记录仍构成前缀的一部分
+      state.initiativeOrder.value = ['e1', 'player', 'e2'];
+      state.currentInitiativeIndex.value = 2;
+      const init = useInitiative(state, makeLogMock(), makeMockCtx(), makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
+
+      init.buildInitiativeOrder();
+
+      expect(state.initiativeOrder.value).toEqual(['player', 'e2']);
       expect(state.currentInitiativeIndex.value).toBe(1);
     });
   });

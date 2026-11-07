@@ -861,7 +861,10 @@ async function doSkill(skillId: string) {
     applyCombatDamageEffects(result, dmgType);
     if (result.heal && result.heal > 0) {
       // P8-007 修复：mana_restore 显示为法力恢复而非生命恢复
-      if (skillType === 'mana_restore') {
+      // P19-002：施放链已随结果返回 healType（与物品侧 P14-902 同口径），优先采信；
+      // 缺省时仍按 skillType 兜底，兼容未返回该字段的其他动作路径
+      const isManaHeal = result.healType === 'mana' || (result.healType === undefined && skillType === 'mana_restore');
+      if (isManaHeal) {
         showFloating('player', `MP+${result.heal}`, 'heal-mp');
         triggerManaGlow();
         triggerParticles('player', MANA_PARTICLES);

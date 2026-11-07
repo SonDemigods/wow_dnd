@@ -197,6 +197,22 @@ export const usePetStore = defineStore('warlock-pets', () => {
   }
 
   /**
+   * 角色级重置（P19-007：装配层 dispose / 角色切换时调用）
+   *
+   * 与 `reset()` 的分工：`reset()` 是「一场战斗结束」的重置，**必须保留**养成数据
+   * （`growth` / `lastParticipated`），否则战斗结束到下一次 `importPetData` 之间的任何
+   * `persistCharacter` 都会把空养成写回存档，养成永久丢失。
+   *
+   * 角色切换属于「换了一整套养成」，养成数据必须一并清空——否则 `petStore` 单例把上一角色
+   * 的亲密度 / 经验 / `bonusLevel` 原样带给新角色，并经 provider 写进新角色的存档行，污染永久化。
+   */
+  function resetForCharacter(): void {
+    reset();
+    growth.value = {};
+    lastParticipated.value = null;
+  }
+
+  /**
    * 清空宠物状态（P1-2：非宠物职业门禁）
    *
    * 非猎人/术士职业战斗开始时不初始化宠物系统、不生成任何宠物状态
@@ -280,10 +296,17 @@ export const usePetStore = defineStore('warlock-pets', () => {
    *
    * 解锁列表与养成数据直接来自存档；天赋 unlock_pet 仍在战斗开始时补充同步。
    *
-   * @param data - 存档宠物数据（旧存档缺失时为空，不改动现有状态）
+   * @param data - 存档宠物数据（缺失即视为「该角色尚无宠物数据」，养成数据一并清空）
    */
   function importPetData(data?: CharacterPetData | null): void {
-    if (!data) return;
+    // P19-007 修复：去掉 `if (!data) return` 早退。原实现在新角色（`petData` 为 undefined）
+    // 时完全不改动状态，把上一角色的养成原样留在单例里，并经 provider 写进新角色存档行。
+    // 现改「空数据即重置」：解锁列表仍由天赋链路在战斗开始时同步，故此处只重置养成侧。
+    if (!data) {
+      growth.value = {};
+      lastParticipated.value = null;
+      return;
+    }
     growth.value = { ...(data.growth ?? {}) };
     for (const petType of data.unlockedPets ?? []) {
       if (!state.value.unlockedPets.includes(petType as PetType)) {
@@ -530,6 +553,7 @@ export const usePetStore = defineStore('warlock-pets', () => {
     // Actions
     initialize,
     reset,
+    resetForCharacter,
     clear,
     setLogCallback,
     updateLevel,

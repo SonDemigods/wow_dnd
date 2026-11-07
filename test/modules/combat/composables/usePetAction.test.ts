@@ -757,6 +757,73 @@ describe('usePetAction - 宠物行动 Composable（P3-156）', () => {
       );
     });
 
+    /**
+     * P19-013：宠物暴击改走 critCalc.resolveCritMultiplier 共享通道，
+     * 吃到主人侧 crit_damage_multiplier 词条（原实现硬取 CRIT_DAMAGE_MULTIPLIER 常量）。
+     */
+    it('P19-013：暴击倍率吃主人侧暴伤词条，并按目标 id 取词条', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx();
+      vi.mocked(rollCritical).mockReturnValue(true);
+      const ownerStatModifiers = vi.fn(() => [{ stat: 'crit_damage_multiplier', value: 0.5 }]);
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock, ownerStatModifiers);
+      action.petTakeTurn();
+
+      expect(ownerStatModifiers).toHaveBeenCalledWith('e1');
+      // 管线 15 → floor(15×1) = 15 → ×（1.5×1.5=2.25）→ floor(33.75) = 33
+      // 原实现取常量 1.5 只会得到 22
+      expect(ctx.enemy.takeDamage).toHaveBeenCalledWith('e1', 33);
+    });
+
+    it('P19-013：暴伤词条来自天赋 statModifiers（未注入 ownerStatModifiers 时仍生效）', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx({
+        talent: {
+          damageMultiplier: 0, damageReduction: 0, resourceBonuses: {}, skillEnhancements: [],
+          unlockedPets: [], statModifiers: [{ stat: 'crit_damage_multiplier', value: 1 }],
+        },
+      } as never);
+      vi.mocked(rollCritical).mockReturnValue(true);
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      // 1.5 × (1 + 1) = 3 → floor(15 × 3) = 45
+      expect(ctx.enemy.takeDamage).toHaveBeenCalledWith('e1', 45);
+    });
+
+    /**
+     * P19-013：取整口径对齐玩家侧「先合区取整 → 乘暴击 → 再取整」。
+     * 管线 10.9：原单次 floor(10.9×1.5)=16，现 floor(floor(10.9)×1.5)=15。
+     */
+    it('P19-013：暴击前先对合区结果取整，与玩家侧口径一致', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const ctx = makeMockCtx();
+      pipeResultMock.finalDamage = 10.9;
+      vi.mocked(rollCritical).mockReturnValue(true);
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const action = usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock);
+      action.petTakeTurn();
+
+      expect(ctx.enemy.takeDamage).toHaveBeenCalledWith('e1', 15);
+    });
+
     it('非伤害技能不进行暴击判定', async () => {
       const pet = makePetInstance();
       petStoreMock.hasActivePet = true;

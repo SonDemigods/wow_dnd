@@ -29,7 +29,8 @@ import type { ItemSet } from '@/modules/equipment';
  *
  * 生命周期：
  * 1. GameBootstrap.initialize 之前可由各 Store initialize 调用 ensureLoaded
- * 2. Admin 后台编辑配置后调用 invalidate 触发重新加载
+ * 2. Admin 后台编辑配置后调用 `refresh(type)`（失效 + 回填合一，P19-004）；
+ *    裸 `invalidate()` 只留给「随后立刻自行回填」的装配层（RuntimeCacheService）
  * 3. 缓存未加载时 get 方法返回空数组兜底（不阻塞 UI）
  */
 class ConfigCacheService {
@@ -267,6 +268,29 @@ class ConfigCacheService {
       // P14-705 修复：递增代际号（同 talents）
       this._setGeneration++;
     }
+  }
+
+  /**
+   * 失效并立即回填（P19-004 修复：写库后「只失效不回填」的结构性收口）
+   *
+   * 本缓存对外的三个查询接口（`getTalentTreesByClassId` / `getPassivesByClassId` /
+   * `getSetDefinitions`）都是同步 getter，未加载时返回空集且不懒加载。因此
+   * `invalidate()` 之后若不回填，已打开的天赋面板、被动加成与套装进度会直接按空集
+   * 计算与渲染，不刷新页面、不切角色就不自愈——`RuntimeCacheService` 已把「回填不可省」
+   * 写成硬约束，但后台写库路径（保存 / 删除 / 批量导入 / 恢复默认值）只调了 invalidate。
+   *
+   * 本方法把「失效 + 回填」合一，写库方按分类调用它即可，无需自己配对。
+   * 回填失败会向上抛出，由调用方决定是提示用户还是仅上报（DB 写入本身已成功）。
+   *
+   * @param type - 需失效回填的分类，缺省为全量
+   */
+  async refresh(type?: 'talents' | 'passives' | 'sets'): Promise<void> {
+    // 顺序固定「先失效、后回填」：先 invalidate 才能让在途的旧代加载结果被代际号丢弃
+    //（P14-705 语义），回填读到的必然是写库完成后的 DB 快照
+    this.invalidate(type);
+    if (!type || type === 'talents') await this.loadTalentTrees();
+    if (!type || type === 'passives') await this.loadPassives();
+    if (!type || type === 'sets') await this.loadSetDefinitions();
   }
 }
 

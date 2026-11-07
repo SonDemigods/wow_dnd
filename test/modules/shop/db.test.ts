@@ -468,6 +468,35 @@ describe('ShopDbService - 商店数据层（fake-indexeddb 真实 CRUD）', () =
     });
   });
 
+  // -------------------- P19-023：角色删除级联清理两张按角色复合键表 --------------------
+
+  describe('P19-023：deleteCharacterShopData 按角色清理两张运行时表', () => {
+    it('删除本角色的商品快照与回购清单，不动他角色行', async () => {
+      await shopDbService.saveShopItems('shop-1', [makeShopItem('a', 10, 1)], 100, 'charA');
+      await shopDbService.saveSoldItems('shop-1', [makeSoldItem('a', 5, 1)], 'charA');
+      await shopDbService.saveShopItems('shop-1', [makeShopItem('b', 20, 2)], 200, 'charB');
+      await shopDbService.saveSoldItems('shop-1', [makeSoldItem('b', 8, 1)], 'charB');
+
+      await shopDbService.deleteCharacterShopData('charA');
+
+      // 行本身被删除（store 读取会回退公共行，故直接查表确认无孤儿残留）
+      expect(await db.runtime_shopItemsByChar.get(['charA', 'shop-1'])).toBeUndefined();
+      expect(await db.runtime_shopSoldItemsByChar.get(['charA', 'shop-1'])).toBeUndefined();
+      expect(await db.runtime_shopItemsByChar.get(['charB', 'shop-1'])).toBeDefined();
+      expect(await db.runtime_shopSoldItemsByChar.get(['charB', 'shop-1'])).toBeDefined();
+    });
+
+    it('无归属公共行（存量数据）不被误删', async () => {
+      await db.runtime_shopItemsByChar.put({ characterId: '', shopId: 'shop-legacy', items: [], lastRefresh: 1 });
+      await db.runtime_shopSoldItemsByChar.put({ characterId: '', shopId: 'shop-legacy', soldItems: [] });
+
+      await shopDbService.deleteCharacterShopData('charA');
+
+      expect(await db.runtime_shopItemsByChar.get(['', 'shop-legacy'])).toBeDefined();
+      expect(await db.runtime_shopSoldItemsByChar.get(['', 'shop-legacy'])).toBeDefined();
+    });
+  });
+
   // P3-116：saveCurrentShopId / getCurrentShopId 已迁移到 GameStore，本模块不再持有这两个方法
   // 相关测试用例已删除（GameState 读写测试见 test/game/store.test.ts）
 });

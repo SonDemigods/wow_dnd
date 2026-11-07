@@ -115,3 +115,47 @@ describe('useCombatUiHelpers - 技能消耗口径（P18-004）', () => {
     });
   });
 });
+
+/**
+ * P19-015：buff / debuff 分类改由 effects 层的单一来源驱动。
+ * 原 UI 侧硬编码清单缺 thorn / taunt / defend_stance，与驱散侧语义相反。
+ */
+describe('useCombatUiHelpers - 效果分类（P19-015）', () => {
+  it('thorn / defend_stance 判为增益，数值带 + 前缀', () => {
+    const { isBuffEffect, isDebuffEffect, formatEffectValue } = useCombatUiHelpers();
+
+    expect(isBuffEffect('thorn')).toBe(true);
+    expect(isDebuffEffect('thorn')).toBe(false);
+    expect(formatEffectValue('thorn', 8)).toBe('+8');
+    expect(isBuffEffect('defend_stance')).toBe(true);
+    expect(formatEffectValue('defend_stance', 3)).toBe('+3');
+  });
+
+  it('taunt 判为减益，数值带 − 前缀（挂在敌人容器上限制其目标选择）', () => {
+    const { isBuffEffect, isDebuffEffect, formatEffectValue } = useCombatUiHelpers();
+
+    expect(isDebuffEffect('taunt')).toBe(true);
+    expect(isBuffEffect('taunt')).toBe(false);
+    expect(formatEffectValue('taunt', 1)).toBe('-1');
+  });
+
+  it('既有增益 / 减益分类保持不变', () => {
+    const { isBuffEffect, isDebuffEffect, formatEffectValue } = useCombatUiHelpers();
+
+    expect(isBuffEffect('shield')).toBe(true);
+    expect(formatEffectValue('attack_up', 10)).toBe('+10');
+    expect(isDebuffEffect('poison')).toBe(true);
+    expect(formatEffectValue('poison', 5)).toBe('-5');
+  });
+
+  it('分类与驱散侧同源（effects 层的 BUFF / DEBUFF 表）', async () => {
+    const effects = await import('@/modules/combat/effects');
+    const { isBuffEffect, isDebuffEffect } = useCombatUiHelpers();
+    const allTypes = [...effects.BUFF_EFFECT_TYPES, ...effects.DEBUFF_EFFECT_TYPES];
+
+    for (const type of allTypes) {
+      expect(isBuffEffect(type)).toBe(effects.isBuffEffectType(type));
+      expect(isDebuffEffect(type)).toBe(effects.isDebuffEffectType(type));
+    }
+  });
+});

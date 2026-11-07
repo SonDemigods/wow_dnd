@@ -28,6 +28,7 @@ export type {
 } from '@/modules/item';
 
 import type { Capability, ItemEffect } from '@/modules/item';
+import type { Stats } from '@/modules/character/types';
 
 // ============================================================================
 // 配置草稿类型
@@ -179,6 +180,28 @@ export interface EquipmentTemplateStorage {
 // ============================================================================
 
 /**
+ * 已施加进 `char_data.bonusStats` 的套装 stat 加成条目
+ *
+ * 同时作为运行时 diff 基线（`appliedSetBonuses`）与落库快照的类型，
+ * 三处（状态层 / useSetBonus / DB）共用一份，避免字段清单分叉。
+ *
+ * `setId + stat + value + requiredPieces + tierIndex` 五元组唯一标识一个加成条目：
+ * `value` 参与标识，配置档位数值被后台改写后旧条目才会被 diff 判为「需移除」（P19-016）。
+ */
+export interface AppliedSetBonus {
+  /** 套装 ID */
+  setId: string;
+  /** 加成属性键（六维） */
+  stat: keyof Stats;
+  /** 加成数值 */
+  value: number;
+  /** 触发该档位所需件数 */
+  requiredPieces: number;
+  /** 档位在当前激活档位列表中的索引（避免不同档位同值碰撞） */
+  tierIndex: number;
+}
+
+/**
  * 装备数据导出/导入格式
  *
  * 用于跨角色或跨存档的装备数据迁移，为 JSON 序列化友好格式。
@@ -189,6 +212,8 @@ export interface EquipmentTemplateStorage {
  * @property {string} characterId - 角色 ID
  * @property {Record<import('../item/types').EquipmentSlot, string | null>} equipment - 装备 ID 映射。导入时若缺少某些槽位的键，Store 层会使用 getDefaultEquipment() 补齐
  * @property {number} [updatedAt] - 更新时间戳（可选，导入时不强制要求）
+ * @property {AppliedSetBonus[]} [appliedSetBonuses] - 上次实际施加进 bonusStats 的套装加成快照
+ *   （P19-016，可选；旧存档缺失时读档无法重算历史值，只能按当前配置对齐基线）
  *
  * @see data/service.ts 导入/导出功能使用此接口进行 JSON 序列化
  */
@@ -196,4 +221,5 @@ export interface EquipmentStorage {
   characterId: string;
   equipment: Record<import('../item/types').EquipmentSlot, string | null>;
   updatedAt?: number;
+  appliedSetBonuses?: AppliedSetBonus[];
 }

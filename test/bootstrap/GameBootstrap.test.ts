@@ -192,6 +192,7 @@ vi.mock('@/modules/combat/pets', () => ({
 }));
 
 import { gameBootstrap } from '@/bootstrap/GameBootstrap';
+import { eventBus, GameEvents } from '@/modules/bus';
 
 describe('GameBootstrap 游戏初始化编排服务', () => {
   beforeEach(() => {
@@ -547,6 +548,18 @@ describe('GameBootstrap 游戏初始化编排服务', () => {
       expect(explorationDisposeMock).toHaveBeenCalledTimes(1);
       expect(combatDisposeMock).toHaveBeenCalledTimes(1);
       expect(audioDisposeMock).toHaveBeenCalledTimes(1);
+    });
+
+    // P19-006 修复：baseStore 的数据变更监听由应用级 App.vue 的 initialize 注册，
+    // 会话级 dispose 不得注销（否则第一次退出主菜单后永久失聪，GameBootstrap.initialize
+    // 并不重新注册）。原实现在 disposables 列表里包含 useBaseStore()。
+    it('dispose 不注销 baseStore 的 GAME_DATA_UPDATED 监听（P19-006）', () => {
+      const offSpy = vi.spyOn(eventBus, 'off');
+
+      gameBootstrap.dispose();
+
+      expect(offSpy.mock.calls.every(([evt]) => evt !== GameEvents.GAME_DATA_UPDATED)).toBe(true);
+      offSpy.mockRestore();
     });
 
     // P15-956 修复：Layer 3.5 注入的宠物天赋回调必须在 dispose 时清除（与 setPetCallbacks 配对），

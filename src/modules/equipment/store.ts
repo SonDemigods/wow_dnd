@@ -21,7 +21,9 @@ export const useEquipmentStore = defineStore('equipment', () => {
   async function initialize(characterId: string): Promise<void> {
     await state.initialize(characterId);
     // P9-006 修复：角色加载时对齐 diff 基线，不重复 applyBonus（bonusStats 已从 DB 恢复）
-    setBonus.syncAppliedBonuses();
+    // P19-016 修复：有落库快照时改走快照 diff，后台改套装档位数值后读档可双向自愈；
+    // 无快照的旧存档在 restoreAppliedBonuses 内回退为上面这条「只对齐基线」的旧口径
+    await setBonus.restoreAppliedBonuses();
   }
 
   // P15-214 修复：删除 Store 层零调用方的 reset（useEquipmentState 内的第二套实现已一并删除）。

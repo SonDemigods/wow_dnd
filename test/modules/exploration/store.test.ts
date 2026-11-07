@@ -1319,6 +1319,40 @@ describe('useExplorationStore - 探索 Store', () => {
       eventBus.emit(GameEvents.COMBAT_END, { result: 'victory', enemy: null, expGained: 0 });
       expect(store.getGridCell(0, 0)?.completed).toBe(false);
     });
+
+    /**
+     * P19-025：dispose 收口到 clearRuntimeState（与 init 无存档分支 / reset 同一子集）。
+     * 原 dispose 只清挂起态，角色切换后区域与探索进度残留为上一角色的值；
+     * `currentAreaConfig` / `assignedShopId` 两个私有字段与下列导出态同属该单点，
+     * 收口后由同一次调用一并清空。
+     */
+    it('P19-025：dispose 清空全部运行时内存态（不再只清挂起态）', () => {
+      const monsterCell = makeCell({ x: 0, y: 0, type: 'monster', accessible: true, monsterId: 'goblin' });
+      const store = useExplorationStore();
+      store.$patch({
+        currentAreaId: 'forest',
+        grid: makeSingleCellGrid(monsterCell),
+        campUsed: true,
+        isExploring: true,
+        playerPosition: { x: 3, y: 4 },
+        visitedCells: 7,
+        bossDefeated: true,
+        explorationComplete: true,
+        pendingBattleCell: { x: 0, y: 0, areaId: 'forest' },
+      });
+
+      store.dispose();
+
+      expect(store.currentAreaId).toBeNull();
+      expect(store.grid).toEqual([]);
+      expect(store.campUsed).toBe(false);
+      expect(store.isExploring).toBe(false);
+      expect(store.playerPosition).toEqual({ x: 0, y: 0 });
+      expect(store.visitedCells).toBe(1);
+      expect(store.bossDefeated).toBe(false);
+      expect(store.explorationComplete).toBe(false);
+      expect(store.pendingBattleCell).toBeNull();
+    });
   });
 
   // -------------------- Actions：enterArea 补充分支 --------------------

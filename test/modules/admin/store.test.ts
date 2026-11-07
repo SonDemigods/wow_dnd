@@ -17,15 +17,20 @@
  *    - loadReferenceData（4 表并行加载 + 大陆筛选）
  *    - P15-304：saveRecord/deleteRecord/importRecords/resetTable 改动物品/装备模板时，
  *      失效 unifiedItemTemplateCache 并刷新背包模板（非物品表不触发）
+ *    - P19-004：天赋 / 被动 / 套装三表写库后走 configCache.refresh（失效 + 回填合一），
+ *      回填失败只上报不抛出（DB 写入已成功，不得让上层误判为保存失败）
+ *    - P19-005：阵营 / 种族 / 职业三表写库后广播 GAME_DATA_UPDATED，让 baseStore 重载
  *
  * Mock 策略（遵循 code_rule 隔离原则）：
  *  - adminService 全量 mock，断言调用与参数，不触碰真实 IndexedDB。
- *  - 经源码确认：admin store 仅依赖 adminService，不使用 eventBus / character store。
+ *  - configCache / errorReporter stub 隔离（P19-004 起 admin 写库会触发缓存回填）。
+ *  - eventBus 用真实实现 + emit spy：bus 是纯内存模块，spy 断言载荷即可。
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useAdminStore } from '@/modules/admin/store';
 import { createTestPinia } from '../../utils/setup';
 import { CONFIG_TABLES } from '@/modules/admin/types';
+import { eventBus, GameEvents } from '@/modules/bus';
 
 /** mock 后台管理服务层，避免触碰真实 IndexedDB */
 vi.mock('@/modules/admin/service', () => ({
@@ -54,6 +59,10 @@ vi.mock('@/modules/admin/service', () => ({
 const runtimeMocks = vi.hoisted(() => ({
   templateCacheInvalidate: vi.fn(),
   loadItemTemplates: vi.fn().mockResolvedValue(undefined),
+  // P19-004：configCache 的失效 / 「失效 + 回填」合一方法
+  configCacheInvalidate: vi.fn(),
+  configCacheRefresh: vi.fn().mockResolvedValue(undefined),
+  errorReport: vi.fn(),
 }));
 
 vi.mock('@/modules/item-template', async (importOriginal) => ({
@@ -64,6 +73,14 @@ vi.mock('@/modules/inventory', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/modules/inventory')>()),
   useInventoryStore: () => ({ loadItemTemplates: runtimeMocks.loadItemTemplates }),
 }));
+// P19-004：写库后的配置缓存回填不得触达真实 IndexedDB
+vi.mock('@/modules/config', () => ({
+  configCache: {
+    invalidate: runtimeMocks.configCacheInvalidate,
+    refresh: runtimeMocks.configCacheRefresh,
+  },
+}));
+vi.mock('@/utils/errorReport', () => ({ errorReporter: { report: runtimeMocks.errorReport } }));
 
 /** 从 mock 中取出 spy 引用，便于断言 */
 import { adminService } from '@/modules/admin/service';
@@ -587,6 +604,105 @@ describe('useAdminStore - 后台管理 Store', () => {
       // Assert
       expect(runtimeMocks.templateCacheInvalidate).not.toHaveBeenCalled();
       expect(runtimeMocks.loadItemTemplates).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------- Actions: P19-004 配置缓存「失效 + 回填」合一 --------------------
+  describe('Actions: P19-004 天赋/被动/套装写库后失效并回填配置缓存', () => {
+    it.each([
+      ['config_class_talents', 'talents'],
+      ['config_class_passives', 'passives'],
+      ['config_set_definitions', 'sets'],
+    ] as const)('保存 %s：按分类走 refresh（内含 invalidate），不得只失效不回填', async (dbTable, category) => {
+      vi.mocked(adminService.add).mockResolvedValueOnce({ success: true, data: 'x1' });
+      const store = useAdminStore();
+      store.openCreateForm('新建');
+
+      const result = await store.saveRecord(dbTable, { id: 'x1' });
+
+      expect(result).toBe(true);
+      expect(runtimeMocks.configCacheRefresh).toHaveBeenCalledTimes(1);
+      expect(runtimeMocks.configCacheRefresh).toHaveBeenCalledWith(category);
+      // 回填合一由 configCache.refresh 内部完成，store 侧不再单独调 invalidate
+      expect(runtimeMocks.configCacheInvalidate).not.toHaveBeenCalled();
+    });
+
+    it('回填抛错：保存仍返回 true，只中文上报（DB 写入已成功）', async () => {
+      vi.mocked(adminService.add).mockResolvedValueOnce({ success: true, data: 't1' });
+      runtimeMocks.configCacheRefresh.mockRejectedValueOnce(new Error('回填失败'));
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const store = useAdminStore();
+      store.openCreateForm('新建天赋');
+
+      const result = await store.saveRecord('config_class_talents', { id: 't1' });
+
+      expect(result).toBe(true);
+      expect(runtimeMocks.errorReport).toHaveBeenCalledTimes(1);
+      const context = (runtimeMocks.errorReport.mock.calls[0][2] as { context: string }).context;
+      expect(context).toContain('配置缓存回填失败');
+      errSpy.mockRestore();
+    });
+
+    it('删除 / 重置 / 批量导入三类写库入口同样走 refresh（口径收口在 invalidateConfigCache）', async () => {
+      vi.mocked(adminService.delete).mockResolvedValueOnce({ success: true });
+      vi.mocked(adminService.resetToDefaults).mockResolvedValueOnce({ success: true });
+      const store = useAdminStore();
+
+      await store.deleteRecord('config_set_definitions', 's1');
+      expect(runtimeMocks.configCacheRefresh).toHaveBeenLastCalledWith('sets');
+
+      await store.resetTable('setDefinitions');
+      expect(runtimeMocks.configCacheRefresh).toHaveBeenLastCalledWith('sets');
+
+      await store.importRecords('config_class_passives', [{ id: 'p1' }]);
+      expect(runtimeMocks.configCacheRefresh).toHaveBeenLastCalledWith('passives');
+      expect(runtimeMocks.configCacheRefresh).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  // -------------------- Actions: P19-005 基础数据写库后广播 GAME_DATA_UPDATED --------------------
+  describe('Actions: P19-005 阵营/种族/职业写库后广播基础数据变更', () => {
+    it.each([
+      ['config_factions', 'faction'],
+      ['config_races', 'race'],
+      ['config_classes', 'class'],
+    ] as const)('保存 %s：广播 type=%s 的全量变更，让 baseStore 重载本地缓存', async (dbTable, entityType) => {
+      vi.mocked(adminService.add).mockResolvedValueOnce({ success: true, data: 'b1' });
+      const emitSpy = vi.spyOn(eventBus, 'emit');
+      const store = useAdminStore();
+      store.openCreateForm('新建');
+
+      await store.saveRecord(dbTable, { id: 'b1', name: '新实体' });
+
+      const call = emitSpy.mock.calls.find(([evt]) => evt === GameEvents.GAME_DATA_UPDATED);
+      expect(call).toBeTruthy();
+      expect(call?.[1]).toEqual({ type: entityType, action: 'bulk', id: '*' });
+      emitSpy.mockRestore();
+    });
+
+    it('resetTable 重置 races 表：同样广播种族全量变更', async () => {
+      vi.mocked(adminService.resetToDefaults).mockResolvedValueOnce({ success: true });
+      const emitSpy = vi.spyOn(eventBus, 'emit');
+      const store = useAdminStore();
+
+      await store.resetTable('races');
+
+      const call = emitSpy.mock.calls.find(([evt]) => evt === GameEvents.GAME_DATA_UPDATED);
+      expect(call?.[1]).toEqual({ type: 'race', action: 'bulk', id: '*' });
+      emitSpy.mockRestore();
+    });
+
+    it('其它表（config_mobs / config_items）不广播基础数据变更', async () => {
+      vi.mocked(adminService.add).mockResolvedValue({ success: true, data: 'm1' });
+      const emitSpy = vi.spyOn(eventBus, 'emit');
+      const store = useAdminStore();
+      store.openCreateForm('新建');
+
+      await store.saveRecord('config_mobs', { id: 'm1' });
+      await store.saveRecord('config_items', { id: 'i1' });
+
+      expect(emitSpy.mock.calls.every(([evt]) => evt !== GameEvents.GAME_DATA_UPDATED)).toBe(true);
+      emitSpy.mockRestore();
     });
   });
 

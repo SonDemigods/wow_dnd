@@ -17,6 +17,7 @@
  * │   ... (7 槽)    │       └──────────────────────────┘
  * │ }               │
  * │ updatedAt       │
+ * │ appliedSetBo... │  ← 上次施加进 char_data.bonusStats 的套装加成快照（P19-016）
  * └─────────────────┘
  * ```
  *
@@ -33,7 +34,7 @@
  * | 内部工具 | `mapTemplateToEquipmentItem`, `getDefaultEquipment` | - |
  */
 import { db as gameDb, dbService } from '@/modules/data';
-import type { EquipmentTemplateStorage, EquipmentItem, EquipmentSlot } from './types';
+import type { EquipmentTemplateStorage, EquipmentItem, EquipmentSlot, AppliedSetBonus } from './types';
 import type { EquipmentSubtype, WeaponGrip, ArmorSubtype } from '@/modules/item';
 import { createEmptySlotMap } from './service';
 import { deriveSlots, deriveGrip, SUBTYPE_OCCUPIES, isWeaponSubtype } from './slotRegistry';
@@ -183,21 +184,44 @@ export class EquipmentDbService {
   // ==================== char_equipment 表操作 ====================
 
   /**
-   * 保存装备数据到数据库（仅存装备 ID 映射）
+   * 保存装备数据到数据库（仅存装备 ID 映射 + 套装加成快照）
+   *
+   * P19-016 修复：`appliedSetBonuses` 随装备一起落库。它是「上次实际施加进
+   * char_data.bonusStats 的套装 stat 加成」的唯一记录，只存在于运行时内存时，
+   * 重登后无法与当前配置比对出差额 —— 后台改档位数值后，上调部分永不施加、
+   * 下调部分永久残留。落库后读档可按存档快照做双向 diff 自愈。
    *
    * @param characterId - 角色 ID
    * @param equipment - 装备 ID 映射（Record<槽位, 装备ID | null>）
+   * @param appliedSetBonuses - 当前已施加的套装加成快照（缺省不落该字段）
    */
   async saveEquipment(
     characterId: string,
-    equipment: Record<EquipmentSlot, string | null>
+    equipment: Record<EquipmentSlot, string | null>,
+    appliedSetBonuses?: AppliedSetBonus[]
   ): Promise<void> {
     await dbService.withRetry(async () => {
       await gameDb.char_equipment.put({
         characterId,
         equipment,
-        updatedAt: Date.now()
+        updatedAt: Date.now(),
+        ...(appliedSetBonuses ? { appliedSetBonuses } : {})
       });
+    });
+  }
+
+  /**
+   * 读取角色上次落库的套装加成快照（P19-016）
+   *
+   * @param characterId - 角色 ID
+   * @returns 快照数组；旧存档（本字段引入前落的装备记录）与无记录一律返回 null，
+   *          调用方据此回退为「按当前配置对齐基线」的旧口径
+   */
+  async getAppliedSetBonuses(characterId: string): Promise<AppliedSetBonus[] | null> {
+    return dbService.withRetry(async () => {
+      const data = await gameDb.char_equipment.get(characterId);
+      const snapshot = data?.appliedSetBonuses;
+      return Array.isArray(snapshot) ? snapshot as AppliedSetBonus[] : null;
     });
   }
 

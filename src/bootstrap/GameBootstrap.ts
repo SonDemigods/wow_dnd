@@ -17,7 +17,6 @@ import { useCombatStore } from '@/modules/combat';
 import { usePetStore } from '@/modules/combat/pets';
 import type { PetType } from '@/modules/combat/pets';
 import { useAudioStore } from '@/modules/audio';
-import { useBaseStore } from '@/modules/base';
 import { useTalentStore } from '@/modules/character/talents';
 import { useCharacterStore } from '@/modules/character';
 import { configCache } from '@/modules/config';
@@ -221,8 +220,14 @@ export class GameBootstrapService {
    * - combatStore：清理战斗定时器（turnTimerId / bossIntroTimerId）
    * - explorationStore：清理 EventBus 监听器与 UI 回调
    * - audioStore：P3-116 后去抖定时器已移除，dispose 为空操作，保留接口供未来扩展
-   * - baseStore：清理 GAME_DATA_UPDATED EventBus 监听器（P3-159 修复）
    * - logStore：清空内存日志与未读计数（P15-801 修复：未读数曾跨角色残留）
+   *
+   * P19-006 修复：baseStore 原先在本列表内，但它的数据变更监听器由 App.vue 的应用级
+   * `baseStore.initialize()` 注册（全仓仅此一处 + 迁移完成一次），注销方却是每进出一趟
+   * 游戏就跑一轮的本方法 → 第一次「退出到主菜单」后 baseStore 对所有外部数据变更永久
+   * 失聪，直到刷新页面。注册方与注销方必须同生命周期，故本方法不再注销 baseStore；
+   * 其监听器与阵营/种族/职业这类应用级基础数据同寿命，由 baseStore.dispose() 作为
+   * 应用卸载 / 测试收尾的显式释放入口保留。
    *
    * 以下 initialize 的 Store 经核查无 EventBus 监听器、定时器或订阅需要清理，故不实现 dispose：
    * - inventoryStore / equipmentStore / skillStore / mapStore / questStore
@@ -242,7 +247,6 @@ export class GameBootstrapService {
       useCombatStore(),
       useExplorationStore(),
       useAudioStore(),
-      useBaseStore(),
       useLogStore(),
     ];
     // P14-804 修复：每个 dispose 单独 try/catch，防止单个 Store dispose 抛错跳过后续清理

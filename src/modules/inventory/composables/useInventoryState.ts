@@ -224,30 +224,37 @@ export function useInventoryState() {
   // ==================== 模板管理 ====================
   // P14-407 修复：改为 await DB 写入（原为 fire-and-forget），调用方可确定落库完成时机；
   // 失败仍按 P8-206 口径记录并上报，不向外抛出（内存已更新，抛出会让调用方误判整体失败）
+  //
+  // P19-020 修复：失效点必须在 `await` 写库之后。`unifiedItemTemplateCache` 的代际号只丢弃
+  // 「失效之前发起」的在途读，原实现先失效再写库，于是「失效之后、DB 提交之前」发起的读
+  // 会把不含新条目的旧快照回填并置 loaded，此后不再有失效点 → 新物品在下次失效前不掉落 /
+  // 不生效且无上报。成功与失败分支都失效：失败时统一缓存同样不该保留可能已变更的旧快照。
   async function addItemTemplate(item: Item): Promise<void> {
     const newMap = new Map(itemTemplates.value);
     newMap.set(item.id, item);
     itemTemplates.value = newMap;
-    // P14-401 修复：同步失效统一缓存，防止后续 loadItemTemplates 从旧缓存恢复
-    unifiedItemTemplateCache.invalidate();
     try {
       await inventoryDbService.saveItemTemplate(item);
     } catch (err) {
       console.error('[InventoryStore] 保存物品模板失败:', item.id, err);
       errorReporter.report(err, 'manual', { context: '保存物品模板失败', itemId: item.id });
+    } finally {
+      // P14-401 修复：同步失效统一缓存，防止后续 loadItemTemplates 从旧缓存恢复
+      unifiedItemTemplateCache.invalidate();
     }
   }
   async function removeItemTemplate(itemId: string): Promise<void> {
     const newMap = new Map(itemTemplates.value);
     newMap.delete(itemId);
     itemTemplates.value = newMap;
-    // P14-401 修复：同步失效统一缓存
-    unifiedItemTemplateCache.invalidate();
     try {
       await inventoryDbService.deleteItemTemplate(itemId);
     } catch (err) {
       console.error('[InventoryStore] 删除物品模板失败:', itemId, err);
       errorReporter.report(err, 'manual', { context: '删除物品模板失败', itemId });
+    } finally {
+      // P14-401 修复：同步失效统一缓存（失效点须在写库之后，见 addItemTemplate 注释）
+      unifiedItemTemplateCache.invalidate();
     }
   }
 

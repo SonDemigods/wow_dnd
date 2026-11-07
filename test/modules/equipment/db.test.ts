@@ -6,6 +6,7 @@
  *  - saveEquipmentTemplate / getEquipmentTemplate / getAllEquipmentTemplates / deleteEquipmentTemplate：
  *    装备模板表 config_equipment_items 的 CRUD + mapTemplateToEquipmentItem 字段映射
  *  - 空数据兜底：getEquipment 角色不存在时返回全 null 的默认槽位映射
+ *  - P19-016：getAppliedSetBonuses 套装加成快照的落库读回与旧存档 null 口径
  *
  * 设计说明（遵循 code_rule 红线）：
  *  - 顶部 `import 'fake-indexeddb/auto'` 注入 IndexedDB shim
@@ -83,6 +84,25 @@ describe('EquipmentDbService - 装备数据层（fake-indexeddb 真实 CRUD）',
       expect(Object.keys(result)).toHaveLength(7);
       expect(result.weapon1).toBeNull();
       expect(result.boots).toBeNull();
+    });
+
+    // P19-016：套装加成快照随装备落库，读档才能按存档侧基线做双向 diff
+    it('saveEquipment 带套装加成快照后可读回；不带该字段时返回 null（旧存档口径）', async () => {
+      const snapshot = [
+        { setId: 'set_a', stat: 'str' as const, value: 8, requiredPieces: 2, tierIndex: 0 },
+      ];
+
+      await equipmentDbService.saveEquipment('char_snap', makeEmptyEquipment(), snapshot);
+      expect(await equipmentDbService.getAppliedSetBonuses('char_snap')).toEqual(snapshot);
+
+      // 旧口径写入（无第三参数）→ 记录存在但没有该字段，必须回 null 而非空数组，
+      // 调用方据此区分「旧存档无从重算」与「快照确实为空」
+      await equipmentDbService.saveEquipment('char_legacy', makeEmptyEquipment());
+      expect(await equipmentDbService.getAppliedSetBonuses('char_legacy')).toBeNull();
+    });
+
+    it('角色无装备记录时 getAppliedSetBonuses 返回 null', async () => {
+      expect(await equipmentDbService.getAppliedSetBonuses('non-existent-snap')).toBeNull();
     });
 
     it('覆盖保存：相同 characterId 再次保存，新数据替换旧数据', async () => {

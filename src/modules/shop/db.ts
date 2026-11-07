@@ -303,6 +303,25 @@ export class ShopDbService {
     });
   }
 
+  /**
+   * 删除某角色的全部商店运行时数据（P19-023：角色删除级联用）
+   *
+   * P16-001 把 `runtime_shopItemsByChar` / `runtime_shopSoldItemsByChar` 改成
+   * `[characterId+shopId]` 复合主键后，`cascadeDeleteCharacter` 的级联清单未同步，
+   * 商品快照与回购清单永久残留且无回收路径。
+   *
+   * 只删本角色的行，**不动无归属公共行**（`PUBLIC_OWNER` 行是存量公共数据、为所有角色共享，
+   * 删掉会误伤其他角色）。
+   *
+   * @param characterId - 归属角色 ID
+   */
+  async deleteCharacterShopData(characterId: string): Promise<void> {
+    await dbService.withRetry(async () => {
+      await gameDb.runtime_shopItemsByChar.where('characterId').equals(characterId).delete();
+      await gameDb.runtime_shopSoldItemsByChar.where('characterId').equals(characterId).delete();
+    });
+  }
+
   // P3-116：saveCurrentShopId / getCurrentShopId 已迁移到 GameStore，本模块不再持有这两个方法
 }
 

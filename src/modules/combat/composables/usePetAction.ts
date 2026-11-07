@@ -15,7 +15,9 @@ import type { CombatLog } from '../types';
 import type { EnemyInstance } from '@/modules/enemy';
 import type { ICombatContext } from '../combatContext';
 import { rollDodge, rollCritical } from '../service';
-import { CRIT_DAMAGE_MULTIPLIER, TALENT_PET_DAMAGE_MULTIPLIER_MAX } from '@/config/combat';
+import { TALENT_PET_DAMAGE_MULTIPLIER_MAX } from '@/config/combat';
+// P19-013：暴击倍率改走 critCalc 共享通道（暴伤词条 + 上限钳制全库唯一算式）
+import { resolveCritMultiplier } from './helpers/critCalc';
 import { eventBus, GameEvents } from '../../bus';
 import {
   processDamagePipeline,
@@ -25,6 +27,9 @@ import {
   generateEffectId,
   type EffectContext,
   type EffectContainer,
+  type StatModifierEntry,
+  // P19-015：驱散分类与 UI 展示共用 effects 层的单一分类来源
+  isBuffEffectType,
 } from '../effects';
 // P9-068 修复：移除直接 import usePetStore，改为通过参数注入 petStore 引用（参照 useEnemyAction 的 DI 风格）
 import {
@@ -33,7 +38,6 @@ import {
   getPetDamageType,
   calculatePetCritChance,
   calculatePetOwnerAttackBonus,
-  PET_BUFF_EFFECT_TYPES,
   PET_AI_TARGET_PRIORITY,
   type PetSkill,
 } from '../pets';
@@ -58,6 +62,10 @@ export function usePetAction(
   boss: ReturnType<typeof useBossMechanics>,
   // P9-068 修复：注入 petStore 引用（替代直接 import usePetStore），便于测试 mock 与依赖收口
   petStore: ReturnType<typeof usePetStore>,
+  // P19-013：主人侧 stat_modifier 取值函数（被动 + 套装），让宠物暴击吃到暴伤词条。
+  // 装配层的 setBonusHooks 晚于 pet 创建，故以惰性取值函数注入，仅在宠物实际造成伤害时读取；
+  // 天赋修正由本层直接从 ctx.talent.statModifiers 取（与 usePlayerAction 同口径）。
+  ownerStatModifiers?: (targetId?: string) => ReadonlyArray<StatModifierEntry>,
 ) {
   const { addCombatLog, createEnemyEffectContext, createPlayerEffectContext } = log;
   const { aliveEnemies, currentTarget, enemyEffects, playerEffects, effectRegistry } = state;
@@ -168,7 +176,7 @@ export function usePetAction(
         let removed = 0;
         for (const effect of [...container.effects]) {
           if (removed >= count) break;
-          const isBuff = PET_BUFF_EFFECT_TYPES.has(effect.type);
+          const isBuff = isBuffEffectType(effect.type);
           if (isBuff === isBuffKind) {
             removeEffectFromContainer(container, effect.type, effectRegistry, createPetEffectContext(pet));
             removed++;
@@ -354,12 +362,19 @@ export function usePetAction(
     const combinedMult = (petTalentDmgMult > 0 ? 1 + petTalentDmgMult : 1) * formDmgMult;
 
     // P1-1：宠物暴击判定（暴击率随主人职业主属性缩放：猎人敏捷 / 术士智力）
-    // 倍率口径与玩家/敌人侧一致：管线结算后 × CRIT_DAMAGE_MULTIPLIER 向下取整
+    // P19-013 修复：① 倍率不再硬取 CRIT_DAMAGE_MULTIPLIER，改走 critCalc.resolveCritMultiplier，
+    // 与玩家侧同一算式（吃 crit_damage_multiplier 词条 + 4 倍上限钳制）；
+    // ② 取整口径对齐玩家的「先合区取整 → 乘暴击 → 再取整」，
+    // 原单次 floor 使宠物伤害整体略高 0~1 点。
     const critChance = calculatePetCritChance(pet.owner, ctx.character.effectiveStats);
     const isCrit = rollCritical(critChance / 100);
-    const finalDamage = Math.floor(
-      pipeResult.finalDamage * combinedMult * (isCrit ? CRIT_DAMAGE_MULTIPLIER : 1)
-    );
+    const critStatModifiers: ReadonlyArray<StatModifierEntry> = [
+      ...(ownerStatModifiers?.(target.id) ?? []),
+      ...(ctx.talent.statModifiers ?? []),
+    ];
+    const critMultiplier = resolveCritMultiplier(isCrit, critStatModifiers);
+    const preCritDamage = Math.floor(pipeResult.finalDamage * combinedMult);
+    const finalDamage = Math.floor(preCritDamage * critMultiplier);
 
     if (finalDamage > 0) {
       // P17-022：站位规则——后排目标被前排阻挡时物理伤害衰减

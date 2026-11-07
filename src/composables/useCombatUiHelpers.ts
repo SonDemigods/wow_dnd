@@ -10,6 +10,8 @@ import { useTalentStore } from '@/modules/character/talents';
 import { useSkillDisplay } from '@/composables/useSkillDisplay';
 import { describeEffect } from '@/modules/item/descriptors';
 import { EFFECT_ICONS as CONFIG_EFFECT_ICONS, EFFECT_ICON_FALLBACK } from '@/config/icons';
+// P19-015：buff / debuff 分类的唯一来源（与驱散、宠物状态条共用同一张表）
+import { isBuffEffectType, isDebuffEffectType } from '@/modules/combat/effects';
 import type { Skill } from '@/modules/skill';
 import type { Item } from '@/modules/inventory';
 import type { CombatLog } from '@/modules/combat';
@@ -110,12 +112,15 @@ export function useCombatUiHelpers() {
     return 'pointy-sword';
   }
 
+  // P19-015 修复：分类不再在本文件硬编码清单（原表缺 thorn / taunt / defend_stance，
+  // 与驱散侧的增益集合不一致，导致同一效果「驱散按增益移除、UI 按减益展示」语义相反、
+  // thorn 数值既无 + 也无 −）。改由 effects 层的 BUFF/DEBUFF 分类表统一驱动。
   function isBuffEffect(type: string): boolean {
-    return ['shield', 'attack_up', 'defense_up', 'speed_up', 'regen'].includes(type);
+    return isBuffEffectType(type);
   }
 
   function isDebuffEffect(type: string): boolean {
-    return ['poison', 'burn', 'stun', 'freeze', 'silence', 'attack_down', 'defense_down', 'speed_down', 'vulnerable'].includes(type);
+    return isDebuffEffectType(type);
   }
 
   function formatEffectValue(type: string, value: number): string {

@@ -5,7 +5,7 @@
  * @module equipment/composables
  */
 import { ref, computed, shallowRef, triggerRef } from 'vue';
-import type { EquipmentItem, EquipmentSlot, EquippedItem } from '../types';
+import type { EquipmentItem, EquipmentSlot, EquippedItem, AppliedSetBonus } from '../types';
 import type { Stats } from '@/modules/character';
 import { equipmentDbService } from '../db';
 import { useCharacterStore } from '@/modules/character';
@@ -85,7 +85,14 @@ export function useEquipmentState() {
   const gameStore = useGameStore();
   const currentCharacterId = computed<string | null>(() => gameStore.currentCharacterId);
   const isLoading = ref(false);
-  const appliedSetBonuses = ref<Array<{ setId: string; stat: keyof Stats; value: number; requiredPieces: number; tierIndex: number }>>([]);
+  const appliedSetBonuses = ref<AppliedSetBonus[]>([]);
+  /**
+   * 本次读档是否拿到了落库的套装加成快照（P19-016）
+   *
+   * true  → 读档走「按快照 diff」的自愈路径（配置档位数值被改后双向回退/补齐）；
+   * false → 旧存档无该字段，历史施加值无从重算，回退为 P9-006 的「只对齐基线」旧口径。
+   */
+  const hasSavedSetBaseline = ref(false);
 
   // ==================== 计算属性 ====================
   const totalStats = computed<Stats>(() => {
@@ -137,7 +144,7 @@ export function useEquipmentState() {
       for (const slot of ALL_EQUIPMENT_SLOTS) {
         idMap[slot] = equipment.value[slot]?.item.id ?? null;
       }
-      await equipmentDbService.saveEquipment(currentCharacterId.value, idMap);
+      await equipmentDbService.saveEquipment(currentCharacterId.value, idMap, appliedSetBonuses.value);
       persistError.value = null;
       // P15-200 修复：装备写入成功后校验 char_data.bonusStats 与内存 bonusStats 一致性。
       // 装备属性经 characterStore.applyBonus 内部 persistCharacter 落盘，而该方法吞掉写库异常；
@@ -209,6 +216,13 @@ export function useEquipmentState() {
       }
       equipment.value = resolved;
       persistError.value = null;
+
+      // P19-016 修复：读取上次落库的套装加成快照，作为读档 diff 的存档侧基线。
+      // 读不到（旧存档 / 无装备记录）时保持 P9-006 旧口径：只按当前配置对齐基线。
+      const savedSetBonuses = await equipmentDbService.getAppliedSetBonuses(characterId);
+      appliedSetBonuses.value = savedSetBonuses ?? [];
+      hasSavedSetBaseline.value = savedSetBonuses !== null;
+
       if (missingTemplates.length > 0) {
         // 上报使静默数据丢失可观测。此处刻意不把"已清空的槽位"回写 char_equipment：
         // 模板表可能因导入/同步暂时读不到条目，回写会把玩家装备记录永久清空。
@@ -240,6 +254,7 @@ export function useEquipmentState() {
     equipment.value = getDefaultEquipment();
     equipmentTemplates.value = new Map();
     appliedSetBonuses.value = [];
+    hasSavedSetBaseline.value = false;
   }
 
   // ==================== 查询 ====================
@@ -279,6 +294,7 @@ export function useEquipmentState() {
   return {
     // 状态
     equipment, equipmentTemplates, currentCharacterId, isLoading, persistError, appliedSetBonuses,
+    hasSavedSetBaseline,
     // 计算属性
     totalStats, equippedCount, slotList, weaponSlots, armorSlots, activeSetBonuses,
     // 持久化

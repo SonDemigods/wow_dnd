@@ -18,6 +18,13 @@ export type {
 
 // P4-022：类型守卫
 export { isEffectType } from './effect-type';
+// P19-015：buff / debuff 分类的唯一来源（驱散、战斗弹窗、宠物状态条共用）
+export {
+  BUFF_EFFECT_TYPES,
+  DEBUFF_EFFECT_TYPES,
+  isBuffEffectType,
+  isDebuffEffectType,
+} from './effect-type';
 
 // 注册表
 export { EffectHandlerRegistry } from './handler';

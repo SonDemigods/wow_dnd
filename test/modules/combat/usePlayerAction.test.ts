@@ -296,6 +296,8 @@ function makeBossMock(
       createMinion: async () => null,
       rebuildInitiativeOrder: () => {},
       applyDamageToPlayer: (amount) => ctx.character.takeDamage(amount),
+      // P19-014：本文件不覆盖 healing_zone，回血入口按无副作用实现
+      healEnemy: () => {},
     };
     return useBossMechanics(state, log, bossCtx) as never;
   }

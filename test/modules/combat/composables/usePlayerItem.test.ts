@@ -468,6 +468,8 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
         createMinion: async () => null,
         rebuildInitiativeOrder: () => {},
         applyDamageToPlayer: (amount) => ctx.character.takeDamage(amount),
+        // P19-014：本文件不覆盖 healing_zone，回血入口按无副作用实现
+        healEnemy: () => {},
       };
       const realBoss = useBossMechanics(state, makeLogMock(), bossCtx);
 

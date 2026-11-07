@@ -111,12 +111,15 @@ export function useInitiative(
    * 使减速/冰冻效果能正确影响先攻顺序（P2-1）。
    *
    * P3-156：若宠物行动层已注入且有激活的召唤物，将 'pet' 插入先攻序列。
+   *
+   * P19-001：重建只对待行动后缀排序，已行动前缀原样保留（同一回合不出现二次行动）。
    */
   function buildInitiativeOrder(): void {
     // P15-021 修复：战斗中重建（Boss 召唤小怪 / 召唤/解散宠物）时保留当前行动单位，
     // 排序后按单位 id 重新定位索引；Boss 回合内的异步召唤完成后仍由 Boss 正常结束回合，
     // 不再回拨到玩家位导致回合序错乱/跳回合。首次构建（序列为空）时回退玩家位置。
-    const previousUnitId = state.initiativeOrder.value[state.currentInitiativeIndex.value];
+    const previousOrder = state.initiativeOrder.value;
+    const previousUnitId = previousOrder[state.currentInitiativeIndex.value];
 
     const units: { id: string; speed: number }[] = [];
     units.push({ id: 'player', speed: getUnitSpeed('player') });
@@ -134,9 +137,21 @@ export function useInitiative(
       units.push({ id: e.id, speed: getUnitSpeed(e.id) });
     }
 
-    // 按速度降序排列
-    units.sort((a, b) => b.speed - a.speed);
-    state.initiativeOrder.value = units.map(u => u.id);
+    // P19-001 修复：先攻序的不变量是「索引 ≤ currentInitiativeIndex 的单位本轮不再行动」
+    // （`resortPendingInitiative` 就以此为前提只重排待行动后缀）。原实现按速度全量重排，
+    // 本轮已行动过的单位（尤其速度高于玩家的先手敌人）会被排到当前索引之后，
+    // `advanceTurn` 的纯取模推进于是让它同一回合再行动一次，而 turnCount 仍认为在同一轮 ——
+    // 玩家凭空多承受一整轮敌方伤害。故重建同样保留已行动前缀，
+    // 只有「新增单位（召唤物）+ 待行动后缀」参与速度排序（sort 稳定，同速保持原相对顺序）。
+    const prefixEnd = previousUnitId ? previousOrder.indexOf(previousUnitId) : -1;
+    const aliveUnitIds = new Set(units.map(u => u.id));
+    const actedPrefix = prefixEnd >= 0
+      ? previousOrder.slice(0, prefixEnd + 1).filter(id => aliveUnitIds.has(id))
+      : [];
+    const inPrefix = new Set(actedPrefix);
+    const pending = units.filter(u => !inPrefix.has(u.id)).sort((a, b) => b.speed - a.speed);
+
+    state.initiativeOrder.value = [...actedPrefix, ...pending.map(u => u.id)];
 
     // P15-021：优先定位重建前的当前行动单位；单位已消失（如已死亡）时回退玩家位置，
     // 玩家也不存在时回退 0，确保 advanceTurn 能正确推进到下一个单位
@@ -500,6 +515,30 @@ export function useInitiative(
       message: `${e.name} 的回合`
     });
 
+    // P3-168：检查敌人是否被控制（stun/freeze 导致跳过回合）
+    // P19-003 修复：控制判定必须前置到本回合所有副作用之前。原顺序是「Boss 阶段机制 →
+    // 技能冷却 → 控制检查 → 行动」，skipTurn 只拦住了最后的行动，于是被眩晕 / 冰冻的 Boss
+    // 仍会照常触发 arena_hazard（直接对玩家扣血）、stun_player / silence_player / debuff_aura、
+    // 召唤与分裂，玩家看到「Boss 被控制无法行动」的日志却又挨了一下。
+    // 冷却口径：被控只是失去行动，回合照样过去，故冷却照常推进（与玩家被沉默 / 眩晕时对称），
+    // 推进放在判定之后、由「被控」与「可行动」两条分支共用这一次调用。
+    const enemyContainer = state.enemyEffects.value[e.id] || createEmptyContainer();
+    const disableResult = state.effectRegistry.getDisabledActions(enemyContainer);
+    ctx.enemy.tickCooldowns(e.id);
+    if (disableResult.skipTurn) {
+      log.addCombatLog({
+        actorType: 'system', actorId: 'system', actorName: '系统',
+        eventType: 'combat_event', targetType: 'enemy', targetId: e.id,
+        targetName: e.name, isCrit: false, isDodge: false,
+        message: `${e.name} 被控制，无法行动！`
+      });
+      advanceToNextUnit();
+      if (state.state.value === 'fighting') {
+        log.saveLogs();
+      }
+      return;
+    }
+
     // 处理 Boss 阶段转换和机制
     // 阶段四：EnemyData 已移除 phases 字段，通过 bossInstance.phases 访问
     if (e.isBoss) {
@@ -564,28 +603,9 @@ export function useInitiative(
       }
     }
 
-    // 推进该敌人的技能冷却
-    ctx.enemy.tickCooldowns(e.id);
-
-    // P3-168：检查敌人是否被控制（stun/freeze 导致跳过回合）
-    const enemyContainer = state.enemyEffects.value[e.id] || createEmptyContainer();
-    const disableResult = state.effectRegistry.getDisabledActions(enemyContainer);
-    if (disableResult.skipTurn) {
-      log.addCombatLog({
-        actorType: 'system', actorId: 'system', actorName: '系统',
-        eventType: 'combat_event', targetType: 'enemy', targetId: e.id,
-        targetName: e.name, isCrit: false, isDodge: false,
-        message: `${e.name} 被控制，无法行动！`
-      });
-      advanceToNextUnit();
-      if (state.state.value === 'fighting') {
-        log.saveLogs();
-      }
-      return;
-    }
-
     // P15-008 修复：与玩家侧 playerAction 口径一致，被沉默（types 含 'skill'）的敌人
     // 本回合不得施放技能。可用技能对其置空后，AI 决策自然回退为普攻/防御
+    // （控制判定与冷却推进已在回合开始处前移，见上方 P19-003）
     const skillsDisabled = disableResult.types.includes('skill');
     if (skillsDisabled) {
       log.addCombatLog({

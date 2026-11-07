@@ -841,6 +841,65 @@ describe('useCharacterStore - 角色 Store', () => {
     });
   });
 
+  // -------------------- P19-019：基础数据变更的刷新通道 --------------------
+  /**
+   * 还原 baseStore 默认 stub
+   *
+   * vi.clearAllMocks 不清 mockReturnValue，P19-019 用例内注入的 baseStub 若不还原，
+   * 会泄漏到后续调用 initialize 的用例（它们未自行 mock baseStore）。
+   */
+  function restoreBaseStoreStub(): void {
+    vi.mocked(useBaseStore).mockImplementation(() => ({ factions: [], races: [], classes: [] }));
+  }
+
+  describe('Actions：initialize 订阅基础数据变更（P19-019）', () => {
+    it('后台改种族 bonus：广播后重派生快照与 raceBonus，无需重登', async () => {
+      const baseStub = {
+        factions: [] as FactionData[],
+        races: [makeRace({ bonus: { str: 5 } })] as RaceData[],
+        classes: [makeClass({ bonus: { str: 3 } })] as ClassData[],
+      };
+      vi.mocked(useBaseStore).mockReturnValue(baseStub as never);
+      vi.mocked(characterDbService.getAllCharacterListItems).mockResolvedValue([]);
+
+      const store = useCharacterStore();
+      store.$patch({ character: { ...makeChar(), raceId: 'human', classId: 'warrior' } as never });
+      await store.initialize();
+      expect(store.racesData.human.bonus).toEqual({ str: 5 });
+      expect(store.raceBonus).toEqual({ str: 5 });
+
+      // Act：后台把人类种族加成改为 str:9，并广播种族变更（admin 写库口径）
+      baseStub.races = [makeRace({ bonus: { str: 9 } })];
+      eventBus.emit(GameEvents.GAME_DATA_UPDATED, { type: 'race', action: 'update', id: 'human' });
+
+      // Assert：快照与派生的种族加成同步跟上（原实现无任何刷新通道，须重登才生效）
+      expect(store.racesData.human.bonus).toEqual({ str: 9 });
+      expect(store.raceBonus).toEqual({ str: 9 });
+      restoreBaseStoreStub();
+    });
+
+    it('base 就绪信号（type=base）不触发重派生，避免 initialize 自激', async () => {
+      const baseStub = {
+        factions: [] as FactionData[],
+        races: [makeRace({ bonus: { str: 5 } })] as RaceData[],
+        classes: [] as ClassData[],
+      };
+      vi.mocked(useBaseStore).mockReturnValue(baseStub as never);
+      vi.mocked(characterDbService.getAllCharacterListItems).mockResolvedValue([]);
+
+      const store = useCharacterStore();
+      await store.initialize();
+
+      // Act：baseStore.initialize 自身收尾发出的就绪信号
+      baseStub.races = [makeRace({ bonus: { str: 9 } })];
+      eventBus.emit(GameEvents.GAME_DATA_UPDATED, { type: 'base', action: 'bulk', id: '*' });
+
+      // Assert：仍为初始化时的快照
+      expect(store.racesData.human.bonus).toEqual({ str: 5 });
+      restoreBaseStoreStub();
+    });
+  });
+
   // -------------------- Actions：createCharacter --------------------
   describe('Actions：createCharacter', () => {
     it('成功：设置 character/currentCharacterId、写库、emit CHARACTER_CREATED、返回 id', async () => {
@@ -913,6 +972,32 @@ describe('useCharacterStore - 角色 Store', () => {
       // P3-116：currentCharacterId 持久化由 GameStore 负责
       expect(gameStoreSpies.setCurrentCharacterId).toHaveBeenCalledWith('char_test_1');
       expect(spy).toHaveBeenCalledWith(null);
+    });
+
+    /**
+     * P19-033：selectCharacter 加单飞锁。
+     * 原实现无重入保护：连点两次会重复广播 CHARACTER_LOGOUT、重复落库 lastPlayedTime；
+     * 跨角色连点时「点的是 A、进游戏是 B」取决于 Promise 交错顺序。
+     */
+    it('P19-033：并发调用只执行一次选择（复用在途 Promise，不重复广播 LOGOUT）', async () => {
+      const spy = vi.fn();
+      eventBus.on(GameEvents.CHARACTER_LOGOUT, spy);
+      vi.mocked(characterDbService.getCharacterListItem).mockResolvedValueOnce(makeListItem());
+      vi.mocked(characterDbService.getCharacterData).mockResolvedValueOnce({
+        character: makeChar(), raceId: 'human', classId: 'warrior', bonusStats: {},
+      } as never);
+
+      const store = useCharacterStore();
+      const [first, second] = await Promise.all([
+        store.selectCharacter('char_test_1'),
+        store.selectCharacter('char_test_1'),
+      ]);
+
+      expect(first).toBe(true);
+      expect(second).toBe(true);
+      expect(characterDbService.getCharacterListItem).toHaveBeenCalledTimes(1);
+      expect(characterDbService.saveCharacterListItem).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledTimes(1);
     });
 
     it('数据缺失（listItem 为 null）时返回 false', async () => {

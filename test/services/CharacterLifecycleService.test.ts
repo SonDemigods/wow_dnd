@@ -3,10 +3,10 @@
  *
  * 覆盖 2 个核心方法：
  * 1. initializeCharacterSkills：初始化角色技能数据（查询模板 + 填充技能栏 + 持久化）
- * 2. cascadeDeleteCharacter：级联删除角色关联数据（8 个模块并行删除，P15-114 补充 map/combat）
+ * 2. cascadeDeleteCharacter：级联删除角色关联数据（9 个模块并行删除，P15-114 补充 map/combat、P19-023 补充 shop）
  *
  * Mock 策略：
- * - 全量 mock 8 个依赖的 DbService，断言委托调用与参数透传
+ * - 全量 mock 9 个依赖的 DbService，断言委托调用与参数透传
  * - 验证级联删除使用 Promise.all 并行执行
  *
  * CHR-4 修复验证：character/store.ts 不再直接依赖这些 DbService
@@ -29,6 +29,8 @@ const mocks = vi.hoisted(() => ({
   // P15-114：map / combat 清理（runtime_mapState、runtime_combatLogs）
   clearMapStateMock: vi.fn(),
   deleteCharacterCombatLogsMock: vi.fn(),
+  // P19-023：商店两张按角色复合键表的清理
+  deleteCharacterShopDataMock: vi.fn(),
 }));
 
 // P17-018：DbService 统一经 @/modules/db 公共聚合入口引用（仅数据层叶子），
@@ -60,6 +62,9 @@ vi.mock('@/modules/db', () => ({
   combatDbService: {
     deleteCharacterCombatLogs: mocks.deleteCharacterCombatLogsMock,
   },
+  shopDbService: {
+    deleteCharacterShopData: mocks.deleteCharacterShopDataMock,
+  },
 }));
 
 const {
@@ -73,6 +78,7 @@ const {
   deleteCharacterQuestsMock,
   clearMapStateMock,
   deleteCharacterCombatLogsMock,
+  deleteCharacterShopDataMock,
 } = mocks;
 
 describe('CharacterLifecycleService 角色生命周期服务', () => {
@@ -88,6 +94,7 @@ describe('CharacterLifecycleService 角色生命周期服务', () => {
       deleteCharacterQuestsMock,
       clearMapStateMock,
       deleteCharacterCombatLogsMock,
+      deleteCharacterShopDataMock,
     ].forEach(m => m.mockReset());
   });
 
@@ -186,7 +193,7 @@ describe('CharacterLifecycleService 角色生命周期服务', () => {
   // ========================================================================
 
   describe('cascadeDeleteCharacter 级联删除角色数据', () => {
-    it('应并行删除 8 个模块的角色关联数据', async () => {
+    it('应并行删除 9 个模块的角色关联数据', async () => {
       // Arrange: 所有删除方法返回成功
       deleteSkillsDataMock.mockResolvedValue(undefined);
       deleteInventoryMock.mockResolvedValue(undefined);
@@ -196,11 +203,12 @@ describe('CharacterLifecycleService 角色生命周期服务', () => {
       deleteCharacterQuestsMock.mockResolvedValue(undefined);
       clearMapStateMock.mockResolvedValue(undefined);
       deleteCharacterCombatLogsMock.mockResolvedValue(undefined);
+      deleteCharacterShopDataMock.mockResolvedValue(undefined);
 
       // Act
       await characterLifecycleService.cascadeDeleteCharacter('char_001');
 
-      // Assert: 验证 8 个删除方法都被调用（P15-114 补充 map/combat）
+      // Assert: 验证 9 个删除方法都被调用（P15-114 补充 map/combat，P19-023 补充 shop）
       expect(deleteSkillsDataMock).toHaveBeenCalledWith('char_001');
       expect(deleteInventoryMock).toHaveBeenCalledWith('char_001');
       expect(deleteEquipmentMock).toHaveBeenCalledWith('char_001');
@@ -209,6 +217,8 @@ describe('CharacterLifecycleService 角色生命周期服务', () => {
       expect(deleteCharacterQuestsMock).toHaveBeenCalledWith('char_001');
       expect(clearMapStateMock).toHaveBeenCalledWith('char_001');
       expect(deleteCharacterCombatLogsMock).toHaveBeenCalledWith('char_001');
+      // P19-023：商店两张按角色复合键表纳入级联清单
+      expect(deleteCharacterShopDataMock).toHaveBeenCalledWith('char_001');
     });
 
     it('某个模块删除失败时不应阻止其他模块的删除调用', async () => {
@@ -221,6 +231,7 @@ describe('CharacterLifecycleService 角色生命周期服务', () => {
       deleteCharacterQuestsMock.mockResolvedValue(undefined);
       clearMapStateMock.mockResolvedValue(undefined);
       deleteCharacterCombatLogsMock.mockResolvedValue(undefined);
+      deleteCharacterShopDataMock.mockResolvedValue(undefined);
 
       // Act + Assert: Promise.all 会在任一 promise reject 时立即 reject
       await expect(
@@ -243,6 +254,7 @@ describe('CharacterLifecycleService 角色生命周期服务', () => {
         deleteCharacterQuestsMock,
         clearMapStateMock,
         deleteCharacterCombatLogsMock,
+        deleteCharacterShopDataMock,
       ].forEach(m => m.mockResolvedValue(undefined));
 
       // Act

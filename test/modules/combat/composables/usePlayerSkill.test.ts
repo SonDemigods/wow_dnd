@@ -741,6 +741,49 @@ describe('usePlayerSkill - 玩家技能 Composable（QA-9）', () => {
         { stat: 'crit_chance', value: 0.1 },
       ]);
     });
+
+    // P19-002：返回值曾是 castSkill 的裸治疗量，未含形态倍率 / healBonus / 套装治疗加成 /
+    // 治疗暴击倍率，而 receiveHeal、日志与事件都用 finalHeal —— UI 飘字与战斗日志互相矛盾。
+    it('返回值 heal 与实际入血量同源并携带 healType', async () => {
+      // 1. Arrange：治疗暴击 1.8 倍（基础 30 → 实际入血 54）
+      rollPlayerCritMock.mockReturnValue({ isCrit: true, multiplier: 1.8 });
+      const ctx = makeMockCtx();
+      const state = makeStateMock();
+      skillStoreMock.getSkill.mockReturnValue({ id: 'sk1', name: '治疗术', targetType: 'self' });
+      skillStoreMock.castSkill.mockResolvedValue({
+        success: true, type: 'health_restore', heal: 30,
+      });
+
+      // 2. Act
+      const result = await usePlayerSkill(
+        state, makeLogMock(), ctx, makeInitiativeMock(), vi.fn(), makeBossMock(), makeHelpersMock(), makePassiveMock(), makePetMock(),
+      ).playerSkill('sk1');
+
+      // 3. Assert：返回值 = 实际入血量，且类型显式给出（UI 不必再按 skillType 反推）
+      expect(ctx.character.receiveHeal).toHaveBeenCalledWith(54);
+      expect(result.heal).toBe(54);
+      expect(result.healType).toBe('health');
+    });
+
+    it('法力恢复分支仍返回 castSkill 的恢复量并标记 healType 为 mana', async () => {
+      // 1. Arrange：mana_restore 不进 receiveHeal，MP 由 castSkill 内部恢复
+      const ctx = makeMockCtx();
+      const state = makeStateMock();
+      skillStoreMock.getSkill.mockReturnValue({ id: 'sk1', name: '法力之潮', targetType: 'self' });
+      skillStoreMock.castSkill.mockResolvedValue({
+        success: true, type: 'mana_restore', heal: 20,
+      });
+
+      // 2. Act
+      const result = await usePlayerSkill(
+        state, makeLogMock(), ctx, makeInitiativeMock(), vi.fn(), makeBossMock(), makeHelpersMock(), makePassiveMock(), makePetMock(),
+      ).playerSkill('sk1');
+
+      // 3. Assert
+      expect(ctx.character.receiveHeal).not.toHaveBeenCalled();
+      expect(result.heal).toBe(20);
+      expect(result.healType).toBe('mana');
+    });
   });
 
   describe('资源消耗', () => {

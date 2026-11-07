@@ -121,16 +121,6 @@ export interface PetSkillDispel {
 }
 
 /**
- * 增益类效果类型集合（P0-2：驱散分类用）
- *
- * 不在此集合中的效果视为减益（poison/burn/stun/freeze/silence/
- * attack_down/defense_down/speed_down/vulnerable）。
- */
-export const PET_BUFF_EFFECT_TYPES: ReadonlySet<EffectType> = new Set<EffectType>([
-  'shield', 'attack_up', 'defense_up', 'speed_up', 'regen', 'thorn', 'defend_stance',
-]);
-
-/**
  * 召唤物技能接口
  *
  * 描述召唤物可使用的技能，简化版技能结构（仅包含战斗所需字段）。

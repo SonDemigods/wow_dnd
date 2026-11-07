@@ -225,11 +225,20 @@ export const useCharacterStore = defineStore('character', () => {
     // P3-108 修复：添加 try-catch，持久化失败时上报错误但不抛出异常（fire-and-forget 模式）
     // 避免 IndexedDB 异常中断业务流程，参考 inventory/store.ts 的 persistInventory 实现
     try {
+      const petData = petDataProvider.value?.() ?? undefined;
+      // P19-007：把本次导出的宠物数据同步回内存快照。
+      // `character.petData` 原本只在读档时赋值，是「本次登录起点」的不可变快照：
+      // ① provider 被 dispose 置空后（角色切换窗口），`toStorageFormat` 会回退到这个陈旧快照，
+      //    把养成写回登录时的值；② 同一角色重新挂载时 `GameBootstrap` 又按该快照 `importPetData`，
+      //    养成回退。二者都源于「兜底依据不再最新」，故每次落库都刷新它。
+      if (petData && character.value) {
+        character.value.petData = petData;
+      }
       const storage = characterDbService.toStorageFormat(
         currentCharacterId.value,
         character.value,
         bonusStats.value,
-        petDataProvider.value?.() ?? undefined
+        petData
       );
       await characterDbService.saveCharacterData(storage);
     } catch (err) {
@@ -242,12 +251,58 @@ export const useCharacterStore = defineStore('character', () => {
 
   // ==================== Action：初始化 ====================
 
-  async function initialize(): Promise<void> {
-    // 从 baseStore 获取基础数据
+  /**
+   * base 数据变更监听器引用（P19-019）
+   *
+   * 归属应用级生命周期：注册方是本 store 的 `initialize()`（App.vue 启动 / 数据迁移完成
+   * 各一次），与 baseStore 的监听器同一注册方，故不由 GameBootstrap.dispose 注销
+   * —— 会话级注销会让本通道在第一次退出主菜单后永久失聪（P19-006 同因）。
+   */
+  let baseDataHandler: ((payload: { type: string; action: string; id: string }) => void) | null = null;
+
+  /**
+   * 从 baseStore 重新派生基础数据快照
+   *
+   * P19-019 修复：`factionsData` / `racesData` / `classesData` 原先只在 initialize /
+   * selectCharacter / setRace / setClass 时取一次快照，全仓没有刷新通道，后台改种族的
+   * `bonus`、职业的 `primaryStat` / `attackType` 后，已登录角色的属性分解层与
+   * 「法系走魔法攻击 vs 魔法防御」的判定仍按旧快照参与战斗计算，必须重登才生效。
+   * 现由 initialize 与 GAME_DATA_UPDATED 监听共用本函数重派生：
+   * 名称 / 图标 / 颜色 / primaryStat / attackType 都是按快照查表的 computed，换掉快照即自愈；
+   * `raceBonus` / `classBonus` 是 ref，需按当前角色显式重取。
+   *
+   * 注：`character.maxHp / maxMana` 归属「stat 变更后由业务路径重算」的既有口径，
+   * 本函数不主动改档（纯配置广播不应静默改写角色血量）。
+   */
+  function refreshBaseSnapshots(): void {
     const baseStore = useBaseStore();
     factionsData.value = Object.fromEntries(baseStore.factions.map(f => [f.id, f]));
     racesData.value = Object.fromEntries(baseStore.races.map(r => [r.id, r]));
     classesData.value = Object.fromEntries(baseStore.classes.map(c => [c.id, c]));
+
+    const char = character.value;
+    if (char) {
+      raceBonus.value = racesData.value[char.raceId]?.bonus || {};
+      classBonus.value = classesData.value[char.classId]?.bonus || {};
+    }
+  }
+
+  async function initialize(): Promise<void> {
+    // 从 baseStore 获取基础数据
+    refreshBaseSnapshots();
+
+    // P19-019 修复：订阅基础数据变更，后台改阵营/种族/职业后无需重登。
+    // 过滤口径与 baseStore 自身的监听器一致（命中三类实体或任一全量广播才刷新），
+    // 并排除 type==='base' 的就绪信号避免自激。
+    if (baseDataHandler === null) {
+      baseDataHandler = (payload) => {
+        if (payload.type === 'base') return;
+        const isBaseEntity = payload.type === 'faction' || payload.type === 'race' || payload.type === 'class';
+        const isBulkBroadcast = payload.action === 'bulk' || payload.id === '*';
+        if (isBaseEntity || isBulkBroadcast) refreshBaseSnapshots();
+      };
+      eventBus.on(GameEvents.GAME_DATA_UPDATED, baseDataHandler);
+    }
 
     // P3-116 修复：从 GameStore 读取 currentCharacterId（GameStore 已在 App.vue 中先初始化）
     const currentId = gameStore.getCurrentCharacterId();
@@ -406,11 +461,33 @@ export const useCharacterStore = defineStore('character', () => {
   // ==================== Action：选择角色 ====================
 
   /**
+   * 选择角色的单飞锁（P19-033）
+   *
+   * `selectCharacter` 内含「两次 DB 读 + 一次 lastPlayedTime 落库 + 一次 setCurrentCharacterId 落库」，
+   * 多个 await 构成天然重入窗口：连点两张卡片时 `character.value`（同步写）与
+   * `setCurrentCharacterId`（其后 await）谁最终胜出取决于 Promise 交错顺序，
+   * 可能出现「点的是 A、进游戏是 B」，并重复广播 `CHARACTER_LOGOUT`、重复落库游玩时间。
+   * 与 shopStore `initPromise`、audio `service` 的 P14-607 / P14-702 去重口径一致，采用**复用在途 Promise**。
+   */
+  let selectInFlight: Promise<boolean> | null = null;
+
+  /**
    * 选择角色并加载完整数据
    * @param characterId - 角色ID
    * @param emitEvent - 是否发送切换事件，initialize 中调用时传 false 避免无意义的 UI 重绘
    */
   async function selectCharacter(characterId: string, emitEvent: boolean = true): Promise<boolean> {
+    // P19-033：在途选择未落地前，后续调用直接复用同一结果（配合 App 侧 selectingCharacter 守卫）
+    if (selectInFlight) return selectInFlight;
+    const promise = doSelectCharacter(characterId, emitEvent).finally(() => {
+      selectInFlight = null;
+    });
+    selectInFlight = promise;
+    return promise;
+  }
+
+  /** selectCharacter 的实际选择逻辑（由 selectCharacter 通过 in-flight Promise 去重调用） */
+  async function doSelectCharacter(characterId: string, emitEvent: boolean): Promise<boolean> {
     const listItem = await characterDbService.getCharacterListItem(characterId);
     const data = await characterDbService.getCharacterData(characterId);
 

@@ -336,6 +336,37 @@ describe('useShopStore - 商店 Store', () => {
       expect(store.lastRefresh.get('general_goods')).toBe(12345);
     });
 
+    /**
+     * P19-008：init 改「整体替换」语义。
+     * 原实现以旧 Map 为基底增量 set、从不删除他角色键，而 shopStore 不在装配层清单内，
+     * 角色 B 打开与 A 相同的 shopId 时会看到 A 出售的物品并按 A 的卖价买回（跨角色复制物品）。
+     */
+    it('P19-008：切换角色后 init 整体替换 soldItems / lastRefresh，不残留他角色键', async () => {
+      vi.mocked(shopDbService.getAllSoldItems).mockResolvedValueOnce([
+        {
+          shopId: 'general_goods',
+          soldItems: [{ itemId: 'ore_1', price: 30, quantity: 2 } as SoldItemEntry],
+        },
+      ]);
+      vi.mocked(shopDbService.getAllShopItemsStorage).mockResolvedValueOnce([
+        { shopId: 'general_goods', items: [], lastRefresh: 12345 },
+      ]);
+      const store = useShopStore();
+      await store.init();
+      expect(store.soldItems.size).toBe(1);
+      expect(store.lastRefresh.get('general_goods')).toBe(12345);
+
+      // 切到角色 B：B 从未出售、也从未刷新，按角色过滤后 DB 返回空
+      mocks.characterStore.getCharacterId.mockReturnValue('char_2');
+      vi.mocked(shopDbService.getAllSoldItems).mockResolvedValue([]);
+      vi.mocked(shopDbService.getAllShopItemsStorage).mockResolvedValue([]);
+
+      await store.init();
+
+      expect(store.soldItems.size).toBe(0);
+      expect(store.lastRefresh.size).toBe(0);
+    });
+
     // P14-607 修复：并发 init 不再"第二个调用者直接返回"，
     // 而是复用进行中的加载 Promise，第二个调用者等待首个加载完成后才 resolve
     it('P14-607：并发调用 init 复用 in-flight Promise，等待首个加载完成', async () => {

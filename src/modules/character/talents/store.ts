@@ -49,6 +49,21 @@ function computeStatExcess(before: Partial<Stats>, after: Partial<Stats>): Parti
   return excess;
 }
 
+/**
+ * 合并两份属性加成（同名键相加）
+ *
+ * P19-009：把失效 ID 可重算的历史属性贡献并入「存档侧聚合」，
+ * 使其成为 `computeStatExcess` 的差额来源之一。
+ */
+function mergeStatBonuses(a: Partial<Stats>, b: Partial<Stats>): Partial<Stats> {
+  const merged: Partial<Stats> = { ...a };
+  for (const key of STAT_KEYS) {
+    const total = (a[key] ?? 0) + (b[key] ?? 0);
+    if (total !== 0) merged[key] = total;
+  }
+  return merged;
+}
+
 /** 存档 / 构筑预设天赋分配的归一化结果（P18-021：initialize 与 applyPreset 共用同一口径） */
 interface NormalizedAllocations {
   /** 仅做 ID 迁移、未过滤未钳制的分配（P18-011 计算属性差额时用） */
@@ -59,6 +74,19 @@ interface NormalizedAllocations {
   migratedKeys: string[];
   /** 被钳制的条目（`id(原值→钳制值)`） */
   clamped: string[];
+  /**
+   * 被存在性过滤丢弃的条目（`id(rank)`）—— P19-009
+   *
+   * 后台删除天赋条目或把天赋调整到别的职业树后，该 ID 不再属于当前职业树。
+   */
+  dropped: string[];
+  /**
+   * 被丢弃条目在历史配置下的属性聚合（P19-009）
+   *
+   * 按全局 talentId 索引（跨职业树）取 `stat_bonus` 效果还原，作为 bonusStats 差额来源；
+   * 配置条目被彻底删除时全局索引也查不到，该部分历史贡献无法重算，只能随 `dropped` 上报。
+   */
+  droppedStats: Partial<Stats>;
 }
 
 /**
@@ -94,15 +122,36 @@ function normalizeAllocations(classId: string, raw: TalentAllocation): Normalize
 
   const allocations: TalentAllocation = {};
   const clamped: string[] = [];
+  const dropped: string[] = [];
+  const droppedStats: Partial<Stats> = {};
   for (const [key, value] of Object.entries(migrated)) {
     const maxRank = maxRankMap.get(key);
-    if (maxRank === undefined) continue;
+    if (maxRank === undefined) {
+      // P19-009 修复：「存在性过滤」也是一等差额来源。原实现直接 continue，失效 ID
+      // 既不进 clamped 也不上报，而它历史上经 stat_bonus 写进 bonusStats 的加成此后
+      // 只按过滤后的基线扣除，差额永不可回收（P15-962 坐骑 / P18-011 越界同类问题的
+      // 第三条同类路径）。现收集失效 ID 与其可重算的属性聚合，交给调用方回退 + 上报。
+      const safeRank = Math.max(0, Math.floor(value) || 0);
+      dropped.push(`${key}(${safeRank})`);
+      if (safeRank > 0) {
+        // 按全局 talentId 索引还原：天赋被挪到别的职业树时仍能命中，按其 stat_bonus
+        // 效果 × 存档 rank 算出历史贡献；条目被后台删除时索引也查不到，该部分属性
+        // 无从重算，只能随 dropped 一并上报由人工核对
+        const historical = configCache.getTalentById(key);
+        for (const effect of historical?.talent.effects ?? []) {
+          if (effect.type === 'stat_bonus') {
+            droppedStats[effect.stat] = (droppedStats[effect.stat] ?? 0) + effect.valuePerRank * safeRank;
+          }
+        }
+      }
+      continue;
+    }
     const safeRank = Math.min(Math.max(0, Math.floor(value) || 0), maxRank);
     if (safeRank !== value) clamped.push(`${key}(${value}→${safeRank})`);
     if (safeRank > 0) allocations[key] = safeRank;
   }
 
-  return { migrated, allocations, migratedKeys, clamped };
+  return { migrated, allocations, migratedKeys, clamped, dropped, droppedStats };
 }
 
 /** `applyPreset` 的应用结果（P18-021：让调用方能提示「已按可学部分应用，剩余 X 点」） */
@@ -253,26 +302,35 @@ export const useTalentStore = defineStore('talent', () => {
     if (savedAllocations) {
       // T4-1：配置版本化迁移 + P11-108 越界钳制（口径收口在 normalizeAllocations，
       // 与 P18-021 的 applyPreset 共用同一实现）
-      const { migrated, allocations: filtered, migratedKeys, clamped } =
+      const { migrated, allocations: filtered, migratedKeys, clamped, dropped, droppedStats } =
         normalizeAllocations(classId, savedAllocations);
       if (migratedKeys.length > 0) {
         console.warn(`[TalentStore] 存档天赋 ID 已按迁移映射转换：${migratedKeys.join(', ')}`);
       }
       allocations.value = filtered;
 
-      if (clamped.length > 0) {
-        // 与 P15-962 坐骑失效 ID 同口径：可自愈但需可感知，避免静默改档
-        console.warn(`[TalentStore] 存档天赋等级超出当前配置上限，已钳制：${clamped.join(', ')}`);
-        errorReporter.report(new Error(`天赋存档等级越界已钳制：${clamped.join(', ')}`), 'manual', {
+      // P18-011 + P19-009：校正后必须回退 bonusStats 的差额并落库。
+      // DB 的 bonusStats 是按「存档原样」聚合出来的历史值，而 P9-006 之后 initialize
+      // 只对齐 diff 基线、不重施加加成，于是差额会永久留在 bonusStats 里被后续
+      // persistCharacter 固化；此后 unlearn / resetAllAllocations / reset 只按校正后的
+      // 基线扣除，差额永不可回收（正是 P11-108 声称要解决的「虚高永不自愈」）。
+      // 差额来源有两类：① maxRank 越界钳制；② 当前职业树已不存在的失效 ID。
+      if (clamped.length > 0 || dropped.length > 0) {
+        const reasons: string[] = [];
+        if (clamped.length > 0) reasons.push(`等级超出当前配置上限，已钳制：${clamped.join(', ')}`);
+        // 与 P15-962 坐骑失效 ID 同口径：可自愈但需可感知，避免静默改档。
+        // 失效 ID 一律上报，即使其属性差额为 0（配置条目已彻底删除时历史属性无从重算，
+        // 差额算不出来，但「分配表被改档」这件事必须可观测）
+        if (dropped.length > 0) reasons.push(`配置中已不存在，已丢弃：${dropped.join(', ')}`);
+        console.warn(`[TalentStore] 存档天赋已按当前配置校正（${reasons.join('；')}）`);
+        errorReporter.report(new Error(`天赋存档与当前配置不一致，已自动校正（${reasons.join('；')}）`), 'manual', {
           context: `TalentStore.initialize(${classId}) 天赋分配合法性校验`,
         });
 
-        // P18-011 修复：钳制越界 rank 后必须回退 bonusStats 中的差额并落库。
-        // DB 的 bonusStats 是按「未钳制 rank」聚合出来的历史值，而 P9-006 之后 initialize
-        // 只对齐 diff 基线、不重施加加成，于是「未钳制值 − 钳制值」的差额会永久留在
-        // bonusStats 里被后续 persistCharacter 固化；此后 unlearn / resetAllAllocations /
-        // reset 只按钳制后的基线扣除，差额永不可回收（正是 P11-108 声称要解决的「虚高永不自愈」）。
-        const excess = computeStatExcess(getTalentStatBonuses(classId, migrated), statBonuses.value);
+        // 存档侧聚合 = 「按当前配置可解释的原样 rank」+「失效 ID 可重算的历史贡献」；
+        // 后者对已删除条目恒为 0（无从重算），此时差额退化为纯钳制差额
+        const archivedStats = mergeStatBonuses(getTalentStatBonuses(classId, migrated), droppedStats);
+        const excess = computeStatExcess(archivedStats, statBonuses.value);
         if (Object.keys(excess).length > 0) {
           await useCharacterStore().removeBonus(excess);
         }

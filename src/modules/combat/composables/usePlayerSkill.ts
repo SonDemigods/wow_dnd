@@ -739,7 +739,17 @@ export function usePlayerSkill(
 
       initiative.endPlayerTurn();
       // P11-001 修复：添加 return 防止落入末尾 P9-005 兜底重复调用 endPlayerTurn
-      return { success: true, type: 'skill', heal: result.heal, message: result.message };
+      // P19-002 修复：返回实际入血量（原返回 castSkill 的裸治疗量，未含形态倍率、
+      // healBonus / 套装 healBonus / 治疗暴击倍率，导致飘字与日志、暴击特效三者分叉，
+      // 玩家看到的加血少于实际加血量）。healType 与 P14-902 的物品侧口径一致，
+      // UI 不再需要按 skillType 反推恢复类型。
+      return {
+        success: true,
+        type: 'skill',
+        heal: isManaRestore ? result.heal : finalHeal,
+        healType: isManaRestore ? 'mana' : 'health',
+        message: result.message,
+      };
     }
     // P2 BIZ-4 修复：移除重复 saveLogs，endPlayerTurn/endCombat 内部已调用
 

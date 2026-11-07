@@ -384,7 +384,12 @@ export const useBaseStore = defineStore('base', () => {
    * 释放 Store 持有的资源
    *
    * P2-64 修复：注销 GAME_DATA_UPDATED 监听器，避免内存泄漏。
-   * 角色切换或应用卸载时由 GameBootstrap.dispose 调用。
+   *
+   * P19-006 修复：本方法的所有权归「注册方同一生命周期」——监听器由应用级
+   * `initialize()`（App.vue 启动 / 数据迁移完成）注册，故只由应用卸载或测试收尾调用。
+   * `GameBootstrap.dispose()` 原先也注销本方法，但它是每进出一趟游戏就跑一轮的
+   * 会话级清理，且其 `initialize()` 不会重新注册 → 第一次退出到主菜单后本 store
+   * 对所有外部数据变更永久失聪。现 GameBootstrap 不再调用本方法。
    */
   function dispose(): void {
     if (dataUpdatedHandler !== null) {

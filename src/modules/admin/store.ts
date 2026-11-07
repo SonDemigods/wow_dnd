@@ -13,6 +13,32 @@ import { configCache } from '@/modules/config';
 // P15-304 修复：物品/装备模板变更需同时失效统一模板缓存并刷新背包模板
 import { unifiedItemTemplateCache } from '@/modules/item-template';
 import { useInventoryStore } from '@/modules/inventory';
+// P19-005 修复：阵营/种族/职业写库后广播 GAME_DATA_UPDATED 让 baseStore 重载
+import { eventBus, GameEvents } from '@/modules/bus';
+import { errorReporter } from '@/utils/errorReport';
+
+/**
+ * 走 `configCache` 的配置表 → 缓存分类（P19-004）
+ *
+ * 表名与 `configCache.refresh(type)` 的分类一一对应，写库后必须「失效 + 回填」合一执行。
+ */
+const CONFIG_CACHE_CATEGORY: Record<string, 'talents' | 'passives' | 'sets'> = {
+  config_class_talents: 'talents',
+  config_class_passives: 'passives',
+  config_set_definitions: 'sets',
+};
+
+/**
+ * 走 `baseStore` 的配置表 → 广播实体类型（P19-005）
+ *
+ * 载荷 type 与 baseStore 自身 CRUD 广播的 `faction` / `race` / `class` 保持同一取值域，
+ * 其监听器据此重载本地基础数据缓存。
+ */
+const BASE_ENTITY_TABLE: Record<string, 'faction' | 'race' | 'class'> = {
+  config_factions: 'faction',
+  config_races: 'race',
+  config_classes: 'class',
+};
 
 /**
  * 批量导入的行级失败原因（P15-951）
@@ -293,18 +319,48 @@ export const useAdminStore = defineStore('admin', () => {
    * P15-304 修复：物品/装备模板还额外失效 unifiedItemTemplateCache 并刷新背包模板，
    * 与 inventory store 侧（P14-401 addItemTemplate/removeItemTemplate）保持一致的失效口径，
    * 后台改物品后运行时无需刷新页面即可生效。
+   *
+   * P19-004 修复：天赋 / 被动 / 套装三张表原先只 `configCache.invalidate(key)` 不回填，
+   * 而同函数内 `config_items` / `config_equipment_items` 分支是「invalidate + load」成对写。
+   * configCache 的同步 getter 未加载时返回空集且不懒加载，只失效会让游戏内的天赋树、
+   * 被动加成与套装进度立刻按空集计算（战斗中套装修正静默归零），不刷新页面不自愈。
+   * 现改走 `configCache.refresh(type)`，结构上禁止「只失效」。
+   *
+   * P19-005 修复：阵营 / 种族 / 职业三张表原先无任何失效通道，而 baseStore 的监听器
+   * 注释声称来源就是本模块。现补 `GAME_DATA_UPDATED` 广播（载荷与 baseStore 自身的
+   * CRUD 广播同形，命中其 isBaseEntity / isBulkBroadcast 过滤），后台改基础数据后
+   * 游戏内的 getClassName / getRaceIcon / getFactionColor 即刻按新对象渲染。
+   *
+   * 回填 / 广播失败只上报不抛出：DB 写入已成功，抛错会让上层把「保存成功」误报成失败。
    */
   async function invalidateConfigCache(tableName: string): Promise<void> {
-    if (tableName === 'config_class_talents') {
-      configCache.invalidate('talents');
-    } else if (tableName === 'config_class_passives') {
-      configCache.invalidate('passives');
-    } else if (tableName === 'config_set_definitions') {
-      configCache.invalidate('sets');
-    } else if (tableName === 'config_items' || tableName === 'config_equipment_items') {
+    const configType = CONFIG_CACHE_CATEGORY[tableName];
+    if (configType) {
+      try {
+        await configCache.refresh(configType);
+      } catch (err) {
+        console.error('[AdminStore] 配置缓存回填失败:', tableName, err);
+        errorReporter.report(err, 'manual', {
+          context: `后台写入 ${tableName} 后配置缓存回填失败，游戏内天赋/被动/套装界面可能显示为空`,
+        });
+      }
+      return;
+    }
+
+    if (tableName === 'config_items' || tableName === 'config_equipment_items') {
       // 先失效统一缓存，再让背包 store 重新拉取模板（否则 inventory.itemTemplates 仍是旧值）
       unifiedItemTemplateCache.invalidate();
       await useInventoryStore().loadItemTemplates();
+      return;
+    }
+
+    const baseEntityType = BASE_ENTITY_TABLE[tableName];
+    if (baseEntityType) {
+      eventBus.emit(GameEvents.GAME_DATA_UPDATED, {
+        type: baseEntityType,
+        action: 'bulk',
+        id: '*',
+      });
     }
   }
 
