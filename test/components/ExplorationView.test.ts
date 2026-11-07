@@ -497,6 +497,10 @@ describe('ExplorationView 探索视图组件', () => {
 
       it('取消后不切换区域，旧区域进度保留', async () => {
         const explorationStore = setupStaleProgress();
+        const mapStore = useMapStore(pinia);
+        vi.mocked(mapStore.revertLocation).mockReturnValue(true);
+        const toast = useToast();
+        toast.close();
         const wrapper = shallowMount(ExplorationView, { global: { plugins: [pinia] } });
         await flushPromises();
 
@@ -508,6 +512,26 @@ describe('ExplorationView 探索视图组件', () => {
         expect(popup.props('visible')).toBe(false);
         // 旧区域进度未被清除
         expect(explorationStore.currentAreaId).toBe('zone-7');
+        // P18-008：取消需把地图侧 currentLocation 回退到仍在探索的 zone-7，否则口径分裂
+        expect(mapStore.revertLocation).toHaveBeenCalledWith('zone-7');
+        expect(toast.visible.value).toBe(false);
+      });
+
+      it('P18-008 回退失败时提示玩家重新进入该区域', async () => {
+        setupStaleProgress();
+        const mapStore = useMapStore(pinia);
+        vi.mocked(mapStore.revertLocation).mockReturnValue(false);
+        const toast = useToast();
+        toast.close();
+        const wrapper = shallowMount(ExplorationView, { global: { plugins: [pinia] } });
+        await flushPromises();
+
+        wrapper.findComponent(ConfirmPopup).vm.$emit('cancel');
+        await flushPromises();
+
+        expect(mapStore.revertLocation).toHaveBeenCalledWith('zone-7');
+        expect(toast.message.value).toBe('区域回退失败，请重新进入该区域');
+        expect(toast.type.value).toBe('warning');
       });
 
       it('进度已完成且无未探索格时直接 enterArea 不打扰用户', async () => {

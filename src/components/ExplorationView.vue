@@ -72,7 +72,7 @@
       type="danger"
       action="switch_area"
       @confirm="confirmAreaSwitch"
-      @cancel="pendingSwitchAreaId = null"
+      @cancel="cancelAreaSwitch"
     />
   </div>
 </template>
@@ -504,6 +504,22 @@ async function confirmAreaSwitch(): Promise<void> {
   } catch (err) {
     console.error('[ExplorationView] 切换区域 enterArea 失败:', err);
     toast.show({ message: '进入区域失败，请重试', type: 'danger' });
+  }
+}
+
+/**
+ * 取消区域切换：把地图侧的「当前区域」回退到仍在探索的区域（P18-008）
+ *
+ * 进入流程是「地图页确认 → enterZone 已改 currentLocation 并落库 → 探索页才弹进度确认」，
+ * 因此只把 pendingSwitchAreaId 置空并不等于取消：顶栏「区域:」与进度弹窗仍显示新区域，
+ * 网格与配色主题仍是旧区域，且每次切回探索页都会重复弹同一确认。
+ */
+function cancelAreaSwitch(): void {
+  pendingSwitchAreaId.value = null;
+  const stillExploringAreaId = explorationStore.currentAreaId;
+  if (!stillExploringAreaId) return;
+  if (!mapStore.revertLocation(stillExploringAreaId)) {
+    toast.show({ message: '区域回退失败，请重新进入该区域', type: 'warning' });
   }
 }
 

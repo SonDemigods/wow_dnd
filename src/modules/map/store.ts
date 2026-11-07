@@ -213,6 +213,26 @@ export const useMapStore = defineStore('map', () => {
   }
 
   /**
+   * 持久化当前区域 ID（fire and forget，捕获错误避免影响调用方）
+   *
+   * P18-008：enterZone 与 revertLocation 共用同一落库口径，避免两条写 currentLocation
+   * 的路径只有一条会上报失败。
+   */
+  function persistCurrentLocationId(zoneId: string): void {
+    if (!currentCharacterId.value) return;
+    mapDbService.saveCurrentLocationId(currentCharacterId.value, zoneId)
+      .catch(err => {
+        // P2 DB-5 修复：上报 errorReporter 便于运维监测
+        console.error('[map] 保存当前区域失败:', err);
+        errorReporter.report(err, 'manual', {
+          context: '当前区域持久化失败，UI 与 DB 状态可能不一致',
+          characterId: currentCharacterId.value,
+          zoneId,
+        });
+      });
+  }
+
+  /**
    * 进入区域
    * P5-012 修复：增加角色等级校验，低等级角色不能进入高等级区域
    * P17-015 扩展：任务/通关解锁的区域（unlockedZones）不受等级门槛限制
@@ -232,24 +252,30 @@ export const useMapStore = defineStore('map', () => {
     }
 
     currentLocation.value = location;
-
-    // 持久化当前区域 ID（fire and forget，捕获错误避免影响调用方）
-    if (currentCharacterId.value) {
-      mapDbService.saveCurrentLocationId(currentCharacterId.value, zoneId)
-        .catch(err => {
-          // P2 DB-5 修复：上报 errorReporter 便于运维监测
-          console.error('[map] 保存当前区域失败:', err);
-          errorReporter.report(err, 'manual', {
-            context: '当前区域持久化失败，UI 与 DB 状态可能不一致',
-            characterId: currentCharacterId.value,
-            zoneId,
-          });
-        });
-    }
+    persistCurrentLocationId(zoneId);
 
     // P9-091 修复：ZONE_ENTERED 由 exploration/store.ts enterArea 统一发射，
     // enterZone 不再重复发射（两者在进入探索时形成双重触发）
     // eventBus.emit(GameEvents.ZONE_ENTERED, { locationId: zoneId, location });
+    return true;
+  }
+
+  /**
+   * 把当前区域回退到仍在探索的区域（P18-008：探索页放弃切换时调用）
+   *
+   * enterZone 已把 currentLocation 指向新区域并落库，探索页随后弹「切换将丢弃进度」
+   * 确认；玩家点「取消」时 enterArea 不会被调用，网格与进度仍留在旧区域 —— 若不同步
+   * 回退 currentLocation，顶栏「区域:」与进度弹窗显示新区域、网格与配色主题仍是旧区域，
+   * 且每次从地图切回探索页都会重复弹同一确认（currentAreaId 永不追平）。
+   *
+   * 与 enterZone 的区别：这是「取消进入」而不是「进入」，因此不做等级门槛校验 ——
+   * 玩家本就身处该区域，加了门槛只会在后台把区域等级改高后把回退一并误拦。
+   */
+  function revertLocation(zoneId: string): boolean {
+    const location = getLocationById(locations.value, zoneId);
+    if (!location) return false;
+    currentLocation.value = location;
+    persistCurrentLocationId(zoneId);
     return true;
   }
 
@@ -443,6 +469,7 @@ export const useMapStore = defineStore('map', () => {
     getZones,
     isLocationUnlocked,
     enterZone,
+    revertLocation,
     markZoneCompleted,
     unlockNextTierZones,
     zoomTo,

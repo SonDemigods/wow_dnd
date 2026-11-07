@@ -7,6 +7,7 @@
  * 3. Actions：
  *    - initialize（加载 locations / 恢复 savedState / 恢复 currentLocation）
  *    - enterZone（切换 currentLocation + emit ZONE_ENTERED / 地点不存在返回 false）
+ *    - revertLocation（P18-008 取消区域切换：回退 currentLocation + 落库 / 不做等级门槛）
  *    - isLocationUnlocked（地点不存在 / 等级满足 / 等级不足）
  *    - zoomTo / panTo / resetView（视图状态与边界 clamp）
  *    - setCurrentContinent / getState / saveCurrentTab / getCurrentTab
@@ -285,6 +286,64 @@ describe('useMapStore - 地图 Store', () => {
 
       store.enterZone('zone-a');
       expect(mapDbService.saveCurrentLocationId).toHaveBeenCalledWith('c1', 'zone-a');
+    });
+  });
+
+  // -------------------- Action: revertLocation（P18-008） --------------------
+  describe('Action: revertLocation（P18-008 取消区域切换）', () => {
+    it('回退 currentLocation 到仍在探索的区域并落库', async () => {
+      const target = makeLocation({ id: 'zone-a' });
+      vi.mocked(getLocationById).mockReturnValueOnce(target);
+
+      const store = useMapStore();
+      mocks.gameStore.currentCharacterId = 'c1';
+      store.currentLocation = makeLocation({ id: 'zone-b' }) as any;
+
+      const result = store.revertLocation('zone-a');
+
+      expect(result).toBe(true);
+      expect(store.currentLocation).toEqual(target);
+      expect(mapDbService.saveCurrentLocationId).toHaveBeenCalledWith('c1', 'zone-a');
+    });
+
+    it('地点不存在时返回 false，不改 currentLocation、不落库', () => {
+      vi.mocked(getLocationById).mockReturnValueOnce(undefined);
+
+      const store = useMapStore();
+      mocks.gameStore.currentCharacterId = 'c1';
+      const before = makeLocation({ id: 'zone-b' });
+      store.currentLocation = before as any;
+
+      expect(store.revertLocation('no-zone')).toBe(false);
+      expect(store.currentLocation).toEqual(before);
+      expect(mapDbService.saveCurrentLocationId).not.toHaveBeenCalled();
+    });
+
+    it('不做等级门槛校验（后台调高区域等级后仍能回退）', () => {
+      const loc = makeLocation({ id: 'zone-a', levelRange: [50, 60] });
+      vi.mocked(getLocationById).mockReturnValue(loc);
+
+      const store = useMapStore();
+      // enterZone 有等级门槛（P5-012），revertLocation 是「取消进入」不受门槛约束
+      expect(store.enterZone('zone-a', 10)).toBe(false);
+      expect(store.revertLocation('zone-a')).toBe(true);
+      expect(store.currentLocation).toEqual(loc);
+    });
+
+    it('落库失败与 enterZone 同口径上报 errorReporter', async () => {
+      const loc = makeLocation({ id: 'zone-a' });
+      vi.mocked(getLocationById).mockReturnValueOnce(loc);
+      vi.mocked(mapDbService.saveCurrentLocationId).mockRejectedValueOnce(new Error('db down'));
+      const errSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+
+      const store = useMapStore();
+      mocks.gameStore.currentCharacterId = 'c1';
+      store.revertLocation('zone-a');
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(errSpy.mock.calls[0][2]).toMatchObject({ context: '当前区域持久化失败，UI 与 DB 状态可能不一致', characterId: 'c1', zoneId: 'zone-a' });
+      errSpy.mockRestore();
     });
   });
 
