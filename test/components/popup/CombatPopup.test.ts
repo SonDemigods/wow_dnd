@@ -10,6 +10,7 @@
  * 6. combatResult="victory" 时点击 .result-close-btn 触发 close 事件并携带结果
  * 7. P14-902：物品恢复飘字改用 playerAction 返回值的 heal + healType
  *    （'mana' → MP+n / heal-mp，否则 +n / heal-hp，无 heal → 无恢复飘字）
+ * 8. P18-009：「解散当前宠物」被 store 拒绝时透出 message 并关闭召唤窗（成功时静默关窗）
  *
  * 遵循 code_rule：
  *  - 不断言计算后 CSS 样式值（红线），仅断言 class、文本、emit 与 stub 调用。
@@ -22,6 +23,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import CombatPopup from '@/components/popup/CombatPopup.vue';
+import PetSummonPopup from '@/components/popup/PetSummonPopup.vue';
+import { useToast } from '@/composables/useToast';
 import { useCombatStore } from '@/modules/combat/store';
 import { useCharacterStore } from '@/modules/character';
 import { useEquipmentStore } from '@/modules/equipment';
@@ -532,5 +535,87 @@ describe('CombatPopup 战斗弹窗组件', () => {
     // 收尾：结算 initialize，保证卸载时成对注销逻辑正常执行
     resolveInit?.();
     await flushPromises();
+  });
+
+  // -------------------- P18-009：宠物解散失败反馈 --------------------
+  describe('P18-009「解散当前宠物」失败反馈', () => {
+    /** 术士 + 玩家回合可行动（宠物按钮才渲染） */
+    function setupPetClassState() {
+      const characterStore = useCharacterStore();
+      const combatStore = useCombatStore();
+      characterStore.$patch((state) => {
+        state.character = { ...buildCharacter(), classId: 'warlock' };
+      });
+      combatStore.$patch((state) => {
+        state.state = 'fighting';
+        state.turn = 'player';
+        state.turnCount = 1;
+        state.combatResult = null;
+      });
+      return { characterStore, combatStore };
+    }
+
+    /** 打开宠物召唤弹窗 */
+    async function openPetModal(wrapper: ReturnType<typeof mount>) {
+      await wrapper.find('.pet-btn').trigger('click');
+      await flushPromises();
+      expect(wrapper.findComponent(PetSummonPopup).exists()).toBe(true);
+    }
+
+    it('store 拒绝解散时透出原因并关闭召唤窗（原实现静默无反应）', async () => {
+      const pinia = createStubPinia();
+      const { combatStore } = setupPetClassState();
+      vi.mocked(combatStore.dismissPet).mockReturnValue({
+        success: false,
+        message: '你被控制了，无法解散宠物！',
+      });
+      const toast = useToast();
+      toast.close();
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await flushPromises();
+      await openPetModal(wrapper);
+
+      wrapper.findComponent(PetSummonPopup).vm.$emit('dismiss');
+      await flushPromises();
+
+      expect(combatStore.dismissPet).toHaveBeenCalledTimes(1);
+      expect(toast.message.value).toBe('你被控制了，无法解散宠物！');
+      expect(toast.type.value).toBe('danger');
+      expect(wrapper.findComponent(PetSummonPopup).exists()).toBe(false);
+    });
+
+    it('store 未给 message 时兜底提示「解散宠物失败」', async () => {
+      const pinia = createStubPinia();
+      const { combatStore } = setupPetClassState();
+      vi.mocked(combatStore.dismissPet).mockReturnValue({ success: false, message: '' });
+      const toast = useToast();
+      toast.close();
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await flushPromises();
+      await openPetModal(wrapper);
+
+      wrapper.findComponent(PetSummonPopup).vm.$emit('dismiss');
+      await flushPromises();
+
+      expect(toast.message.value).toBe('解散宠物失败');
+      expect(toast.type.value).toBe('danger');
+    });
+
+    it('解散成功时关闭召唤窗且不出失败提示（与召唤侧对称）', async () => {
+      const pinia = createStubPinia();
+      const { combatStore } = setupPetClassState();
+      vi.mocked(combatStore.dismissPet).mockReturnValue({ success: true, message: '宠物已解散' });
+      const toast = useToast();
+      toast.close();
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await flushPromises();
+      await openPetModal(wrapper);
+
+      wrapper.findComponent(PetSummonPopup).vm.$emit('dismiss');
+      await flushPromises();
+
+      expect(wrapper.findComponent(PetSummonPopup).exists()).toBe(false);
+      expect(toast.visible.value).toBe(false);
+    });
   });
 });

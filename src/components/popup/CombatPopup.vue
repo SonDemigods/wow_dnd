@@ -726,6 +726,12 @@ function handlePetDismiss(): void {
   const result = combatStore.dismissPet();
   if (result.success) {
     showPetSummonModal.value = false;
+  } else {
+    // P18-009 修复：与 handlePetSummon（P15-991）对称补失败反馈并关窗。
+    // dismissPet 的四条拒绝（非本回合 / 初始化中 / 正在执行行动 / 被控制）都带中文 message，
+    // 原实现全部丢弃 → 玩家点击「解散当前宠物」后既无提示也不关窗，表现为界面卡死。
+    useToast().show({ message: result.message || '解散宠物失败', type: 'danger' });
+    showPetSummonModal.value = false;
   }
 }
 
