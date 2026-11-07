@@ -578,6 +578,47 @@ describe('useShopStore - 商店 Store', () => {
       expect(soldEntry.quantity).toBe(2);
       expect(newEntry).not.toBe(soldEntry);
     });
+
+    // -------------------- P18-020：best-effort 扣减不得清空商店面板 --------------------
+    it('P18-020：storage 为 null 跳过库存扣减时保留当前商品列表（不清空面板）', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const store = useShopStore();
+      const item = makeShopItem({ itemId: 'potion_1', price: 50, quantity: 3 });
+      useGameStore().setCurrentShopId('general_goods');
+      store.$patch({ currentItems: [item] });
+      mocks.inventoryStore.getItemInfo.mockReturnValue(makeItem({ id: 'potion_1', name: '治疗药水' }));
+      // DB 记录被清除 → storage 为 null，库存扣减 best-effort 跳过（购买仍成功）
+      vi.mocked(shopDbService.getShopItemsStorage).mockResolvedValueOnce(null);
+
+      const result = await store.buyItem('potion_1', 1);
+
+      expect(result).toBe(true);
+      expect(reportSpy).toHaveBeenCalled();
+      // 原实现在此把 null 走成 mergeItems([]) → 商店被搬空，重开又全部出现
+      expect(store.currentItems.map(i => i.itemId)).toContain('potion_1');
+      reportSpy.mockRestore();
+    });
+
+    it('P18-020：商品确实售罄（DB 返回空数组）时仍如实清空列表（不过度收口）', async () => {
+      const store = useShopStore();
+      const item = makeShopItem({ itemId: 'potion_1', price: 50, quantity: 1 });
+      useGameStore().setCurrentShopId('general_goods');
+      store.$patch({ currentItems: [item] });
+      mocks.inventoryStore.getItemInfo.mockReturnValue(makeItem({ id: 'potion_1', name: '治疗药水' }));
+      vi.mocked(shopDbService.getShopItemsStorage).mockResolvedValueOnce({
+        shopId: 'general_goods',
+        items: [makeShopItem({ itemId: 'potion_1', price: 50, quantity: 1 })],
+        lastRefresh: Date.now(),
+      });
+
+      const result = await store.buyItem('potion_1', 1);
+
+      expect(result).toBe(true);
+      // 扣减后 quantity<=0 被移出 → DB 权威列表为空，面板应清空
+      const saved = vi.mocked(shopDbService.saveShopItems).mock.calls.at(-1)?.[1];
+      expect(saved).toEqual([]);
+      expect(store.currentItems).toEqual([]);
+    });
   });
 
   // -------------------- Actions：sellItem --------------------

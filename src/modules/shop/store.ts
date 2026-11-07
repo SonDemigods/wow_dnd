@@ -678,10 +678,16 @@ export const useShopStore = defineStore('shop', () => {
     }
 
     // 4. 刷新当前商品列表（回购路径需重新读取 DB，生成路径复用已读取的数据；P15-513：按角色过滤）
+    // P18-020 修复：best-effort 扣减分支（storage 为 null / storage 缺该 itemId）下 generated 仍是
+    // null，原实现把 null 走成 mergeItems([]) → 购买成功后商店面板瞬间被搬空，重新打开商店商品
+    // 又全部出现（DB 未变），玩家易误判为「没买到」而重复购买同一物品。
+    // 改为：取不到权威列表（null）时保留当前展示不动，空数组仍如实清空（商品确实售罄）。
     const currentGenerated = isBuyback
       ? await shopDbService.getShopItems(shopId, _currentCharacterId())
       : generated;
-    currentItems.value = mergeItems(currentGenerated || []);
+    if (currentGenerated) {
+      currentItems.value = mergeItems(currentGenerated);
+    }
 
     // 5. 通知 UI（音效等）
     eventBus.emit(GameEvents.SHOP_TRANSACTION, { shopId, itemId, quantity, totalPrice });
