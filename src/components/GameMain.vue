@@ -1,7 +1,7 @@
 <template>
   <div class="game-main">
     <div class="game-header">
-      <div class="player-info">
+      <div class="player-info" title="查看角色信息" @click="openCharacterFromHeader">
         <div class="player-avatar"><BaseIcon :name="raceIcon || undefined" :size="28" /></div>
         <div class="player-details">
           <div class="player-name">{{ character.name }}</div>
@@ -318,6 +318,17 @@ const CombatPopup = shallowRef(createCombatPopup());
 /** 重试加载战斗弹窗：重建组件定义触发新的 chunk 请求 */
 function retryCombatPopup(): void {
   CombatPopup.value = createCombatPopup();
+}
+
+/**
+ * P18-028：顶栏玩家信息区（头像/名字/等级/金币）原本只有样式上的可点击暗示
+ * （cursor: pointer + hover 高亮），模板未绑定任何事件，点击无反应。
+ * 现接上与底部导航「角色」完全同一路径，让 affordance 真实生效。
+ */
+function openCharacterFromHeader(): void {
+  popupMounted.characterInfo = true;
+  showCharacterInfo.value = true;
+  onClickPanel('character_info');
 }
 
 /** 角色面板装备段"前往背包"跳转：关闭角色面板，打开背包 */

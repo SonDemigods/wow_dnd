@@ -304,6 +304,26 @@ describe('GameMain 游戏主界面组件', () => {
       await charBtn!.trigger('click');
       expect(spy).toHaveBeenCalledWith({ source: 'nav_character_info' });
     });
+
+    // P18-028 修复：顶栏玩家信息区原本只有 cursor:pointer + hover 的可点击暗示，
+    // 模板未绑定事件，点击无任何反应。现接上与底部导航「角色」同一路径。
+    it('P18-028：点击顶栏玩家信息区打开角色面板并发出面板打开事件', async () => {
+      const clickSpy = vi.fn();
+      const openSpy = vi.fn();
+      eventBus.on(GameEvents.UI_CLICK, clickSpy);
+      eventBus.on(GameEvents.UI_PANEL_OPENED, openSpy);
+
+      const wrapper = shallowMount(GameMain, { global: { plugins: [pinia] } });
+      await flushPromises();
+      await wrapper.find('.player-info').trigger('click');
+      await flushPromises();
+
+      expect(wrapper.vm.showCharacterInfo).toBe(true);
+      expect(wrapper.vm.popupMounted.characterInfo).toBe(true);
+      expect(wrapper.findComponent(CharacterInfoPopup).exists()).toBe(true);
+      expect(clickSpy).toHaveBeenCalledWith({ source: 'nav_character_info' });
+      expect(openSpy).toHaveBeenCalledWith({ panel: 'character_info' });
+    });
   });
 
   describe('子组件 emit 透传', () => {
