@@ -183,9 +183,10 @@ sequenceDiagram
 | UI 回调注册 | 探索模块跨模块数据事件 | `explorationStore.registerUICallbacks` 替代 EventBus 传递数据 |
 | services 聚合层调用 | 跨模块查询 / 初始化编排 / 缓存 / 错误处理 / 角色生命周期 | `explorationStore` 经 `crossModuleQuery` 查询地图/物品/任务/商店；`GameBootstrap` 编排 Store 初始化；`CharacterLifecycleService` 收口角色创建/删除跨模块持久化；控制台跨模块查询经 `adminQueryService`（`modules/admin/queryService.ts`）收口 |
 | 回调注入 | 装备模块卸下装备放回背包 / 背包 ↔ 任务双向通知 / Boss 创建 | `GameBootstrap` Layer 1.5：`setInventoryCallbacks`（A1/G1 + DB-1/DB-2）、`setInventoryExternalCallbacks`/`setQuestExternalCallbacks`（ARCH-2）、`setBossCreateFn`（TS-2） |
+| 运行时缓存 / 基础数据刷新 | 后台写库后让运行时立即生效（三条通道，P19-004 / P19-005 / P19-019） | admin 写库后收口于 `invalidateConfigCache(dbTable)`：配置三表 → `configCache.refresh(category)`（失效 + 回填合一）；物品两表 → `unifiedItemTemplateCache.invalidate()` + 背包 `loadItemTemplates()`；基础三表 → `GAME_DATA_UPDATED` 广播给 baseStore 与 characterStore（后者 `refreshBaseSnapshots()` 重派生快照） |
 | DB 层直接调用 | 仅限自身模块持久化 | `explorationStore` 调用 `explorationDbService.persistState`（跨模块查询已收口至 `crossModuleQuery`） |
 
-**设计原则**：数据变更走 Store Action，EventBus 不传递数据变更通知，仅用于 UI/音效类事件。
+**设计原则**：数据变更走 Store Action，EventBus 不传递业务数据变更通知，仅用于 UI/音效类事件；唯一的例外是 `GAME_DATA_UPDATED` 这类「配置/基础数据已变，请重载缓存」的刷新信号（发布方：dataInitializer / baseStore / adminStore；订阅方：baseStore 与 characterStore）。
 
 ---
 
@@ -305,7 +306,7 @@ flowchart TD
 
 ### 1.4 角色删除流程
 
-删除操作采用「主数据先行 + 级联不阻断」策略（P2-52 修复）：先删除角色本模块数据，再通过 `characterLifecycleService.cascadeDeleteCharacter` 并行删除 6 个模块的关联数据（P2-69 修复：使用 `Promise.allSettled` 替代 `Promise.all`，等待全部完成并汇总失败结果），确保无孤儿数据残留。character Store 不再直接 import 6 个模块的 DbService。
+删除操作采用「主数据先行 + 级联不阻断」策略（P2-52 修复）：先删除角色本模块数据，再通过 `characterLifecycleService.cascadeDeleteCharacter` 并行删除 9 个模块的关联数据（P2-69 修复：使用 `Promise.allSettled` 替代 `Promise.all`，等待全部完成并汇总失败结果；P19-023 补入商店两张按角色复合键表），确保无孤儿数据残留。character Store 不再直接 import 这些模块的 DbService。
 
 ```mermaid
 flowchart TD
@@ -884,6 +885,7 @@ flowchart TD
 **关键实现**：
 - 升级循环：`src/modules/character/service.ts` 的 `applyExpGain`（逐级消耗经验，连升多级时全属性叠加）、`applyLevelUp`（每级六大属性各 +1，HP/MP 重算回满）
 - 属性加成：`computeEffectiveStats`（base + bonus）、`computeAttributes`（衍生属性）、`recalculateHpMp`（上限变化时修正当前值）
+- 套装加成来源：装备模块把「上次实际施加进 bonusStats 的套装加成」以 `char_equipment.appliedSetBonuses` 快照落库（P19-016），读档由 `restoreAppliedBonuses()` 按快照做键级 diff 自愈（配置档位数值被后台改写后扣旧加新、配置未变时为空操作），旧存档无快照时只按当前配置对齐基线
 - 上限常量：`MAX_LEVEL = 20`、`MAX_STAT = 999`（见 `src/config/character.ts`）
 
 ---
@@ -1093,7 +1095,8 @@ flowchart LR
   - `setInventoryCallbacks(invStore.addItem, invStore.removeItem, invStore.flushPersist)`：装备模块通过回调操作背包（A1/G1 修复：消除 equipment → inventory 静态依赖；DB-1/DB-2 修复：注入 `flushPersist` 供装备持久化失败回滚时等待背包持久化完成）
   - `setInventoryExternalCallbacks({ onItemCollected })` 与 `setQuestExternalCallbacks({ getInventoryItemCount, addItemToInventory })`：背包 ↔ 任务双向回调（ARCH-2 修复：切断 inventory ↔ quest 循环依赖——任务发放物品奖励、计算 collect 初始进度时经回调操作背包；背包加物品成功时经 `onItemCollected` 回调通知任务推进进度）
   - `setBossCreateFn`：敌人模块创建 Boss 时经回调调用 boss 模块（TS-2 修复：切断 enemy → boss 反向依赖；回调内经 `resolveEnemyId` 规范化旧存档/旧备份中的旧 Boss ID，P3-137 别名层兼容）
-- Disposable 接口：`dispose` 仅清理显式实现了 `Disposable` 接口的 Store，新增可释放 Store 时加入 `disposables` 列表即可（编译期校验 dispose 签名）
+- Disposable 接口：`dispose` 仅清理显式实现了 `Disposable` 接口的 Store（combat/exploration/audio/log），新增可释放 Store 时加入 `disposables` 列表即可（编译期校验 dispose 签名）
+- baseStore 不在 `disposables` 列表（P19-006）：其 `GAME_DATA_UPDATED` 监听器由应用级 `App.vue` 的 `initialize()` 注册，与阵营/种族/职业这类应用级基础数据同寿命，`baseStore.dispose()` 只作为应用卸载 / 测试收尾的显式释放入口，避免退出到主菜单后 baseStore 对所有外部数据变更永久失聪
 - 设计要点：各模块 `init` 仅加载自身状态，依赖关系由 `GameBootstrap` 的调用顺序保证
 
 ---

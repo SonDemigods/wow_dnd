@@ -287,7 +287,10 @@ export interface CombatActionResult {
   success: boolean;
   type: CombatActionType;
   damage?: number;
+  /** 实际恢复量（P14-902 物品路径 / P19-002 技能路径：一律为入血/入魔的实际值，非配置裸值） */
   heal?: number;
+  /** 恢复资源类型（P14-902 引入，P19-002 起技能路径同样返回，UI 不再按 skillType 反推） */
+  healType?: 'health' | 'mana';
   isCrit?: boolean;
   isDodge?: boolean;
   /** 是否因眩晕/冰冻/沉默等控制效果导致回合被跳过 */
@@ -1221,8 +1224,11 @@ usePetAction.ts 战斗桥接（技能效果落地/伤害管线/目标选择/召�
 | `PetSystemState` | `{ activePet, unlockedPets, resummonCooldown }`（P1-3 重召冷却） |
 | `PetGrowth` | 养成数据（P2-1）：`{ exp, bonusLevel, affinity }`；`PetGrowthMap = Record<string, PetGrowth>` |
 
-常量：`PET_SUMMON_CONFIG`（成长/继承/暴击/冷却/养成系数，见"养成数值"）、`PET_AI_TARGET_PRIORITY`、
-`PET_BUFF_EFFECT_TYPES`（驱散分类用增益效果集合）。
+常量：`PET_SUMMON_CONFIG`（成长/继承/暴击/冷却/养成系数，见"养成数值"）、`PET_AI_TARGET_PRIORITY`。
+
+> P19-015：驱散分类用的增益效果集合已从 pets 层迁出，收口为 effects 层的
+> `BUFF_EFFECT_TYPES` / `DEBUFF_EFFECT_TYPES`（`combat/effects/effect-type.ts`），
+> 由驱散、战斗弹窗效果条、宠物状态条三处共用，pets 层不再自带清单。
 
 ### 宠物定义（warlockPets.ts / hunterPets.ts）
 
@@ -1277,7 +1283,14 @@ usePetAction.ts 战斗桥接（技能效果落地/伤害管线/目标选择/召�
 | `onCombatEnd(battleExp, won)` | P2-1：胜利参战宠 +经验(战斗经验×0.5)/亲密度+1；未参战已解锁宠亲密度 -1 |
 | `petTakeAction()` | P3-1：指令技能就绪立即使用并清除指令；冷却中保持指令按 AI 行动 |
 | `setStance` / `setCommandTarget` / `setCommandSkill` | P3-1 指令面板 |
-| `exportPetData()` / `importPetData(data)` | P2-2 随角色存档读写（unlockedPets/growth/lastPetType） |
+| `exportPetData()` / `importPetData(data)` | P2-2 随角色存档读写（unlockedPets/growth/lastPetType）；P19-007：入参为空即视为「该角色尚无宠物数据」，养成数据一并重置（原实现 `if (!data) return` 会让新角色继承上一角色的养成） |
+
+#### 重置的两级口径（P19-007）
+
+| 方法 | 调用时机 | 养成数据（growth / lastParticipated） |
+|------|----------|--------------------------------------|
+| `reset()` | 一场战斗结束（`combatStore.endCombat` / `onBattleResult` 提前返回分支） | **保留**——若清空，战斗结束到下一次 `importPetData` 之间的任何 `persistCharacter` 都会把空养成写回存档 |
+| `resetForCharacter()` | 角色切换 / 装配层 `combatStore.dispose()` | **清空**——角色切换等于换了一整套养成，否则单例把上一角色的亲密度/经验/`bonusLevel` 带给新角色并经 provider 固化进新角色存档行 |
 
 ### 战斗桥接（composables/usePetAction.ts）
 
@@ -1291,8 +1304,9 @@ usePetAction.ts 战斗桥接（技能效果落地/伤害管线/目标选择/召�
    `owner→playerEffects`，驱散按 buff/debuff 分类；
 5. 伤害结算（P1-1）：
    `baseDamage = (pet.damage + 主人攻强×20%) × 技能倍率` → `processDamagePipeline`
-   （伤害类型按职业分流，攻击方容器为宠物自身效果容器）→ ×(1+宠物分支天赋倍率)×形态倍率
-   → 暴击判定（率来自主人主属性，倍率 ×1.5）；
+   （伤害类型按职业分流，攻击方容器为宠物自身效果容器）→ ×(1+宠物分支天赋倍率)×形态倍率 → 取整
+   → 暴击判定（P19-015/013：率来自主人主属性，倍率走 `critCalc.resolveCritMultiplier`
+   共享通道，与玩家侧同算式，吃 `crit_damage_multiplier` 词条并受 4 倍上限钳制）；
 6. Boss 防御/反击机制接入（P3-182，反击伤害施加给宠物）；暴击广播 `COMBAT_CRITICAL_HIT`（actorType='pet'）。
 
 其他：`petTakeDamage`（包装 store.takeDamage）、`petTickTurn`（P0-1 宠物效果容器 tick：DOT/regen
@@ -1411,7 +1425,7 @@ function onAttack(damage: number, targetEnemyId?: string): void;  // P3-146：�
 
 ### 概述
 
-Boss 机制 Composable 负责 Boss 专属机制的初始化、效果值缩放和机制效果应用。通过 `IBossContext` 接口注入外部依赖（玩家名称、创建小怪、重建先攻、对玩家造成伤害），消除对 combat Store 的直接依赖。
+Boss 机制 Composable 负责 Boss 专属机制的初始化、效果值缩放和机制效果应用。通过 `IBossContext` 接口注入外部依赖（玩家名称、创建小怪、重建先攻、对玩家造成伤害、治疗敌人），消除对 combat Store 的直接依赖。
 
 Boss 运行时状态统一收口到 `bossInstances` Map（`useCombatState` 中定义，按敌人 ID 索引的 `Map<string, BossInstance>`），替代原先散落在 EnemyInstance 顶层的运行时字段。BossInstance 为组合式结构：`base`（静态定义）+ `runtime`（12 个运行时字段，含 shield/invulnerable/reflectDamage/counterStance/canRevive/aoeNextAttack 等）。
 
@@ -1447,7 +1461,7 @@ function checkBossRevive(boss: BossInstance): boolean;
 | `debuff_aura` | 创建减益效果施加到玩家（按 Boss 等级缩放 value），记录日志 |
 | `aoe_attack` | 仅记录日志（实际标记由 engine 设置，在 enemyAction 中通过 `bossInstance.runtime.aoeNextAttack` 读取） |
 | `summon_minions` | 异步批量创建小怪（dataId='slime'），`runtime.pendingSummons` 记录待召唤数量，分配前后排位置，推入 enemyIds，重建先攻顺序，失败优雅降级，记录日志 |
-| `healing_zone` | Boss 恢复生命（`hp = min(maxHp, hp + healPerTurn)`，默认 5），记录日志 |
+| `healing_zone` | Boss 恢复生命：经 `bossCtx.healEnemy`（即 `enemy.receiveHeal`）回血，默认 5，按**实际增量**记日志（P19-014：满血不回血也不播报） |
 | 其他（enrage/damage_shield/reflect_damage 等） | 已在 boss engine 中处理，此处不重复 |
 
 ---
@@ -1496,7 +1510,11 @@ function endPlayerTurn(): void;
 **buildInitiativeOrder 速度计算**：
 - 玩家速度：`(effectiveStats.dex ?? 0) + reduceSum('getSpeedMod')`
 - 敌人速度：`(stats?.dex ?? 5) + reduceSum('getSpeedMod')`
-- 按速度降序排列，找到玩家位置设为 currentInitiativeIndex
+- 首次构建：全员按速度降序排列，找到玩家位置设为 currentInitiativeIndex
+- 战斗中重建（P19-001）：遵守「已行动前缀不动」不变量——以 currentInitiativeIndex 切出
+  已行动前缀原样保留，仅「新增单位（召唤物/宠物）+ 待行动后缀」按速度排序后拼接
+  （与 `resortPendingInitiative` 同一语义），索引按当前行动单位重新定位。
+  否则本轮已行动过的先手敌人会被重排到待行动区，同一回合再行动一次
 
 **advanceToNextUnit 流程**：
 1. 空先攻数组防御（返回空 unitId，防止无限递归）
@@ -1504,14 +1522,17 @@ function endPlayerTurn(): void;
 3. 玩家回合：触发 `onTurnStart` 钩子（资源系统+被动技能）+ `COMBAT_PLAYER_TURN` 事件
 4. 敌人回合：延迟 `500 / combatSpeed` ms 执行 `singleEnemyTurn`
 
-**singleEnemyTurn 流程**：
+**singleEnemyTurn 流程**（P19-003：控制判定前置到本回合所有副作用之前）：
 1. 检查敌人是否死亡，死亡则从先攻序列移除并修正索引
-2. 处理 Boss 阶段转换（applyPhaseStats + 更新 aiStrategy + COMBAT_BOSS_PHASE 事件 + 阶段对话）
-3. 处理 Boss 机制触发（processBossPhaseMechanics + applyMechanicEffect）
-4. 推进该敌人技能冷却
-5. 执行敌人行动（enemyAction）
-6. 检查玩家死亡
-7. 推进到下一个行动者
+2. 控制判定（`getDisabledActions`）+ 推进该敌人技能冷却：被眩晕/冰冻（`skipTurn`）时
+   写「被控制，无法行动」日志、跳过本回合**全部**副作用（含 Boss 阶段机制与行动）后推进；
+   冷却照常推进（被控只失去行动，回合照样过去，与玩家被控口径对称）
+3. 处理 Boss 阶段转换（applyPhaseStats + 更新 aiStrategy + COMBAT_BOSS_PHASE 事件 + 阶段对话）
+4. 处理 Boss 机制触发（processBossPhaseMechanics + applyMechanicEffect）
+5. 沉默门控（types 含 'skill' 时置空可用技能，AI 回退普攻/防御）
+6. 执行敌人行动（enemyAction）
+7. 检查玩家死亡
+8. 推进到下一个行动者
 
 **tickAllEffects**：统一 tick 玩家+所有敌人效果 → 应用 DOT/恢复 → 清理死亡敌人容器 → 检查死亡
 

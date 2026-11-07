@@ -265,11 +265,27 @@ export interface EquipmentTemplateStorage {
   consumable?: boolean;
 }
 
+/**
+ * 已施加进 char_data.bonusStats 的套装 stat 加成条目
+ * 同时作为运行时 diff 基线（appliedSetBonuses）与落库快照的类型，
+ * 状态层 / useSetBonus / db.ts 三处共用一份（P19-016）
+ * setId + stat + value + requiredPieces + tierIndex 五元组唯一标识一个条目，
+ * value 参与标识，配置档位数值被后台改写后旧条目才会被 diff 判为「需移除」
+ */
+export interface AppliedSetBonus {
+  setId: string;
+  stat: keyof Stats;
+  value: number;
+  requiredPieces: number;
+  tierIndex: number;
+}
+
 /** 装备数据导出/导入格式（JSON 序列化友好，Dexie 表类型标注为 EquipmentStorage） */
 export interface EquipmentStorage {
   characterId: string;
   equipment: Record<EquipmentSlot, string | null>;
   updatedAt?: number;
+  appliedSetBonuses?: AppliedSetBonus[];  // 上次实际施加进 bonusStats 的套装加成快照（P19-016，可选）
 }
 ```
 
@@ -332,11 +348,15 @@ export class EquipmentDbService {
   // === char_equipment 表操作 ===
   async saveEquipment(
     characterId: string,
-    equipment: Record<EquipmentSlot, string | null>
+    equipment: Record<EquipmentSlot, string | null>,
+    appliedSetBonuses?: AppliedSetBonus[]   // 套装加成快照，缺省不落该字段（P19-016）
   ): Promise<void>;
   async getEquipment(
     characterId: string
   ): Promise<Record<EquipmentSlot, string | null>>;
+  async getAppliedSetBonuses(
+    characterId: string
+  ): Promise<AppliedSetBonus[] | null>;      // 旧存档与无记录一律返回 null（P19-016）
   async deleteEquipment(characterId: string): Promise<void>;
 
   // === config_equipmentItems 表操作 ===
@@ -444,8 +464,9 @@ export function clearInventoryCallbacks(): void;
 3. 从 DB 加载装备 ID 映射（`getEquipment(characterId)`）
 4. 用模板缓存将 ID 映射解析为完整 `EquippedItem` 对象（含 `equippedAt` 时间戳）
 5. 填充 `equipment` 响应式状态
-6. **BIZ-13**：调用 `reapplySetBonuses()` 应用初始套装效果
-7. 设置 `isLoading = false`
+6. 读取落库的套装加成快照（`getAppliedSetBonuses(characterId)`，P19-016）写入 `appliedSetBonuses` 并置 `hasSavedSetBaseline`
+7. **BIZ-13**：调用 `restoreAppliedBonuses()`（P19-016，原直接调 `syncAppliedBonuses`）——有快照走 `reapplySetBonuses` 的键级 diff 自愈，diff 生效则回写新快照；无快照的旧存档回退为只对齐基线（P9-006 旧口径）
+8. 设置 `isLoading = false`
 
 ### 重置流程（reset）
 
@@ -489,6 +510,8 @@ export function clearInventoryCallbacks(): void;
 - **卸下装备**：可能导致套装奖励失效 → 调用 `removeBonus`
 - **唯一键**：`setId:requiredPieces:stat:value`，确保同一奖励不重复应用
 
+`appliedSetBonuses`（上次实际施加的套装加成）除作为运行时 diff 基线外，随装备一起落库为 `char_equipment.appliedSetBonuses` 快照（P19-016）。读档由 `restoreAppliedBonuses()` 按快照做键级 diff（`value` 参与 key，配置档位数值被后台改写后旧条目判为「需移除」、新条目判为「需施加」，双向一次到位）：配置未变时 diff 为空操作（P9-006 不重复施加的语义完整保留），diff 生效则把新快照回写落库，避免下次登录重复「扣旧 + 加新」把 `bonusStats` 推向 `2×新值 − 旧值`；读不到快照的旧存档回退为 `syncAppliedBonuses()` 只对齐基线。
+
 ### 职业专属装备（config_class_equipment）
 
 `src/data/config_class_equipment.ts` 定义 6 个核心职业的专属装备 `CLASS_EQUIPMENT`（Phase 5.3）：
@@ -518,8 +541,9 @@ export function clearInventoryCallbacks(): void;
 | `characterId` | string | - | 角色唯一标识（主键） |
 | `equipment` | Record<EquipmentSlot, string \| null> | 7 个 null 槽位 | 装备槽位 → 装备 ID 映射 |
 | `updatedAt` | number | `Date.now()` | 最后更新时间戳 |
+| `appliedSetBonuses` | AppliedSetBonus[] \| undefined | 不落该字段 | 上次实际施加进 `char_data.bonusStats` 的套装加成快照（P19-016 新增可选字段，由 `saveEquipment` 第三参数写入；Dexie 非索引字段，无需版本号迁移） |
 
-> 与 `EquipmentStorage`（导入/导出格式）字段一致，区别仅在于 `updatedAt` 必选/可选；Dexie schema 中 `char_equipment` 表类型标注为 `EquipmentStorage`，`db.ts` 写入时构造含必选 `updatedAt` 的完整对象。
+> 与 `EquipmentStorage`（导入/导出格式）字段一致，区别仅在于 `updatedAt` 必选/可选与 `appliedSetBonuses` 是否可选；Dexie schema 中 `char_equipment` 表类型标注为 `EquipmentStorage`，`db.ts` 写入时构造含必选 `updatedAt` 的完整对象。旧存档无 `appliedSetBonuses` 时 `getAppliedSetBonuses` 返回 `null`，读档回退为「按当前配置对齐基线」的旧口径，导入/导出链路随该记录自然带出、缺失即走 `null` 回退。
 
 ### EquipmentTemplateStorage 存储内容
 
@@ -606,9 +630,11 @@ export function clearInventoryCallbacks(): void;
 
 | 名称 | 类型 | 说明 |
 |------|------|------|
-| `appliedSetBonuses` | ref<Array<{setId, requiredPieces, stat, value}\>\> | 已应用的套装奖励标记列表（BIZ-13 diff 计算） |
-| `persist` | function | 将当前装备状态提取为 ID 映射写入 `char_equipment` 表（由 equipItem/unequipItem/reset 内部调用） |
+| `appliedSetBonuses` | ref<AppliedSetBonus[]\> | 已应用的套装奖励标记列表（BIZ-13 diff 计算，P19-016 起同时作为落库快照，类型收口到 types.ts） |
+| `hasSavedSetBaseline` | ref<boolean\> | 本次读档是否拿到落库的套装加成快照（true 走快照 diff 自愈，false 为旧存档回退口径，P19-016） |
+| `persist` | function | 将当前装备状态提取为 ID 映射 + 套装加成快照写入 `char_equipment` 表（由 equipItem/unequipItem/reset 内部调用） |
 | `reapplySetBonuses` | function | 套装奖励 diff 重应用（BIZ-13） |
+| `restoreAppliedBonuses` | function | 读档恢复套装基线：有快照走 `reapplySetBonuses` 键级 diff 并回写快照，无快照只 `syncAppliedBonuses` 对齐基线（P19-016） |
 | `removeBonusesFromSlot` | function | 移除指定槽位装备的属性加成（doUnequip/reset 复用） |
 | `applyBonusForSlot` | function | 重新应用指定槽位装备的属性加成（回滚场景恢复用，不包含套装奖励） |
 | `doUnequip` | function | 卸装核心逻辑（不含持久化与日志，回调未注入/背包满时抛出 Error） |

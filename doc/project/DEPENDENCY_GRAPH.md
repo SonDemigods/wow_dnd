@@ -68,6 +68,8 @@ graph TD
     base --> data
     base --> bus
     admin --> data
+    admin --> bus
+    admin --> config
     audio --> bus
     audio --> game
     animation --> config[config/*]
@@ -337,7 +339,7 @@ graph TD
 > - `boss` 的 `data` 列标记为 `S`：boss/db.ts 经 `data/core` 的 DBService 基类访问数据库（本次复核修正）。
 > - `character` 不再直接依赖 6 个模块的 DbService，通过 `characterLifecycleService` 收口级联删除/初始化（CHR-4 修复）。
 > - `audio` 的 `data` 列标记为 `-`：音频设置持久化已迁移到 GameStore，`audio/db.ts` 删除（P3-116 修复）；另 P3-141：`audioService` 不再从 modules 聚合入口导出，由 main.ts 动态 import 加载（避免静态拉入 Tone.js）。
-> - `animation` 与 `admin` 未列入矩阵行：animation 仅依赖 `config/combat-colors` 与 `utils/rng`（不依赖 bus/data）；admin 仅依赖 `data/core`（db/service）。
+> - `animation` 与 `admin` 未列入矩阵行：animation 仅依赖 `config/combat-colors` 与 `utils/rng`（不依赖 bus/data）；admin 依赖 `data/core`（db/service）、`config`（`configCache.refresh`）、`item-template`（统一模板缓存失效）、`inventory`（重载背包模板）与 `bus`（写基础三表后广播 `GAME_DATA_UPDATED` 供 baseStore 重载，P19-005）。
 
 ### 3.2 运行时调用矩阵（Store Action 调用）
 
@@ -646,6 +648,7 @@ import { characterLifecycleService } from '@/services/CharacterLifecycleService'
 | `cascadeDeleteCharacter` | `explorationDbService.deleteExplorationData` | 删除 char_exploration 表 |
 | `cascadeDeleteCharacter` | `adventureLogDbService.deleteAdventureLog` | 删除 runtime_adventureLogs 表 |
 | `cascadeDeleteCharacter` | `questDbService.deleteCharacterQuests` | 删除 char_quests 表 |
+| `cascadeDeleteCharacter` | `shopDbService.deleteCharacterShopData` | 删除 runtime_shopItemsByChar / runtime_shopSoldItemsByChar 中本角色的行（P19-023 补充） |
 
 ### 6.1.2 CHR-5 console 直接依赖多模块 DbService（已修复）
 
@@ -700,6 +703,8 @@ Layer 4            ：quest
 | `setBossCreateFn(null)` | 清除 enemy 模块的 Boss 创建回调引用（阶段四：避免回调泄漏） |
 
 > 仅清理显式实现了 `Disposable` 接口的 Store，TypeScript 在编译期校验 dispose 方法签名（ARCH-8 修复）。
+
+> **baseStore 不在 disposables 列表（P19-006）**：baseStore 的 `GAME_DATA_UPDATED` 数据变更监听器由应用级 `App.vue` 的 `initialize()` 注册（全仓仅此一处 + 迁移完成一次），若被每进出一趟游戏就跑一轮的 `dispose()` 注销，第一次「退出到主菜单」后 baseStore 会对所有外部数据变更永久失聪。注册方与注销方必须同生命周期，故 disposables 列表为 `combatStore` / `explorationStore` / `audioStore` / `logStore`（不含 baseStore）；`baseStore.dispose()` 保留为应用卸载 / 测试收尾的显式释放入口，与阵营/种族/职业这类应用级基础数据同寿命。
 
 ---
 

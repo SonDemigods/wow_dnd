@@ -53,6 +53,7 @@
 **角色模块**的跨模块通信遵循"直接 Store Action 调用"模式：
 
 - **其他模块 → 角色模块**：其他模块直接调用 `useCharacterStore()` 的 Action（如 `takeDamage`、`receiveHeal`、`changeMp`、`gainExp`、`gainGold`、`applyBonus`、`removeBonus` 等）
+- **基础数据变更 → 角色模块（P19-019）**：characterStore 在 `initialize()` 注册应用级 `GAME_DATA_UPDATED` 订阅（`eventBus.on`），由 `refreshBaseSnapshots()` 与 initialize 共用，重派生 `factionsData` / `racesData` / `classesData` 三份快照并按当前角色重取 `raceBonus` / `classBonus`，后台改阵营/种族/职业后无需重登。过滤口径与 baseStore 自身监听器一致（命中 faction/race/class 三类实体或任一全量广播），并排除 `type === 'base'` 的就绪信号避免自激；本通道**不主动重算 `maxHp` / `maxMana`**（血量上限属「stat 变更后由业务路径重算」的既有口径，纯配置广播不静默改写角色血量，也不在监听里 `persistCharacter`）
 - **角色模块 → 其他模块**：
   - 通过 `eventBus.emit()` 发布角色生命周期事件（`CHARACTER_LEVEL_UP`、`CHARACTER_DEATH`、`CHARACTER_RESURRECTED`、`CHARACTER_CREATED`、`CHARACTER_DELETED`、`CHARACTER_LOGOUT`）供 UI 组件监听动画/音效
   - 创建/删除角色时，跨模块持久化逻辑通过 `CharacterLifecycleService`（`@/services/CharacterLifecycleService`）收口，Store 层不直接依赖其他模块 DbService
@@ -955,6 +956,8 @@ export const useTalentStore = defineStore('talent', () => {
 5. `statBonuses` 计算属性自动更新（通过 `getTalentStatBonuses` 提取 stat_bonus 类型），可通过 `characterStore.applyBonus` 应用到角色
 6. 注意：天赋 Store 不直接持久化，由调用方统一持久化
 
+> **存档归一化口径**（`normalizeAllocations`，与 `applyPreset` 共用同一实现）：返回 `{ migrated, allocations, migratedKeys, clamped, dropped, droppedStats }`。`clamped` 记录 maxRank 越界钳制的 `id(旧→新)`，`dropped` 记录当前职业树已不存在的失效 ID `id(rank)`——**存在性过滤与越界钳制同为一等差额来源**，`initialize` 的校正闸门为 `clamped.length > 0 || dropped.length > 0`，失效 ID **一律上报**（`console.warn` + `errorReporter`），即使属性差额为 0。`droppedStats` 按 `configCache.getTalentById` 全局索引（跨职业树）× 存档 rank 还原该条目的 `stat_bonus` 聚合，与 `getTalentStatBonuses(migrated)` 合并为存档侧聚合后走 `computeStatExcess` 回退差额；配置条目被后台**彻底删除**时全局索引也查不到、历史属性无从重算，此时**不凭空扣减**（会误伤其它来源），只保留失效 ID 上报（P19-009）。
+
 ***
 
 ## 数据模型与存储设计
@@ -1012,8 +1015,9 @@ baseStats: {
    - 选择角色时，通过 `characterDbService.getCharacterListItem()` 和 `getCharacterData()` 加载数据，再经 `gameStore.setCurrentCharacterId()` 持久化 `currentCharacterId`（P3-116）
    - Store 中通过 `fromStorageFormat()` 将存储格式转为 `Character` 接口
    - 切换角色时先发送 `CHARACTER_LOGOUT` 事件（`emitEvent=true` 时），再更新 Store 状态；`initialize` 中直接调用时传 `false` 避免无意义 UI 重绘
+   - **单飞保护**（P19-033）：`selectCharacter` 内含两次 DB 读 + `lastPlayedTime` 落库 + `setCurrentCharacterId` 落库，构成重入窗口。现用 `selectInFlight` 复用在途 Promise（与 shopStore `initPromise`、audio P14-607/P14-702 同口径），重复调用只执行一次；应用入口 `App.vue` 另有 `selectingCharacter` 标志丢弃重复点击
    - 登出（`logout`）与删除当前角色（`deleteCharacter`）时通过 `gameStore.setCurrentCharacterId(null)` 清空并触发持久化
-   - 删除角色时，级联删除通过 `characterLifecycleService.cascadeDeleteCharacter()` 收口，使用 `Promise.allSettled`（P2-69：原 `Promise.all` 会在任一 reject 时立即返回，导致部分删除状态）并行删除 6 个模块数据：技能（`char_skills`）、背包（`char_inventory`）、装备（`char_equipment`）、探索（`char_exploration`）、冒险日志（`runtime_adventureLogs`）、任务（`char_quests`）
+   - 删除角色时，级联删除通过 `characterLifecycleService.cascadeDeleteCharacter()` 收口，使用 `Promise.allSettled`（P2-69：原 `Promise.all` 会在任一 reject 时立即返回，导致部分删除状态）并行删除 9 个模块数据：技能（`char_skills`）、背包（`char_inventory`）、装备（`char_equipment`）、探索（`char_exploration`）、冒险日志（`runtime_adventureLogs`）、任务（`char_quests`）、地图（`runtime_mapState`）、战斗日志（`runtime_combatLogs`）、商店（`runtime_shopItemsByChar` + `runtime_shopSoldItemsByChar`，P19-023 补充；只删本角色行，无归属公共行不动）
 4. **角色数据隔离**：每个角色拥有独立的属性、背包、任务进度、装备配置、技能状态、探索进度等数据，完全隔离。
 
 ### 同步机制
@@ -1094,6 +1098,7 @@ baseStats: {
 | 探索模块 | 直接 Action 调用 | 玩家死亡时调用 `handleDeath()`                           |
 | 天赋系统 | 模块内子模块 | 天赋 `statBonuses` 通过 `applyBonus` 应用到角色            |
 | 游戏状态模块 | Store 状态代理 | currentCharacterId 经 `gameStore.setCurrentCharacterId()` 读写（P3-116） |
+| 后台管理模块 | EventBus 订阅 | 订阅 `GAME_DATA_UPDATED`（admin 写基础三表后广播），`refreshBaseSnapshots()` 重派生三份基础数据快照与 `raceBonus`/`classBonus`（P19-019） |
 
 ### 事件发布清单
 
@@ -1137,7 +1142,7 @@ baseStats: {
 | 计算属性缓存 | 使用 `computed` 缓存 `effectiveStats`、`attributes`、`effectSummary` | 避免重复计算 |
 | 批量存储   | 仅在数据变更时异步持久化                            | 减少IO操作 |
 | 懒加载    | Store 初始化时才加载基础数据和角色数据                   | 加快启动速度 |
-| 并行级联删除 | `cascadeDeleteCharacter` 使用 `Promise.allSettled` 并行删除 6 个模块数据（任一失败仍等待全部完成并汇总） | 提升删除性能 |
+| 并行级联删除 | `cascadeDeleteCharacter` 使用 `Promise.allSettled` 并行删除 9 个模块数据（任一失败仍等待全部完成并汇总） | 提升删除性能 |
 
 ### 数据安全
 

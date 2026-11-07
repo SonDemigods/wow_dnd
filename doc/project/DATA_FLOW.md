@@ -335,7 +335,7 @@ flowchart LR
 
 1. **回滚保护**：第 4 步 `doUnequip` 异常时，通过 catch 块将已移除的物品放回背包，避免装备丢失。
 2. **HP/MP 重算**：仅当 `con`/`int`/`wis`/`cha` 变化时调用 `recalculateHpMp`，避免力量/敏捷变化引发不必要计算。
-3. **持久化分离**：装备 ID 映射存 `char_equipment` 表，完整装备属性存内存 `equipmentTemplates` Map（按 ID 查询）。
+3. **持久化分离**：装备 ID 映射存 `char_equipment` 表（字段 `characterId` / `equipment` / `updatedAt` / 可选 `appliedSetBonuses`，P19-016），完整装备属性存内存 `equipmentTemplates` Map（按 ID 查询）。`appliedSetBonuses` 是「上次实际施加进 `char_data.bonusStats` 的套装加成」的落库快照，读档由 `restoreAppliedBonuses()` 按其做键级 diff 自愈（配置档位数值被改后双向回退/补齐，diff 生效则回写快照），无快照的旧存档只对齐基线。
 4. **回调注入解耦**：装备卸下时放回背包通过 `setInventoryCallbacks` 注入的 `addItem` 回调完成，由 `gameBootstrap.initialize` 在 inventory 初始化后注入，消除 equipment → inventory 的静态依赖；`gameBootstrap.dispose` 时调用 `clearInventoryCallbacks` 清除引用，避免角色切换后回调指向旧 Store 实例。
 
 ---
@@ -697,8 +697,9 @@ sequenceDiagram
 1. **事务原子性**：所有配置表初始化在单个 Dexie 事务中完成，中途失败则整体回滚。
 2. **幂等性**：`data_initialized` 标志避免重复初始化；`initLocations`/`initContinents` 每次启动都执行以便更新地图配置。
 3. **事件通知**：`GAME_DATA_UPDATED` 事件触发各 Store 重新加载，确保内存数据与 DB 一致；baseStore 的 create/update/delete 操作也通过该事件广播变更。
-4. **初始化时序收敛**（P3-127）：数据初始化统一由 `main.ts` 在 App 挂载前完成，App.vue 不再重复调用；挂载后 onMounted 按 `gameStore → baseStore → characterStore` 顺序初始化（GameStore 最先，为其他 Store 提供全局状态）。
-5. **基础数据修复**（`reinitializeData`）：清空全部 `config_*` 表后重新导入默认数据（不涉及 `char_*` 角色表），完成后 emit `GAME_DATA_UPDATED`（type='repair'）通知各 Store 重载；`resetData()` 仅删除 `data_initialized` 标志，下次启动重新初始化。
+4. **后台写库 → 运行时刷新三条通道**（P19-004 / P19-005 / P19-019，收口于 `admin/store.ts` 的 `invalidateConfigCache`）：① 配置三表（talents/passives/sets）走 `configCache.refresh(category)`「失效 + 回填合一」；② 物品两表失效 `unifiedItemTemplateCache` 并重载背包模板；③ 阵营/种族/职业三表广播 `GAME_DATA_UPDATED` 让 baseStore 重载，并经 characterStore 的应用级订阅 `refreshBaseSnapshots()` 重派生 `factionsData`/`racesData`/`classesData` 与 `raceBonus`/`classBonus`。三条通道均无需刷新页面即生效，回填/广播失败只上报不抛出。
+5. **初始化时序收敛**（P3-127）：数据初始化统一由 `main.ts` 在 App 挂载前完成，App.vue 不再重复调用；挂载后 onMounted 按 `gameStore → baseStore → characterStore` 顺序初始化（GameStore 最先，为其他 Store 提供全局状态）。
+6. **基础数据修复**（`reinitializeData`）：清空全部 `config_*` 表后重新导入默认数据（不涉及 `char_*` 角色表），完成后 emit `GAME_DATA_UPDATED`（type='repair'）通知各 Store 重载；`resetData()` 仅删除 `data_initialized` 标志，下次启动重新初始化。
 
 ---
 
@@ -779,10 +780,10 @@ flowchart TD
 
 1. **数据隔离**：所有 `char_*` 表以 `characterId` 为索引，切换角色时按 ID 加载，互不干扰。
 2. **登出事件**：`CHARACTER_LOGOUT` 用于清理音频等模块状态，不直接清空数据（由新角色加载覆盖）。
-3. **级联删除收口**：删除角色时，`char_data` 表由 `characterDbService.deleteCharacterData` 删除，其余 6 张关联表（skill/inventory/equipment/exploration/log/quest）的删除由 `characterLifecycleService.cascadeDeleteCharacter` 通过 `Promise.allSettled` 并行执行（P2-69 修复：替代原 Promise.all，任一失败不会中断其他删除，失败信息汇总抛错），消除 character Store 对 6 个模块 DbService 的直接依赖（CHR-4 修复）。
+3. **级联删除收口**：删除角色时，`char_data` 表由 `characterDbService.deleteCharacterData` 删除，其余 9 张关联表（skill/inventory/equipment/exploration/log/quest/map/combat/shop）的删除由 `characterLifecycleService.cascadeDeleteCharacter` 通过 `Promise.allSettled` 并行执行（P2-69 修复：替代原 Promise.all，任一失败不会中断其他删除，失败信息汇总抛错；P19-023 补入商店两张按角色复合键表），消除 character Store 对多模块 DbService 的直接依赖（CHR-4 修复）。
 4. **统一初始化编排**：各业务 Store 的初始化由 `gameBootstrap.initialize(characterId)` 按依赖关系分层并行编排（P3-128）：Layer 1 为 log + inventory 并行，Layer 1.5 同步注入所有回调（setInventoryCallbacks、inventory ↔ quest 双向回调、Boss 创建回调），Layer 2 为 equipment + skill + map 并行，Layer 3 为 exploration（依赖 log + map），Layer 4 为 quest（依赖 inventory + exploration 回调）。
 5. **回调注入与清理**：`gameBootstrap.initialize` 在 inventory 初始化完成后、equipment 初始化前调用 `setInventoryCallbacks(inventoryStore.addItem, inventoryStore.removeItem, inventoryStore.flushPersist)` 注入回调；`gameBootstrap.dispose` 依次调用 `clearInventoryCallbacks`、`clearInventoryExternalCallbacks`/`clearQuestExternalCallbacks`、`setBossCreateFn(null)` 清除全部回调引用，避免角色切换后回调指向旧 Store 实例（A1/G1 / ARCH-2 修复）。
-6. **Disposable 接口清理**：`gameBootstrap.dispose` 按初始化逆序清理实现了 `Disposable` 接口的 Store（combatStore 清理战斗定时器、explorationStore 清理 EventBus 监听器与 UI 回调、audioStore P3-116 后 dispose 为空操作）。新增可释放 Store 时将其加入 disposables 列表，TypeScript 在编译期校验 dispose 方法签名（ARCH-8 修复）。
+6. **Disposable 接口清理**：`gameBootstrap.dispose` 按初始化逆序清理实现了 `Disposable` 接口的 Store（combatStore 清理战斗定时器并 `petStore.resetForCharacter()` 清空宠物养成、explorationStore 清理 EventBus 监听器与 UI 回调并 `clearRuntimeState()` 清空区域/网格/商店分配（P19-025）、audioStore P3-116 后 dispose 为空操作）。新增可释放 Store 时将其加入 disposables 列表，TypeScript 在编译期校验 dispose 方法签名（ARCH-8 修复）。
 7. **currentCharacterId 收敛**（P3-116）：selectCharacter/logout/deleteCharacter 中设置或清空当前角色均经 `gameStore.setCurrentCharacterId()`，由 GameStore 统一持久化，characterStore 不再直接读写 `runtime_gameState` 表。
 
 ---
@@ -905,7 +906,7 @@ EventBus 仅承载 UI/音效/通知类事件。下表列出所有事件的发布
 | 发布方 | 事件名 | 订阅方 | 处理动作 |
 |--------|--------|--------|----------|
 | mapStore / explorationStore | `ZONE_ENTERED` | UI 组件 | 显示区域进入提示 + 背景切换 |
-| dataInitializer / baseStore | `GAME_DATA_UPDATED` | 各业务 Store | 重新加载最新数据（baseStore 等；init/repair/bulk 及 create/update/delete 均广播） |
+| dataInitializer / baseStore / **adminStore** | `GAME_DATA_UPDATED` | baseStore、characterStore、各业务 Store | 重新加载最新数据（init/repair/bulk 及 create/update/delete 均广播；admin 写 config_factions/races/classes 后广播 `{type:'faction'｜'race'｜'class', action:'bulk', id:'*'}`，P19-005；characterStore 由 `refreshBaseSnapshots()` 重派生基础数据快照，P19-019） |
 | logStore | `LOG_ENTRY_ADDED` | UI 组件 | 冒险日志列表追加新条目 |
 | UI 组件 | `UI_PANEL_OPENED` | 音频模块 | 播放面板打开音效 |
 | UI 组件 | `UI_PANEL_CLOSED` | 音频模块 | 播放面板关闭音效 |

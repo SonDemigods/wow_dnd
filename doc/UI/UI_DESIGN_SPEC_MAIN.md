@@ -144,7 +144,7 @@ flowchart TB
 
 | 交互 | 触发方式 | 响应 |
 |------|----------|------|
-| 选择角色进入游戏 | CharacterSelect emit select | transitionName='view-forward'，调用 characterStore.selectCharacter（失败时 Toast 提示"角色加载失败，请重试"并停留在角色选择界面），成功后 gameState='game' |
+| 选择角色进入游戏 | CharacterSelect emit select | transitionName='view-forward'，调用 characterStore.selectCharacter（失败时 Toast 提示"角色加载失败，请重试"并停留在角色选择界面），成功后 gameState='game'；P19-033：`selectingCharacter` 标志使窗口期内的重复点击直接丢弃（store 侧另有单飞锁） |
 | 打开创建弹窗 | CharacterSelect emit create | showCreateModal=true |
 | 角色创建完成 | CharacterCreate emit created | 关闭弹窗，调用 characterSelectRef.refreshData() 刷新列表 |
 | 退出游戏 | GameMain emit exit | showExitConfirm=true |

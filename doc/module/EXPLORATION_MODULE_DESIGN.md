@@ -95,7 +95,7 @@
 | `applyEventChoice` | `(choice: { label; icon?; effect: { type; amount } }) => Promise<void>` | 应用多选项事件中玩家选择的选项效果 |
 | `reset` | `() => void` | 重置探索内存状态 |
 | `exitExploration` | `() => void` | 退出探索（`reset` 别名） |
-| `dispose` | `() => void` | 清理 EventBus 监听器与 UI 回调，重置挂起状态 |
+| `dispose` | `() => void` | 清理 EventBus 监听器与 UI 回调，并经 `clearRuntimeState()` 清空运行时内存态（P19-025：与 init 无存档分支 / `reset` 同一子集，含区域配置与商店分配） |
 | `registerUICallbacks` | `(callbacks: ExplorationUICallbacks) => void` | 注册 UI 回调 |
 | `unregisterUICallbacks` | `() => void` | 取消注册 UI 回调 |
 | `getGridCell` | `(x: number, y: number) => ExplorationCell \| null` | 获取指定坐标格子数据 |

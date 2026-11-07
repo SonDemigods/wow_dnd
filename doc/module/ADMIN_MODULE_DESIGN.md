@@ -45,7 +45,11 @@
 
 - **data 模块**：AdminDbService 复用 `gameDb`（Dexie 实例）与 `dbService.withRetry`，所有表名受 `keyof GameDatabaseSchema` 约束
 - **config 层**：defaultData.ts import 全部 15 个 `config_*.ts` 静态常量，供"重置默认值"使用
-- **config/cache**：store.saveRecord/deleteRecord/importRecords/resetTable 在写入后调用 `configCache.invalidate()` 精准失效对应缓存
+- **运行时刷新通道（store.ts 的 `invalidateConfigCache(dbTable)`）**：store.saveRecord/deleteRecord/importRecords/resetTable 四个写库入口统一调用本函数，按表名分三类通道（P19-004 / P19-005）：
+  - **配置三表**（`config_class_talents` / `config_class_passives` / `config_set_definitions`）→ `configCache.refresh(category)`「失效 + 回填合一」，表名→分类由模块级 `CONFIG_CACHE_CATEGORY` 常量表驱动；裸 `invalidate()` 不再使用（其同步 getter 未加载时返回空集，只失效会让天赋/被动/套装界面按空集计算）
+  - **物品两表**（`config_items` / `config_equipment_items`）→ `unifiedItemTemplateCache.invalidate()` + `useInventoryStore().loadItemTemplates()` 重载背包模板（P15-304 原有口径）
+  - **基础三表**（`config_factions` / `config_races` / `config_classes`）→ `eventBus.emit(GAME_DATA_UPDATED, { type: 'faction'|'race'|'class', action: 'bulk', id: '*' })` 让 baseStore 重载（P19-005，载荷与 baseStore 自身 CRUD 广播同形，命中其 isBaseEntity / isBulkBroadcast 过滤；表名→实体类型由 `BASE_ENTITY_TABLE` 驱动）
+  - 回填 / 广播失败只 `console.error` + `errorReporter` 上报不抛出：DB 写入已成功，抛错会让上层把「保存成功」误报成失败
 - **控制台模块**：console/commands/ 通过 `adminQueryService` 查询物品/敌人模板（CHR-5 收口）
 - **enemy/boss/inventory/equipment 模块**：AdminQueryService 聚合调用 4 个模块的 DbService 查询方法
 - **data/backup + data/import**：DashboardPanel 调用 `backupService.exportBackup()` 和 `importService.importBackup()` 实现全局备份/恢复
@@ -148,7 +152,10 @@
     → adminService.add/update/delete（assertWritable 白名单校验）
     → adminDbService.add/update/delete（dbService.withRetry 重试）
     → Dexie 表（IndexedDB）
-    → configCache.invalidate()（精准失效 talent/passive/sets 缓存）
+    → invalidateConfigCache(tableName)（按表名分三类通道刷新运行时，P19-004 / P19-005）
+        配置三表 → configCache.refresh(category)（失效 + 回填合一）
+        物品两表 → unifiedItemTemplateCache.invalidate() + 背包 loadItemTemplates()
+        基础三表 → emit GAME_DATA_UPDATED { type, action:'bulk', id:'*' }（baseStore 重载）
     → store.loadTableData()（刷新当前页数据）
 ```
 
@@ -256,7 +263,7 @@ admin 模块依赖两个独立的工具文件（位于 `src/utils/`）：
 | toRawData 序列化 | db.ts 所有写入操作前经 toRawData JSON 序列化去除 Vue/Proxy 包装，避免 IndexedDB DataCloneError |
 | 事务保护 | db.ts update 在 gameDb.transaction('rw', table, ...) 内执行 get+put，避免并发写入导致数据不一致 |
 | 运行时主键校验 | store.saveRecord 编辑模式校验 id 非空非空字符串；db.ts add 校验自动生成主键类型为 string |
-| ConfigCache 精准失效 | store 写入 config_class_talents / config_class_passives / config_set_definitions 后精准失效对应缓存（P11-501） |
+| 运行时刷新三类通道 | store 写入后按表名分通道：配置三表走 `configCache.refresh(category)`（失效 + 回填合一，P11-501 精准失效 + P19-004 补齐回填）；物品两表失效统一模板缓存并重载背包模板（P15-304）；基础三表广播 `GAME_DATA_UPDATED` 供 baseStore 重载（P19-005） |
 
 ---
 

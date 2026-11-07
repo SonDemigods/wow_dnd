@@ -63,7 +63,8 @@
 | 核心职责 | 配置项 CRUD（含分页/排序/搜索）、数据表直管（CONFIG_TABLES 14 张）、批量导入/导出（JSON/CSV）、单表重置默认值、引用完整性检查（referenceGraph）、AdminQueryService 收口控制台跨模块查询 |
 | 模块文件 | types.ts / db.ts（getPaged/bulkPut/增强 search）/ service.ts（WRITABLE_TABLES 白名单/getPagedData/resetToDefaults）/ store.ts（分页/排序/导入/重置/ConfigCache 失效）/ queryService.ts / referenceGraph.ts / defaultData.ts |
 | UI 组件 | AdminLayout / DashboardPanel / AdminTable（分页/排序/列显隐/批量选择/行详情/行克隆）/ AdminForm（7 个 fields/ 子组件 + useFormValidation 校验）/ ConfigManager / ImportDialog + composables/（useConfigTableMeta / useConfigCrud / useFormValidation）+ config-meta/（columns / formFields / dictionaries） |
-| 依赖模块 | data、config |
+| 运行时刷新通道 | 四个写库入口统一走 `invalidateConfigCache(dbTable)`，按表名分三类通道：配置三表 `configCache.refresh(category)`（失效 + 回填合一，P19-004）、物品两表失效统一模板缓存 + 背包 `loadItemTemplates()`（P15-304）、基础三表广播 `GAME_DATA_UPDATED` 供 baseStore 重载（P19-005）；回填/广播失败只上报不抛出 |
+| 依赖模块 | data、config、item-template、inventory、bus |
 
 ### 1.5 音频模块（`modules/audio/`）
 
@@ -139,7 +140,7 @@
 | 项 | 内容 |
 |----|------|
 | 定位 | 玩家角色数据核心，管理属性、状态、成长 |
-| 核心职责 | 多角色管理（创建/选择/删除/登出）、六大核心属性（str/dex/con/int/wis/cha）、次级属性计算（11 项衍生）、等级成长（MAX_LEVEL=20）、HP/MP 管理、金币管理、装备加成（applyBonus/removeBonus）、死亡复活（损失本级经验，恢复 50% HP/MP） |
+| 核心职责 | 多角色管理（创建/选择/删除/登出）、六大核心属性（str/dex/con/int/wis/cha）、次级属性计算（11 项衍生）、等级成长（MAX_LEVEL=20）、HP/MP 管理、金币管理、装备加成（applyBonus/removeBonus）、死亡复活（损失本级经验，恢复 50% HP/MP）、基础数据快照刷新（应用级订阅 `GAME_DATA_UPDATED`，`refreshBaseSnapshots()` 重派生 factions/races/classes 快照与 raceBonus/classBonus，P19-019） |
 | 关键接口 | `createCharacter`、`selectCharacter`、`deleteCharacter`、`gainExp`、`takeDamage`、`receiveHeal`、`changeMp`、`applyBonus`、`removeBonus`、`gainGold`、`spendGold`、`handleDeath`、`resurrect` |
 | 存储表 | `char_data`（characterId）；当前角色 ID 经 `gameStore.currentCharacterId` 收敛管理（P3-116），不再由本模块直接读写 `runtime_gameState` |
 | 属性计算优先级 | 基础(10) < 种族调整 < 职业调整 < 装备加成 |
@@ -155,7 +156,7 @@
 | 角色删除流程 | 说明 |
 |----------|------|
 | 本模块数据 | `characterDbService.deleteCharacterData` 删除 char_data |
-| 跨模块数据 | `characterLifecycleService.cascadeDeleteCharacter(id)` 并行删除 6 个模块数据（Promise.all：skill/inventory/equipment/exploration/log/quest） |
+| 跨模块数据 | `characterLifecycleService.cascadeDeleteCharacter(id)` 并行删除 9 个模块数据（Promise.allSettled：skill/inventory/equipment/exploration/log/quest/map/combat/shop，P19-023 补 shop） |
 
 #### 2.1.1 天赋树子模块（`modules/character/talents/`）
 
@@ -191,9 +192,9 @@
 | 项 | 内容 |
 |----|------|
 | 定位 | 装备穿戴与属性加成计算 |
-| 核心职责 | 6 槽位管理（weapon1/weapon2/armor1-4）、装备穿戴/卸下、类型校验、等级要求、属性加成同步（直接调 characterStore.applyBonus/removeBonus）、稀有度颜色显示 |
+| 核心职责 | 6 槽位管理（weapon1/weapon2/armor1-4）、装备穿戴/卸下、类型校验、等级要求、属性加成同步（直接调 characterStore.applyBonus/removeBonus）、套装奖励键级 diff 同步（读档按落库快照 `appliedSetBonuses` 做 diff 自愈，P19-016）、稀有度颜色显示 |
 | 关键接口 | `equipItem(slot, item)`、`unequipItem(slot)`、`getEquipment`、`getTotalStats`、`canEquip` |
-| 存储表 | `char_equipment`（characterId）、`config_equipmentItems`（装备模板） |
+| 存储表 | `char_equipment`（characterId；字段 `characterId`/`equipment`/`updatedAt`/可选 `appliedSetBonuses` 套装加成快照，P19-016）、`config_equipmentItems`（装备模板） |
 | 回调注入 | 导出 `setInventoryCallbacks` / `clearInventoryCallbacks`：装备卸下时放回背包通过注入的 `addItem` 回调完成，不再直接 import `inventory/store`（A1/G1 修复）。由 `gameBootstrap.initialize` 在 inventory 初始化后注入，`dispose` 时清除 |
 | 依赖模块 | character（applyBonus/removeBonus）、inventory（通过 `setInventoryCallbacks` 回调注入，非静态依赖） |
 | 被依赖方 | 无（消费方为 UI） |
@@ -472,6 +473,8 @@ AI 目标选择系统，替代简单的"攻击玩家"逻辑。
 | `useAudioStore` | P3-116 后无资源需清理（原 saveTimer 去抖定时器已移除），空操作保留接口 | `gameBootstrap.dispose()` |
 
 > 新增可释放 Store 时将其加入 `gameBootstrap.dispose()` 的 disposables 列表，TypeScript 在编译期校验 dispose 方法签名（ARCH-8 修复）。
+
+> `useBaseStore` 不在该列表（P19-006）：它的 `GAME_DATA_UPDATED` 监听器由应用级 `App.vue` 的 `initialize()` 注册，与阵营/种族/职业这类应用级基础数据同寿命，若被每趟游戏的 `gameBootstrap.dispose()` 注销，退出到主菜单后会对所有外部数据变更永久失聪。`baseStore.dispose()` 保留为应用卸载 / 测试收尾的显式释放入口，不由 GameBootstrap 调用。
 
 ---
 
