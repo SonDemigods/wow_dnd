@@ -1,4 +1,4 @@
-﻿﻿﻿﻿/**
+/**
  * @fileoverview 地下城职业数据模块
  * @description 包含所有可选职业的基础信息和技能详情
  * @module data/class
