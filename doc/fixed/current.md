@@ -1,6 +1,6 @@
 # 当前待修复问题
 
-> 最近批次：2026-11-07 第十九轮 全量玩法逻辑与生命周期复查，共 **33 项**（P1 1 项 / P2 11 项 / P3 21 项）；**第一批 6 项（P19-001 / 002 / 003 / 013 / 014 / 015）已归档**（见 [fixed_20261107151739.md](./fixed_20261107151739.md)）、**第二批 5 项（P19-007 / 008 / 023 / 025 / 033）已归档**（见 [fixed_20261107155809.md](./fixed_20261107155809.md)）、**第三批 7 项（P19-004 / 005 / 006 / 009 / 016 / 019 / 020）已归档**（见 [fixed_20261107161931.md](./fixed_20261107161931.md)），**本文件剩余 15 项待修复**（P2 3 项 / P3 12 项）
+> 最近批次：2026-11-07 第十九轮 全量玩法逻辑与生命周期复查，共 **33 项**（P1 1 项 / P2 11 项 / P3 21 项）；**第一批 6 项（P19-001 / 002 / 003 / 013 / 014 / 015）已归档**（见 [fixed_20261107151739.md](./fixed_20261107151739.md)）、**第二批 5 项（P19-007 / 008 / 023 / 025 / 033）已归档**（见 [fixed_20261107155809.md](./fixed_20261107155809.md)）、**第三批 7 项（P19-004 / 005 / 006 / 009 / 016 / 019 / 020）已归档**（见 [fixed_20261107161931.md](./fixed_20261107161931.md)）、**第四批 4 项 + 第五批 11 项（P19-010 / 011 / 012 / 017 / 018 / 021 / 022 / 024 / 026 / 027 / 028 / 029 / 030 / 031 / 032）已归档**（见 [fixed_20261109103135.md](./fixed_20261109103135.md)），**本轮 33 项已全部清零，本文件剩余 0 项待修复**
 > 本轮方法：五组并行深审（战斗核心 / 成长与物品 / 玩法循环 / 数据与配置 / UI 与横切）+ 主代理逐条回读源码复核；候选 37 条，复核后剔除 4 条（无数据可达或口径本正确）
 > 定位说明：第十八轮 30 项已于 2026-11-07 全部清零并归档（第五批见 [fixed_20261107105215.md](./fixed_20261107105215.md)，完整批次见文末「已修复批次」）
 > 本轮主线：第十八轮解决的是「单点算错与落库丢字段」，本轮暴露的是**「生命周期错位」与「配置变更后的不可自愈」**——注册方与注销方分属两个生命周期、单例 store 的内存态与按角色落库的数据不同步、后台改配置后运行时只失效不回填 / 不回退差额（第一批已处置「回合序不变量」「结算口径」「分类单源」，第二批已处置「单例 store 的按角色清理：谁清、何时清、清哪些」，第三批已处置「配置变更后的缓存失效与回填、监听生命周期所有权、加成差额回退」）
@@ -16,12 +16,12 @@
 | 口径分叉与结算一致性 | ~~P19-002 / 003 / 013 / 014~~（已修复） | 0 |
 | 状态生命周期与串档 | ~~P19-006 / 007 / 008 / 025 / 033~~（已修复） | 0 |
 | 配置变更后的缓存与可自愈性 | ~~P19-004 / 005 / 009 / 016 / 019 / 020~~（已修复） | 0 |
-| 先变更后校验与在途互斥 | P19-010 / 011 / 030 / 031 | 4 |
-| 配置校验与引用完整性 | P19-012 / 018 / 032 | 3 |
-| 重复发奖与级联清理 | ~~P19-023~~（已修复）/ P19-024 / 029 | 2 |
-| 边界与数值健壮性 | P19-017 / 021 | 2 |
-| 玩法语义未落地 | P19-022 | 1 |
-| 死配置 / 死 API / 文案陈旧 | P19-026 / 027 / 028 | 3 |
+| 先变更后校验与在途互斥 | ~~P19-010 / 011 / 030 / 031~~（已修复） | 0 |
+| 配置校验与引用完整性 | ~~P19-012 / 018 / 032~~（已修复） | 0 |
+| 重复发奖与级联清理 | ~~P19-023 / 024 / 029~~（已修复） | 0 |
+| 边界与数值健壮性 | ~~P19-017 / 021~~（已修复） | 0 |
+| 玩法语义未落地 | ~~P19-022~~（已修复） | 0 |
+| 死配置 / 死 API / 文案陈旧 | ~~P19-026 / 027 / 028~~（已修复） | 0 |
 | UI 分类口径不一致 | ~~P19-015~~（已修复） | 0 |
 
 ---
@@ -33,122 +33,17 @@
 
 ---
 
-## P2（3 项）
+## P2（0 项）
 
-### P19-010 天赋方案应用与洗点重置无在途互斥，可重复扣洗点费并让 learn 循环交错
-
-- 模块：天赋面板 / 天赋 store
-- 位置：[TalentsPanel.vue](file:///d:/openSource/wow_dnd/src/components/popup/panels/TalentsPanel.vue#L391-L436)（`applyPreset` 无在途标志；`confirmReset` 的 `showResetConfirm = false` 在 `await` 之后；方案芯片按钮无 `:disabled`）；[talents/store.ts](file:///d:/openSource/wow_dnd/src/modules/character/talents/store.ts#L509-L530)（`resetAllAllocations` 先 `await spendGold` 后才改 `allocations`）、`:613-646`（`applyPreset` 为「校验 → await 洗点 → learn 循环」）
-- 表现：check-then-await-then-mutate，且整个在途窗口内 UI 没有任何同步可见变化，下一次点击必然再次进入执行分支。
-- 影响：金币按「等级 × 10」被重复扣除；两次 `learn()` 循环对同一 `allocations` 交错读写，前置 / 满级判定被中间态污染，`droppedPoints` 与实际落点不符，toast 与结果不一致。
-- 修复建议：面板侧单一 `applying` 互斥标志统一绑到方案芯片 / 重置 / 推荐加点按钮；store 侧把扣费与状态变更收进同一同步段，或在 `resetAllAllocations` 入口加在途拒绝。
-
-### P19-011 坐骑购买「先扣金币、后置已购标记」，连点重复扣款
-
-- 模块：角色 / 坐骑
-- 位置：[character/store.ts](file:///d:/openSource/wow_dnd/src/modules/character/store.ts#L1021-L1038)（`:1027` 幂等门禁读 `mountPurchasedTiers`，`:1029` 才 `await spendGold`，`:1032-1035` 才写标记）；`useCharacterMounts.ts:115-127`（`buyTier` 无在途标志）；`CharacterMounts.vue:42-49`（购买按钮有 `v-if` 但无 `:disabled` / pending 态）
-- 表现：幂等门禁依赖的字段在 `await` 之后才变更，IndexedDB 写入窗口内第二次点击读到的仍是旧数组。
-- 影响：档位价格被扣两次而 `mountPurchasedTiers` 只记一条，玩家只能从金币差额发现，无提示无回滚。
-- 修复建议：把「已购标记」与扣款放进同一同步段（先占位后扣款、失败回滚），或面板侧加 `buyingTier` 互斥与按钮禁用态。
-
-### P19-012 引用图缺 `config_skills` 的被引用边，后台删除技能 / 装备无任何门禁
-
-- 模块：后台删除门禁
-- 位置：[referenceGraph.ts](file:///d:/openSource/wow_dnd/src/modules/admin/referenceGraph.ts#L16-L68)（无 `config_skills` 键；`config_equipment_items` 仅任务奖励与两类掉落三条边）；消费方 `talents/service.ts:271-272`（`active_unlock.skillId`）、`:329-331`（`skill_enhance.targetSkill`）、`enemy/store.ts:176-182`（`skillPool` 缺失项被 `.filter(s => s !== null)` 静默丢弃）
-- 表现：P15-933 建图时未覆盖技能类引用；`validate.ts` 只校验 `@/data` 静态常量，补不上 DB 行侧。
-- 影响：删除被天赋或怪物引用的技能 → `checkReferences` 返回无引用、直接删除；Boss 技能池被静默掏空退化为普攻，`skill_enhance` 天赋失去效果。装备侧同形：删除某套装部件行后该套装进度永久卡在 N-1。
-- 修复建议：补 `config_skills` 的四条边（天赋 targetSkill / skillId、mobs / bosses skillPool），`config_equipment_items` 追加 `config_set_definitions.parts.itemId`。
+> 本批 3 项（P19-010 / 011 / 012）已于 2026-11-09 修复并归档，
+> 见 [fixed_20261109103135.md](./fixed_20261109103135.md)。
 
 ---
 
-## P3（12 项）
+## P3（0 项）
 
-### P19-017 技能模板缺失窗口内 `skillRanks` 丢条目，模板回归后等级静默重置
-
-- 模块：技能
-- 位置：[useSkillState.ts](file:///d:/openSource/wow_dnd/src/modules/skill/composables/useSkillState.ts#L182-L189)、`:303`、`:305-312`
-- 表现与影响：`persist` 把 `pendingSkillIds`（模板仍缺失的已学 ID）并入 `skills` 落库，但 `skillRanks` 只从 `skills.value` 构造，pending 条目的 rank 在整体覆盖写中被丢弃；读回时对缺失 rank 一律回退 1。已升到 N 级的技能经历该窗口后永久丢 `1+(N-1)×0.1` 的效果缩放，且技能点侧按 rank 计算会「退还」这些点，表现为点数变多而技能变弱。
-- 修复建议：pending ID 也保留 rank（`pendingSkillRanks` 与 DB 原 rankMap 字段级合并），避免整行覆盖丢条目。
-
-### P19-018 双手武器占双槽以 `grip` 字段判定，与权威表 `SUBTYPE_OCCUPIES` 可不一致
-
-- 模块：装备
-- 位置：[useEquipmentOps.ts](file:///d:/openSource/wow_dnd/src/modules/equipment/composables/useEquipmentOps.ts#L75)、`:95`；`equipment/db.ts:138-142`（`grip` 优先取 DB 列、仅缺失时才由 subtype 派生；而 `slots` 强制由 subtype 派生，两侧策略不对称）
-- 表现与影响：后台把某双手子类型行的 `grip` 写成 `one_handed`（或历史脏列）后，装备双手武器不再清空副手、副手锁定失效 → 同时持有双手武器与副手的全部属性加成（白拿一个槽），且能正常落库、重载稳定复现。
-- 修复建议：占用判定由 `SUBTYPE_OCCUPIES[subtype]` 推导（与 `slots` 一样忽略 DB 列的 grip），或读档时校验二者不一致即以上表为准并上报。
-
-### P19-021 成长入口缺有限值校验，NaN 经验 / 金币可直接落库并永久停摆升级线
-
-- 模块：角色
-- 位置：[character/store.ts](file:///d:/openSource/wow_dnd/src/modules/character/store.ts#L606-L611)、`:624-627`（门禁是 `amount <= 0`，而 `NaN <= 0 === false`）；`character/service.ts:220-238`、`:276`
-- 表现与影响：NaN 通过门禁后 `exp` 变 NaN，升级 while 条件与满级归零分支都不进，最终 NaN 落库；此后任何正数相加仍为 NaN，升级线永久停摆、进度条失真，重载也无法恢复（`fromStorageFormat` 对 `exp` / `gold` 无净化）。
-- 修复建议：`gainExp` / `gainGold` / `takeDamage` / `changeMp` 等入口统一做 `Number.isFinite` + 取整 + 非负归一并上报；`fromStorageFormat` 补一层非有限值兜底，使已污染存档可恢复。
-
-### P19-022 隐藏房间宝箱「奖励翻倍」永不生效
-
-- 模块：探索 / 事件格
-- 位置：[events.ts](file:///d:/openSource/wow_dnd/src/modules/exploration/events.ts#L220)（`const quantity = ctx.cell.hidden ? 2 : 1`）；`exploration/service.ts:880-883`、`:919-921`（视线把隐藏格 push 进可见集后随即 `cell.hidden = false`）
-- 表现与影响：玩家能踏入之前 `hidden` 就被清除，隐藏房间与普通宝箱收益完全一致，「含更丰厚奖励」的设计承诺未落地。
-- 修复建议：把「隐藏房间」身份固化成不被视线清除的字段（或生成期直接写入奖励倍率），结算侧改读该字段。
-
-
-### P19-024 区域通关落库为 fire-and-forget 且无失败反馈，写库失败会导致通关奖励重复发放
-
-- 模块：地图 × 探索
-- 位置：[map/store.ts](file:///d:/openSource/wow_dnd/src/modules/map/store.ts#L297-L344)（`markZoneCompleted` 内 `void safeSaveState()`；`:92-104` 失败仅上报、无标记）、`exploration/store.ts:265-276`（`checkCompletion` 同步调用不等落库）
-- 表现与影响：写 `completedZones`、发经验金币、解锁下一等级段全部即时生效，而唯一持久化调用不被 await 且失败被吞 → 下次登录该区域回到未通关，再通关时幂等守卫不再拦截，通关奖励重复发放、解锁日志重复。exploration 侧已有 P15-1022 的「进度可能未完全保存」提示，map 侧无对应处理。
-- 修复建议：改「先落库成功再发奖」，或补 `persistFailed` 标记 + UI 提示并在恢复时优先补写。
-
-
-### P19-026 `BALANCED_HEAL_CHANCE` 零读路径，设计文档仍按它描述行为
-
-- 模块：配置 / 战斗 AI
-- 位置：[config/combat.ts](file:///d:/openSource/wow_dnd/src/config/combat.ts#L335)；消费侧 `combat/ai/strategies.ts:159-163`（P14-018 后低血治疗不再受概率门控）；文档 `COMBAT_MODULE_DESIGN.md:669`
-- 表现与影响：与 P18-024 同类——常量存在但无效，文档写「60% 概率治疗」而实际是「低血必治疗」，按文档调参的人改常量无任何效果。同组其余 `BALANCED_*` 常量均仍在用。
-- 修复建议：删除常量，把「低血治疗不受概率门控」写进注释与用例断言，并同步修正文档。
-
-### P19-027 「重置全部配置」确认文案写死 15 张，实际为 14 张
-
-- 模块：后台管理
-- 位置：[DashboardPanel.vue](file:///d:/openSource/wow_dnd/src/components/admin/DashboardPanel.vue#L104)（确认框正文与两处注释仍写 15），`:92` 按钮进度已按 `configTables.length` 取数，`admin/types.ts:193-211` 为 14 条
-- 表现与影响：P18-013 把 `config_class_equipment` 退出 `CONFIG_TABLES`（15→14）时只同步了进度分母。玩家在确认框里被告知会重置一张实际不会被重置的表。
-- 修复建议：文案插值 `configTables.length`，并说明 `config_class_equipment` 属备份镜像、不参与重置。
-
-### P19-028 `adminService.clear` 无生产调用方，且绕过「失效入口唯一」口径
-
-- 模块：后台 / 死 API
-- 位置：[admin/service.ts](file:///d:/openSource/wow_dnd/src/modules/admin/service.ts#L154-L163)（全仓仅 `admin/service.test.ts` 与 `db.test.ts` 引用）
-- 表现与影响：与 `resetToDefaults` 语义相近却不走 `invalidateConfigCache`，一旦被接线即成为缓存绕过点（P18-014 / P15-304 建立的唯一失效入口出现第二个口子）；同时被测试持续维护，掩盖「无入口」事实。
-- 修复建议：删除该方法与其用例；若需保留则把失效下沉到 `adminService` 写方法内部，使绕过在结构上不可能。
-
-### P19-029 备份缺 `characters` 字段时归属校验把全部角色键控记录裁光，进而清空背包 / 装备 / 技能 / 探索
-
-- 模块：备份导入
-- 位置：[importer.ts](file:///d:/openSource/wow_dnd/src/modules/data/importer.ts#L310)（`allowedIds = new Set(Object.keys(data.characters ?? {}))`，缺失时静默折成空集而非跳过校验）、`:319-353`、`:476-488`（字段存在即 `clear()` + `bulkPut`）
-- 表现与影响：`char_data` 走「字段缺失即跳过」保留，而 `char_inventory` / `char_equipment` / `char_skills` / `char_exploration` / `char_quests` / `runtime_adventureLogs` 被整体清空——与 P15-900「缺字段不清库」的既定语义相反，且上报原因是误导性的「记录不属于备份内任何角色」。校验和只防意外损坏（注释已承认可被重算），手工编辑过的 JSON 能过校验与版本闸门。
-- 修复建议：`allowedIds` 为空而其余角色键控字段非空时判定备份结构无效并整单拒绝；至少改为「`characters` 缺失即跳过归属校验」，不做隐式全量裁剪。
-
-### P19-030 天赋面板 `savePreset` / `removePreset` 缺 try/catch，持久化失败零反馈
-
-- 模块：天赋面板
-- 位置：[TalentsPanel.vue](file:///d:/openSource/wow_dnd/src/components/popup/panels/TalentsPanel.vue#L382-L389)、`:409-L413`（同文件 `applyPreset` / `applyRecommended` / `confirmReset` 都有 try/catch + 中文提示，唯独这两个入口是裸 `await`）
-- 表现与影响：`persistCharacter()` 抛错时变成未处理的 rejection，本地提示条不显示任何内容，而 `presets.value` 已在内存中被改 → 内存与 DB 不一致且无提示。
-- 修复建议：与同文件既有模式对齐补 try/catch + 中文失败提示；预设的内存写入宜在持久化成功后再提交。
-
-### P19-031 任务面板放弃任务：拒绝分支完全静默，且无在途互斥
-
-- 模块：任务面板
-- 位置：[QuestPanel.vue](file:///d:/openSource/wow_dnd/src/components/popup/panels/QuestPanel.vue#L135-L148)（只有 `if (success)` 分支有 toast，无 `busy` 标志，`confirmState.questId` 不随关闭清空）
-- 表现与影响：`abandonQuest` 返回 false（门禁或状态已变）时界面既不刷新也无提示，玩家反复点击无反馈；残留的 `questId` 使重复点击仍带旧任务再走一次流程。
-- 修复建议：补 `success === false` 的中文提示分支，并参照 `QuestBoardPopup.vue:188/219/247` 的 `busy` 模式加互斥、关闭确认时清空 `questId`。
-
-### P19-032 后台 JSON 字段只校验「可 JSON.parse」，效果类型 / 枚举 / 引用一律无门禁
-
-- 模块：后台表单校验 / 配置校验覆盖面
-- 位置：[useFormValidation.ts](file:///d:/openSource/wow_dnd/src/components/admin/composables/useFormValidation.ts#L104-L111)（仅有 required / pattern(text) / min-max(number) / 长度 / JSON 可解析，无 enum、无跨字段、无引用存在性）；`validate.ts:685-700`（12 个校验器只吃 `@/data` 常量且是 DEV 副作用，对后台写入与「导入 JSON」两条 DB 写路径完全不覆盖）
-- 表现与影响：把天赋 `talents` JSON 里的 `type` 写成 `damage_mulitplier` 或 `stat` 写成 `strg` 能保存成功；`talents/service.ts:279` 的 switch 无匹配分支 → 效果静默丢弃，非法 `stat` 又被 `:405` 白名单过滤 → 玩家点了天赋点却没有任何加成，全程无上报无提示。P18-021 的注释把 DB 行交给「admin 校验兜底」，而该兜底并不存在。
-- 修复建议：给 `FormField` 增 `enum` / `refTable` 声明并在校验器落地；或把 `validate.ts` 的效果类型与引用规则抽成可传数据的纯函数，在 `adminService.saveRecord` / `bulkAdd` 落库前对单行调用。
-
+> 本批 12 项（P19-017 / 018 / 021 / 022 / 024 / 026 / 027 / 028 / 029 / 030 / 031 / 032）
+> 已于 2026-11-09 修复并归档，见 [fixed_20261109103135.md](./fixed_20261109103135.md)。
 
 ---
 
@@ -157,8 +52,8 @@
 1. **第一批（战斗核心，含唯一 P1）—— 已完成（2026-11-07，见 [fixed_20261107151739.md](./fixed_20261107151739.md)）**：~~P19-001 → P19-002 → P19-003 → P19-013 → P19-014 → P19-015~~
 2. **第二批（存档生命周期与串档）—— 已完成（2026-11-07，见 [fixed_20261107155809.md](./fixed_20261107155809.md)）**：~~P19-007 → P19-008 → P19-025 → P19-023 → P19-033~~（余 P19-006 属「配置变更后的缓存」批次，随第三批处理）
 3. **第三批（配置变更后的缓存与可自愈性）—— 已完成（2026-11-07，见 [fixed_20261107161931.md](./fixed_20261107161931.md)）**：~~P19-004 → P19-005 → P19-006 → P19-009 → P19-016 → P19-019 → P19-020~~
-4. **第四批（在途互斥与静默失败）**：P19-010 → P19-011 → P19-030 → P19-031
-5. **第五批（引用完整性、数值健壮与卫生）**：P19-012 → P19-018 → P19-032 → P19-017 → P19-021 → P19-022 → P19-024 → P19-026 → P19-027 → P19-028 → P19-029
+4. **第四批（在途互斥与静默失败）—— 已完成（2026-11-09，见 [fixed_20261109103135.md](./fixed_20261109103135.md)）**：~~P19-010 → P19-011 → P19-030 → P19-031~~
+5. **第五批（引用完整性、数值健壮与卫生）—— 已完成（2026-11-09，见 [fixed_20261109103135.md](./fixed_20261109103135.md)）**：~~P19-012 → P19-018 → P19-032 → P19-017 → P19-021 → P19-022 → P19-024 → P19-026 → P19-027 → P19-028 → P19-029~~（**第十九轮 33 项就此全部清零**）
 
 长线课题（非缺陷）：商店价格曲线统一经济重平衡；后台表单的字段级 schema 化（把 `FormField` 升级为可声明枚举 / 引用 / 单位的完整契约）。
 
@@ -257,6 +152,7 @@
 
 | 轮次 | 归档 | 项数 |
 |------|------|------|
+| 2026-11-09（**第十九轮 第四批 + 第五批：在途互斥 / 引用完整性 / 数值健壮 / 卫生 15 项，本轮就此清零**——洗点三链路加 `applying` + store 侧 `washInFlight` 双层互斥且确认态在 `await` 前落定（洗点费不再按等级 ×10 重复扣、`learn` 循环不再交错）、坐骑改「先占位后扣款 + 失败回滚」并给按钮 pending 态（连点只扣一次）、引用图补 `config_skills` 三条边与套装 `parts.itemId` 边（删技能不再静默掏空 Boss 技能池、删套装部件不再把套装永久卡在 N-1）、技能 `persist` 对 pending 条目做 `skillRanks` 字段级合并（模板缺失窗口不再丢 rank）、装备 `grip` 收口为 `subtype` 派生并对脏列去重上报（双手武器不再白拿副手一个槽）、成长六入口 `toFiniteAmount` / `toNonNegativeAmount` 收敛 + `fromStorageFormat` 读取侧净化（NaN 经验永久停摆升级线根治、已污染存档可自愈）、探索新增不被视线清除的 `hiddenRoom` 身份字段（隐藏房间翻倍奖励真正生效）、区域通关改「先落库成功再发奖」并在失败时回滚标记 + 中文提示（通关奖励不再重复发放）、删除零读路径 `BALANCED_HEAL_CHANCE` 并同步文档为「低血必定治疗」、重置全部配置确认文案插值真实表数、删除 `adminService.clear` 死 API（缓存失效入口回归唯一）、备份缺 `characters` 却带角色键控记录时整单拒绝（不再隐式裁光背包 / 装备 / 技能 / 探索）、天赋面板预设读写补 try/catch 且改「先落库再提交内存」、放弃任务补拒绝提示 + `busy` 互斥 + 关闭清 `questId`、新增 `jsonFieldSchema` 路径式取值门禁（`TALENT_EFFECT_TYPES` 改运行时单源，效果类型写错在保存时即报错而非运行时静默丢效果）；新增 4 测试文件 70 用例，`vitest run` 255 文件 / 7056 用例全绿） | [fixed_20261109103135.md](./fixed_20261109103135.md) | 15 |
 | 2026-11-07（**第十九轮 第三批：配置变更后的缓存与可自愈性 7 项**——`configCache` 新增 `refresh(type)` 把「失效 + 回填」合一（后台四写库入口的天赋 / 被动 / 套装三表不再只失效，同步 getter 不再长期返回空集；回填失败只上报不抛出）、`invalidateConfigCache` 按表名分三类通道（config 表 `refresh` / 物品表统一缓存 + 背包重载 / 阵营·种族·职业广播 `GAME_DATA_UPDATED`，补上 admin 侧原本零命中的 eventBus）、`GameBootstrap.dispose` 移出 `useBaseStore()`（监听由应用级 `App.vue` 注册，会话级注销会让 baseStore 第一次退出主菜单后永久失聪）、`normalizeAllocations` 补 `dropped` + `droppedStats` 并把「存在性过滤」纳入差额来源（失效天赋的历史 `stat_bonus` 按全局索引回退，条目删除时一律上报，根治属性永久虚高）、套装 `appliedSetBonuses` 随 `char_equipment` 落库 + 读档 `restoreAppliedBonuses` 走键级 diff（后台改档位数值后双向自愈，无快照旧存档回退旧口径）、character store 订阅 `GAME_DATA_UPDATED` 重派生 `raceBonus` / `classBonus` 与三份基础快照（改配置后无需重登）、`addItemTemplate` / `removeItemTemplate` 的失效点移到写库之后（旧快照不再回填统一缓存）；净增 28 用例，`vitest run` 251 文件 / 6986 用例全绿） | [fixed_20261107161931.md](./fixed_20261107161931.md) | 7 |
 | 2026-11-07（**第十九轮 第二批：存档生命周期与串档 5 项**——宠物养成拆为「战斗级 `reset()` 保留 / 角色级 `resetForCharacter()` 清空」两级口径 + `importPetData` 空数据即重置 + `persistCharacter` 每次把 provider 结果写回 `character.petData`（根治新角色继承上一角色养成、重挂回退到登录快照）、商店 `doInit` 改整体替换语义（不再以旧 Map 为基底增量 set，根治角色 B 按 A 的卖价买回 A 出售物品的跨角色复制）、`shopDbService.deleteCharacterShopData` 并入 `cascadeDeleteCharacter`（8→9 项，只删本角色行不动无归属公共行）、探索 store 抽 `clearRuntimeState()` 由 init 无存档分支 / `reset` / `dispose` 三处共用（原三份清理口径各不相同、漏清区域配置与商店分配）、`selectCharacter` 加 `selectInFlight` 单飞锁 + `App.vue` `selectingCharacter` 重入守卫（根治重复广播 `CHARACTER_LOGOUT` 与「点 A 进 B」交错竞态）；净增 9 用例，`vitest run` 251 文件 / 6958 用例全绿） | [fixed_20261107155809.md](./fixed_20261107155809.md) | 5 |
 | 2026-11-07（**第十九轮 第一批：战斗核心 6 项**——先攻表重建遵守「已行动前缀不动」不变量（新增单位只进待行动后缀，索引按当前行动单位重定位，与 `resortPendingInitiative` 收敛为同一套语义，根治同一回合敌方双倍行动）、治疗技能返回 `finalHeal` 并补 `healType`（UI 优先采信 `healType`，与 P14-902 物品侧口径拉平）、敌人回合控制判定前移到阶段机制与冷却推进之前（被控 Boss 不再触发 `arena_hazard` / `summon_*` / `split`，冷却照常推进并写入注释与用例）、宠物暴击改走 `critCalc.resolveCritMultiplier` 共享通道（吃 `crit_damage_multiplier` 词条 + 4 倍上限，取整改「先合区取整 → 乘暴击 → 再取整」）、Boss `healing_zone` 改走 `bossCtx.healEnemy` 并按实际增量写日志（满血不回血也不播报）、buff/debuff 分类收口到 effects 层 `BUFF_EFFECT_TYPES` / `DEBUFF_EFFECT_TYPES` 单源（删除 pets 层 `PET_BUFF_EFFECT_TYPES`，驱散 / 战斗弹窗 / 宠物状态条四处共用，`thorn` / `defend_stance` 归增益、`taunt` 归减益）；新增 1 测试文件 7 用例 + 既有 19 用例，`vitest run` 251 文件 / 6949 用例全绿） | [fixed_20261107151739.md](./fixed_20261107151739.md) | 6 |
