@@ -395,6 +395,59 @@ describe('useSkillStore - 技能 Store', () => {
       expect(savedSkills).toContain('unknown_id');
     });
 
+    it('P19-017：pending 条目的 rank 在整行覆盖写中不丢失（与存档 rankMap 字段级合并）', async () => {
+      const s1 = makeSkill({ id: 's1' });
+      vi.mocked(skillsDbService.getSkillTemplatesByClass).mockResolvedValue([s1]);
+      vi.mocked(skillsDbService.getSkillsData).mockResolvedValue({
+        characterId: 'char_1',
+        skills: ['s1', 'ghost'],
+        skillBar: emptySkillBar(),
+        currentClass: 'warrior',
+        updatedAt: 0,
+        // ghost 模板缺失进入 pendingSkillIds，其 rank 3 不在 skills.value 中
+        skillRanks: { s1: 1, ghost: 3 },
+      });
+
+      const store = useSkillStore();
+      mocks.gameStore.currentCharacterId = 'char_1';
+      await store.initialize('char_1');
+
+      // 触发 persist
+      const s2 = makeSkill({ id: 's2', name: '新技能' });
+      store.skillTemplates.set('s2', s2);
+      await store.learnSkill('s2');
+
+      const saveCalls = vi.mocked(skillsDbService.saveSkillsData).mock.calls;
+      const saved = saveCalls[saveCalls.length - 1][0];
+      // pending ID 仍写回 skills，且等级表保留其原 rank 3（不被整行覆盖丢弃）
+      expect(saved.skills).toContain('ghost');
+      expect(saved.skillRanks).toEqual({ s1: 1, s2: 1, ghost: 3 });
+    });
+
+    it('P19-017：已学技能升级后的 rank 以内存为准覆盖存档快照（pending 合并不得回退等级）', async () => {
+      mocks.characterStore.level = 5;
+      const s1 = makeSkill({ id: 's1' });
+      vi.mocked(skillsDbService.getSkillTemplatesByClass).mockResolvedValue([s1]);
+      vi.mocked(skillsDbService.getSkillsData).mockResolvedValue({
+        characterId: 'char_1',
+        skills: ['s1', 'ghost'],
+        skillBar: emptySkillBar(),
+        currentClass: 'warrior',
+        updatedAt: 0,
+        skillRanks: { s1: 1, ghost: 3 },
+      });
+
+      const store = useSkillStore();
+      mocks.gameStore.currentCharacterId = 'char_1';
+      await store.initialize('char_1');
+      await store.upgradeSkill('s1');
+
+      const saveCalls = vi.mocked(skillsDbService.saveSkillsData).mock.calls;
+      const saved = saveCalls[saveCalls.length - 1][0];
+      // 内存中 s1 已升到 2 级，存档快照只用于补 pending 条目，不回退已解析技能的等级
+      expect(saved.skillRanks).toEqual({ s1: 2, ghost: 3 });
+    });
+
     it('使用 characterStore.getCharacterId() 作为默认 charId', async () => {
       vi.mocked(skillsDbService.getSkillTemplatesByClass).mockResolvedValue([]);
       vi.mocked(skillsDbService.getMonsterSkillTemplates).mockResolvedValue([]);

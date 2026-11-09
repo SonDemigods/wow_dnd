@@ -47,6 +47,16 @@ export function useSkillState() {
   const pendingSkillIds = ref<string[]>([]);
 
   /**
+   * P19-017：本次 initialize 读到的存档等级表（skillId → rank）原样快照。
+   *
+   * persist 的 skillRanks 只能从 `skills.value` 构造，而 pendingSkillIds 中的技能
+   * （模板仍缺失）不在 `skills.value` 里 —— 整行覆盖写会把这些 ID 的等级一并丢掉，
+   * 模板回归后按默认 1 恢复，`1+(N-1)×0.1` 的效果缩放与按 rank 计算的技能点双双回退。
+   * 保留原快照供 persist 做字段级合并（pending ID 沿用存档原值）。
+   */
+  let persistedSkillRanks: Record<string, number> = {};
+
+  /**
    * P15-410：本次 initialize 读到的存档职业（char_skills.currentClass）。
    *
    * 门禁依据：与实时 `characterStore.classId` 不一致时（角色数据尚未加载完成，classId
@@ -187,6 +197,14 @@ export function useSkillState() {
       for (const s of skills.value) {
         skillRanks[s.id] = s.rank ?? 1;
       }
+      // P19-017 修复：pending 条目（模板仍缺失的已学 ID）不在 skills.value 中，
+      // 若只从 skills 构造等级表，整行覆盖写会把它们的 rank 一并丢弃（模板回归后等级
+      // 静默重置为 1）。与 initialize 读到的存档等级表做字段级合并，pending ID 沿用原值。
+      for (const pendingId of pendingSkillIds.value) {
+        if (skillRanks[pendingId] === undefined && persistedSkillRanks[pendingId] !== undefined) {
+          skillRanks[pendingId] = persistedSkillRanks[pendingId];
+        }
+      }
       await skillsDbService.saveSkillsData({
         characterId: charId,
         skills: skillIds,
@@ -303,6 +321,8 @@ export function useSkillState() {
       pendingSkillIds.value = missing;
       // P17-010：恢复技能等级。必须浅拷贝模板对象——直接引用模板并写 rank 会污染模板缓存
       const rankMap = data.skillRanks ?? {};
+      // P19-017：留存存档等级表快照，供 persist 为 pending 条目回填原等级
+      persistedSkillRanks = { ...rankMap };
       skills.value = resolved.map(s => {
         const raw = rankMap[s.id];
         const rank = typeof raw === 'number' && Number.isFinite(raw)
@@ -384,6 +404,8 @@ export function useSkillState() {
     skillTemplates.value = new Map();
     monsterSkillTemplates.value = new Map();
     cooldowns.value = {};
+    // P19-017：清空存档等级表快照，避免把上一角色的 pending 等级合并进新角色存档
+    persistedSkillRanks = {};
     // P15-410：清空职业门禁基准，避免残留上一次角色的判定结果
     persistedClass.value = null;
     // P15-421：清空归属基准与去重标记，避免残留上一次角色的判定结果
