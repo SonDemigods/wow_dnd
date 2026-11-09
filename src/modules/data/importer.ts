@@ -305,9 +305,44 @@ export class ImportService implements IImportService {
    * （bulkPut 按记录自身 characterId 落库）。导入前逐条校验记录归属，
    * 违规记录跳过并经 errorHandler 上报；gameState.currentCharacterId
    * 指向不存在角色时置空。
+   *
+   * P19-029 修复：`characters` 字段缺失（undefined/null/非对象）时不再把"字段缺失"
+   * 折成空集合（`data.characters ?? {}`）。原实现下全部角色键控记录都被判为
+   * "不属于备份内任何角色"而裁剪干净，随后 bulkPutIfPresent 的 clear + bulkPut(空)
+   * 会清空 char_inventory / char_equipment / char_skills / char_exploration /
+   * char_quests / runtime_adventureLogs —— 与 P15-900「备份缺字段不清库」的既定语义
+   * 相反，且上报原因是误导性的"记录不属于备份内任何角色"。
+   * 现按两条口径处理：缺失却仍带角色键控记录 → 备份结构无效，返回错误由调用方整单拒绝
+   * （既不静默清库，也不放行无法校验归属的记录）；缺失且角色键控字段全空 → 返回 null
+   * 跳过校验正常导入（与 char_data 自身"缺字段即跳过保留"口径一致）。
+   * `characters` 存在但为空对象属合法快照语义（备份确实不含角色），仍按原样裁剪。
+   *
+   * @returns 备份结构无效时返回可直接展示给用户的拒绝原因；否则返回 null
    */
-  private stripForeignCharacterRecords(data: BackupData): void {
-    const allowedIds = new Set(Object.keys(data.characters ?? {}));
+  private stripForeignCharacterRecords(data: BackupData): string | null {
+    // 声明为 unknown：类型上 characters 必填，但导入链路对旧/手工编辑备份不做类型保证
+    const characters: unknown = data.characters;
+    if (!characters || typeof characters !== 'object' || Array.isArray(characters)) {
+      // 角色键控字段：Record 形状的键即 characterId，数组形状的 element.characterId 即归属
+      const carrierFields: Array<keyof BackupData> = [
+        'inventory',
+        'equipment',
+        'skills',
+        'exploration',
+        'quests',
+        'adventureLog',
+      ];
+      const hasRows = (value: unknown): boolean => {
+        if (Array.isArray(value)) return value.length > 0;
+        return !!value && typeof value === 'object' && Object.keys(value).length > 0;
+      };
+      const carriers = carrierFields.filter((field) => hasRows(data[field]));
+      if (carriers.length > 0) {
+        return `备份缺少 characters 字段，却仍带有 ${carriers.join(' / ')} 记录，无法校验记录归属，已拒绝导入`;
+      }
+      return null;
+    }
+    const allowedIds = new Set(Object.keys(characters as Record<string, unknown>));
     const report = (storeName: string, ids: string[]) => {
       errorHandler.report(
         new Error(`记录不属于备份内任何角色，已跳过导入: ${ids.join(', ')}`),
@@ -358,6 +393,7 @@ export class ImportService implements IImportService {
       report('gameState', [String(gs.currentCharacterId)]);
       gs.currentCharacterId = null;
     }
+    return null;
   }
 
   /**
@@ -426,7 +462,12 @@ export class ImportService implements IImportService {
     }
 
     // P15-903 修复：写库前做角色归属校验，剔除注入的孤立/越权角色记录
-    this.stripForeignCharacterRecords(data);
+    // P19-029 修复：characters 缺失而角色键控字段非空属备份结构无效，整单拒绝（不触碰任何表）
+    const ownershipError = this.stripForeignCharacterRecords(data);
+    if (ownershipError) {
+      errorHandler.report(new Error(ownershipError), '导入归属校验前置拒绝');
+      return { success: false, error: ownershipError, importedStores, skippedStores };
+    }
 
     try {
       await db.transaction(
