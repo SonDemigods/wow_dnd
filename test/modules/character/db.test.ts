@@ -14,11 +14,12 @@
  *  - 不 mock db service，确保 put/get/delete/toArray 真实执行
  */
 import 'fake-indexeddb/auto';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { characterDbService } from '@/modules/character/db';
 import { db } from '@/modules/data/core';
 import { POINTS_PER_LEVEL } from '@/config/character';
 import { getExpForLevel } from '@/utils/calculations';
+import { errorReporter } from '@/utils/errorReport';
 import type {
   Character,
   CharacterListItem,
@@ -362,6 +363,65 @@ describe('CharacterDbService - 角色数据层（fake-indexeddb 真实 CRUD）',
       // 字段名反向映射：baseStats → stats
       expect(character.stats).toEqual({ str: 20, dex: 15, con: 18, int: 12, wis: 10, cha: 16 });
       expect(character.gold).toBe(250);
+    });
+
+    // -------------------- P19-021：读取侧数值净化（污染存档可自愈） --------------------
+    it('P19-021：exp 为 NaN 的污染存档读回 0，升级线可继续', () => {
+      const storage = makeStorageData({ characterId: 'char-nan-exp', name: '污染档-经验', exp: NaN });
+
+      const character = characterDbService.fromStorageFormat(storage);
+
+      expect(character.exp).toBe(0);
+      expect(Number.isFinite(character.exp)).toBe(true);
+    });
+
+    it('P19-021：currentMp 为 +Infinity 时夹回上限（MP 不再永久锁死在上限）', () => {
+      const storage = makeStorageData({
+        characterId: 'char-inf-mp', name: '污染档-法力', currentMp: Infinity, maxMp: 55,
+      });
+
+      const character = characterDbService.fromStorageFormat(storage);
+
+      expect(character.mana).toBe(55);
+      expect(character.maxMana).toBe(55);
+    });
+
+    it('P19-021：上限被污染时以当前值兜底，不把角色打成 0 血 / 0 蓝', () => {
+      const storage = makeStorageData({
+        characterId: 'char-nan-max', name: '污染档-上限',
+        currentHp: 60, maxHp: NaN, currentMp: 20, maxMp: NaN,
+      });
+
+      const character = characterDbService.fromStorageFormat(storage);
+
+      expect(character.maxHp).toBe(60);
+      expect(character.hp).toBe(60);
+      expect(character.maxMana).toBe(20);
+      expect(character.mana).toBe(20);
+    });
+
+    it('P19-021：净化事件被上报且同一角色同一字段只报一次', () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const dirty = { characterId: 'char-report', name: '污染档-上报', gold: NaN };
+
+      characterDbService.fromStorageFormat(makeStorageData(dirty));
+      characterDbService.fromStorageFormat(makeStorageData(dirty));
+
+      const calls = reportSpy.mock.calls.filter(c => String(c[2]?.context).includes('P19-021'));
+      expect(calls).toHaveLength(1);
+      reportSpy.mockRestore();
+    });
+
+    it('P19-021：正常存档数值不被净化逻辑改动', () => {
+      const storage = makeStorageData({ characterId: 'char-clean', name: '干净档' });
+
+      const character = characterDbService.fromStorageFormat(storage);
+
+      expect(character.level).toBe(storage.level);
+      expect(character.exp).toBe(storage.exp);
+      expect(character.gold).toBe(storage.gold);
+      expect(character.hp).toBe(storage.currentHp);
+      expect(character.mana).toBe(storage.currentMp);
     });
 
     it('toStorageFormat → fromStorageFormat 往返一致（除时间戳外）', () => {

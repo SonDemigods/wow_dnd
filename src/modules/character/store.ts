@@ -60,6 +60,39 @@ export function setCharacterStoreToast(show: ((options: ToastOptions) => void) |
   storeToast = show;
 }
 
+/**
+ * P19-021：变更入口的入参净化 —— 收敛为有限整数（保留符号）
+ *
+ * 各变更入口的门禁写作 `amount <= 0`，而 `NaN <= 0`、`Infinity <= 0` 均为 false，
+ * 脏入参会原样穿过门禁写进角色数据并落库：
+ * - NaN 让 applyExpGain 的升级 while 条件与满级归零分支双双失配，经验线永久停摆
+ *   （此后任何正数相加仍为 NaN，重载也不能恢复）；
+ * - Infinity 直接落库，此后 `Math.min(Infinity, 上限)` 恒为上限，资源系统被永久钳死。
+ * 统一在此收敛：非有限值（NaN / ±Infinity）按 0 处理（等于该次变更不发生）并中文告警，
+ * 有限值取整（截断小数），使脏数据在结构上无法进入状态与存档。
+ *
+ * @param amount - 原始入参
+ * @param label - 中文入口名（用于告警文案定位调用方）
+ * @returns 有限整数
+ */
+function toFiniteAmount(amount: number, label: string): number {
+  if (!Number.isFinite(amount)) {
+    console.warn(`[角色] ${label}入参不是有限数值（${String(amount)}），已按 0 处理`);
+    return 0;
+  }
+  return Math.trunc(amount);
+}
+
+/**
+ * P19-021：非负变更入口的入参净化（在 toFiniteAmount 之上再夹到非负）
+ *
+ * 适用于"金额/伤害/治疗"这类语义上恒为正的入参：负数与 0 同样按"该次变更不发生"处理，
+ * 与既有 `amount <= 0` 早退门禁同口径。
+ */
+function toNonNegativeAmount(amount: number, label: string): number {
+  return Math.max(0, toFiniteAmount(amount, label));
+}
+
 export const useCharacterStore = defineStore('character', () => {
   // ==================== 响应式状态（Store 是唯一数据源） ====================
   // P3-116 修复：currentCharacterId 收敛到 GameStore，characterStore 通过只读 computed 代理访问。
@@ -632,23 +665,27 @@ export const useCharacterStore = defineStore('character', () => {
 
   /** 受到伤害（供其他模块直接调用，BIZ-9：仅扣血，死亡处理由调用方触发） */
   async function takeDamage(amount: number): Promise<void> {
-    if (!character.value || amount <= 0) return;
+    // P19-021：入参先净化——NaN / Infinity 都能穿过 `amount <= 0` 门禁把 hp 写成脏值并落库
+    const damage = toNonNegativeAmount(amount, '受到伤害');
+    if (!character.value || damage <= 0) return;
     // P15-101 修复：applyHpChange 以存储的原始 character.maxHp 封顶，
     // 形态倍率 >1（如熊 1.3）时当前 hp 可能高于原始 maxHp，直接用原始值封顶会把
     // 形态额外生命池在受伤时错误削平。以有效 maxHp（乘倍率后）参与封顶，再还原原始上限。
     const originalMaxHp = character.value.maxHp;
-    const updated = applyHpChange({ ...character.value, maxHp: maxHp.value }, -amount);
+    const updated = applyHpChange({ ...character.value, maxHp: maxHp.value }, -damage);
     character.value = { ...updated, maxHp: originalMaxHp };
     await persistCharacter();
   }
 
   /** 获得生命恢复（供其他模块直接调用） */
   async function receiveHeal(amount: number): Promise<void> {
-    if (!character.value || amount <= 0) return;
+    // P19-021：同 takeDamage，脏入参会把 hp 写成脏值并落库
+    const healAmount = toNonNegativeAmount(amount, '获得治疗');
+    if (!character.value || healAmount <= 0) return;
     // P15-101 修复：同 takeDamage，以有效 maxHp（乘形态倍率后）封顶，
     // 否则形态额外生命池治疗无法回满（applyHpChange 会卡在原始 maxHp）。
     const originalMaxHp = character.value.maxHp;
-    const healed = applyHpChange({ ...character.value, maxHp: maxHp.value }, amount);
+    const healed = applyHpChange({ ...character.value, maxHp: maxHp.value }, healAmount);
     character.value = { ...healed, maxHp: originalMaxHp };
     await persistCharacter();
   }
@@ -666,7 +703,11 @@ export const useCharacterStore = defineStore('character', () => {
   /** 获得/消耗法力值（供其他模块直接调用） */
   async function changeMp(amount: number): Promise<void> {
     if (!character.value) return;
-    character.value = applyMpChange(character.value, amount);
+    // P19-021 修复：法力变更允许负值（法力损失），故只净化为有限整数。
+    // 原实现无任何校验，changeMp(+Infinity) 会把 currentMp 写成 Infinity 落库，
+    // 重载后 applyMpChange 的 Math.min(Infinity, maxMana) 恒为上限，MP 系统被永久破坏。
+    const mpDelta = toFiniteAmount(amount, '法力变更');
+    character.value = applyMpChange(character.value, mpDelta);
     await persistCharacter();
   }
 
@@ -681,9 +722,12 @@ export const useCharacterStore = defineStore('character', () => {
 
   /** 获得经验值（供其他模块直接调用） */
   async function gainExp(amount: number): Promise<void> {
-    if (!character.value || amount <= 0) return;
+    // P19-021 修复：NaN 会让 applyExpGain 的升级 while 条件与满级归零分支双双失配，
+    // NaN 落库后经验线永久停摆；Infinity 同样直接污染 exp 并被持久化。
+    const expAmount = toNonNegativeAmount(amount, '获得经验');
+    if (!character.value || expAmount <= 0) return;
 
-    const { character: updated, leveledUp } = applyExpGain(character.value, amount);
+    const { character: updated, leveledUp } = applyExpGain(character.value, expAmount);
     const oldLevel = character.value.level;
     character.value = updated;
     await persistCharacter();
@@ -699,15 +743,19 @@ export const useCharacterStore = defineStore('character', () => {
 
   /** 获得金币（供其他模块直接调用） */
   async function gainGold(amount: number): Promise<void> {
-    if (!character.value || amount <= 0) return;
-    character.value = applyGoldChange(character.value, amount);
+    // P19-021：同 gainExp，脏入参会把 gold 写成脏值并落库
+    const goldAmount = toNonNegativeAmount(amount, '获得金币');
+    if (!character.value || goldAmount <= 0) return;
+    character.value = applyGoldChange(character.value, goldAmount);
     await persistCharacter();
   }
 
   /** 花费金币 */
   async function spendGold(amount: number): Promise<boolean> {
-    if (!character.value || !canAffordGold(character.value, amount)) return false;
-    character.value = applyGoldChange(character.value, -amount);
+    // P19-021：净化后再判定，避免 NaN / Infinity 进入 canAffordGold 与金币变更
+    const cost = toNonNegativeAmount(amount, '花费金币');
+    if (!character.value || !canAffordGold(character.value, cost)) return false;
+    character.value = applyGoldChange(character.value, -cost);
     await persistCharacter();
     return true;
   }

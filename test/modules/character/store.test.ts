@@ -1304,6 +1304,92 @@ describe('useCharacterStore - 角色 Store', () => {
     });
   });
 
+  // -------------------- P19-021：变更入口的脏入参收敛 --------------------
+  describe('P19-021：变更入口对 NaN / 负数 / Infinity 入参的收敛', () => {
+    /** 脏入参三类：NaN（穿过 `<= 0` 门禁）、负数、±Infinity */
+    const dirtyValues = [NaN, -100, Infinity, -Infinity];
+
+    it('gainExp：脏入参不进入 applyExpGain，exp 保持有限且不落库', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const store = setupLoggedInStore(makeChar({ exp: 50 }));
+
+      for (const value of dirtyValues) await store.gainExp(value);
+
+      expect(applyExpGain).not.toHaveBeenCalled();
+      expect(store.character?.exp).toBe(50);
+      expect(Number.isFinite(store.character?.exp ?? NaN)).toBe(true);
+      expect(characterDbService.saveCharacterData).not.toHaveBeenCalled();
+      // 仅非有限值告警（NaN / ±Infinity），负数走既有 `<= 0` 静默门禁
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('获得经验'));
+      warnSpy.mockRestore();
+    });
+
+    it('gainGold / spendGold：脏入参不改变金币，金币保持有限且不落库', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const store = setupLoggedInStore(makeChar({ gold: 100 }));
+
+      for (const value of dirtyValues) {
+        await store.gainGold(value);
+        expect(await store.spendGold(value)).toBe(false);
+      }
+
+      expect(applyGoldChange).not.toHaveBeenCalled();
+      expect(store.character?.gold).toBe(100);
+      expect(Number.isFinite(store.character?.gold ?? NaN)).toBe(true);
+      expect(characterDbService.saveCharacterData).not.toHaveBeenCalled();
+      warnSpy.mockRestore();
+    });
+
+    it('takeDamage / receiveHeal：脏入参不改变生命值，hp 保持有限', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const store = setupLoggedInStore(makeChar({ hp: 80, maxHp: 100 }));
+
+      for (const value of dirtyValues) {
+        await store.takeDamage(value);
+        await store.receiveHeal(value);
+      }
+
+      expect(applyHpChange).not.toHaveBeenCalled();
+      expect(store.character?.hp).toBe(80);
+      expect(Number.isFinite(store.character?.hp ?? NaN)).toBe(true);
+      expect(characterDbService.saveCharacterData).not.toHaveBeenCalled();
+      warnSpy.mockRestore();
+    });
+
+    it('changeMp(+Infinity)：mana 不被写成 Infinity，后续变更仍按正常上限生效', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const store = setupLoggedInStore(makeChar({ mana: 30, maxMana: 50 }));
+
+      await store.changeMp(Infinity);
+
+      // 净化后按 0 处理：mana 未被永久钳死在上限
+      expect(Number.isFinite(store.character?.mana ?? NaN)).toBe(true);
+      expect(store.character?.mana).toBe(30);
+      await store.changeMp(5);
+      expect(store.character?.mana).toBe(35);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('法力变更'));
+      warnSpy.mockRestore();
+    });
+
+    it('changeMp(-Infinity)：mana 不被写成负无穷，保持有限', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const store = setupLoggedInStore(makeChar({ mana: 30, maxMana: 50 }));
+
+      await store.changeMp(-Infinity);
+      await store.changeMp(NaN);
+
+      expect(Number.isFinite(store.character?.mana ?? NaN)).toBe(true);
+      expect(store.character?.mana).toBe(30);
+      warnSpy.mockRestore();
+    });
+
+    it('小数入参按截断取整后生效（与配置口径一致，不产生小数资源）', async () => {
+      const store = setupLoggedInStore(makeChar({ gold: 100 }));
+      await store.gainGold(12.9);
+      expect(applyGoldChange).toHaveBeenCalledWith(expect.objectContaining({ gold: 100 }), 12);
+    });
+  });
+
   // -------------------- Actions：经验值 --------------------
   describe('Actions：gainExp', () => {
     it('不升级时只增加经验、持久化、不 emit LEVEL_UP', async () => {

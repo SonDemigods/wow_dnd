@@ -13,6 +13,50 @@ import { toRawData } from '../../utils';
 import { POINTS_PER_LEVEL } from '@/config/character';
 import { getExpForLevel } from '@/utils/calculations';
 import { computeEffectiveStats, recalculateHpMp } from './service';
+import { errorReporter } from '@/utils/errorReport';
+
+/**
+ * P19-021：读取侧的数值字段净化
+ *
+ * 写入侧（`character/store.ts` 的 `gainExp` / `gainGold` / `takeDamage` / `changeMp` 等入口）
+ * 已统一收口为「非有限值按 0 处理」，但那只能阻止**新**污染：修复上线前已落库的
+ * NaN / Infinity 仍会让升级线永久停摆（NaN 相加永远是 NaN）、MP 永久锁死在上限，
+ * 重载也不恢复。故读档时再做一次兜底，使已污染存档可自愈，并把来源上报以便排查。
+ */
+const sanitizedFields = new Set<string>();
+
+function sanitizeNumeric(
+  roleId: string,
+  field: string,
+  value: number | undefined | null,
+  fallback: number
+): number {
+  if (Number.isFinite(value as number)) return value as number;
+  const key = `${roleId}|${field}`;
+  if (!sanitizedFields.has(key)) {
+    sanitizedFields.add(key);
+    errorReporter.report(
+      new Error(`角色存档 ${field} 为非有限值（${String(value)}），读档时已按 ${fallback} 净化`),
+      'manual',
+      { context: `P19-021 存档数值净化：${roleId}.${field}` },
+    );
+  }
+  return fallback;
+}
+
+/**
+ * 当前值兜底：非有限 → 上限（`sanitizeNumeric` 负责上报），再夹进 [0, 上限]
+ * 避免净化后反而出现负值 / 超上限
+ */
+function sanitizeCurrent(
+  roleId: string,
+  field: string,
+  value: number | undefined | null,
+  max: number
+): number {
+  const raw = sanitizeNumeric(roleId, field, value, max);
+  return Math.min(Math.max(raw, 0), max);
+}
 
 /**
  * 角色数据层服务
@@ -244,8 +288,29 @@ export class CharacterDbService {
     const createZeroStats = (): Stats => ({ str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 });
     const isOldSave = storage.potionStats === undefined;
 
+    // P19-021：数值字段兜底净化（详见文件头 sanitizeNumeric / sanitizeCurrent 的说明）。
+    // 上限被污染时以「当前值」兜底而非直接归零，避免净化本身把角色打成 0 血 / 0 蓝。
+    const saveKey = storage.name ?? '未知角色';
+    const level = sanitizeNumeric(saveKey, 'level', storage.level, 1);
+    const exp = sanitizeNumeric(saveKey, 'exp', storage.exp, 0);
+    const gold = sanitizeNumeric(saveKey, 'gold', storage.gold, 0);
+    // 未分配点数保留「字段缺失」语义（旧存档迁移分支要靠 undefined 补发点数）
+    const unallocatedPointsSave = storage.unallocatedPoints === undefined
+      ? undefined
+      : sanitizeNumeric(saveKey, 'unallocatedPoints', storage.unallocatedPoints, 0);
+    const maxHpSave = sanitizeNumeric(
+      saveKey, 'maxHp', storage.maxHp,
+      Number.isFinite(storage.currentHp) ? storage.currentHp : 0
+    );
+    const maxManaSave = sanitizeNumeric(
+      saveKey, 'maxMp', storage.maxMp,
+      Number.isFinite(storage.currentMp) ? storage.currentMp : 0
+    );
+    const hpSave = sanitizeCurrent(saveKey, 'currentHp', storage.currentHp, maxHpSave);
+    const manaSave = sanitizeCurrent(saveKey, 'currentMp', storage.currentMp, maxManaSave);
+
     // 旧存档反推 baseStats：剥离 (level - 1) 的等级加成
-    const levelBonus = storage.level - 1;
+    const levelBonus = level - 1;
     const migratedBaseStats: Stats = isOldSave
       ? {
           str: Math.max(1, storage.baseStats.str - levelBonus),
@@ -262,15 +327,15 @@ export class CharacterDbService {
       factionId: storage.factionId as FactionType,
       raceId: storage.raceId as RaceType,
       classId: storage.classId as ClassType,
-      level: storage.level,
-      exp: storage.exp,
+      level,
+      exp,
       // P15-115 修复：满级以 null 落盘（Infinity 无法 JSON 序列化），读取侧按等级还原
       // getExpForLevel(level + 1)：满级得到 Infinity（满级语义），异常缺失值也回到正确档位
-      expToNextLevel: storage.expToNextLevel ?? getExpForLevel(storage.level + 1),
-      hp: storage.currentHp,
-      maxHp: storage.maxHp,
-      mana: storage.currentMp,
-      maxMana: storage.maxMp,
+      expToNextLevel: storage.expToNextLevel ?? getExpForLevel(level + 1),
+      hp: hpSave,
+      maxHp: maxHpSave,
+      mana: manaSave,
+      maxMana: maxManaSave,
       stats: migratedBaseStats,
       // 四层属性：旧存档迁移为默认值，新存档直接使用
       potionStats: storage.potionStats ?? createZeroStats(),
@@ -280,9 +345,9 @@ export class CharacterDbService {
       // 此时若直接以补发值覆盖 unallocatedPoints，玩家已持有的点数会被一并剥离（二次损失）。
       // 取 max(补发值, 存档已有值) 保证迁移"只补不扣"。新存档（含 potionStats）保持原语义。
       unallocatedPoints: isOldSave
-        ? Math.max(storage.unallocatedPoints ?? 0, levelBonus * POINTS_PER_LEVEL)
-        : storage.unallocatedPoints ?? levelBonus * POINTS_PER_LEVEL,
-      gold: storage.gold,
+        ? Math.max(unallocatedPointsSave ?? 0, levelBonus * POINTS_PER_LEVEL)
+        : unallocatedPointsSave ?? levelBonus * POINTS_PER_LEVEL,
+      gold,
       // 坐骑配置：旧存档缺失时迁移为全 null（5 档未选）；新存档直接使用
       // 旧存档即使有 mountChoices 也无需重算 bonus（store 加载时由 selectCharacter 重建 bonusStats）
       mountChoices: storage.mountChoices ?? [null, null, null, null, null],
