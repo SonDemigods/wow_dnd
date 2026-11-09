@@ -292,7 +292,9 @@ export const useExplorationStore = defineStore('exploration', () => {
       explorationComplete.value = true;
       // P15-612 修复：探索完成回写大地图 completedZones（FR-EXP-010"任一条件"完成语义）
       if (currentAreaId.value) {
-        useMapStore().markZoneCompleted(currentAreaId.value);
+        // P19-024：markZoneCompleted 内部改「先落库成功再发奖」，本处不消费结果，
+        // 落库失败已在 map store 内回滚通关标记、上报并写日志，无需在此重复处理。
+        void useMapStore().markZoneCompleted(currentAreaId.value);
       }
     }
   }

@@ -457,19 +457,19 @@ describe('useMapStore - 地图 Store', () => {
       await store.initialize('c1');
       vi.mocked(mapDbService.saveMapState).mockClear();
 
-      store.markZoneCompleted('zone-a');
+      await store.markZoneCompleted('zone-a');
 
       expect(store.state.completedZones).toEqual(['zone-a']);
       expect(mapDbService.saveMapState).toHaveBeenCalledTimes(1);
     });
 
-    it('重复标记同一区域不重复追加，返回 null', () => {
+    it('重复标记同一区域不重复追加，返回 null', async () => {
       const store = useMapStore();
       store.$patch({
         state: { view: { zoomLevel: 1, panX: 0, panY: 0 }, completedZones: ['zone-a'] },
       });
 
-      const result = store.markZoneCompleted('zone-a');
+      const result = await store.markZoneCompleted('zone-a');
 
       expect(result).toBeNull();
       expect(store.state.completedZones).toEqual(['zone-a']);
@@ -480,7 +480,7 @@ describe('useMapStore - 地图 Store', () => {
       vi.mocked(computeZoneCompletionRewards).mockReturnValue({ gold: 60, exp: 120 });
 
       const store = useMapStore();
-      const result = store.markZoneCompleted('zone-a');
+      const result = await store.markZoneCompleted('zone-a');
 
       expect(result).not.toBeNull();
       expect(result!.rewards).toEqual({ gold: 60, exp: 120 });
@@ -491,6 +491,56 @@ describe('useMapStore - 地图 Store', () => {
       expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(60);
     });
 
+    it('P19-024：奖励发放发生在 completedZones 落库成功之后（先落库再发奖）', async () => {
+      vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'zone-a' }));
+      vi.mocked(computeZoneCompletionRewards).mockReturnValue({ gold: 30, exp: 90 });
+      mocks.gameStore.currentCharacterId = 'c1';
+      const store = useMapStore();
+
+      const pending = store.markZoneCompleted('zone-a');
+
+      // 落库尚未完成（safeSaveState 在 await 中）→ 奖励不得已发放
+      expect(mocks.characterStore.gainExp).not.toHaveBeenCalled();
+      expect(mocks.characterStore.gainGold).not.toHaveBeenCalled();
+      // 但通关标记已同步写入内存，落库窗口内的重复调用会被幂等门禁拦截
+      expect(store.state.completedZones).toEqual(['zone-a']);
+
+      await pending;
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(mocks.characterStore.gainExp).toHaveBeenCalledWith(90);
+      expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(30);
+    });
+
+    it('P19-024：落库失败时回滚 completedZones、不发奖、不解锁并写中文提示日志', async () => {
+      vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'zone-a', name: '测试区域' }));
+      vi.mocked(computeZoneCompletionRewards).mockReturnValue({ gold: 30, exp: 90 });
+      vi.mocked(getUnlockedZonesAfterCompletion).mockReturnValue(['zone-b']);
+      mocks.gameStore.currentCharacterId = 'c1';
+      vi.mocked(mapDbService.saveMapState).mockRejectedValueOnce(new Error('write fail'));
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+
+      const store = useMapStore();
+      const result = await store.markZoneCompleted('zone-a');
+
+      // 内存通关标记回滚到落库前，与 DB 保持一致（下次可重新触发通关）
+      expect(result).toBeNull();
+      expect(store.state.completedZones).toEqual([]);
+      expect(store.state.unlockedZones).toBeUndefined();
+      // 奖励与解锁日志均不产生
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(mocks.characterStore.gainExp).not.toHaveBeenCalled();
+      expect(mocks.characterStore.gainGold).not.toHaveBeenCalled();
+      expect(mocks.logStore.addLogEntry).not.toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('解锁新区域') })
+      );
+      // 用户可见的中文失败提示 + 上报
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('通关奖励暂未发放') })
+      );
+      expect(reportSpy).toHaveBeenCalled();
+      reportSpy.mockRestore();
+    });
+
     it('P17-015：奖励发放失败仅上报，不影响完成状态', async () => {
       vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'zone-a' }));
       vi.mocked(computeZoneCompletionRewards).mockReturnValue({ gold: 10, exp: 20 });
@@ -498,7 +548,7 @@ describe('useMapStore - 地图 Store', () => {
       const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
 
       const store = useMapStore();
-      const result = store.markZoneCompleted('zone-a');
+      const result = await store.markZoneCompleted('zone-a');
 
       expect(store.state.completedZones).toEqual(['zone-a']);
       expect(result!.rewards).toEqual({ gold: 10, exp: 20 });
@@ -509,13 +559,13 @@ describe('useMapStore - 地图 Store', () => {
       reportSpy.mockRestore();
     });
 
-    it('P17-015：通关解锁下一等级段区域（unlockedZones 写入）', () => {
+    it('P17-015：通关解锁下一等级段区域（unlockedZones 写入）', async () => {
       vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'zone-a' }));
       vi.mocked(computeZoneCompletionRewards).mockReturnValue({ gold: 0, exp: 0 });
       vi.mocked(getUnlockedZonesAfterCompletion).mockReturnValue(['zone-b', 'zone-c']);
 
       const store = useMapStore();
-      const result = store.markZoneCompleted('zone-a');
+      const result = await store.markZoneCompleted('zone-a');
 
       expect(result!.unlockedZoneIds).toEqual(['zone-b', 'zone-c']);
       expect(store.state.unlockedZones).toEqual(['zone-b', 'zone-c']);

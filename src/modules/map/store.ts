@@ -88,11 +88,18 @@ export const useMapStore = defineStore('map', () => {
   const getCurrentLocation = computed(() => currentLocation.value);
 
   // ==================== 持久化 ====================
-  /** 安全保存地图状态，捕获并记录错误，避免影响到调用方 */
-  async function safeSaveState(): Promise<void> {
-    if (!currentCharacterId.value) return;
+  /**
+   * 安全保存地图状态，捕获并记录错误，避免影响到调用方
+   *
+   * P19-024：返回值用于"落库是否成功"的判定 —— false 仅表示写库失败（调用方需感知，
+   * 如 markZoneCompleted 要据此回滚通关标记、拒绝发奖）；无当前角色时本就不落库，
+   * 内存态即会话态、不存在回滚与重复发奖问题，视为可继续（true）。
+   */
+  async function safeSaveState(): Promise<boolean> {
+    if (!currentCharacterId.value) return true;
     try {
       await mapDbService.saveMapState(currentCharacterId.value, state.value);
+      return true;
     } catch (err) {
       // P2 DB-5 修复：上报 errorReporter 便于运维监测，与 inventory/store.ts 的 persistInventory 模式一致
       console.error('[map] 保存地图状态失败:', err);
@@ -100,6 +107,7 @@ export const useMapStore = defineStore('map', () => {
         context: '地图状态持久化失败，UI 与 DB 状态可能不一致',
         characterId: currentCharacterId.value,
       });
+      return false;
     }
   }
 
@@ -291,10 +299,16 @@ export const useMapStore = defineStore('map', () => {
    * exploration 的 checkCompletion 依据 FR-EXP-010 "击败 Boss 或探索全部格子
    * （任一条件）即完成"调用本方法；exploration→map 无循环依赖。
    *
+   * P19-024 修复：改「先落库成功再发奖」。原实现 `void safeSaveState()` 既不等待也不感知
+   * 失败，写库失败时内存显示已通关而 DB 仍是未通关，下次登录该区域回到未通关、再通关一次
+   * 时幂等门禁不再拦截，通关奖励与解锁日志被重复发放。现在 completedZones 先同步写内存
+   * （落库窗口内的重复调用仍被幂等门禁拦截），落库成功后才解锁与发奖；落库失败则回滚
+   * 通关标记并写中文日志提示，本次不发奖、不解锁，玩家可重新触发通关。
+   *
    * @param zoneId - 已完成的区域 ID
-   * @returns 首次完成返回结算结果（奖励 + 新解锁区域）；重复完成返回 null
+   * @returns 首次完成返回结算结果（奖励 + 新解锁区域）；重复完成或落库失败返回 null
    */
-  function markZoneCompleted(zoneId: string): ZoneCompletionResult | null {
+  async function markZoneCompleted(zoneId: string): Promise<ZoneCompletionResult | null> {
     const completed = state.value.completedZones ?? [];
     if (completed.includes(zoneId)) return null;
     state.value.completedZones = [...completed, zoneId];
@@ -305,10 +319,21 @@ export const useMapStore = defineStore('map', () => {
       ? computeZoneCompletionRewards(location)
       : { gold: 0, exp: 0 };
 
+    // P19-024：通关标记先落库成功，才允许进入发奖与解锁（失败即回滚，避免重复发奖）
+    if (!(await safeSaveState())) {
+      state.value.completedZones = completed;
+      useLogStore().addLogEntry({
+        id: generateLogId(),
+        timestamp: Date.now(),
+        type: 'zone',
+        message: `区域通关未能保存：${location?.name ?? zoneId}，通关奖励暂未发放，请稍后重试`,
+        icon: 'game-icons:warning'
+      });
+      return null;
+    }
+
     // 通关 → 解锁下一等级段区域（内部含持久化与解锁日志）
     const unlockedZoneIds = unlockNextTierZones(zoneId);
-
-    void safeSaveState();
 
     // fire-and-forget 发放奖励（gainExp 内部处理升级），失败仅上报
     if (rewards.exp > 0) {
