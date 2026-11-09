@@ -321,4 +321,66 @@ describe('useFormValidation 表单校验引擎', () => {
       expect(validate()).toBe(false);
     });
   });
+
+  // P19-032：json 字段原先只校验「可 parse」，效果类型写错也能保存 → 运行时静默丢效果
+  describe('json 取值门禁（P19-032）', () => {
+    const talentField: FormField = {
+      key: 'talents',
+      label: '天赋节点列表',
+      type: 'json',
+      jsonEnums: { 'talents[].effects[].type': ['stat_bonus', 'proc'] },
+      jsonPatterns: { 'talents[].effects[].stat': '^(str|dex|con|int|wis|cha|[A-Za-z]+_max)$' },
+    };
+
+    it('取值合法时通过', () => {
+      formData.talents = JSON.stringify([
+        { id: 't1', effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 3 }] },
+      ]);
+      const { validate } = useFormValidation([talentField], formData);
+      expect(validate()).toBe(true);
+    });
+
+    it('效果类型拼错（damage_mulitplier）时拒绝保存并指认位置', () => {
+      formData.talents = JSON.stringify([
+        { id: 't1', effects: [{ type: 'damage_mulitplier', valuePerRank: 0.1 }] },
+      ]);
+      const { validate, errors } = useFormValidation([talentField], formData);
+      expect(validate()).toBe(false);
+      expect(errors.talents).toContain('talents[0].effects[0].type');
+      expect(errors.talents).toContain('damage_mulitplier');
+    });
+
+    it('stat 非法（strg）时拒绝保存', () => {
+      formData.talents = JSON.stringify([
+        { id: 't1', effects: [{ type: 'stat_bonus', stat: 'strg', valuePerRank: 3 }] },
+      ]);
+      const { validate, errors } = useFormValidation([talentField], formData);
+      expect(validate()).toBe(false);
+      expect(errors.talents).toContain('strg');
+    });
+
+    it('对象模式（结构化编辑）同样受取值门禁约束', () => {
+      formData.talents = [{ id: 't1', effects: [{ type: 'not_a_type' }] }];
+      const { validate } = useFormValidation([talentField], formData);
+      expect(validate()).toBe(false);
+    });
+
+    it('未声明门禁的 json 字段行为不变（仅校验可 parse）', () => {
+      const plainField: FormField = { key: 'bonus', label: '属性加成', type: 'json' };
+      formData.bonus = '{"str": 2}';
+      const { validate } = useFormValidation([plainField], formData);
+      expect(validate()).toBe(true);
+
+      formData.bonus = '{"str": 2';
+      const { validate: validate2, errors } = useFormValidation([plainField], formData);
+      expect(validate2()).toBe(false);
+      expect(errors.bonus).toBe('JSON 格式不正确');
+    });
+
+    it('非必填且为空字符串时跳过门禁', () => {
+      formData.talents = '';
+      const { validate } = useFormValidation([talentField], formData);
+      expect(validate()).toBe(true);
+    });
+  });
 });

@@ -13,7 +13,7 @@ export type {
   ProcEffect
 } from './types';
 
-export { TALENT_POINT_RULES, calculateTotalTalentPoints } from './types';
+export { TALENT_EFFECT_TYPES, TALENT_POINT_RULES, calculateTotalTalentPoints } from './types';
 
 export {
   meetsRequirements,

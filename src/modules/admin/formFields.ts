@@ -9,6 +9,7 @@
 // FormField 为纯类型导入（编译期擦除），不构成运行时依赖。
 import type { ConfigTableName } from './types';
 import type { FormField } from '@/components/admin/fields/types';
+import { TALENT_EFFECT_TYPES } from '@/modules/character/talents';
 
 /** 各配置表的表单字段定义 */
 export const formFieldsMap: Record<ConfigTableName, FormField[]> = {
@@ -226,7 +227,17 @@ export const formFieldsMap: Record<ConfigTableName, FormField[]> = {
     { key: 'classId', label: '职业', type: 'select' },
     { key: 'icon', label: '图标', type: 'text', placeholder: 'emoji 或 Iconify 标识' },
     { key: 'description', label: '描述', type: 'textarea', placeholder: '天赋树描述' },
-    { key: 'talents', label: '天赋节点列表', type: 'json', placeholder: '[{"id":"t1","name":"剑专精","tier":1,"maxRank":5}]' },
+    // P19-032：天赋效果是「写错即静默丢弃」的高危 JSON 字段，加取值门禁：
+    // - effects[].type 必须落在 TALENT_EFFECT_TYPES（service.ts 的 switch 无匹配分支即丢效果）
+    // - effects[].stat：stat_bonus / stat_modifier 用 Stats 键，resource_bonus 用 `xxx_max` 资源上限键
+    {
+      key: 'talents',
+      label: '天赋节点列表',
+      type: 'json',
+      placeholder: '[{"id":"t1","name":"剑专精","tier":1,"maxRank":5}]',
+      jsonEnums: { 'talents[].effects[].type': TALENT_EFFECT_TYPES },
+      jsonPatterns: { 'talents[].effects[].stat': '^(str|dex|con|int|wis|cha|[A-Za-z]+_max)$' },
+    },
   ],
   setDefinitions: [
     { key: 'id', label: 'ID', type: 'text', required: true, placeholder: '唯一标识，如 warrior_might' },

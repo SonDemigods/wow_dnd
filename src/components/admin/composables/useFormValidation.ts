@@ -6,7 +6,7 @@
  * - pattern：正则校验
  * - min/max：数值范围校验
  * - minLength/maxLength：文本长度校验
- * - json：JSON 格式校验
+ * - json：JSON 格式校验 + P19-032 的取值门禁（jsonEnums / jsonPatterns）
  *
  * 使用方式：
  * ```ts
@@ -16,6 +16,7 @@
  */
 import { reactive } from 'vue';
 import type { FormField, FormFieldValue } from '@/components/admin/fields/types';
+import { validateJsonEnums, validateJsonPatterns } from '@/modules/admin/jsonFieldSchema';
 
 /** 字段错误信息映射 */
 export type FieldErrors = Record<string, string>;
@@ -102,11 +103,36 @@ export function useFormValidation(
     }
 
     // json 校验
-    if (field.type === 'json' && typeof value === 'string' && value.trim()) {
-      try {
-        JSON.parse(value);
-      } catch {
-        return 'JSON 格式不正确';
+    if (field.type === 'json') {
+      const rawText = typeof value === 'string' ? value : null;
+      if (rawText !== null && !rawText.trim()) return '';
+      let parsed: unknown;
+      if (rawText !== null) {
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          return 'JSON 格式不正确';
+        }
+      } else if (typeof value === 'object') {
+        // 对象模式（JsonField 结构化编辑）：本身已是合法结构，直接进入取值门禁
+        parsed = value;
+      } else {
+        return '';
+      }
+
+      // P19-032 修复：仅「可 JSON.parse」不构成门禁——效果类型写成 `damage_mulitplier`、
+      // stat 写成 `strg` 也能保存，运行时 switch 无匹配分支即静默丢弃效果，
+      // 玩家点了天赋点却没有任何加成，全程无上报无提示。
+      // 校验根包成 `{ [字段名]: 值 }`，使声明路径与 `admin/referenceGraph` 一致
+      // （`talents[].effects[].type` 直接读得懂，不必写成 `[].effects[].type`）。
+      const rooted = { [field.key]: parsed };
+      if (field.jsonEnums) {
+        const enumError = validateJsonEnums(rooted, field.jsonEnums);
+        if (enumError) return enumError;
+      }
+      if (field.jsonPatterns) {
+        const patternError = validateJsonPatterns(rooted, field.jsonPatterns);
+        if (patternError) return patternError;
       }
     }
 

@@ -43,20 +43,26 @@ export type ResourceStatKey = `${ResourceType}_max`;
  * P9-083 修复：移除 `hp_multiplier` 天赋效果类型——该类型在 validate.ts 中已被禁用，
  * 实际天赋配置已全部转为 stat_bonus(con)，属于死代码。
  * T0-2 清理：移除 `special` 天赋效果类型——配置 0 处使用且聚合后无任何消费方（死代码）。
+ *
+ * P19-032：改为运行时单源常量 `TALENT_EFFECT_TYPES` 派生类型（后台 JSON 校验按它做
+ * 枚举门禁），新增 / 删除类型时编译期类型与运行时清单自动一致，不再有第二份清单。
  */
-export type TalentEffectType =
-  | 'stat_bonus'
-  | 'damage_multiplier'
-  | 'damage_reduction'
-  | 'stat_modifier'
-  | 'resource_bonus'
-  | 'skill_enhance'
-  | 'healing_multiplier'
-  | 'unlock_pet'
-  | 'cooldown_reduction'
-  | 'resource_cost_reduction'
-  | 'proc'
-  | 'active_unlock';
+export const TALENT_EFFECT_TYPES = [
+  'stat_bonus',
+  'damage_multiplier',
+  'damage_reduction',
+  'stat_modifier',
+  'resource_bonus',
+  'skill_enhance',
+  'healing_multiplier',
+  'unlock_pet',
+  'cooldown_reduction',
+  'resource_cost_reduction',
+  'proc',
+  'active_unlock',
+] as const;
+
+export type TalentEffectType = typeof TALENT_EFFECT_TYPES[number];
 
 /**
  * 基础属性加成效果（stat_bonus）
