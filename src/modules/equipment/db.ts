@@ -38,6 +38,7 @@ import type { EquipmentTemplateStorage, EquipmentItem, EquipmentSlot, AppliedSet
 import type { EquipmentSubtype, WeaponGrip, ArmorSubtype } from '@/modules/item';
 import { createEmptySlotMap } from './service';
 import { deriveSlots, deriveGrip, SUBTYPE_OCCUPIES, isWeaponSubtype } from './slotRegistry';
+import { errorReporter } from '@/utils/errorReport';
 
 // ============================================================================
 // P3.1：旧 DB 数据兜底推导
@@ -97,6 +98,31 @@ function deriveSubtypeFromLegacy(data: EquipmentTemplateStorage): EquipmentSubty
   return 'chest';
 }
 
+/** 已上报过的「DB grip 列与子类型不一致」条目（id + DB 值），避免每次加载模板都重复上报 */
+const reportedGripDrift = new Set<string>();
+
+/**
+ * P19-018：DB 中残留的 grip 列与 `subtype` 权威表不一致时上报一次
+ *
+ * 运行时一律以 subtype 派生值为准（见 `mapTemplateToEquipmentItem`），此处只负责让
+ * 「后台写脏列 / 历史脏数据」可观测，便于人工回到后台修正该行，不影响本次读取结果。
+ */
+function reportGripDrift(
+  id: string,
+  subtype: EquipmentSubtype,
+  dbGrip: string,
+  derivedGrip: WeaponGrip | undefined
+): void {
+  const key = `${id}|${dbGrip}`;
+  if (reportedGripDrift.has(key)) return;
+  reportedGripDrift.add(key);
+  errorReporter.report(
+    new Error(`装备模板 grip 列与子类型不一致，已按子类型 ${subtype} 派生为 ${String(derivedGrip)}（DB 值 ${dbGrip}）`),
+    'manual',
+    { context: `P19-018 装备握持权威口径：${id}` },
+  );
+}
+
 /**
  * 装备数据层服务
  *
@@ -135,10 +161,18 @@ export class EquipmentDbService {
     // P3.1：subtype 兜底推导（旧 DB 数据无此列时由 type+slots 反推）
     const subtype: EquipmentSubtype =
       (data.subtype as EquipmentSubtype | undefined) ?? deriveSubtypeFromLegacy(data);
-    // grip：优先用 DB 值，否则由 subtype 派生（护甲返回 undefined）
-    const grip: WeaponGrip | undefined = data.grip
-      ? (data.grip as WeaponGrip)
-      : deriveGrip(subtype);
+    // P19-018 修复：grip 与 slots 一样**一律由 subtype 派生**，忽略 DB 列。
+    // 原实现「grip 优先取 DB 列」而 slots 强制派生，两侧策略不对称：后台把某双手子类型
+    // 行的 grip 写成 one_handed（或历史脏列）后，装备双手武器不再清空副手、副手锁定失效
+    // （`isSlotLockedByTwoHanded` 读 item.grip），玩家同时持有双手武器与副手的全部加成
+    // （白拿一个槽），且能正常落库、重载稳定复现。
+    // occupies 保留「DB 列优先 + SUBTYPE_OCCUPIES 兜底」：单手武器 slots 为
+    // ['weapon1','weapon2']（可装位置）而 occupies 只含 ['weapon1']（实际占用），
+    // 两者语义不同，不能由 slots 派生。不一致的 grip 仍上报一次，使脏列可观测。
+    const grip: WeaponGrip | undefined = deriveGrip(subtype);
+    if (data.grip && data.grip !== grip) {
+      reportGripDrift(data.id, subtype, String(data.grip), grip);
+    }
     // slots：始终由 subtype 派生（忽略 data.slots，可能是旧 armor1-4 格式）
     const slots = deriveSlots(subtype);
     // occupies：优先用 DB 值，否则由 subtype 派生（双手武器占 2 槽，其余同 slots）

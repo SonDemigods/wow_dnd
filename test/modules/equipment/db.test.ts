@@ -14,9 +14,10 @@
  *  - 不 mock db service，确保 put/get/delete/toArray 真实执行
  */
 import 'fake-indexeddb/auto';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { equipmentDbService } from '@/modules/equipment/db';
 import { db } from '@/modules/data/core';
+import { errorReporter } from '@/utils/errorReport';
 import { createEmptySlotMap } from '@/modules/equipment/service';
 import type { EquipmentItem, EquipmentSlot } from '@/modules/equipment/types';
 
@@ -212,6 +213,39 @@ describe('EquipmentDbService - 装备数据层（fake-indexeddb 真实 CRUD）',
       expect(result!.occupies).toEqual(['weapon1']);
       expect(result!.levelRequirement).toBe(5);
       expect(result!.stackable).toBe(false);
+    });
+
+    // -------------------- P19-018：grip 一律由 subtype 派生 --------------------
+    // 原缺陷：grip 优先取 DB 列，后台把双手子类型行的 grip 写成 one_handed（或历史脏列）后，
+    // 装备双手武器不再清空副手、副手锁定失效，玩家白拿一个槽的全部加成且可正常落库复现。
+    it('P19-018：DB grip 列与双手子类型不一致时以 subtype 派生为准并上报', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      await equipmentDbService.saveEquipmentTemplate(
+        makeEquipmentItem({ id: 'p19_018_greatsword', subtype: 'greatsword', grip: 'two_handed', slots: ['weapon1'], occupies: ['weapon1', 'weapon2'] })
+      );
+      // 模拟后台把 grip 列写脏（与 subtype 不一致）
+      await db.config_equipment_items.update('p19_018_greatsword', { grip: 'one_handed' });
+
+      const result = await equipmentDbService.getEquipmentTemplate('p19_018_greatsword');
+
+      expect(result).not.toBeNull();
+      expect(result!.subtype).toBe('greatsword');
+      expect(result!.grip).toBe('two_handed');
+      expect(reportSpy.mock.calls.some(c => String(c[2]?.context).includes('P19-018'))).toBe(true);
+      reportSpy.mockRestore();
+    });
+
+    it('P19-018：单手剑 grip 与 subtype 一致时不上报', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      await equipmentDbService.saveEquipmentTemplate(
+        makeEquipmentItem({ id: 'p19_018_sword', subtype: 'sword', grip: 'one_handed' })
+      );
+
+      const result = await equipmentDbService.getEquipmentTemplate('p19_018_sword');
+
+      expect(result!.grip).toBe('one_handed');
+      expect(reportSpy).not.toHaveBeenCalled();
+      reportSpy.mockRestore();
     });
 
     // -------------------- P18-001：effects 读写双侧保真 --------------------
