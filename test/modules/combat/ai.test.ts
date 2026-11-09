@@ -605,6 +605,24 @@ describe('P3-162 BalancedStrategy buff/defend', () => {
     }));
     expect(decision.type).toBe('heal');
   });
+
+  /**
+   * P19-026 回归：低血治疗不存在任何概率门控。
+   * 旧配置 BALANCED_HEAL_CHANCE=0.6 自 P14-018 起零读路径（死配置，已删除），
+   * 若有人重新接回门控，随机值 ≥0.6 的用例会失败。
+   */
+  it.each([0, 0.59, 0.6, 0.75, 0.99])(
+    '低血（<50%）随机值为 %s 时仍必定治疗（P19-026：无治疗概率门控）',
+    (value) => {
+      const strategy = new BalancedStrategy(rngFromSequence([value]));
+      const decision = strategy.decideAction(enemy, makeCtx({
+        enemyHp: 10,
+        enemyMaxHp: 100,
+        availableSkills: [healSkill, attackSkill],
+      }));
+      expect(decision.type).toBe('heal');
+    },
+  );
 });
 
 describe('P3-162 BossPhaseStrategy buff', () => {

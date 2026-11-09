@@ -323,16 +323,12 @@ export const DEFENSIVE_SKILL_CHANCE = 0.2;
 /**
  * 均衡型策略 HP 低于该阈值时考虑生命恢复（0~1 之间的小数）
  *
- * @see src/modules/combat/ai/strategies.ts BalancedStrategy
- */
-export const BALANCED_HEAL_HP_THRESHOLD = 0.5;
-
-/**
- * 均衡型策略生命恢复触发概率
+ * P19-026：低于该阈值时**必定**治疗，不存在治疗触发概率常量（原
+ * `BALANCED_HEAL_CHANCE`=0.6 自 P14-018 起零读路径，已删除）。
  *
  * @see src/modules/combat/ai/strategies.ts BalancedStrategy
  */
-export const BALANCED_HEAL_CHANCE = 0.6;
+export const BALANCED_HEAL_HP_THRESHOLD = 0.5;
 
 /**
  * 均衡型策略使用技能的概率

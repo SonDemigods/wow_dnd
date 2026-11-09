@@ -669,7 +669,7 @@ export type AiDecision =
 |--------|------|----------|
 | `aggressive` | AggressiveStrategy | 激进型：`AGGRESSIVE_SKILL_CHANCE`=50% 概率使用攻击技能，HP 低时不治疗 |
 | `defensive` | DefensiveStrategy | 防御型：HP 低于 `DEFENSIVE_HEAL_HP_THRESHOLD`=40% 时优先治疗，`DEFENSIVE_SKILL_CHANCE`=20% 概率使用攻击技能 |
-| `balanced` | BalancedStrategy | 均衡型：HP 低于 `BALANCED_HEAL_HP_THRESHOLD`=50% 时 `BALANCED_HEAL_CHANCE`=60% 概率治疗，`BALANCED_SKILL_CHANCE`=30% 概率使用攻击技能 |
+| `balanced` | BalancedStrategy | 均衡型：HP 低于 `BALANCED_HEAL_HP_THRESHOLD`=50% 且存在治疗技能时**必定治疗**（P14-018 起不受概率门控，P19-026 已删除无效的 `BALANCED_HEAL_CHANCE` 常量），`BALANCED_SKILL_CHANCE`=30% 概率使用攻击技能 |
 | `boss_phase` | BossPhaseStrategy | Boss 阶段型：HP 低于 `BOSS_ENRAGE_HP_THRESHOLD`=20% 狂暴（必定用技能），HP 低于 `BOSS_HALF_HP_THRESHOLD`=50% 时 `BOSS_HALF_SKILL_CHANCE`=60% 概率用技能、`BOSS_HALF_HEAL_CHANCE`=20% 概率治疗 |
 
 ### 目标选择器（ai/targetSelection.ts）
