@@ -559,12 +559,22 @@ export const useTalentStore = defineStore('talent', () => {
   }
 
   /**
-   * 重置所有天赋分配
+   * 洗点 / 方案应用的在途互斥标志（P19-010）
    *
-   * 清空所有已学习天赋，返还所有点数。
-   * T3-3：洗点消耗金币（随等级递增，见 getResetCost），余额不足抛错拒绝。
+   * 洗点链路是「check → await 扣费 → 变更状态」：`spendGold` 落库期间界面没有
+   * 任何同步可见变化，`allocations` 也未被改写，因此第二次点击必然再次通过门禁，
+   * 结果是洗点费按「等级 × 10」被重复扣除、两次 `learn()` 循环对同一 `allocations`
+   * 交错读写（前置 / 满级判定被中间态污染，`droppedPoints` 与实际落点不符）。
+   *
+   * `resetAllAllocations` 与 `applyPreset` 共用同一把锁（后者内部调用前者，
+   * 故走 `resetAllAllocationsInner` 以避免自锁）。
    */
-  async function resetAllAllocations(): Promise<void> {
+  let washInFlight = false;
+
+  /**
+   * 重置所有天赋分配（无锁内部实现，供 `applyPreset` 复用）
+   */
+  async function resetAllAllocationsInner(): Promise<void> {
     // T3-3：洗点成本校验（金币不足直接拒绝，不改动任何状态）
     const cost = getResetCost();
     if (cost > 0) {
@@ -587,16 +597,35 @@ export const useTalentStore = defineStore('talent', () => {
     await syncAllocationsToCharacter();
   }
 
+  /**
+   * 重置所有天赋分配
+   *
+   * 清空所有已学习天赋，返还所有点数。
+   * T3-3：洗点消耗金币（随等级递增，见 getResetCost），余额不足抛错拒绝。
+   * P19-010：入口加在途拒绝，重复点击不再重复扣费。
+   */
+  async function resetAllAllocations(): Promise<void> {
+    if (washInFlight) throw new Error('上一次洗点尚未完成，请稍候');
+    washInFlight = true;
+    try {
+      await resetAllAllocationsInner();
+    } finally {
+      washInFlight = false;
+    }
+  }
+
   // ==================== Action：构筑预设（T3-2b） ====================
 
   /**
    * 同步构筑预设到角色数据（持久化）
+   *
+   * P19-030：允许传入「待落库的列表」，使调用方可在持久化成功后才提交内存态。
    */
-  async function syncPresetsToCharacter(): Promise<void> {
+  async function syncPresetsToCharacter(list: TalentAllocation[] = presets.value): Promise<void> {
     const characterStore = useCharacterStore();
     const char = characterStore.getCharacterData();
     if (char) {
-      characterStore.character = { ...char, talentPresets: presets.value.map(p => ({ ...p })) };
+      characterStore.character = { ...char, talentPresets: list.map(p => ({ ...p })) };
       await characterStore.persistCharacter();
     }
   }
@@ -604,13 +633,16 @@ export const useTalentStore = defineStore('talent', () => {
   /**
    * 保存当前分配为构筑预设（T3-2b）
    *
+   * P19-030：先落库、成功后再提交 `presets`，避免写库失败时内存有、DB 无。
+   *
    * @returns 保存后的预设数量；当前无分配或已达上限（MAX_PRESETS）时返回 -1
    */
   async function savePreset(): Promise<number> {
     if (spentPoints.value <= 0 || presets.value.length >= MAX_PRESETS) return -1;
-    presets.value = [...presets.value, { ...allocations.value }];
-    await syncPresetsToCharacter();
-    return presets.value.length;
+    const next = [...presets.value, { ...allocations.value }];
+    await syncPresetsToCharacter(next);
+    presets.value = next;
+    return next.length;
   }
 
   /**
@@ -665,73 +697,85 @@ export const useTalentStore = defineStore('talent', () => {
    *    原实现先 `resetAllAllocations`（金币已扣、旧构筑已洗）再逐点 `learn` 且丢弃返回值，
    *    玩家付了洗点费却可能只剩空构筑，剩余天赋点滞留且界面无提示。
    *
+   * P19-010：整条链路（归一化 → 洗点 → learn 循环）持同一把在途锁，
+   * 在途期间的重复调用直接拒绝，不再重复扣洗点费、不再交错读写 `allocations`。
+   *
    * @param index - 预设下标
    * @returns 应用结果（请求 / 实际 / 未落地点数），供调用方提示「已按可学部分应用，剩余 X 点」
    */
   async function applyPreset(index: number): Promise<ApplyPresetResult> {
+    if (washInFlight) throw new Error('上一次洗点尚未完成，请稍候');
     const preset = presets.value[index];
     if (!preset) throw new Error('构筑预设不存在');
     if (!currentClassId.value) throw new Error('天赋系统未初始化');
 
-    const { allocations: normalized, clamped, migratedKeys } =
-      normalizeAllocations(currentClassId.value, preset);
-    if (clamped.length > 0 || migratedKeys.length > 0) {
-      const detail = [...migratedKeys, ...clamped].join(', ');
-      console.warn(`[TalentStore] 构筑预设 #${index + 1} 含失效天赋条目，已归一化：${detail}`);
-      errorReporter.report(new Error(`构筑预设含失效天赋条目：${detail}`), 'manual', {
-        context: `applyPreset(#${index + 1}) 预设合法性归一化`,
-      });
-      presets.value = presets.value.map((p, i) => (i === index ? { ...normalized } : p));
-      await syncPresetsToCharacter();
-    }
+    washInFlight = true;
+    try {
+      const { allocations: normalized, clamped, migratedKeys } =
+        normalizeAllocations(currentClassId.value, preset);
+      if (clamped.length > 0 || migratedKeys.length > 0) {
+        const detail = [...migratedKeys, ...clamped].join(', ');
+        console.warn(`[TalentStore] 构筑预设 #${index + 1} 含失效天赋条目，已归一化：${detail}`);
+        errorReporter.report(new Error(`构筑预设含失效天赋条目：${detail}`), 'manual', {
+          context: `applyPreset(#${index + 1}) 预设合法性归一化`,
+        });
+        presets.value = presets.value.map((p, i) => (i === index ? { ...normalized } : p));
+        await syncPresetsToCharacter();
+      }
 
-    const wantedPoints = Object.values(normalized).reduce((sum, rank) => sum + rank, 0);
-    if (wantedPoints <= 0) {
-      throw new Error('该预设没有可学习的天赋（配置已变更），未消耗洗点费用');
-    }
+      const wantedPoints = Object.values(normalized).reduce((sum, rank) => sum + rank, 0);
+      if (wantedPoints <= 0) {
+        throw new Error('该预设没有可学习的天赋（配置已变更），未消耗洗点费用');
+      }
 
-    const plan = planPresetLearning(normalized);
-    if (plan.length === 0) {
-      errorReporter.report(new Error(`构筑预设 #${index + 1} dry-run 无可学习天赋`), 'manual', {
-        context: 'applyPreset 扣费前校验：预设当前一点都学不了，已中止且不扣洗点费',
-        wantedPoints,
-        classId: currentClassId.value ?? undefined,
-        totalPoints: totalPoints.value,
-      });
-      throw new Error('该预设当前无可应用的天赋（前置等级或职业配置已变更），未消耗洗点费用');
-    }
-
-    await resetAllAllocations();
-    let appliedPoints = 0;
-    for (const talentId of plan) {
-      if (await learn(talentId)) appliedPoints++;
-    }
-
-    const droppedPoints = wantedPoints - appliedPoints;
-    if (droppedPoints > 0) {
-      errorReporter.report(
-        new Error(`构筑预设应用不完整：请求 ${wantedPoints} 点，实际 ${appliedPoints} 点`),
-        'manual',
-        {
-          context: 'applyPreset 有天赋点未能投入（剩余点数滞留）',
+      const plan = planPresetLearning(normalized);
+      if (plan.length === 0) {
+        errorReporter.report(new Error(`构筑预设 #${index + 1} dry-run 无可学习天赋`), 'manual', {
+          context: 'applyPreset 扣费前校验：预设当前一点都学不了，已中止且不扣洗点费',
           wantedPoints,
-          appliedPoints,
-          droppedPoints,
-        },
-      );
+          classId: currentClassId.value ?? undefined,
+          totalPoints: totalPoints.value,
+        });
+        throw new Error('该预设当前无可应用的天赋（前置等级或职业配置已变更），未消耗洗点费用');
+      }
+
+      await resetAllAllocationsInner();
+      let appliedPoints = 0;
+      for (const talentId of plan) {
+        if (await learn(talentId)) appliedPoints++;
+      }
+
+      const droppedPoints = wantedPoints - appliedPoints;
+      if (droppedPoints > 0) {
+        errorReporter.report(
+          new Error(`构筑预设应用不完整：请求 ${wantedPoints} 点，实际 ${appliedPoints} 点`),
+          'manual',
+          {
+            context: 'applyPreset 有天赋点未能投入（剩余点数滞留）',
+            wantedPoints,
+            appliedPoints,
+            droppedPoints,
+          },
+        );
+      }
+      return { wantedPoints, appliedPoints, droppedPoints };
+    } finally {
+      washInFlight = false;
     }
-    return { wantedPoints, appliedPoints, droppedPoints };
   }
 
   /**
    * 删除构筑预设（T3-2b）
    *
+   * P19-030：先落库、成功后再提交 `presets`，避免写库失败时内存与 DB 不一致。
+   *
    * @param index - 预设下标
    */
   async function removePreset(index: number): Promise<void> {
     if (!presets.value[index]) return;
-    presets.value = presets.value.filter((_, i) => i !== index);
-    await syncPresetsToCharacter();
+    const next = presets.value.filter((_, i) => i !== index);
+    await syncPresetsToCharacter(next);
+    presets.value = next;
   }
 
   // ==================== Action：推荐加点（T3-2） ====================

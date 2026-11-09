@@ -780,6 +780,51 @@ describe('useTalentStore - 天赋 Store', () => {
       expect(mockCharacterStore.persistCharacter).toHaveBeenCalled();
     });
 
+    // -------------------- P19-010：洗点在途互斥 --------------------
+    it('P19-010：applyPreset 在途期间的重复调用直接拒绝，不重复扣费', async () => {
+      // Arrange：扣费挂起，制造「已扣未落定」的在途窗口
+      let releaseGold: (v: boolean) => void = () => {};
+      mockCharacterStore.spendGold.mockImplementation(
+        () => new Promise<boolean>(res => { releaseGold = res; })
+      );
+      const store = useTalentStore();
+      await store.initialize('warrior', 11); // 11 级 → 4 点
+      store.$patch({ presets: [{ t1: 2, t2: 2 }] });
+
+      // Act：第一次进入在途窗口后立刻重复点击
+      const first = store.applyPreset(0);
+      const second = store.applyPreset(0);
+
+      // Assert：第二次被拒绝且未产生第二次扣费
+      await expect(second).rejects.toThrow('上一次洗点尚未完成');
+      expect(mockCharacterStore.spendGold).toHaveBeenCalledTimes(1);
+
+      releaseGold(true);
+      await first;
+      expect(mockCharacterStore.spendGold).toHaveBeenCalledTimes(1);
+    });
+
+    // -------------------- P19-030：预设先落库再提交内存 --------------------
+    it('P19-030：savePreset 落库失败时抛错且内存预设不被改写', async () => {
+      mockCharacterStore.persistCharacter.mockRejectedValueOnce(new Error('模拟写库失败'));
+      const store = useTalentStore();
+      await store.initialize('warrior', 10);
+      store.$patch({ allocations: { t1: 2 } });
+
+      await expect(store.savePreset()).rejects.toThrow('模拟写库失败');
+      expect(store.presets).toEqual([]);
+    });
+
+    it('P19-030：removePreset 落库失败时抛错且预设仍在（内存与 DB 不错位）', async () => {
+      mockCharacterStore.persistCharacter.mockRejectedValueOnce(new Error('模拟写库失败'));
+      const store = useTalentStore();
+      await store.initialize('warrior', 10);
+      store.$patch({ presets: [{ t1: 1 }, { t2: 1 }] });
+
+      await expect(store.removePreset(0)).rejects.toThrow('模拟写库失败');
+      expect(store.presets).toEqual([{ t1: 1 }, { t2: 1 }]);
+    });
+
     it('initialize：从存档恢复构筑预设', async () => {
       mockCharacterStore.getCharacterData.mockReturnValueOnce({
         name: 'test', classId: 'warrior', level: 10, talentAllocations: {}, talentPresets: [{ t1: 2 }],
@@ -822,6 +867,26 @@ describe('useTalentStore - 天赋 Store', () => {
 
       await store.resetAllAllocations();
       expect(mockCharacterStore.spendGold).toHaveBeenCalledWith(100);
+    });
+
+    it('P19-010：洗点在途期间的重复调用直接拒绝，不重复扣费', async () => {
+      let releaseGold: (v: boolean) => void = () => {};
+      mockCharacterStore.spendGold.mockImplementation(
+        () => new Promise<boolean>(res => { releaseGold = res; })
+      );
+      const store = useTalentStore();
+      await store.initialize('warrior', 10);
+      store.$patch({ allocations: { t1: 2 } });
+
+      const first = store.resetAllAllocations();
+      const second = store.resetAllAllocations();
+
+      await expect(second).rejects.toThrow('上一次洗点尚未完成');
+      expect(mockCharacterStore.spendGold).toHaveBeenCalledTimes(1);
+
+      releaseGold(true);
+      await first;
+      expect(mockCharacterStore.spendGold).toHaveBeenCalledTimes(1);
     });
     it('委托 resetAllocations 清空 allocations', async () => {
       vi.mocked(resetAllocations).mockReturnValue({});

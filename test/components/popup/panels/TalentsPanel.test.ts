@@ -98,4 +98,105 @@ describe('TalentsPanel 天赋面板内容组件', () => {
       expect(wrapper.find('.talent-toast').text()).toBe('已重置所有天赋分配');
     });
   });
+
+  // P19-010 修复：洗点类操作在途窗口内不得再次进入执行分支（重复扣洗点费 / learn 循环交错）
+  describe('洗点在途互斥（P19-010）', () => {
+    it('重置在途期间重复点击不再触发第二次重置', async () => {
+      // Arrange：重置挂起，模拟 IndexedDB 写入窗口
+      const { pinia, talentStore } = setupAllocated();
+      let release: () => void = () => {};
+      vi.mocked(talentStore.resetAllAllocations).mockImplementation(
+        () => new Promise<void>(res => { release = res; })
+      );
+
+      const wrapper = mount(TalentsPanel, { global: { plugins: [pinia] } });
+
+      // Act：确认 → 执行 → 在途期间继续点击
+      const resetBtn = wrapper.find('.reset-btn');
+      await resetBtn.trigger('click');
+      await resetBtn.trigger('click');
+      await flushPromises();
+      await resetBtn.trigger('click');
+      await resetBtn.trigger('click');
+
+      // Assert：只发起一次
+      expect(talentStore.resetAllAllocations).toHaveBeenCalledTimes(1);
+
+      release();
+      await flushPromises();
+      expect(talentStore.resetAllAllocations).toHaveBeenCalledTimes(1);
+    });
+
+    it('应用方案在途期间重复点击方案芯片不再触发第二次应用', async () => {
+      const pinia = createStubPinia();
+      const talentStore = useTalentStore();
+      talentStore.$patch({ currentClassId: 'warrior', presets: [{ talent_a: 1 }] });
+      let release: () => void = () => {};
+      vi.mocked(talentStore.applyPreset).mockImplementation(
+        () => new Promise<never>(() => { release = () => {}; })
+      );
+
+      const wrapper = mount(TalentsPanel, { global: { plugins: [pinia] } });
+      const chip = wrapper.find('.preset-chip');
+      expect(chip.exists()).toBe(true);
+
+      await chip.trigger('click');
+      await chip.trigger('click');
+      await chip.trigger('click');
+
+      expect(talentStore.applyPreset).toHaveBeenCalledTimes(1);
+      // 释放挂起的 Promise 引用，避免用例结束后仍持有闭包
+      release();
+    });
+
+    it('在途期间重置 / 推荐加点按钮进入禁用态', async () => {
+      const { pinia, talentStore } = setupAllocated();
+      let release: () => void = () => {};
+      vi.mocked(talentStore.resetAllAllocations).mockImplementation(
+        () => new Promise<void>(res => { release = res; })
+      );
+
+      const wrapper = mount(TalentsPanel, { global: { plugins: [pinia] } });
+      const resetBtn = wrapper.find('.reset-btn');
+      await resetBtn.trigger('click');
+      await resetBtn.trigger('click');
+      await flushPromises();
+
+      expect(resetBtn.attributes('disabled')).toBeDefined();
+      expect(wrapper.find('.recommend-btn').attributes('disabled')).toBeDefined();
+
+      release();
+      await flushPromises();
+    });
+  });
+
+  // P19-030 修复：预设读写缺少 try/catch，落库失败会 silently 变成未处理 rejection
+  describe('预设持久化失败反馈（P19-030）', () => {
+    it('savePreset 落库失败时给出中文提示', async () => {
+      const pinia = createStubPinia();
+      const talentStore = useTalentStore();
+      talentStore.$patch({ currentClassId: 'warrior', allocations: { talent_a: 1 } });
+      vi.mocked(talentStore.savePreset).mockRejectedValue(new Error('模拟写库失败'));
+
+      const wrapper = mount(TalentsPanel, { global: { plugins: [pinia] } });
+      await wrapper.find('.save-preset-btn').trigger('click');
+      await flushPromises();
+
+      const toast = wrapper.find('.talent-toast');
+      expect(toast.text()).toBe('保存方案失败，请重试');
+    });
+
+    it('removePreset 落库失败时给出中文提示', async () => {
+      const pinia = createStubPinia();
+      const talentStore = useTalentStore();
+      talentStore.$patch({ currentClassId: 'warrior', presets: [{ talent_a: 1 }] });
+      vi.mocked(talentStore.removePreset).mockRejectedValue(new Error('模拟写库失败'));
+
+      const wrapper = mount(TalentsPanel, { global: { plugins: [pinia] } });
+      await wrapper.find('.preset-chip').trigger('contextmenu');
+      await flushPromises();
+
+      expect(wrapper.find('.talent-toast').text()).toBe('删除方案失败，请重试');
+    });
+  });
 });

@@ -15,7 +15,7 @@
         <!-- T3-2b：保存当前构筑为方案 -->
         <button
           class="save-preset-btn"
-          :disabled="talentStore.spentPoints === 0"
+          :disabled="talentStore.spentPoints === 0 || applying"
           @click="savePreset"
         >
           保存方案
@@ -23,14 +23,14 @@
         <!-- T3-2：一键推荐加点 -->
         <button
           class="recommend-btn"
-          :disabled="talentStore.availablePoints === 0"
+          :disabled="talentStore.availablePoints === 0 || applying"
           @click="applyRecommended"
         >
           推荐加点
         </button>
         <button
           class="reset-btn"
-          :disabled="talentStore.spentPoints === 0"
+          :disabled="talentStore.spentPoints === 0 || applying"
           @click="confirmReset"
         >
           重置天赋
@@ -124,8 +124,8 @@
       <span
         v-for="(preset, i) in talentStore.presets"
         :key="i"
-        class="preset-chip"
-        title="点击应用（消耗洗点费用），右键删除"
+        :class="['preset-chip', { disabled: applying }]"
+        :title="applying ? '上一次洗点尚未完成' : '点击应用（消耗洗点费用），右键删除'"
         @click="applyPreset(i)"
         @contextmenu.prevent="removePreset(i)"
       >
@@ -360,14 +360,25 @@ async function unlearnSelected(): Promise<void> {
 
 const showResetConfirm = ref(false);
 
+/**
+ * P19-010 修复：洗点类操作（重置 / 应用方案 / 推荐加点）的统一在途互斥标志。
+ * 这三条链路都要 `await` 落库，且在途窗口内界面没有任何同步可见变化，
+ * 下一次点击必然再次进入执行分支，导致重复扣洗点费与 learn 循环交错。
+ */
+const applying = ref(false);
+
 /** T3-2：一键应用职业推荐加点 */
 async function applyRecommended(): Promise<void> {
+  if (applying.value) return;
+  applying.value = true;
   try {
     const applied = await talentStore.applyRecommendedBuild();
     showToast(applied > 0 ? `已按推荐方案投入 ${applied} 点` : '没有可投入的点数');
   } catch (e) {
     console.error('[TalentsPanel] applyRecommended 推荐加点失败:', e);
     showToast('推荐加点失败，请重试');
+  } finally {
+    applying.value = false;
   }
 }
 
@@ -380,16 +391,24 @@ function presetPointCount(preset: Record<string, number>): number {
 
 /** 保存当前构筑为方案 */
 async function savePreset(): Promise<void> {
-  const count = await talentStore.savePreset();
-  if (count < 0) {
-    showToast(talentStore.spentPoints <= 0 ? '当前没有已分配的点数' : '方案数量已达上限（5 个）');
-    return;
+  // P19-030 修复：与同文件其他入口对齐补 try/catch，持久化失败不再变成未处理 rejection
+  try {
+    const count = await talentStore.savePreset();
+    if (count < 0) {
+      showToast(talentStore.spentPoints <= 0 ? '当前没有已分配的点数' : '方案数量已达上限（5 个）');
+      return;
+    }
+    showToast(`已保存方案（共 ${count} 个）`);
+  } catch (e) {
+    console.error('[TalentsPanel] savePreset 保存方案失败:', e);
+    showToast('保存方案失败，请重试');
   }
-  showToast(`已保存方案（共 ${count} 个）`);
 }
 
 /** 应用方案（洗点重排，消耗洗点费用） */
 async function applyPreset(index: number): Promise<void> {
+  if (applying.value) return;
+  applying.value = true;
   try {
     // P18-021：applyPreset 改为「扣费前校验」并返回落地情况，未落地的点数必须让玩家看到
     const result = await talentStore.applyPreset(index);
@@ -403,16 +422,25 @@ async function applyPreset(index: number): Promise<void> {
   } catch (e) {
     console.error('[TalentsPanel] applyPreset 应用方案失败:', e);
     showToast(e instanceof Error ? e.message : '应用方案失败，请重试');
+  } finally {
+    applying.value = false;
   }
 }
 
 /** 删除方案（右键） */
 async function removePreset(index: number): Promise<void> {
-  await talentStore.removePreset(index);
-  showToast(`已删除方案 ${index + 1}`);
+  // P19-030 修复：补 try/catch，持久化失败时给出中文提示（内存预设未被改写）
+  try {
+    await talentStore.removePreset(index);
+    showToast(`已删除方案 ${index + 1}`);
+  } catch (e) {
+    console.error('[TalentsPanel] removePreset 删除方案失败:', e);
+    showToast('删除方案失败，请重试');
+  }
 }
 
 async function confirmReset(): Promise<void> {
+  if (applying.value) return;
   if (!showResetConfirm.value) {
     showResetConfirm.value = true;
     // T3-3：确认提示带洗点成本
@@ -422,16 +450,23 @@ async function confirmReset(): Promise<void> {
     resetConfirmTimer = setTimeout(() => { showResetConfirm.value = false; }, 3000);
     return;
   }
+  // P19-010 修复：确认态与互斥标志在 `await` 之前同步落定。
+  // 原实现在 `await` 之后才关闭确认态，在途窗口内第三次点击会重新走完
+  // 「确认 → 执行」整条链路，洗点费（等级 × 10 金）被重复扣除。
+  showResetConfirm.value = false;
+  if (resetConfirmTimer) { clearTimeout(resetConfirmTimer); resetConfirmTimer = null; }
+  applying.value = true;
   // P15-985 修复：resetAllAllocations 为 async，失败需给中文提示，
   // 避免假成功 + unhandled rejection（原修复仅落在 TalentPopup，随其删除迁回本组件）
   try {
     await talentStore.resetAllAllocations();
-    showResetConfirm.value = false;
     showToast('已重置所有天赋分配');
   } catch (e) {
     console.error('[TalentsPanel] confirmReset 重置天赋失败:', e);
     // T3-3：金币不足等失败原因直接可感知
     showToast(e instanceof Error ? e.message : '重置天赋失败，请重试');
+  } finally {
+    applying.value = false;
   }
 }
 
@@ -856,5 +891,10 @@ watch(() => talentStore.allocations, () => {
 
 .preset-chip:hover {
   background: rgba(125, 222, 160, 0.28);
+}
+
+.preset-chip.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 </style>
