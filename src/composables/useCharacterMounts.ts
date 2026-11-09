@@ -9,7 +9,7 @@
  *   设计原则：Composable 仅管理状态与调用 Store Action，不直接操作 DOM。
  *   错误通过 useToast 提示，不向上抛出（与 CharacterInfoPopup.unequipItem 风格一致）。
  */
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { useCharacterStore } from '@/modules/character';
 import { computeMountBonus, isTierUnlocked } from '@/modules/character';
 import { MOUNT_TIERS, getMountOptionsByTier } from '@/data/config_mounts';
@@ -106,6 +106,14 @@ export function useCharacterMounts() {
   }
 
   /**
+   * 购买中的档位索引（P19-011：UI 互斥与进度反馈）
+   *
+   * 扣款与落库之间有 IndexedDB 写入窗口，按钮若无 pending 态，玩家连点会看到
+   * 第二次「购买失败」的误导提示（store 侧幂等门禁此时已生效）。
+   */
+  const buyingTier = ref<number | null>(null);
+
+  /**
    * 购买某档坐骑（P17-014：获取成本）
    *
    * 门禁与扣款由 characterStore.buyMountTier 承担，此处负责 UI 反馈。
@@ -115,15 +123,21 @@ export function useCharacterMounts() {
   async function buyTier(tierIndex: number): Promise<void> {
     const tier = tiers.value[tierIndex];
     if (!tier || !tier.unlocked || tier.purchased) return;
+    if (buyingTier.value !== null) return;
+    buyingTier.value = tierIndex;
     eventBus.emit(GameEvents.UI_CLICK, { source: 'mount_buy' });
-    const success = await characterStore.buyMountTier(tierIndex);
-    toast.show({
-      message: success
-        ? `已购买「${tier.meta.label}」档坐骑，可选择乘坐方向`
-        : `购买失败：需 ${tier.meta.price} 金币且等级达到 ${tier.meta.unlockLevel} 级`,
-      type: success ? 'success' : 'warning',
-      duration: 3000,
-    });
+    try {
+      const success = await characterStore.buyMountTier(tierIndex);
+      toast.show({
+        message: success
+          ? `已购买「${tier.meta.label}」档坐骑，可选择乘坐方向`
+          : `购买失败：需 ${tier.meta.price} 金币且等级达到 ${tier.meta.unlockLevel} 级`,
+        type: success ? 'success' : 'warning',
+        duration: 3000,
+      });
+    } finally {
+      buyingTier.value = null;
+    }
   }
 
   /**
@@ -152,6 +166,7 @@ export function useCharacterMounts() {
     currentBonus,
     tiers,
     hasAnyChoice,
+    buyingTier,
     setChoice,
     buyTier,
     resetAll,

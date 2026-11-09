@@ -42,10 +42,11 @@
         <button
           v-if="tier.unlocked && !tier.purchased"
           class="tier-buy-btn"
+          :disabled="buyingTier !== null"
           @click="onMountBuy(tier.meta.index)"
           :title="`花费 ${tier.meta.price} 金币购买该档坐骑`"
         >
-          购买（{{ tier.meta.price }} 金币）
+          {{ buyingTier === tier.meta.index ? '购买中…' : `购买（${tier.meta.price} 金币）` }}
         </button>
         <span v-else-if="tier.purchased" class="tier-owned">已购买</span>
       </div>
@@ -88,6 +89,7 @@ const {
   tiers: mountTiers,
   currentBonus: mountBonus,
   hasAnyChoice: hasMountChoice,
+  buyingTier,
   setChoice: onMountSelect,
   buyTier: onMountBuy,
   resetAll: onMountReset,

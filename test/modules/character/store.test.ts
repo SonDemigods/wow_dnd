@@ -381,6 +381,7 @@ import {
   applyHpChange,
   applyExpGain,
   canAffordGold,
+  applyGoldChange,
   computeBonusChange,
   computeResurrection,
   isDead,
@@ -2000,6 +2001,31 @@ describe('useCharacterStore - 角色 Store', () => {
       const ok = await store.buyMountTier(0);
 
       expect(ok).toBe(false);
+      expect(store.character!.gold).toBe(100);
+    });
+
+    it('P19-011：连点（同帧两次调用）只扣一次款、只记一条标记', async () => {
+      const store = setupLoggedInStore(makeChar({ level: 1, gold: 100, mountPurchasedTiers: [] }));
+
+      // Act：第一次调用的 await 窗口内发起第二次（原实现此时读到的仍是旧标记数组）
+      const [first, second] = await Promise.all([store.buyMountTier(0), store.buyMountTier(0)]);
+
+      expect(first).toBe(true);
+      expect(second).toBe(false);
+      expect(store.character!.gold).toBe(50);
+      expect(store.character!.mountPurchasedTiers).toEqual([0]);
+    });
+
+    it('P19-011：扣款异常时回滚占位标记并向上传播', async () => {
+      const store = setupLoggedInStore(makeChar({ level: 1, gold: 100, mountPurchasedTiers: [] }));
+      // 扣款在「占位之后」抛错：标记必须跟着回滚，否则出现「未付费却已购」
+      vi.mocked(applyGoldChange).mockImplementationOnce(() => {
+        throw new Error('模拟金币变更异常');
+      });
+
+      await expect(store.buyMountTier(0)).rejects.toThrow('模拟金币变更异常');
+
+      expect(store.character!.mountPurchasedTiers).toEqual([]);
       expect(store.character!.gold).toBe(100);
     });
 

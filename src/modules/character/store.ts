@@ -1151,13 +1151,22 @@ export const useCharacterStore = defineStore('character', () => {
     const purchased = character.value.mountPurchasedTiers ?? [];
     if (purchased.includes(tierIndex)) return false;
 
-    const paid = await spendGold(tierMeta.price);
-    if (!paid) return false;
-
-    character.value = {
-      ...character.value,
-      mountPurchasedTiers: [...purchased, tierIndex],
-    };
+    // P19-011 修复：「已购标记」与扣款收进同一同步段——先占位再 `await spendGold`。
+    // 原实现先扣款、await 之后才写标记，IndexedDB 写入窗口内的第二次点击读到的仍是
+    // 旧数组，幂等门禁失效 → 档位价格被扣两次而标记只记一条，且无提示无回滚。
+    // 扣款失败（金币不足 / 落库异常）时回滚占位，标记与金币保持一致。
+    character.value = { ...character.value, mountPurchasedTiers: [...purchased, tierIndex] };
+    let paid: boolean;
+    try {
+      paid = await spendGold(tierMeta.price);
+    } catch (err) {
+      character.value = { ...character.value, mountPurchasedTiers: purchased };
+      throw err;
+    }
+    if (!paid) {
+      character.value = { ...character.value, mountPurchasedTiers: purchased };
+      return false;
+    }
     await persistCharacter();
     return true;
   }
