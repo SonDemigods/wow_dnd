@@ -22,6 +22,9 @@ describe('referenceGraph 关联完整性检查', () => {
       db.config_bosses.clear(),
       db.config_items.clear(),
       db.config_equipment_items.clear(),
+      // P19-012：技能引用边的引用方表
+      db.config_class_talents.clear(),
+      db.config_set_definitions.clear(),
     ]);
   });
 
@@ -85,6 +88,75 @@ describe('referenceGraph 关联完整性检查', () => {
       const result = await checkReferences('config_classes', 'warrior');
       expect(result.hasReferences).toBe(true);
       expect(result.details[0].table).toBe('config_skills');
+    });
+
+    // -------------------- P19-012：技能的删除引用边 --------------------
+    it('P19-012：技能被天赋 active_unlock.skillId 引用（talents[].effects[] 嵌套路径）', async () => {
+      await adminDbService.add('config_class_talents', {
+        id: 'warrior_arms',
+        classId: 'warrior',
+        talents: [
+          { id: 't1', name: '怒吼', tier: 1, maxRank: 1, effects: [{ type: 'active_unlock', skillId: 'warrior_roar' }] },
+        ],
+      }, 'warrior_arms');
+
+      const result = await checkReferences('config_skills', 'warrior_roar');
+      expect(result.hasReferences).toBe(true);
+      expect(result.details.some(d => d.table === 'config_class_talents' && d.field === 'talents.effects.skillId')).toBe(true);
+    });
+
+    it('P19-012：技能被天赋 skill_enhance.targetSkill 引用', async () => {
+      await adminDbService.add('config_class_talents', {
+        id: 'mage_fire',
+        classId: 'mage',
+        talents: [
+          { id: 't2', name: '烈焰强化', tier: 2, maxRank: 3, effects: [{ type: 'skill_enhance', targetSkill: 'mage_fireball', value: 0.2 }] },
+        ],
+      }, 'mage_fire');
+
+      const result = await checkReferences('config_skills', 'mage_fireball');
+      expect(result.hasReferences).toBe(true);
+      expect(result.details.some(d => d.field === 'talents.effects.targetSkill')).toBe(true);
+    });
+
+    it('P19-012：技能被首领 skillPool 引用（删除后技能池被静默掏空）', async () => {
+      await adminDbService.add('config_bosses', {
+        id: 'dragon',
+        name: '巨龙',
+        skillPool: ['dragon_breath', 'tail_swipe'],
+      }, 'dragon');
+
+      const result = await checkReferences('config_skills', 'dragon_breath');
+      expect(result.hasReferences).toBe(true);
+      expect(result.details.some(d => d.table === 'config_bosses' && d.field === 'skillPool')).toBe(true);
+    });
+
+    it('P19-012：未被任何天赋 / 首领引用的技能可删除', async () => {
+      await adminDbService.add('config_bosses', {
+        id: 'dragon',
+        name: '巨龙',
+        skillPool: ['dragon_breath'],
+      }, 'dragon');
+
+      const result = await checkReferences('config_skills', 'unused_skill');
+      expect(result.hasReferences).toBe(false);
+    });
+
+    it('P19-012：装备被套装部件 parts.itemId 引用（删除部件会把套装进度永久卡住）', async () => {
+      await adminDbService.add('config_set_definitions', {
+        id: 'warrior_t1',
+        name: '铁壁套装',
+        classRestriction: 'warrior',
+        parts: [
+          { slot: 'helm', itemId: 'warrior_helm_t1' },
+          { slot: 'chest', itemId: 'warrior_chest_t1' },
+        ],
+        bonusTiers: [],
+      }, 'warrior_t1');
+
+      const result = await checkReferences('config_equipment_items', 'warrior_helm_t1');
+      expect(result.hasReferences).toBe(true);
+      expect(result.details.some(d => d.table === 'config_set_definitions' && d.field === 'parts.itemId')).toBe(true);
     });
   });
 

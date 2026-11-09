@@ -60,10 +60,22 @@ const REFERENCE_GRAPH: Record<string, Array<{ table: string; field: string }>> =
   ],
   // 装备模板同样被掉落（drops[].itemId，如 boss 掉 mithril_sword）与任务奖励引用；
   // 商店货架按物品 kind/subtype 运行时匹配（见 shop/service.ts），无显式外键字段
+  // P19-012：追加套装部件边——删除某部件行后该套装进度会永久卡在 N-1（无提示、不自愈）
   config_equipment_items: [
     { table: 'config_quests', field: 'itemRewards.itemId' },
     { table: 'config_mobs', field: 'drops.itemId' },
     { table: 'config_bosses', field: 'drops.itemId' },
+    { table: 'config_set_definitions', field: 'parts.itemId' },
+  ],
+  // -------- P19-012 补全：技能的删除引用检查（P15-933 建图时未覆盖技能类引用） --------
+  // 天赋的 `active_unlock.skillId` 解锁技能、`skill_enhance.targetSkill` 强化技能，
+  // 两者都落在 config_class_talents 行的 talents[].effects[] 嵌套数组里；
+  // 首领 skillPool 缺失项在 enemy/store 侧被 `.filter(s => s !== null)` 静默丢弃，
+  // 删除后 Boss 技能池被掏空退化为普攻，界面无任何提示，故必须在删除前阻断。
+  config_skills: [
+    { table: 'config_class_talents', field: 'talents.effects.skillId' },
+    { table: 'config_class_talents', field: 'talents.effects.targetSkill' },
+    { table: 'config_bosses', field: 'skillPool' },
   ],
 };
 
