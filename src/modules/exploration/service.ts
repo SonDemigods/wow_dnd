@@ -652,6 +652,9 @@ function markHiddenRooms(grid: ExplorationCell[][], size: number, rng: Rng): voi
   for (let i = 0; i < hiddenCount; i++) {
     const { x, y } = shuffled[i];
     grid[y][x].hidden = true;
+    // P19-022 修复：固化"隐藏房间"身份。hidden 会被 applyVision 在玩家能踏入前清除，
+    // 结算侧改读这个不被清除的身份字段，奖励翻倍才可能真正生效。
+    grid[y][x].hiddenRoom = true;
     grid[y][x].explored = false;
     grid[y][x].accessible = false;
   }
@@ -916,6 +919,7 @@ export function applyVision(
     // discovered 只增不减
     cell.discovered = true;
     // 隐藏房间被视线扫到后清除 hidden 标志（允许通行），但保持 explored=false
+    // P19-022：hiddenRoom（隐藏房间身份）刻意不在此清除，宝箱结算据它给出翻倍奖励
     if (cell.hidden && !cell.explored) {
       cell.hidden = false;
     }

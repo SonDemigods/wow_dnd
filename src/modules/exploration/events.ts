@@ -217,7 +217,10 @@ export const cellEventHandlers: Partial<Record<CellType, CellEventHandler>> = {
 
     // P15-614 修复：隐藏房间宝箱奖励更丰厚——物品数量翻倍
     //（对齐 types.ts ExplorationCell.hidden "含更丰厚奖励"语义，最小参数化）
-    const quantity = ctx.cell.hidden ? 2 : 1;
+    // P19-022 修复：改读 hiddenRoom。hidden 是"当前是否仍隐藏"的运行时视线状态，
+    // 玩家在踏入前已被 applyVision 清除，按它判定使翻倍永不生效；hiddenRoom 是生成期
+    // 固化的身份标记，不随视线清除，才是"隐藏房间"的判据。
+    const quantity = ctx.cell.hiddenRoom ? 2 : 1;
 
     const item = ctx.inventoryStore.getItemInfo(randomItemId);
     if (item) {

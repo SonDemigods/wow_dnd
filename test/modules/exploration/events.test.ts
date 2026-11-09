@@ -393,7 +393,7 @@ describe('exploration/events - 事件处理器注册表', () => {
         expect(result).toEqual({ completed: true });
       });
 
-      it('P15-614：隐藏房间宝箱（hidden=true）奖励更丰厚——物品数量翻倍', async () => {
+      it('P15-614：隐藏房间宝箱（hiddenRoom=true）奖励更丰厚——物品数量翻倍', async () => {
         // Arrange
         vi.mocked(generateItemForCell).mockReturnValue('rare_gem');
         mocks.inventoryStore.getItemInfo.mockReturnValue({ id: 'rare_gem', name: '稀有宝石' });
@@ -401,7 +401,7 @@ describe('exploration/events - 事件处理器注册表', () => {
         mocks.inventoryStore.addItem.mockImplementation((_id: string, qty: number) => qty);
         const onItemFound = vi.fn();
         const ctx = makeCellContext({
-          cell: makeCell({ type: 'treasure', hidden: true }),
+          cell: makeCell({ type: 'treasure', hiddenRoom: true }),
           uiCallbacks: { onItemFound },
         });
 
@@ -414,6 +414,38 @@ describe('exploration/events - 事件处理器注册表', () => {
           expect.objectContaining({ itemId: 'rare_gem', count: 2, itemName: '稀有宝石' })
         );
         expect(result).toEqual({ completed: true });
+      });
+
+      it('P19-022：hidden 已被视线清除（false）仍按 hiddenRoom 翻倍（真实可达路径）', async () => {
+        // Arrange：玩家能踏入的隐藏房间，hidden 必已被 applyVision 清除
+        vi.mocked(generateItemForCell).mockReturnValue('rare_gem');
+        mocks.inventoryStore.getItemInfo.mockReturnValue({ id: 'rare_gem', name: '稀有宝石' });
+        mocks.inventoryStore.addItem.mockImplementation((_id: string, qty: number) => qty);
+        const ctx = makeCellContext({
+          cell: makeCell({ type: 'treasure', hidden: false, hiddenRoom: true, explored: true }),
+        });
+
+        // Act
+        await cellEventHandlers.treasure!(ctx);
+
+        // Assert
+        expect(mocks.inventoryStore.addItem).toHaveBeenCalledWith('rare_gem', 2);
+      });
+
+      it('P19-022：无 hiddenRoom 身份的普通宝箱不翻倍（hidden 单独不再作为判据）', async () => {
+        // Arrange
+        vi.mocked(generateItemForCell).mockReturnValue('common_gem');
+        mocks.inventoryStore.getItemInfo.mockReturnValue({ id: 'common_gem', name: '普通宝石' });
+        mocks.inventoryStore.addItem.mockImplementation((_id: string, qty: number) => qty);
+        const ctx = makeCellContext({
+          cell: makeCell({ type: 'treasure' }),
+        });
+
+        // Act
+        await cellEventHandlers.treasure!(ctx);
+
+        // Assert
+        expect(mocks.inventoryStore.addItem).toHaveBeenCalledWith('common_gem', 1);
       });
 
       it('generateItemForCell 返回空字符串时直接返回 completed，不调用 addItem', async () => {

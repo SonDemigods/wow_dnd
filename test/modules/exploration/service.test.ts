@@ -763,6 +763,25 @@ describe('generateGrid 网格生成', () => {
     expect(hiddenCount).toBeGreaterThanOrEqual(HIDDEN_ROOM_MIN_COUNT);
     expect(hiddenCount).toBeLessThanOrEqual(HIDDEN_ROOM_MAX_COUNT);
   });
+
+  it('P19-022：生成期即为隐藏房间固化 hiddenRoom 身份', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const grid = generateGrid(makeGridConfig({
+      size: 10,
+      eventProbability: makeProbability({
+        monster: 0, item: 80, trap: 0, event: 0, empty: 20,
+      }),
+    }));
+    let hiddenRoomCount = 0;
+    for (const row of grid) {
+      for (const cell of row) {
+        // 起点视线可能已清掉 hidden（玩家可通行），但身份标记必须留在格子上
+        if (cell.hidden) expect(cell.hiddenRoom).toBe(true);
+        if (cell.hiddenRoom) hiddenRoomCount++;
+      }
+    }
+    expect(hiddenRoomCount).toBeGreaterThanOrEqual(HIDDEN_ROOM_MIN_COUNT);
+  });
 });
 
 describe('findStartPosition 起点定位', () => {
@@ -1803,6 +1822,19 @@ describe('applyVision 视线应用', () => {
     expect(result[2][3].hidden).toBe(false);
     expect(result[2][3].explored).toBe(false);
     expect(result[2][3].discovered).toBe(true);
+  });
+
+  it('P19-022：清除 hidden 时保留 hiddenRoom（隐藏房间身份不被视线抹去）', () => {
+    const grid = makeVisionGrid(5, {
+      '3,2': { hidden: true, hiddenRoom: true, explored: false },
+    });
+    const visionCells = [{ x: 2, y: 2 }, { x: 3, y: 2 }];
+    const result = applyVision(grid, visionCells);
+
+    // hidden 是运行时视线状态（被清除后玩家可通行）；
+    // hiddenRoom 是生成期固化的身份标记，必须留存供宝箱结算给出翻倍奖励
+    expect(result[2][3].hidden).toBe(false);
+    expect(result[2][3].hiddenRoom).toBe(true);
   });
 
   it('已 explored 的隐藏房间不被重置（explored 恒蕴含 discovered）', () => {
