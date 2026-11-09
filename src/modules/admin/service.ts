@@ -21,9 +21,13 @@ import { coerceNumberFields } from './schema';
 /**
  * P4-002 修复：admin 可写表白名单
  *
- * 仅允许对 CONFIG_TABLES 中定义的配置表执行写操作（add/update/delete/clear），
+ * 仅允许对 CONFIG_TABLES 中定义的配置表执行写操作（add/update/delete/bulkAdd/resetToDefaults），
  * 拒绝对 char_xxx / runtime_xxx 等业务表写入，避免绕过各模块 Store 的业务校验。
  * 读操作（getAll/getById/search/count）不受限。
+ *
+ * P19-028：原 `clear(tableName)` 已删除 —— 全仓无生产调用方，且语义与
+ * `resetToDefaults` 相近却不经 `admin/store.ts` 的 `invalidateConfigCache`
+ * 唯一失效入口，一旦被接线即成为缓存绕过点。清空配置表请走 `resetToDefaults`。
  */
 const WRITABLE_TABLES = new Set(CONFIG_TABLES.map(t => t.dbTable));
 
@@ -148,17 +152,6 @@ export class AdminService {
     } catch (error) {
       errorHandler.report(error, `admin delete(${tableName}) 失败`);
       return { success: false, error: error instanceof Error ? error.message : '删除失败' };
-    }
-  }
-
-  async clear(tableName: string): Promise<AdminOperationResult> {
-    try {
-      assertWritable(tableName);
-      await adminDbService.clear(tableName as keyof GameDatabaseSchema);
-      return { success: true };
-    } catch (error) {
-      errorHandler.report(error, `admin clear(${tableName}) 失败`);
-      return { success: false, error: error instanceof Error ? error.message : '清空失败' };
     }
   }
 

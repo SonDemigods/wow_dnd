@@ -3,7 +3,7 @@
  *
  * 使用 fake-indexeddb 在内存中真实执行 Dexie 操作，覆盖 AdminService 的全部方法：
  *  - getAll / getById / add（成功 / 失败）/ update（成功 / 失败）/ delete（成功 / 失败）
- *  - clear / count / searchTable / getDashboardStats
+ *  - count / searchTable / getDashboardStats
  *  - 验证 try-catch 返回 AdminOperationResult 的 success / error 字段
  *
  * 设计说明（遵循 code_rule 红线）：
@@ -153,28 +153,6 @@ describe('AdminService - 后台管理服务层（fake-indexeddb 真实 CRUD）',
     });
   });
 
-  // -------------------- clear --------------------
-
-  describe('clear', () => {
-    it('成功：清空后表为空', async () => {
-      await adminService.add('config_mobs', makeMob({ name: 'A' }), 'm1');
-      await adminService.add('config_mobs', makeMob({ name: 'B' }), 'm2');
-
-      const result = await adminService.clear('config_mobs');
-
-      expect(result.success).toBe(true);
-      expect(await adminService.count('config_mobs')).toBe(0);
-    });
-
-    it('失败：无效表名返回 success=false 及 error 字段', async () => {
-      const result = await adminService.clear('invalid_table_name');
-
-      expect(result.success).toBe(false);
-      expect(result.error).toBeTruthy();
-      expect(typeof result.error).toBe('string');
-    });
-  });
-
   // -------------------- count --------------------
 
   describe('count', () => {
@@ -289,20 +267,30 @@ describe('AdminService - 后台管理服务层（fake-indexeddb 真实 CRUD）',
       // Cleanup
       spy.mockRestore();
     });
+  });
 
-    it('clear 抛出非 Error 值时返回 success=false 及 "清空失败"', async () => {
-      // Arrange
-      const spy = vi.spyOn(adminDbService, 'clear').mockRejectedValueOnce('权限不足');
+  /**
+   * P19-028 修复回归：service 层不再暴露 clear
+   *
+   * 原 clear() 全仓无生产调用方，且语义与 resetToDefaults 相近却不经
+   * admin/store.ts 的 invalidateConfigCache 唯一缓存失效入口，一旦被接线即成为
+   * 缓存绕过点，故删除该方法与其用例。此处结构性守卫防其被重新加回。
+   */
+  describe('清空表入口收口（P19-028）', () => {
+    it('adminService 不再暴露 clear 方法', () => {
+      expect((adminService as unknown as Record<string, unknown>).clear).toBeUndefined();
+    });
 
-      // Act
-      const result = await adminService.clear('config_mobs');
+    it('清空配置表仍可通过 resetToDefaults 达成（唯一入口未被削弱）', async () => {
+      await adminService.add('config_mobs', makeMob({ id: 'tmp1', name: '临时怪物' }), 'tmp1');
+      expect(await adminService.count('config_mobs')).toBe(1);
 
-      // Assert
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('清空失败');
+      const result = await adminService.resetToDefaults('config_mobs');
 
-      // Cleanup
-      spy.mockRestore();
+      expect(result.success).toBe(true);
+      expect(await adminService.getAll('config_mobs')).not.toContainEqual(
+        expect.objectContaining({ id: 'tmp1' })
+      );
     });
   });
 
@@ -364,15 +352,14 @@ describe('AdminService - 后台管理服务层（fake-indexeddb 真实 CRUD）',
       expect(CONFIG_TABLES.some(t => t.dbTable === 'config_class_equipment')).toBe(false);
     });
 
-    it('全部写入口（add/update/delete/clear/bulkAdd/resetToDefaults）被白名单拒绝', async () => {
+    it('全部写入口（add/update/delete/bulkAdd/resetToDefaults）被白名单拒绝', async () => {
       const add = await adminService.add('config_class_equipment', { id: 'ce1', name: '战士之剑' }, 'ce1');
       const update = await adminService.update('config_class_equipment', 'ce1', { name: '改名' });
       const del = await adminService.delete('config_class_equipment', 'ce1');
-      const cleared = await adminService.clear('config_class_equipment');
       const bulk = await adminService.bulkAdd('config_class_equipment', [{ id: 'ce2', name: '法师之法杖' }]);
       const reset = await adminService.resetToDefaults('config_class_equipment');
 
-      for (const result of [add, update, del, cleared, reset]) {
+      for (const result of [add, update, del, reset]) {
         expect(result.success).toBe(false);
         expect(result.error).toContain('不在可写白名单');
       }

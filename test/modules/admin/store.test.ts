@@ -40,7 +40,6 @@ vi.mock('@/modules/admin/service', () => ({
     add: vi.fn().mockResolvedValue({ success: true, data: 'new-id' }),
     update: vi.fn().mockResolvedValue({ success: true }),
     delete: vi.fn().mockResolvedValue({ success: true }),
-    clear: vi.fn().mockResolvedValue({ success: true }),
     count: vi.fn().mockResolvedValue(0),
     searchTable: vi.fn().mockResolvedValue([]),
     // P15-932：批量导入下沉 service.bulkAdd（单事务 + 覆盖写），默认实现回显成功条数
