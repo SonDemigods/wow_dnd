@@ -101,7 +101,10 @@
           <h3>确认重置全部配置</h3>
         </div>
         <div class="confirm-body">
-          <p>此操作将清空并重置所有 15 张配置表为默认值。<strong>当前所有配置数据将丢失！</strong></p>
+          <p>
+            此操作将清空并重置全部 {{ configTables.length }} 张配置表为默认值。<strong>当前所有配置数据将丢失！</strong>
+            「职业专属装备」（config_class_equipment）属全局备份的镜像表，不参与重置，其数据不受影响。
+          </p>
           <p class="warning-text">建议先执行"全局备份"。</p>
           <p class="reference-warning">
             重置会清空并回写全部配置表，自定义记录中被其他表引用的主键将随之消失，
@@ -214,8 +217,9 @@ const emptyTables = computed(() => {
 
 /**
  * P18-027：三项快捷操作都是「不可中途干预」的批量写入，此前无任何 in-flight 守卫：
- * - 重置全部：确认框立刻关闭后 for 串行 await resetTable 15 次，期间再点一次会让第二轮
- *   resetTable 与第一轮并发交错（未跑完的表被再次 clear + 写入）；
+ * - 重置全部：确认框立刻关闭后 for 串行 await resetTable 全部配置表各一次（表数取
+ *   configTables.length），期间再点一次会让第二轮 resetTable 与第一轮并发交错
+ *   （未跑完的表被再次 clear + 写入）；
  * - 全局恢复：文件选择框可再次打开，第二个导入流可与第一个交错；
  * - 全局备份：连点会并发导出两份文件。
  * 三个标志同时充当按钮禁用态与进度文案来源（参照 ArchiveManagerPopup 的 busy 模式）。
@@ -223,7 +227,7 @@ const emptyTables = computed(() => {
 const exporting = ref(false);
 const importing = ref(false);
 const resetting = ref(false);
-/** 重置进度：已完成表数（按钮文案显示「重置中 (n/15)」） */
+/** 重置进度：已完成表数（按钮文案显示「重置中 (n/configTables.length)」） */
 const resetDone = ref(0);
 
 /** 全局备份 */

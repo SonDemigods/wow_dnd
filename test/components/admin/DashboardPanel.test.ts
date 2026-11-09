@@ -8,6 +8,7 @@
  * 4. navigate 事件：点击卡片触发
  * 5. 统计加载失败态（P15-1051）：错误横幅渲染、不以 0 冒充空表、errorReporter 中文上报
  * 6. 批量操作防重入与进度（P18-027）：重置/恢复/备份在途期间的守卫、禁用态与进度文案
+ * 7. 重置全部确认文案（P19-027）：表数量插值自 CONFIG_TABLES，镜像表显式排除
  *
  * 使用 createStubPinia 隔离 store，mock backupService/importService。
  */
@@ -261,6 +262,30 @@ describe('DashboardPanel 仪表盘面板组件', () => {
       const warning = wrapper.find('.reference-warning');
       expect(warning.exists()).toBe(true);
       expect(warning.text()).toContain('跨表引用');
+    });
+
+    /**
+     * P19-027 修复回归：确认框正文原写死「15 张配置表」，P18-013 把
+     * config_class_equipment 移出 CONFIG_TABLES（15→14）后只同步了按钮进度分母，
+     * 玩家在确认框里被告知会重置一张实际不会被重置的表。
+     * 现表数一律插值 configTables.length，并说明镜像表不参与重置。
+     */
+    it('重置全部确认文案插值真实配置表数量，不写死历史表数', async () => {
+      // Arrange
+      const pinia = createStubPinia();
+      const wrapper = shallowMount(DashboardPanel, { global: { plugins: [pinia] } });
+
+      // Act
+      const resetBtn = wrapper.findAll('.btn-action').find(b => b.text().includes('重置全部'));
+      await resetBtn!.trigger('click');
+      const body = wrapper.find('.confirm-body');
+
+      // Assert：数量来自 CONFIG_TABLES，且与按钮进度分母同源
+      expect(body.text()).toContain(`${CONFIG_TABLES.length} 张配置表`);
+      expect(body.text()).not.toContain('15 张');
+      // 备份镜像表显式排除在重置范围外
+      expect(body.text()).toContain('config_class_equipment');
+      expect(body.text()).toContain('不参与重置');
     });
   });
 
