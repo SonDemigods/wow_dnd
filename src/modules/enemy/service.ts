@@ -10,6 +10,7 @@ import { defaultRng, type Rng } from '@/utils/rng';
 import {
   DAMAGE_BASE_COEFFICIENT,
   ENEMY_LEVEL_SCALE_COEFFICIENT,
+  ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT,
   ENEMY_STAT_STR_COEFFICIENT,
   ENEMY_STAT_DEX_COEFFICIENT,
   ENEMY_STAT_CON_COEFFICIENT,
@@ -47,9 +48,16 @@ export function generateEnemyStats(
   const scaledPhysicalDefense = Math.floor((template.physicalDefense ?? 5) * levelScale);
   const scaledMagicAttack = Math.floor((template.magicAttack ?? 5) * levelScale);
   const scaledMagicDefense = Math.floor((template.magicDefense ?? 5) * levelScale);
+  // P20-003 修复②：damage 区间与其余战斗属性**故意不同权**。
+  // 敌人普攻 = floor(攻击力 × DAMAGE_BASE_COEFFICIENT) + random(damage 区间)，
+  // 区间与攻击力是相加关系；两者同按 levelScale(0.06/级) 全额缩放等于把同一份
+  // 等级收益计费两次（Lv17 Boss 区间 [22,40] → [43,78]，单发期望多 30 点）。
+  // 因此区间只按 ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT(0.03/级) 降权缩放，
+  // 保留"高等级敌人更疼"的成长曲线但消除双份膨胀；HP / 攻防 / 经验金币仍用 levelScale。
+  const damageScale = 1 + (level - 1) * ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT;
   const scaledDamage: [number, number] = [
-    Math.floor(template.damage[0] * levelScale),
-    Math.floor(template.damage[1] * levelScale)
+    Math.floor(template.damage[0] * damageScale),
+    Math.floor(template.damage[1] * damageScale)
   ];
 
   // 六维属性由缩放后的战斗属性推导（P14-603 修复：推导系数提取至 @/config/combat）：

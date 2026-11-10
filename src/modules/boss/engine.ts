@@ -17,6 +17,9 @@
  */
 
 import type { BossPhase, BossMechanic, BossMechanicType, BossInstance } from './types';
+// P20-003 修复③：护盾量按 Boss 等级缩放（与 useBossMechanics.scaleBossEffectValue 同公式）、
+// 护盾累计上限按本体最大生命比例。内联实现而非复用 combat 侧函数，避免 boss → combat 反向依赖
+import { BOSS_EFFECT_SCALE_STEP, BOSS_SHIELD_MAX_HP_RATIO } from '@/config/combat';
 
 // ============================================================================
 // 机制参数强类型定义（阶段二升级）
@@ -152,13 +155,31 @@ const statAndDefenseExecutors: Record<StatAndDefenseMechanic, MechanicExecutor> 
     boss.base.magicAttack = Math.round((boss.base.magicAttack ?? 10) * multiplier);
     boss.runtime.enraged = true;
   },
-  /** 伤害护盾：叠加 shieldAmount 数值的护盾（默认 30） */
+  /**
+   * 伤害护盾：叠加 shieldAmount 数值的护盾（默认 30）
+   *
+   * P20-003 修复③（两处语义变更）：
+   * 1. **随等级缩放**：配置值是 1 级基准量，实际下发量与其余 Boss 机制同源
+   *    （`floor(base × (1 + (level-1) × BOSS_EFFECT_SCALE_STEP))`，与
+   *    useBossMechanics.scaleBossEffectValue 同公式，此处内联避免 boss→combat 反向依赖）。
+   *    原实现完全不缩放，Lv17 Boss 的护盾与 Lv1 同量，配置语义与等级脱钩。
+   * 2. **累计设上限**：累加结果钳制到 `floor(本体 maxHp × BOSS_SHIELD_MAX_HP_RATIO)`。
+   *    原实现无上限、不衰减，常驻护盾阶段每 intervalTurns 稳定回盾，
+   *    玩家 DPS 低于回盾速率时战斗永不收敛（boss_rock_lord 山崩阶段 80/2 回合为典型）。
+   */
   damage_shield: (boss, params) => {
     // 阶段二修复：shieldAmount:0 是合法值（清空护盾），不应被默认值覆盖
     const shieldAmount = params?.shieldAmount ?? 30;
-    // P8-401 修复：shieldAmount=0 时清空护盾（与注释语义一致），其余追加
-    // P12-009 修复：钳制护盾下界为 0，防止负护盾值
-    boss.runtime.shield = shieldAmount === 0 ? 0 : Math.max(0, (boss.runtime.shield ?? 0) + shieldAmount);
+    if (shieldAmount === 0) {
+      boss.runtime.shield = 0;
+      return;
+    }
+    const level = boss.base.level;
+    const scaledAmount = Math.floor(shieldAmount * (1 + (level - 1) * BOSS_EFFECT_SCALE_STEP));
+    // P20-003：护盾池上限 = 本体当前等级最大生命的固定比例
+    const cap = Math.floor(boss.base.maxHp * BOSS_SHIELD_MAX_HP_RATIO);
+    // P8-401 修复：shieldAmount=0 时清空护盾；P12-009 修复：钳制下界为 0，防止负护盾值
+    boss.runtime.shield = Math.min(cap, Math.max(0, (boss.runtime.shield ?? 0) + scaledAmount));
   },
   /** 反弹伤害：设置反弹比例（默认 20%） */
   reflect_damage: (boss, params) => {

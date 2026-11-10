@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import { executeBossMechanic, processBossPhaseMechanics, applyPhaseStats } from '@/modules/boss/engine';
 import { wrapAsBossInstance } from '@/modules/boss/service';
+import { BOSS_EFFECT_SCALE_STEP, BOSS_SHIELD_MAX_HP_RATIO } from '@/config/combat';
 import type { BossMechanic, BossPhase, BossEnemyInstance } from '@/modules/boss/types';
 
 /** 创建测试用 Boss 运行时实例（扁平 BossEnemyInstance） */
@@ -41,6 +42,17 @@ function makeMechanic(overrides: Partial<BossMechanic> = {}): BossMechanic {
     intervalTurns: 1,
     ...overrides
   };
+}
+
+/**
+ * P20-003 修复③：damage_shield 的等级缩放因子
+ *
+ * 与 `src/modules/boss/engine.ts` 执行器、`useBossMechanics.scaleBossEffectValue` 同源公式：
+ * `1 + (level - 1) × BOSS_EFFECT_SCALE_STEP`。测试按该公式推导期望值，
+ * 不把缩放系数写成字面量，避免配置调整后测试与实现静默漂移。
+ */
+function shieldScale(level: number): number {
+  return 1 + (level - 1) * BOSS_EFFECT_SCALE_STEP;
 }
 
 describe('executeBossMechanic', () => {
@@ -117,30 +129,59 @@ describe('executeBossMechanic', () => {
     });
   });
 
+  // P20-003 修复③ 后口径变更：以下三例原断言的是「shieldAmount 原值直加、累加无上限」的旧语义。
+  // 新语义两点变化：① 配置值是 1 级基准量，需按 `1 + (level-1) × BOSS_EFFECT_SCALE_STEP` 缩放；
+  // ② 累加结果钳制到 `floor(本体 maxHp × BOSS_SHIELD_MAX_HP_RATIO)`。
+  // makeBoss() 为 Lv10、maxHp=1000 → 缩放因子 = 1 + 9×0.08 = 1.72；上限 = floor(1000×0.2) = 200。
   describe('damage_shield 伤害护盾', () => {
-    it('按默认值 30 添加护盾', () => {
+    it('护盾缩放因子随等级线性增长（P20-003 修复③：配置值与等级不再脱钩）', () => {
+      expect(shieldScale(1)).toBeCloseTo(1);
+      expect(shieldScale(10)).toBeCloseTo(1.72);
+      expect(shieldScale(17)).toBeCloseTo(2.28);
+    });
+
+    it('按默认值 30 并经 Lv10 缩放添加护盾（floor(30×1.72)=51）', () => {
       const boss = makeBoss();
       const bossInstance = wrapAsBossInstance(boss);
       executeBossMechanic(bossInstance, makeMechanic({ type: 'damage_shield' }), 1);
-      expect(bossInstance.runtime.shield).toBe(30);
+      // 推导：默认 shieldAmount=30 → 30×(1+9×0.08)=51.6 → floor=51；51 < 上限 200，不截断
+      expect(bossInstance.runtime.shield).toBe(51);
     });
 
-    it('按 shieldAmount 参数添加护盾', () => {
+    it('按 shieldAmount 参数并经 Lv10 缩放添加护盾（floor(50×1.72)=86）', () => {
       const boss = makeBoss();
       const bossInstance = wrapAsBossInstance(boss);
       executeBossMechanic(bossInstance, makeMechanic({
         type: 'damage_shield',
         params: { shieldAmount: 50 }
       }), 1);
-      expect(bossInstance.runtime.shield).toBe(50);
+      // 推导：50×1.72=86 → floor=86；86 < 上限 200，不截断
+      expect(bossInstance.runtime.shield).toBe(86);
     });
 
-    it('多次施放叠加护盾值', () => {
+    it('多次施放按各自缩放后的增量叠加（51 + floor(20×1.72)=34 → 85）', () => {
       const boss = makeBoss();
       const bossInstance = wrapAsBossInstance(boss);
       executeBossMechanic(bossInstance, makeMechanic({ type: 'damage_shield', params: { shieldAmount: 30 } }), 1);
       executeBossMechanic(bossInstance, makeMechanic({ type: 'damage_shield', params: { shieldAmount: 20 } }), 2);
-      expect(bossInstance.runtime.shield).toBe(50);
+      // 推导：floor(30×1.72)=51；floor(20×1.72)=34；累加 85 < 上限 200，不截断
+      expect(bossInstance.runtime.shield).toBe(85);
+    });
+
+    it('累加护盾被本体最大生命比例上限截断（P20-003 修复③：回盾不再无限累加）', () => {
+      const boss = makeBoss(); // maxHp=1000 → 上限 = floor(1000×0.2) = 200
+      const bossInstance = wrapAsBossInstance(boss);
+      const cap = Math.floor(boss.maxHp * BOSS_SHIELD_MAX_HP_RATIO);
+      expect(cap).toBe(200);
+      // 单次下发量 floor(500×1.72)=860 已超上限，须被截断为 cap
+      executeBossMechanic(bossInstance, makeMechanic({ type: 'damage_shield', params: { shieldAmount: 500 } }), 1);
+      expect(bossInstance.runtime.shield).toBe(cap);
+      // 反复触发不得突破上限——这是「常驻回盾阶段永不收敛」缺陷的回归锁
+      for (let turn = 2; turn <= 10; turn++) {
+        executeBossMechanic(bossInstance, makeMechanic({ type: 'damage_shield', params: { shieldAmount: 500 } }), turn);
+        expect(bossInstance.runtime.shield!).toBeLessThanOrEqual(cap);
+      }
+      expect(bossInstance.runtime.shield).toBe(cap);
     });
 
     // 阶段二新增：falsy 边界测试，验证 ?? 不吞 0

@@ -103,6 +103,60 @@ export const DAMAGE_BASE_COEFFICIENT = 0.4;
 export const DAMAGE_RANDOM_RANGE = 10;
 
 /**
+ * 玩家伤害随机项的攻击力派生系数（P20-003 修复①）
+ *
+ * 缺陷：`calcAttackDamage` 为敌我共用，随机项恒为 `rng.int(0, DAMAGE_RANDOM_RANGE-1)`（0~9）。
+ * 敌人侧的 `damage` 区间按等级缩放后随等级增长（Lv17 Boss 区间宽 35），而玩家随机项
+ * 恒为 9，导致「等级越高，敌人的伤害期望与方差优势单调放大」的单边倾斜。
+ *
+ * 修正口径：玩家随机范围 = DAMAGE_RANDOM_RANGE + floor(攻击力 × 本系数)，
+ * 敌人侧不使用本常量（敌方随机性由其 `damage` 区间承载，见 ENEMY_DAMAGE_RANGE_SCALE_*）。
+ *
+ * 数值推导（攻击力取"同档装备面板"，见 test/data/balance-invariants.test.ts 的玩家模型）：
+ *   玩家单发期望 = floor(attack×0.4) + (随机范围-1)/2
+ *   Lv5  pAtk=79  → 基础项 floor(31.6)=31；旧随机均值 +4.5（占 14%）
+ *                 → 新范围 10+floor(7.9)=17 → 均值 +8（占 26%）
+ *   Lv17 pAtk=212 → 基础项 floor(84.8)=84；旧随机均值 +4.5（占 5%）
+ *                 → 新范围 10+floor(21.2)=31 → 均值 +15（占 18%）
+ *   敌人侧同区间（Lv17 Boss damage[22,40] 降权后 [32,59]）随机带宽 27，
+ *   玩家 Lv17 带宽 30 —— 修复前玩家带宽 9、敌人 35，带宽比从 0.26 拉升到 1.11，
+ *   不再随等级单调向敌人倾斜。取 0.1 是"带宽占比不失控"的上界：
+ *   Lv20 pAtk=319 → 范围 41（基础项 127 的 32%），再高会让伤害波动盖过面板差异，
+ *   把"可预测的策略战斗"变成"掷骰子"，故取 0.1 而非档案示例的 `10 + 等级×2`
+ *   （后者 Lv20 恒定给 50 带宽，与面板无关，低装备/高装备玩家收益失衡）。
+ *
+ * @see src/modules/combat/effects/pipeline.ts playerDamageRandomRange
+ */
+export const PLAYER_RANDOM_RANGE_ATTACK_COEFFICIENT = 0.1;
+
+/**
+ * 敌人伤害区间专用的等级缩放系数（P20-003 修复②）
+ *
+ * 缺陷：`generateEnemyStats` 用同一个 `levelScale`（系数 0.06）**全额**缩放
+ * `physicalAttack`/`magicAttack` 与 `damage[0..1]`，而敌人普攻公式为
+ * `floor(attack×0.4) + random(damage[0..1])` —— 伤害区间与攻击力是**相加**关系，
+ * 双份全额缩放等于把普攻伤害按 1.9² 级别放大（Lv17 区间 [22,40] → [43,78]）。
+ *
+ * 修正口径：`damage` 区间改走本系数（等效 `1 + (level-1) × 0.03`），
+ * HP / 防御 / 攻击力仍走 `ENEMY_LEVEL_SCALE_COEFFICIENT`，两者**故意不同权**：
+ * - 攻击力是"成长主线"，全额缩放表达等级压制；
+ * - 伤害区间只是攻击力之上的浮动项，全额缩放等于重复计费同一份等级收益。
+ *
+ * 数值对照（`boss_void_lord` Lv17，damage[22,40]）：
+ *   旧：levelScale=1.96 → [43,78]，区间中值 60.5，普攻 raw≈39+60.5=99.5
+ *   新：scale=1.48 → [32,59]，区间中值 45.5，普攻 raw≈39+45.5=84.5（-15%）
+ * `boss_frost_giant` Lv5，damage[20,38]：旧 [24,47]（中值 35.5）→ 新 [22,42]（中值 32）。
+ * 对玩家的实测影响（同档装备玩家，回合数取期望伤害后的向上取整，
+ * 口径与 `test/data/balance-invariants.test.ts` 的玩家模型完全一致）：
+ *   （下表只取本常量单独生效的影响——玩家侧击杀回合的变化来自修复①的随机项派生）
+ *   圣山之巅 Lv17 vs 虚空领主：玩家可承受回合 11 → 14
+ *   镜湖谷 Lv5 vs 冰霜巨人（修复④前该 Boss 挂在此 Lv5 区域）：玩家可承受回合 21 → 23
+ *
+ * @see src/modules/enemy/service.ts generateEnemyStats
+ */
+export const ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT = 0.03;
+
+/**
  * 物理减伤保底系数
  *
  * 物理减伤量 = max(floor(伤害 × 该系数), physicalDefense)。
@@ -533,6 +587,56 @@ export const BOSS_ARENA_HAZARD_BASE_DAMAGE = 8;
 export const BOSS_STEALABLE_BUFF_TYPES = [
   'attack_up', 'defense_up', 'shield', 'regen', 'speed_up',
 ] as const;
+
+/**
+ * Boss 护盾累计上限占本体最大生命的比例（P20-003 修复③）
+ *
+ * 缺陷：`damage_shield` 执行器为 `runtime.shield = max(0, shield + shieldAmount)`
+ * —— 无上限、不衰减。只要阶段常驻就每 `intervalTurns` 稳定回盾，玩家 DPS 低于回盾速率
+ * 时战斗永不收敛（`boss_rock_lord` 山崩阶段 shieldAmount 80 / intervalTurns 2 为典型案例）。
+ *
+ * 修正口径：累加后的护盾值钳制到 `floor(本体当前等级 maxHp × 本比例)`。
+ * 取档案建议区间（20%~30%）的下沿 0.2，判据是"稳态回盾速率必须低于玩家 DPS"：
+ *   稳态回盾速率 = min(等级缩放后下发量, cap) ÷ intervalTurns，玩家 DPS 取同档装备口径
+ *   （两者均由 `test/data/balance-invariants.test.ts` 不变量 C 全量复算并锁死为 < 1）。
+ *   取 0.2 时的实测：`boss_rock_lord` Lv12 cap=66、回盾 18.7 对玩家 DPS 33 = 0.57；
+ *   `boss_void_lord` Lv17 cap=121、回盾 40.3 对玩家 DPS 56 = 0.72；
+ *   全量 31 处「区域 × 护盾阶段」最高 0.80（`boss_shadow_assassin` Lv7），无一 ≥ 1。
+ *   上限取 0.3 时同一阶段可多吸收 50% 本体血量，仍落在"偏难→无解"灰区，故取 0.2。
+ *
+ * 仅设上限不足以收敛，故同批下调数据：`boss_rock_lord` 山崩阶段若保留 80 盾 / 2 回合，
+ * Lv12 下发量 floor(80×1.88)=150 会被 cap 截为 66 → 每 2 回合回盾 33 == 玩家 DPS 33
+ * → 血量永不下降；而不设上限的旧实现每 2 回合回盾 80（40/回合）为 DPS 的 1.21 倍，
+ * 同样永不收敛。因此 shieldAmount 80→30 / intervalTurns 2→3（推导见 config_bosses.ts
+ * 该阶段注释），并由 DEV 校验器对同阶段 `stun_player + damage_shield` 组合告警。
+ *
+ * @see src/modules/boss/engine.ts damage_shield 执行器
+ */
+export const BOSS_SHIELD_MAX_HP_RATIO = 0.2;
+
+// ==================== 数值不变量标定 ====================
+
+/**
+ * 玩家击杀单个敌人的回合数上限（P20-003 标定旋钮，仅供 DEV 数值回归测试使用）
+ *
+ * 判据来源：P20-003 的结论是「高等级区数学上不可获胜」——修复目标不是"变简单"，
+ * 而是让双方 TTK 落在同一量级。30 回合 = 一场 Boss 战约 3~5 分钟的可接受上限，
+ * 超过它即认为存在"玩家没有任何策略可弥补 DPS 缺口"的不可胜遭遇。
+ *
+ * @see test/data/balance-invariants.test.ts
+ */
+export const ENEMY_TTK_MAX_TURNS = 30;
+
+/**
+ * 玩家承受敌方普攻的最少回合数下限（P20-003 标定旋钮，仅供 DEV 数值回归测试使用）
+ *
+ * 与 `ENEMY_TTK_MAX_TURNS` 配成"同量级"判据：玩家能在 30 回合内击杀敌人，
+ * 则自身至少要能吃下敌方 3 个回合的普攻（低于 3 回合等于"未见操作即暴毙"，
+ * 与"不可胜"是同一缺陷的镜像）。
+ *
+ * @see test/data/balance-invariants.test.ts
+ */
+export const PLAYER_SURVIVAL_MIN_TURNS = 3;
 
 // ==================== 被动技能参数 ====================
 

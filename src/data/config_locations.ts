@@ -354,7 +354,12 @@ export const LOCATIONS: LocationData[] = [
     description: '群山环抱的高原湖区，明镜湖如明镜般映照着熔炉堡的雪峰。矮人猎手在湖畔巡逻，豺狼人与熊人在岩洞中蠢蠢欲动，古老的远古遗迹在水底沉睡了无数个千年。',
     continent: 'eastern_kingdoms',
     enemies: ['mob_kobold', 'mob_brown_bear', 'mob_poison_spider', 'mob_ogre', 'mob_makrura'],
-    bosses: ['boss_frost_giant', 'boss_centaur_khan'],
+    // P20-003 修复④：boss_frost_giant（基准等级 16，maxHp220/物攻50）原挂在本 Lv5-10 区域，
+    // Lv5 玩家需 36 回合击杀而自身仅扛 7 回合，属必败遭遇；改为本档（Lv5-10）匹配的
+    // boss_hogger（基准等级 5）。冰霜巨人保留在雷暴山巅 [16,20] 与咆哮湾 [12,16]。
+    // 引用完整性：任务 objectives 只引用 mob_*（无 boss_*），掉落/事件亦无 boss_frost_giant
+    // 与阶段召唤物引用，移出区域不产生悬空引用。
+    bosses: ['boss_hogger', 'boss_centaur_khan'],
     levelRange: [5, 10],
     color: '#4682b4',
     mapX: 77,

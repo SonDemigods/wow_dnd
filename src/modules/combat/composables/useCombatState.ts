@@ -4,7 +4,7 @@
  * 从 combat store 提取的响应式状态、计算属性和基础状态操作函数。
  * 作为战斗模块的单一状态持有者，供其他 composable 和 store 使用。
  */
-import { ref, computed, shallowRef } from 'vue';
+import { ref, computed, shallowRef, watch } from 'vue';
 import type { CombatState, CombatResult, CombatLog } from '../types';
 import type { EnemyInstance } from '@/modules/enemy';
 import type { BossIntro, BossInstance } from '@/modules/boss';
@@ -132,8 +132,39 @@ export function useCombatState(ctx: ICombatContext) {
   /** 是否存在 Boss 敌人 */
   const hasBossEnemy = computed(() => enemies.value.some(e => isBossCombat(e)));
 
-  /** 当前攻击目标（优先选择的目标 > 第一个存活敌人） */
-  const currentTarget = computed(() => enemies.value.find(e => e.id === targetEnemyId.value) || aliveEnemies.value[0] || null);
+  /**
+   * 当前攻击目标（存活集合内：优先选择的目标 > 第一个存活敌人）
+   *
+   * P20-001 修复：`find` 必须跑在 aliveEnemies 上。原实现跑在全量 enemies（含 hp≤0 的尸体），
+   * 只要 targetEnemyId 仍指向刚死的敌人就永远命中尸体，末尾的 `|| aliveEnemies[0]` 兜底形同虚设，
+   * 玩家连点「普通攻击」时伤害全打在灰化尸体上、本回合白耗。
+   */
+  const currentTarget = computed(
+    () => aliveEnemies.value.find(e => e.id === targetEnemyId.value) || aliveEnemies.value[0] || null
+  );
+
+  // ==================== 内部：目标回落 ====================
+
+  /**
+   * 锁定目标已不存活时把 targetEnemyId 回落到首个存活敌人（无存活敌人则置空）
+   *
+   * P20-001 修复：击杀来源有玩家普攻/技能/AOE/物品/宠物撕咬/DOT/荆棘反伤/调试命令等多条路径，
+   * 在每个死亡点各写一遍回落逻辑必然漂移，故本函数是全库唯一的「目标回落」写入点，
+   * 统一由下方 watch(aliveEnemies) 触发（敌人实例删除、Boss 复活后再死也都会触发）。
+   *
+   * 只在「当前锁定的目标已不存活」时回落：targetEnemyId 为 null 表示玩家尚未手动锁定，
+   * 自动目标由 currentTarget 的 `|| aliveEnemies[0]` 兜底提供，此处不代为选中，
+   * 以免每次存活集合变化就覆盖玩家的手动选择。
+   */
+  function retargetIfDead(): void {
+    const lockedId = targetEnemyId.value;
+    if (lockedId === null) return;
+    if (aliveEnemies.value.some(e => e.id === lockedId)) return;
+    targetEnemyId.value = aliveEnemies.value[0]?.id ?? null;
+  }
+
+  // P20-001：存活集合变化（任意来源的死亡 / 实例删除 / Boss 复活后再死亡）即回落锁定目标
+  watch(aliveEnemies, retargetIfDead);
 
   // ==================== 内部：重置核心状态 ====================
 

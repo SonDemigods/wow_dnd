@@ -190,6 +190,20 @@
             <BaseIcon name="run" gradient="dodge" :size="16" /> 逃跑
           </button>
         </div>
+        <!-- P20-002：德鲁伊形态切换入口（职业门禁口径同「宠物仅猎人/术士」；切换消耗当前回合，冷却中/未解锁禁用） -->
+        <div v-if="isDruidClass && switchableForms.length > 0" class="action-row form-actions">
+          <button
+            v-for="form in switchableForms"
+            :key="form.id"
+            :class="['action-btn', 'form-btn', { 'on-cooldown': formCooldownRemaining > 0 }]"
+            :disabled="!canAct || formCooldownRemaining > 0"
+            :title="form.description"
+            @click="doFormSwitch(form.id)"
+          >
+            <BaseIcon :name="form.icon" gradient="buff" :size="16" /> {{ form.name }}
+            <span v-if="formCooldownRemaining > 0" class="form-cooldown">冷却 {{ formCooldownRemaining }}</span>
+          </button>
+        </div>
         <div class="action-row skill-actions" v-if="equippedSkills.length > 0">
           <button
             v-for="skill in equippedSkills"
@@ -309,6 +323,8 @@ import { errorHandler } from '@/services/ErrorHandler';
 import { useToast } from '@/composables/useToast';
 import { useCombatStore } from '@/modules/combat';
 import { usePetStore } from '@/modules/combat/pets';
+// P20-002：形态切换动作的目标形态类型
+import type { DruidFormType } from '@/modules/combat/forms';
 import { ResourceSystemFactory } from '@/modules/combat/resources';
 import { useCharacterStore } from '@/modules/character';
 import { useSkillStore } from '@/modules/skill';
@@ -606,6 +622,21 @@ const petStore = usePetStore();
 /** 当前职业是否为宠物职业（术士或猎人） */
 const isPetClass = computed(() => characterStore.classId === 'warlock' || characterStore.classId === 'hunter');
 
+// ==================== P20-002：德鲁伊形态切换 UI 辅助 ====================
+
+/**
+ * 当前职业是否为德鲁伊
+ * 门禁口径与上方 `isPetClass` 完全一致（组件层只按 `characterStore.classId` 判定显隐，
+ * 真正的拒绝由 combat store 的 `playerSwitchForm` 兜底），避免出现第三套职业判断。
+ */
+const isDruidClass = computed(() => characterStore.classId === 'druid');
+
+/** 可切换形态列表（不含当前形态，数据源为形态 Store → 战斗上下文 → 战斗 Store） */
+const switchableForms = computed(() => combatStore.switchableForms);
+
+/** 形态切换冷却剩余回合数（>0 时按钮禁用） */
+const formCooldownRemaining = computed(() => combatStore.formCooldownRemaining);
+
 /** 当前是否有激活的宠物 */
 const hasActivePet = computed(() => !!combatStore.hasActivePet);
 
@@ -829,6 +860,43 @@ async function doAction(type: CombatActionType) {
     isAnimating.value = false;
     errorHandler.report(e instanceof Error ? e : new Error(String(e)));
     useToast().show({ message: '战斗操作异常，请重试', type: 'danger' });
+  }
+}
+
+/**
+ * P20-002：切换德鲁伊形态
+ *
+ * 走 `combatStore.playerAction({ type:'form' })` 分发链（不在组件内直调形态 Store），
+ * 成功即消耗当前回合；失败按项目口径弹 toast 且不消耗回合。
+ *
+ * @param formType - 目标形态
+ */
+async function doFormSwitch(formType: DruidFormType) {
+  if (!canAct.value) return;
+  eventBus.emit(GameEvents.UI_CLICK, { source: 'combat_form' });
+  isAnimating.value = true;
+  triggerVsFlash();
+
+  try {
+    const result = await combatStore.playerAction({ type: 'form', formType });
+
+    if (isUnmounted.value) return;
+
+    if (!result.success) {
+      useToast().show({ message: result.message || '形态切换失败！', type: 'warning' });
+      isAnimating.value = false;
+      return;
+    }
+
+    // 切换成功已结束玩家回合，isAnimating 由 watch(turn) 在敌人回合后恢复；
+    // 若仍为玩家回合则立即复位，避免按钮永久禁用（口径同 P14-907）
+    if (combatStore.combatResult || combatStore.turn === 'player') {
+      isAnimating.value = false;
+    }
+  } catch (e) {
+    isAnimating.value = false;
+    errorHandler.report(e instanceof Error ? e : new Error(String(e)));
+    useToast().show({ message: '形态切换异常，请重试', type: 'danger' });
   }
 }
 

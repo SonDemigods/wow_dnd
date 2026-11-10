@@ -16,6 +16,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { createTestPinia } from '../../../utils/setup';
 import { useFormStore, setFormContext } from '@/modules/combat/forms/store';
 import { FORM_SWITCH_CONFIG } from '@/modules/combat/forms/types';
+import type { Stats } from '@/modules/character/types';
 
 // ==================== vi.hoisted：跨 store stub 持有对象 ====================
 const mocks = vi.hoisted(() => ({
@@ -88,10 +89,11 @@ describe('德鲁伊形态系统 Store', () => {
       expect(store.formState.cooldownRemaining).toBe(1);
     });
 
-    it('reset: 将状态重置为人形形态且冷却清零', () => {
+    it('reset: 将状态重置为人形形态且冷却清零', async () => {
       store.formState.currentForm = 'cat';
       store.formState.cooldownRemaining = 5;
-      store.reset();
+      // P20-002：reset 返回值改为 Promise（属性回退是异步的），需 await
+      await store.reset();
       expect(store.currentForm).toBe('humanoid');
       expect(store.formState.cooldownRemaining).toBe(0);
     });
@@ -170,16 +172,17 @@ describe('德鲁伊形态系统 Store', () => {
       expect(store.canSwitch('bear')).toBe(true);
     });
 
+    // P20-002：技能池改引技能表真实德鲁伊技能 id
     it('isSkillAvailable: 当前形态技能返回 true，其他形态技能返回 false', () => {
-      // humanoid skills: healing_touch, moonfire, wrath, rejuvenation
-      expect(store.isSkillAvailable('healing_touch')).toBe(true);
-      expect(store.isSkillAvailable('mangle')).toBe(false); // bear skill
+      // humanoid skills: druid_wrath / druid_moonfire / druid_thorns / druid_rejuvenation ...
+      expect(store.isSkillAvailable('druid_rejuvenation')).toBe(true);
+      expect(store.isSkillAvailable('druid_barkskin')).toBe(false); // bear skill
     });
 
     it('getSkills: 初始返回人形形态技能列表', () => {
       const skills = store.getSkills();
       expect(skills).toEqual(
-        expect.arrayContaining(['healing_touch', 'moonfire', 'wrath', 'rejuvenation'])
+        expect.arrayContaining(['druid_wrath', 'druid_moonfire', 'druid_rejuvenation', 'druid_lifebloom'])
       );
     });
 
@@ -187,7 +190,7 @@ describe('德鲁伊形态系统 Store', () => {
       store.formState.currentForm = 'bear';
       const skills = store.getSkills();
       expect(skills).toEqual(
-        expect.arrayContaining(['mangle', 'swipe', 'growl', 'frenzied_regeneration'])
+        expect.arrayContaining(['druid_feral_charge', 'druid_barkskin', 'druid_berserking_regeneration'])
       );
     });
 
@@ -206,6 +209,8 @@ describe('德鲁伊形态系统 Store', () => {
     it('成功切换形态并调用 receiveHeal', async () => {
       const result = await store.switchTo('bear');
       expect(result.success).toBe(true);
+      // P20-002：成功返回值携带形态中文名，供战斗日志与 UI 提示
+      expect(result.formName).toBe('熊形态');
       expect(store.currentForm).toBe('bear');
       expect(store.formState.cooldownRemaining).toBe(FORM_SWITCH_CONFIG.cooldownTurns);
       expect(mocks.characterStore.receiveHeal).toHaveBeenCalledWith(10);
@@ -229,7 +234,30 @@ describe('德鲁伊形态系统 Store', () => {
       mocks.characterStore.receiveHeal.mockRejectedValueOnce(new Error('DB error'));
       const result = await store.switchTo('cat');
       expect(result.success).toBe(true);
+      expect(result.formName).toBe('猎豹形态');
       expect(store.currentForm).toBe('cat');
+    });
+
+    // P20-002 核心防线：冷却 0→2 堵住「熊↔猎豹来回切换每回合白拿 10% 治疗」的刷治疗漏洞
+    it('防刷治疗：切换成功后立即再切换被冷却拒绝且不产生治疗', async () => {
+      const first = await store.switchTo('bear');
+      expect(first.success).toBe(true);
+      expect(mocks.characterStore.receiveHeal).toHaveBeenCalledTimes(1);
+
+      // 冷却期内（2 玩家回合）熊→猎豹必须被拒绝：不产生治疗、形态不变
+      const second = await store.switchTo('cat');
+      expect(second.success).toBe(false);
+      expect(second.reason).toContain('冷却中');
+      expect(mocks.characterStore.receiveHeal).toHaveBeenCalledTimes(1);
+      expect(store.currentForm).toBe('bear');
+
+      // 冷却以玩家回合为计时单位：tick 2 次后恢复可切换
+      store.tickCooldownEnd();
+      store.tickCooldownEnd();
+      expect(store.formState.cooldownRemaining).toBe(0);
+      const third = await store.switchTo('cat');
+      expect(third.success).toBe(true);
+      expect(mocks.characterStore.receiveHeal).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -244,6 +272,90 @@ describe('德鲁伊形态系统 Store', () => {
       store.formState.cooldownRemaining = 0;
       store.tickCooldownEnd();
       expect(store.formState.cooldownRemaining).toBe(0);
+    });
+  });
+
+  // ============================================================
+  // P20-002：加成应用/回退双向对称与复位闭环
+  // switchTo 与 reset 共用 applyFormStatDelta（splitFormStatDelta 分流），
+  // 任意切换序列的净效果恒等于「当前形态的形态加成」，回 humanoid 必为 0。
+  // ============================================================
+
+  describe('P20-002：加成双向对称与复位闭环', () => {
+    /** 账本型 formCtx：applyBonus/removeBonus 真实加减六维（模拟 character store 的真实账本行为） */
+    function createLedgerCtx() {
+      const ledger: Record<string, number> = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
+      const ctx = {
+        maxHp: 100,
+        receiveHeal: vi.fn().mockResolvedValue(undefined),
+        applyBonus: vi.fn(async (delta: Partial<Stats>) => {
+          for (const k of Object.keys(delta) as Array<keyof Stats>) ledger[k] += delta[k] || 0;
+        }),
+        removeBonus: vi.fn(async (delta: Partial<Stats>) => {
+          for (const k of Object.keys(delta) as Array<keyof Stats>) ledger[k] -= delta[k] || 0;
+        }),
+        setFormHpMultiplier: vi.fn(),
+        addLogEntry: vi.fn(),
+      };
+      return { ctx, ledger };
+    }
+
+    /** 清掉 2 回合切换冷却（模拟两个玩家回合推进，冷却以玩家回合为计时单位） */
+    function clearFormCooldown() {
+      store.tickCooldownEnd();
+      store.tickCooldownEnd();
+    }
+
+    it('humanoid→熊→猎豹→枭兽→humanoid 后账本六维逐项回原值（连续切换不漂移）', async () => {
+      const { ctx, ledger } = createLedgerCtx();
+      setFormContext(ctx);
+
+      // 熊形态加成：str+5 con+8 dex-3 int-5 wis-3（含负项，正是原 reset 漏处理的一侧）
+      expect((await store.switchTo('bear')).success).toBe(true);
+      expect(ledger).toMatchObject({ str: 5, con: 8, dex: -3, int: -5, wis: -3 });
+      clearFormCooldown();
+      // 净效果切换为猎豹加成：str+3 dex+8 con-2 int-5 wis-3
+      expect((await store.switchTo('cat')).success).toBe(true);
+      expect(ledger).toMatchObject({ str: 3, dex: 8, con: -2, int: -5, wis: -3 });
+      clearFormCooldown();
+      expect((await store.switchTo('moonkin')).success).toBe(true);
+      clearFormCooldown();
+      expect((await store.switchTo('humanoid')).success).toBe(true);
+
+      for (const key of Object.keys(ledger)) {
+        expect(ledger[key]).toBe(0);
+      }
+    });
+
+    it('熊形态直接 reset：负项一侧同步回零（原 reset 漏处理该侧，本用例在旧实现下必失败）', async () => {
+      const { ctx, ledger } = createLedgerCtx();
+      setFormContext(ctx);
+
+      expect((await store.switchTo('bear')).success).toBe(true);
+      expect(ledger).toMatchObject({ str: 5, con: 8, dex: -3, int: -5, wis: -3 });
+
+      await store.reset();
+
+      expect(store.currentForm).toBe('humanoid');
+      expect(ctx.setFormHpMultiplier).toHaveBeenLastCalledWith(1);
+      // 旧实现只回退正差值一侧：str/con 残留 +5/+8、dex/int/wis 反被多扣至 -6/-10/-6
+      for (const key of Object.keys(ledger)) {
+        expect(ledger[key]).toBe(0);
+      }
+    });
+
+    it('枭兽形态 reset：HP 倍率回 1.0 且属性无残留', async () => {
+      const { ctx, ledger } = createLedgerCtx();
+      setFormContext(ctx);
+
+      expect((await store.switchTo('moonkin')).success).toBe(true);
+      await store.reset();
+
+      expect(store.hpMultiplier).toBe(1.0);
+      expect(ctx.setFormHpMultiplier).toHaveBeenLastCalledWith(1);
+      for (const key of Object.keys(ledger)) {
+        expect(ledger[key]).toBe(0);
+      }
     });
   });
 });

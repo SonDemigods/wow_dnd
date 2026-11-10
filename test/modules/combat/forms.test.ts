@@ -11,13 +11,14 @@
  *    - calculateFormStatDifference（新旧形态属性差值）
  * 3. FORM_SWITCH_CONFIG 常量
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   DRUID_FORMS,
   DEFAULT_FORM,
   getFormByType,
   getAllForms,
   getSwitchableForms,
+  validateDruidFormSkillRefs,
 } from '@/modules/combat/forms/druidForms';
 import {
   canSwitchForm,
@@ -51,8 +52,9 @@ describe('FORM_SWITCH_CONFIG 常量', () => {
     expect(FORM_SWITCH_CONFIG.defaultHealPercent).toBe(0.10);
   });
 
-  it('cooldownTurns 为 0（无冷却）', () => {
-    expect(FORM_SWITCH_CONFIG.cooldownTurns).toBe(0);
+  // P20-002 修复：冷却由 0 改为 2，堵住「来回切换刷 10% 治疗」的无冷却永续治疗漏洞
+  it('cooldownTurns 为 2（防止切换治疗无限刷取）', () => {
+    expect(FORM_SWITCH_CONFIG.cooldownTurns).toBe(2);
   });
 });
 
@@ -90,9 +92,14 @@ describe('DRUID_FORMS 形态数据', () => {
       expect(form.healPercent).toBe(0.10);
     });
 
+    // P20-002：改断言技能表中真实存在的德鲁伊技能 id（原断言的 healing_touch/moonfire/
+    // wrath/rejuvenation 在 config_skills.ts 中不存在，等于把悬空引用固化进测试）
     it('可用技能包含治疗和平衡法术', () => {
       expect(form.availableSkills).toEqual(
-        expect.arrayContaining(['healing_touch', 'moonfire', 'wrath', 'rejuvenation'])
+        expect.arrayContaining([
+          'druid_wrath', 'druid_moonfire', 'druid_thorns',
+          'druid_rejuvenation', 'druid_lifebloom', 'druid_regrowth', 'druid_entangling_roots'
+        ])
       );
     });
   });
@@ -116,9 +123,12 @@ describe('DRUID_FORMS 形态数据', () => {
       });
     });
 
+    // P20-002：熊形态＝近战物理/生存（见 druidForms.ts 划分依据注释）
     it('可用技能包含坦克技能', () => {
       expect(form.availableSkills).toEqual(
-        expect.arrayContaining(['mangle', 'swipe', 'growl', 'frenzied_regeneration'])
+        expect.arrayContaining([
+          'druid_feral_charge', 'druid_barkskin', 'druid_berserking_regeneration', 'druid_rejuvenation'
+        ])
       );
     });
   });
@@ -347,40 +357,42 @@ describe('calculateFormSwitchHeal', () => {
 // ============================================================
 
 describe('getAvailableSkills', () => {
+  // P20-002：技能池 id 全部改为技能表真实德鲁伊技能
   it('返回形态的可用技能列表', () => {
     const skills = getAvailableSkills('humanoid');
     expect(skills).toEqual(
-      expect.arrayContaining(['healing_touch', 'moonfire', 'wrath', 'rejuvenation'])
+      expect.arrayContaining(['druid_wrath', 'druid_moonfire', 'druid_rejuvenation', 'druid_lifebloom'])
     );
   });
 
   it('bear 返回坦克技能', () => {
     const skills = getAvailableSkills('bear');
-    expect(skills).toContain('mangle');
-    expect(skills).toContain('growl');
+    expect(skills).toContain('druid_feral_charge');
+    expect(skills).toContain('druid_barkskin');
   });
 });
 
 describe('isSkillAvailableInForm', () => {
   it('技能在当前形态可用时返回 true', () => {
-    expect(isSkillAvailableInForm('healing_touch', 'humanoid')).toBe(true);
-    expect(isSkillAvailableInForm('mangle', 'bear')).toBe(true);
+    expect(isSkillAvailableInForm('druid_rejuvenation', 'humanoid')).toBe(true);
+    expect(isSkillAvailableInForm('druid_barkskin', 'bear')).toBe(true);
   });
 
   it('技能不在当前形态时返回 false', () => {
-    expect(isSkillAvailableInForm('mangle', 'humanoid')).toBe(false);
-    expect(isSkillAvailableInForm('healing_touch', 'bear')).toBe(false);
+    // 法术/治疗系在熊形态不可用，坦克技能在人形不可用（形态互斥）
+    expect(isSkillAvailableInForm('druid_barkskin', 'humanoid')).toBe(false);
+    expect(isSkillAvailableInForm('druid_lifebloom', 'bear')).toBe(false);
   });
 });
 
 describe('filterSkillsByForm', () => {
   it('过滤出当前形态可用的技能', () => {
-    const allSkills = ['healing_touch', 'mangle', 'moonfire', 'growl'];
+    const allSkills = ['druid_rejuvenation', 'druid_barkskin', 'druid_moonfire', 'druid_berserking_regeneration'];
     const filtered = filterSkillsByForm(allSkills, 'humanoid');
-    // humanoid 可用：healing_touch, moonfire（mangle/growl 不可用）
-    expect(filtered).toEqual(expect.arrayContaining(['healing_touch', 'moonfire']));
-    expect(filtered).not.toContain('mangle');
-    expect(filtered).not.toContain('growl');
+    // humanoid 可用：druid_rejuvenation, druid_moonfire（坦克技不可用）
+    expect(filtered).toEqual(expect.arrayContaining(['druid_rejuvenation', 'druid_moonfire']));
+    expect(filtered).not.toContain('druid_barkskin');
+    expect(filtered).not.toContain('druid_berserking_regeneration');
   });
 
   it('空技能列表返回空数组', () => {
@@ -392,7 +404,7 @@ describe('filterSkillsByForm', () => {
   });
 
   it('保留所有匹配的技能', () => {
-    const allSkills = ['healing_touch', 'moonfire', 'wrath', 'rejuvenation'];
+    const allSkills = ['druid_wrath', 'druid_moonfire', 'druid_lifebloom', 'druid_regrowth'];
     const filtered = filterSkillsByForm(allSkills, 'humanoid');
     expect(filtered).toHaveLength(4);
   });
@@ -436,11 +448,12 @@ describe('switchForm', () => {
     expect(newState).not.toBe(state);
   });
 
-  it('cooldownRemaining 设置为 FORM_SWITCH_CONFIG.cooldownTurns（=0）', () => {
+  // P20-002 修复：冷却 2 回合，切换后立即再切换被拒绝
+  it('cooldownRemaining 设置为 FORM_SWITCH_CONFIG.cooldownTurns（=2）', () => {
     const state = createInitialFormState();
     const newState = switchForm(state, 'cat');
     expect(newState.cooldownRemaining).toBe(FORM_SWITCH_CONFIG.cooldownTurns);
-    expect(newState.cooldownRemaining).toBe(0);
+    expect(newState.cooldownRemaining).toBe(2);
   });
 
   it('保留 availableForms', () => {
@@ -571,5 +584,44 @@ describe('calculateFormStatDifference', () => {
     // humanoid → cat：cha 差值为 0，不应出现
     const diff = calculateFormStatDifference('humanoid', 'cat');
     expect(diff.statModifiers).not.toHaveProperty('cha');
+  });
+});
+
+// ============================================================
+// validateDruidFormSkillRefs 防悬空校验（P20-002）
+// ============================================================
+
+describe('validateDruidFormSkillRefs 防悬空校验（P20-002）', () => {
+  it('真实数据：全部「形态 × 技能」引用均为真实德鲁伊技能且无 console.error', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const count = validateDruidFormSkillRefs();
+    // 四形态技能池共 21 处引用（7+4+3+7），全部应命中 CLASS_ABILITIES 的 druid 分组
+    expect(count).toBe(
+      Object.values(DRUID_FORMS).reduce((sum, form) => sum + form.availableSkills.length, 0)
+    );
+    expect(count).toBeGreaterThan(0);
+    expect(errSpy).not.toHaveBeenCalled();
+    errSpy.mockRestore();
+  });
+
+  it('技能表缺失引用来源时：报错且有效计数归零（能抓到 P20-002 型悬空配置）', async () => {
+    const totalRefs = Object.values(DRUID_FORMS).reduce((sum, form) => sum + form.availableSkills.length, 0);
+    vi.resetModules();
+    // 夹具：注入一份空的技能表，使形态技能池全部引用悬空
+    vi.doMock('@/data/config_skills', () => ({ CLASS_ABILITIES: [] }));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const mod = await import('@/modules/combat/forms/druidForms');
+      const count = mod.validateDruidFormSkillRefs();
+      expect(count).toBe(0);
+      // 全部引用（共 totalRefs 处）落入错误报告
+      expect(errSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`${totalRefs} 处无效引用`)
+      );
+    } finally {
+      errSpy.mockRestore();
+      vi.doUnmock('@/data/config_skills');
+      vi.resetModules();
+    }
   });
 });

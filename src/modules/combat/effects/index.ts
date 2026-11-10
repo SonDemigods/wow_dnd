@@ -45,6 +45,8 @@ export {
   processDamagePipeline,
   applyEffect,
   computeThornReflect,
+  // P20-003 修复①：玩家伤害随机范围随攻击力派生（导出供数值标定/回归测试消费）
+  playerDamageRandomRange,
 } from './pipeline';
 // P3-146：stat_modifier 接入管线所需的类型
 export type { StatModifierEntry } from './pipeline';

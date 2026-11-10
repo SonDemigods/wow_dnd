@@ -17,7 +17,8 @@ import {
   getAvailableSkills,
   isSkillAvailableInForm,
   calculateFormStatDifference,
-  createInitialFormState
+  createInitialFormState,
+  splitFormStatDelta
 } from './service';
 import { getSwitchableForms, getFormByType } from './druidForms';
 // P9-077 修复：移除直接 import useCharacterStore/useLogStore，改为通过 setFormContext 注入
@@ -109,8 +110,17 @@ export const useFormStore = defineStore('druidForm', () => {
   /** 当前形态的属性修正 */
   const statModifiers = computed(() => getFormStatModifiers(formState.value.currentForm));
 
-  /** 可切换的形态列表（不含当前形态） */
-  const switchableForms = computed(() => getSwitchableForms(formState.value.currentForm));
+  /**
+   * 可切换的形态列表（不含当前形态）
+   *
+   * P20-002：同时按 `availableForms`（已解锁形态账本）过滤，未解锁形态不进入 UI 入口，
+   * 与 `canSwitchForm` 的解锁门禁保持同一口径，避免「按钮可见但点了被拒」。
+   */
+  const switchableForms = computed(() =>
+    getSwitchableForms(formState.value.currentForm).filter(form =>
+      formState.value.availableForms.includes(form.id)
+    )
+  );
 
   /** 当前形态生命上限倍率 */
   const hpMultiplier = computed(() => statModifiers.value.hpMultiplier);
@@ -146,28 +156,43 @@ export const useFormStore = defineStore('druidForm', () => {
   }
 
   /**
+   * 按「旧形态 → 新形态」的属性差值同步角色属性（P20-002 修复）
+   *
+   * switchTo 与 reset 共用本函数，是形态加成应用/回退的**唯一**入口：
+   * 差值分流统一委托 `splitFormStatDelta`，保证任意切换序列的净效果恒等于
+   * 「当前形态的形态加成」，回到 humanoid 时净效果为 0（双向对称不变量）。
+   *
+   * @param fromForm - 差值基准形态
+   * @param toForm - 目标形态
+   */
+  async function applyFormStatDelta(fromForm: DruidFormType, toForm: DruidFormType): Promise<void> {
+    if (!formCtx || fromForm === toForm) return;
+    const statDiff = calculateFormStatDifference(fromForm, toForm);
+    const { positive, negative } = splitFormStatDelta(statDiff.statModifiers);
+    if (Object.keys(positive).length > 0) {
+      try { await formCtx.applyBonus(positive); } catch (e) { console.error('[FormsStore] applyBonus 失败:', e); }
+    }
+    if (Object.keys(negative).length > 0) {
+      try { await formCtx.removeBonus(negative); } catch (e) { console.error('[FormsStore] removeBonus 失败:', e); }
+    }
+  }
+
+  /**
    * 重置形态系统（退出战斗时调用）
    *
    * P14-202 修复：若当前处于非 humanoid 形态，需移除该形态的属性加成，
    * 否则属性膨胀持续到战斗后。
+   * P20-002 修复：回退算式改与 switchTo 共用 `applyFormStatDelta`
+   * （原实现只收集 `delta > 0` 并整体 removeBonus，方向与 switchTo 相反）。
+   * 因加成回退是异步的，返回值改为 Promise，由 `endCombat` await；
+   * 形态状态与 HP 倍率仍同步复位，保持既有同步断言语义。
    */
-  function reset(): void {
-    // P14-202：退出非 humanoid 形态时移除属性加成
-    if (formState.value.currentForm !== 'humanoid' && formCtx) {
-      const statDiff = calculateFormStatDifference(formState.value.currentForm, 'humanoid');
-      const negativeDiff: Partial<Stats> = {};
-      const statKeys = Object.keys(statDiff.statModifiers) as Array<keyof Stats>;
-      for (const key of statKeys) {
-        const delta = statDiff.statModifiers[key] || 0;
-        if (delta > 0) negativeDiff[key] = delta;
-      }
-      if (Object.keys(negativeDiff).length > 0) {
-        try { formCtx.removeBonus(negativeDiff); } catch (e) { console.error('[FormsStore] reset removeBonus 失败:', e); }
-      }
-    }
+  function reset(): Promise<void> {
+    const fromForm = formState.value.currentForm;
     formState.value = createInitialFormState();
     // P12-006 修复：退出战斗时重置形态 HP 倍率
     formCtx?.setFormHpMultiplier(1);
+    return applyFormStatDelta(fromForm, 'humanoid');
   }
 
   // ==================== Action：形态切换 ====================
@@ -185,9 +210,10 @@ export const useFormStore = defineStore('druidForm', () => {
    *            冷却/未解锁/同形态等失败场景携带 reason 字段，供调用方做响应式反馈（如 toast 提示）。
    *
    * @param targetForm - 目标形态
-   * @returns `{ success, reason? }` — 成功仅返回 `{ success: true }`；失败返回 `{ success: false, reason }`
+   * @returns `{ success, reason?, formName? }` — 成功返回 `{ success: true, formName }`；
+   *          失败返回 `{ success: false, reason }`（reason 为中文拒绝文案，供 UI toast）
    */
-  async function switchTo(targetForm: DruidFormType): Promise<{ success: boolean; reason?: string }> {
+  async function switchTo(targetForm: DruidFormType): Promise<{ success: boolean; reason?: string; formName?: string }> {
     // P12-007 修复：防重入
     if (isSwitching) return { success: false, reason: '正在切换形态中' };
     isSwitching = true;
@@ -208,22 +234,8 @@ export const useFormStore = defineStore('druidForm', () => {
     const newForm = getFormByType(targetForm);
 
     // P9-071 修复：switchTo 时应用形态属性修正到角色
-    // 计算旧形态→新形态的属性差异，正值部分 applyBonus，负值部分 removeBonus
-    const statDiff = calculateFormStatDifference(formState.value.currentForm, targetForm);
-    const positiveDiff: Partial<Stats> = {};
-    const negativeDiff: Partial<Stats> = {};
-    const statKeys = Object.keys(statDiff.statModifiers) as Array<keyof Stats>;
-    for (const key of statKeys) {
-      const delta = statDiff.statModifiers[key] || 0;
-      if (delta > 0) positiveDiff[key] = delta;
-      else if (delta < 0) negativeDiff[key] = -delta; // removeBonus 需要正值
-    }
-    if (Object.keys(positiveDiff).length > 0) {
-      try { await formCtx.applyBonus(positiveDiff); } catch (e) { console.error('[FormsStore] applyBonus 失败:', e); }
-    }
-    if (Object.keys(negativeDiff).length > 0) {
-      try { await formCtx.removeBonus(negativeDiff); } catch (e) { console.error('[FormsStore] removeBonus 失败:', e); }
-    }
+    // P20-002 修复：分流算式收敛到 applyFormStatDelta，与 reset 回退共用同一口径
+    await applyFormStatDelta(formState.value.currentForm, targetForm);
 
     // 应用形态切换治疗
     const healAmount = calculateFormSwitchHeal(targetForm, formCtx.maxHp);
@@ -251,7 +263,8 @@ export const useFormStore = defineStore('druidForm', () => {
       icon: newForm.icon
     });
 
-      return { success: true };
+      // P20-002：回传形态名称，供战斗侧写中文战斗日志与 UI 提示（调用方无需再查表）
+      return { success: true, formName: newForm.name };
     } finally {
       isSwitching = false;
     }

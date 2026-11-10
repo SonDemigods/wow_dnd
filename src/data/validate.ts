@@ -682,6 +682,88 @@ export function validateQuestLocationRefs(): number {
   return validCount;
 }
 
+/**
+ * 校验 Boss 基准等级与所在区域等级段的匹配（P20-003 修复④）
+ *
+ * 缺陷：Boss 模板没有"面板按几级标定"的声明，`bosses` 数组又是程序化散布的，
+ * 导致 `boss_frost_giant`（maxHp 220 / damage[20,38] / 物攻 50）能挂进 Lv5-10 的镜湖谷。
+ * 按 `test/data/balance-invariants.test.ts` 的玩家口径复算（修复前的数值口径）：
+ * 穿同档装备的 Lv5 玩家需 24 回合击杀、自身可扛 21 回合；玩家装备未跟上时
+ * （裸装 Lv5，pAtk 43 / HP 200）退化为 42 回合击杀、仅扛 5 回合
+ * ——即"打不死、扛不住"的不可胜遭遇被静默配置出来。
+ *
+ * 校验规则：
+ * - Boss 声明了 `baseLevel` → 其出现的**每个**区域 `levelRange` 必须覆盖该等级，否则报错
+ * - Boss 未声明 `baseLevel` → 按"回退为所在区域 levelRange[1]"处理，即视为任意同区域
+ *   等级段均可出现，不参与本校验（见 BossTemplate.baseLevel 的缺省语义说明）
+ *
+ * @returns 校验通过的「区域 × Boss」配对数量；若存在越级配置，会在控制台输出错误日志
+ */
+export function validateBossLevelRanges(): number {
+  const baseLevelById = new Map(BOSSES.map(b => [b.id, b.baseLevel]));
+  const errors: string[] = [];
+  let validCount = 0;
+
+  for (const loc of LOCATIONS) {
+    for (const bossId of loc.bosses ?? []) {
+      const baseLevel = baseLevelById.get(bossId);
+      // 未声明基准等级：回退到所在区域 levelRange[1]，恒成立，跳过
+      if (baseLevel === undefined) continue;
+      const [minLevel, maxLevel] = loc.levelRange;
+      if (baseLevel < minLevel || baseLevel > maxLevel) {
+        errors.push(
+          `Boss ${bossId} 的基准等级 ${baseLevel} 不在地点 ${loc.id} (${loc.name}) 的 levelRange [${minLevel}, ${maxLevel}] 内`
+        );
+      } else {
+        validCount++;
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    console.error(`[数据校验] Boss 越级配置存在 ${errors.length} 处:`);
+    errors.forEach(e => console.error(`  - ${e}`));
+  } else {
+    console.log(`[数据校验] Boss 基准等级校验通过：${validCount} 处「区域 × Boss」配对的 levelRange 均覆盖 baseLevel`);
+  }
+  return validCount;
+}
+
+/**
+ * 校验 Boss 同阶段的「眩晕 + 回盾」机制组合（P20-003 修复③）
+ *
+ * 缺陷：`damage_shield` 原实现无上限累加，与 `stun_player` 同阶段共存时，
+ * 玩家在被眩晕的回合里无法输出、清醒回合又要先啃掉新护盾，DPS 缺口被放大到
+ * 战斗永不收敛（岩石之王山崩阶段为典型）。这类组合是否致命取决于玩家面板，
+ * 无法在配置期判定为"必错"，故**只告警不抛错**，避免阻断后台调参。
+ *
+ * @returns 不含该危险组合的 Boss 数量；命中时输出 console.warn
+ */
+export function validateBossMechanicCombos(): number {
+  const warnings: string[] = [];
+  let cleanCount = 0;
+
+  for (const boss of BOSSES) {
+    let bossClean = true;
+    for (let i = 0; i < (boss.phases ?? []).length; i++) {
+      const types = new Set((boss.phases?.[i]?.mechanics ?? []).map(m => m.type));
+      if (types.has('stun_player') && types.has('damage_shield')) {
+        warnings.push(
+          `Boss ${boss.id} (${boss.name}) 的 phases[${i}] "${boss.phases?.[i]?.name}" 同时配置 stun_player + damage_shield，玩家被控回合无输出且护盾持续回补，易拖成无解遭遇`
+        );
+        bossClean = false;
+      }
+    }
+    if (bossClean) cleanCount++;
+  }
+
+  if (warnings.length > 0) {
+    console.warn(`[数据校验] Boss 阶段机制存在 ${warnings.length} 处「眩晕 + 回盾」高危组合:`);
+    warnings.forEach(w => console.warn(`  - ${w}`));
+  }
+  return cleanCount;
+}
+
 // 开发环境自动执行校验（生产环境构建时 import.meta.env.DEV 为 false，整段会被 tree-shaking）
 if (import.meta.env.DEV) {
   validateLocationData();
@@ -697,4 +779,7 @@ if (import.meta.env.DEV) {
   validateItemRefs();
   validateTalentAndClassRefs();
   validateQuestLocationRefs();
+  // P20-003：Boss 越级配置（硬校验）与「眩晕 + 回盾」高危组合（仅告警）
+  validateBossLevelRanges();
+  validateBossMechanicCombos();
 }

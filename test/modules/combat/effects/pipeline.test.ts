@@ -109,28 +109,31 @@ describe('processDamagePipeline — 阶段 0 基础伤害', () => {
     expect(result.expectedDamage).toBe(12);
   });
 
-  it('random=0.5 时增加随机伤害（floor(0.5*10)=5）', () => {
-    // rawDamage = floor(50*0.4) + floor(0.5*10) = 20 + 5 = 25
-    // defenseReduction = max(floor(25*0.3), 5) = max(7, 5) = 7
-    // defendedDamage = max(1, 25-7) = 18
+  it('random=0.5 时增加随机伤害（玩家随机范围随攻击力派生为 15）', () => {
+    // P20-003 修复① 后口径变更：玩家侧随机范围 = DAMAGE_RANDOM_RANGE + floor(攻击力 × 0.1)
+    // = 10 + floor(50 × 0.1) = 15（修复前恒为 10，敌人区间却随等级膨胀，方差单边倾斜）
+    // rawDamage = floor(50*0.4) + floor(0.5*15) = 20 + 7 = 27
+    // defenseReduction = max(floor(27*0.3), 5) = max(8, 5) = 8
+    // defendedDamage = max(1, 27-8) = 19
     vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const attacker = makeCtx();
     const defender = makeCtx({ baseStats: { physicalAttack: 30, physicalDefense: 5, magicAttack: 25, magicDefense: 3, speed: 10 } });
     const { attacker: ae, defender: de } = makeEmptyContainers();
     const result = processDamagePipeline(registry, ae, de, attacker, defender, 'physical');
-    expect(result.expectedDamage).toBe(18);
+    expect(result.expectedDamage).toBe(19);
   });
 
-  it('random=1 时随机伤害最大（floor(1*10)=10，注意 mock 返回 1 不会超过 1）', () => {
-    // rawDamage = floor(50*0.4) + floor(1*10) = 20 + 10 = 30
-    // defenseReduction = max(floor(30*0.3), 5) = max(9, 5) = 9
-    // defendedDamage = max(1, 30-9) = 21
+  it('random=1 时随机伤害最大（玩家范围 15 → int(0,14) 取到 15，注意 mock 返回 1 不会超过 1）', () => {
+    // P20-003 修复① 后口径变更：随机范围 10 + floor(50×0.1) = 15 → rng.int(0, 14)
+    // rawDamage = floor(50*0.4) + floor(1*15) = 20 + 15 = 35
+    // defenseReduction = max(floor(35*0.3), 5) = max(10, 5) = 10
+    // defendedDamage = max(1, 35-10) = 25
     vi.spyOn(Math, 'random').mockReturnValue(1);
     const attacker = makeCtx();
     const defender = makeCtx({ baseStats: { physicalAttack: 30, physicalDefense: 5, magicAttack: 25, magicDefense: 3, speed: 10 } });
     const { attacker: ae, defender: de } = makeEmptyContainers();
     const result = processDamagePipeline(registry, ae, de, attacker, defender, 'physical');
-    expect(result.expectedDamage).toBe(21);
+    expect(result.expectedDamage).toBe(25);
   });
 
   it('防御过高时基础伤害保底为 1', () => {

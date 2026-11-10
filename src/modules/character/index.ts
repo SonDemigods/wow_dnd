@@ -46,6 +46,8 @@ export {
   applyGoldChange,
   canAffordGold,
   computeBonusChange,
+  // P20-002：落库前剔除战斗内临时加成
+  subtractBonusStats,
   recalculateHpMp,
   computeResurrection,
   // 四层属性：升级分配与药剂层纯函数

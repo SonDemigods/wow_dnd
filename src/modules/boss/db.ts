@@ -57,7 +57,10 @@ export class BossDbService {
         // P15-022 修复：phases 落盘前做形状校验，杜绝 admin 占位/手改的非法结构入库
         phases: this.normalizePhases(boss.phases),
         intro: boss.intro || undefined,
-        drops: boss.drops || undefined
+        drops: boss.drops || undefined,
+        // P20-003 修复④：基准等级为可选字段，undefined 保留（不参与索引），
+        // 落库/读库需往返透传，否则后台编辑一次就会静默丢失基准等级校验依据
+        baseLevel: boss.baseLevel
       });
     });
   }
@@ -148,6 +151,8 @@ export class BossDbService {
       aiStrategy: base.aiStrategy || undefined,
       phases: data.phases || undefined,
       intro: data.intro || undefined,
+      // P20-003 修复④：fromStorageBase 按白名单挑字段，基准等级需在此显式透传
+      baseLevel: data.baseLevel,
     };
   }
 }

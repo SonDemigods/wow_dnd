@@ -245,6 +245,22 @@ describe('useEnemyStore - 敌人 Store', () => {
       expect(store.takeDamage('e1', 999)).toBe(true);
       expect(store.enemiesCache['e1'].hp).toBe(0);
     });
+
+    // P20-001 修复：返回值语义收窄为「本次伤害造成击杀」，尸体不再被判为再次击杀
+    it('对 hp≤0 的敌人造成伤害返回 false 且 hp 保持 0', () => {
+      const store = useEnemyStore();
+      store.$patch({ enemiesCache: { 'e1': makeEnemyInstance({ id: 'e1', hp: 0 }) } });
+      expect(store.takeDamage('e1', 30)).toBe(false);
+      expect(store.enemiesCache['e1'].hp).toBe(0);
+    });
+
+    it('同一敌人连续两次致命伤害只有第一次返回 true（击杀只计一次）', () => {
+      const store = useEnemyStore();
+      store.$patch({ enemiesCache: { 'e1': makeEnemyInstance({ id: 'e1', hp: 20 }) } });
+      expect(store.takeDamage('e1', 20)).toBe(true);
+      expect(store.takeDamage('e1', 20)).toBe(false);
+      expect(store.enemiesCache['e1'].hp).toBe(0);
+    });
   });
 
   // -------------------- Action: getEnemyById --------------------

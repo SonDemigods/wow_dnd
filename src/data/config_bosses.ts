@@ -12,6 +12,11 @@ import type { BossTemplate } from '../modules/boss/types';
  * 阶段四升级：类型从 EnemyData[] 改为 BossTemplate[]。
  * EnemyData 已移除 phases/intro 字段，Boss 专属配置由 BossTemplate 独立声明。
  *
+ * P20-003 修复④：`baseLevel` 为该 Boss 属性面板标定的基准等级，DEV 校验器要求
+ * 其出现的每个区域 `levelRange` 必须覆盖它。仅对"等级档自洽"的 Boss 显式声明；
+ * 被程序化散布到跨 20 级多个区域的 Boss（幼龙 / 亡灵骑士 / 巨魔战王 / 恶魔领主 /
+ * 暗影刺客）留空，按"任意同区域等级段均可出现"处理，避免为通过校验而大改分布数据。
+ *
  * @type {BossTemplate[]}
  */
 export const BOSSES: BossTemplate[] = [
@@ -46,6 +51,7 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_abyss_guard',
+    baseLevel: 17,
     name: '深渊卫士',
     icon: 'game-icons:daemon-skull',
     maxHp: 200,
@@ -75,6 +81,7 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_frost_wyrm',
+    baseLevel: 17,
     name: '冰霜巨龙',
     icon: 'game-icons:frozen-orb',
     maxHp: 200,
@@ -133,6 +140,7 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_lich',
+    baseLevel: 17,
     name: '亡灵大法师',
     icon: 'game-icons:skull-mask',
     maxHp: 190,
@@ -164,6 +172,9 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_frost_giant',
+    // P20-003 修复④：面板 maxHp220/物攻50/damage[20,38] 标定在 Lv16（雷暴山巅档），
+    // 原被挂在 Lv5-10 的镜湖谷，属低级区必败遭遇，已从该区域移出
+    baseLevel: 16,
     name: '冰霜巨人',
     icon: 'game-icons:giant',
     maxHp: 220,
@@ -194,6 +205,7 @@ export const BOSSES: BossTemplate[] = [
   // ========== P3-167 新增：Lv1-5 区间 ==========
   {
     id: 'boss_hogger',
+    baseLevel: 5,
     name: '兽王',
     icon: 'game-icons:orc-head',
     maxHp: 100,
@@ -223,6 +235,7 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_murloc_chieftain',
+    baseLevel: 5,
     name: '蛙人酋长',
     icon: 'game-icons:fish-monster',
     maxHp: 110,
@@ -282,6 +295,7 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_naga_seawitch',
+    baseLevel: 9,
     name: '海妖女巫',
     icon: 'game-icons:mermaid',
     maxHp: 145,
@@ -312,6 +326,7 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_centaur_khan',
+    baseLevel: 10,
     name: '半人马可汗',
     icon: 'game-icons:centaur',
     maxHp: 150,
@@ -372,6 +387,7 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_rock_lord',
+    baseLevel: 13,
     name: '岩石之王',
     icon: 'game-icons:mountains',
     maxHp: 200,
@@ -389,7 +405,13 @@ export const BOSSES: BossTemplate[] = [
     aiStrategy: 'boss_phase',
     skillPool: ['rock_barrage', 'giant_stomp', 'stone_skin'],
     phases: [
-      { hpThreshold: 0.4, name: '山崩', aiStrategy: 'defensive', mechanics: [{ type: 'damage_shield', intervalTurns: 2, params: { shieldAmount: 80 } }, { type: 'stun_player', intervalTurns: 4 }], statMultipliers: { physicalDefense: 1.5, magicDefense: 1.3 }, transitionEffect: 'shake', dialogue: ['岩石之王硬化了外壳！', '大地在它脚下龟裂...'] },
+      // P20-003 修复③：护盾 80/2回合 → 30/3回合。推导（同档装备玩家，见数值回归测试）：
+      //   玩家 DPS(Lv12)=33，本体 Lv12 maxHp=332 → 护盾上限 cap=floor(332×0.2)=66
+      //   旧口径 shieldAmount 80 经 Lv12 等级缩放为 150 → 被 cap 截断为 66，
+      //         每 2 回合回盾 33 == 玩家 DPS 33 → 本体血量永不下降（不可胜）
+      //   新口径 shieldAmount 30 → Lv12 缩放后 56（< cap 66），每 3 回合回盾 18.7，
+      //         净掉血 33-18.7=14.3/回合 → TTK≈23，与玩家承受回合数量级一致
+      { hpThreshold: 0.4, name: '山崩', aiStrategy: 'defensive', mechanics: [{ type: 'damage_shield', intervalTurns: 3, params: { shieldAmount: 30 } }, { type: 'stun_player', intervalTurns: 4 }], statMultipliers: { physicalDefense: 1.5, magicDefense: 1.3 }, transitionEffect: 'shake', dialogue: ['岩石之王硬化了外壳！', '大地在它脚下龟裂...'] },
       { hpThreshold: 0, name: '正常', aiStrategy: 'balanced', mechanics: [{ type: 'aoe_attack', intervalTurns: 4 }], dialogue: [] }
     ],
     intro: { effect: 'shake', lines: ['大地颤抖...', '岩石之王从山腹中剥离而出！'], duration: 2500 },
@@ -432,6 +454,7 @@ export const BOSSES: BossTemplate[] = [
   // ========== P3-167 新增：Lv16-20 区间 ==========
   {
     id: 'boss_death_lord',
+    baseLevel: 17,
     name: '亡者领主',
     icon: 'game-icons:skull-mask',
     maxHp: 290,
@@ -463,6 +486,7 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_void_lord',
+    baseLevel: 18,
     name: '虚空领主',
     icon: 'game-icons:floating-tentacles',
     maxHp: 310,

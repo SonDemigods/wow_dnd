@@ -10,7 +10,7 @@ import type { EffectContainer, EffectContext, DamageType, DamagePipelineResult, 
 import { EffectHandlerRegistry } from './handler';
 import { addEffectToContainer } from './container';
 import { defaultRng, type Rng } from '@/utils/rng';
-import { DAMAGE_BASE_COEFFICIENT, DAMAGE_RANDOM_RANGE, PHYSICAL_DEFENSE_REDUCTION_COEFFICIENT, MAGICAL_DEFENSE_REDUCTION_COEFFICIENT, DEFENSE_REDUCTION_MAX_RATIO } from '@/config/combat';
+import { DAMAGE_BASE_COEFFICIENT, DAMAGE_RANDOM_RANGE, PLAYER_RANDOM_RANGE_ATTACK_COEFFICIENT, PHYSICAL_DEFENSE_REDUCTION_COEFFICIENT, MAGICAL_DEFENSE_REDUCTION_COEFFICIENT, DEFENSE_REDUCTION_MAX_RATIO } from '@/config/combat';
 
 /**
  * 被动 stat_modifier 条目
@@ -25,20 +25,46 @@ export interface StatModifierEntry {
 }
 
 /**
+ * 玩家侧伤害随机范围（P20-003 修复①）
+ *
+ * `DAMAGE_RANDOM_RANGE` 固定 0~9 不随等级成长，而敌人侧 `damage` 区间随等级缩放，
+ * 等级越高敌人的伤害期望与方差优势越大（Lv17 Boss 区间宽 35 vs 玩家恒 9）。
+ * 玩家随机范围改为随攻击力派生，使"随机项 / 基础伤害"的比例在各等级保持稳定。
+ *
+ * 仅玩家侧派生，敌人侧保持 `DAMAGE_RANDOM_RANGE` 定值——敌方随机性由其 `damage`
+ * 区间承载（区间本身的降权属 P20-034 之外的 P20-003 修复②，见 enemy/service.ts）。
+ *
+ * @param attack - 攻击方面板攻击力（物攻或魔攻，与本次伤害类型对应）
+ * @returns 随机范围上限（不含），即 `rng.int(0, 返回值 - 1)` 的取值个数
+ */
+export function playerDamageRandomRange(attack: number): number {
+  if (!Number.isFinite(attack) || attack <= 0) return DAMAGE_RANDOM_RANGE;
+  return DAMAGE_RANDOM_RANGE + Math.floor(attack * PLAYER_RANDOM_RANGE_ATTACK_COEFFICIENT);
+}
+
+/**
  * 计算攻击方原始伤害（不含防御）
  *
  * 按伤害类型选择对应攻击属性（物攻/魔攻），不含防御减免。
  * 防御减免由 applyDefenseReduction 独立处理，确保技能伤害也受防御影响。
  *
- * @param rng - 随机数生成器，用于伤害浮动（0~9 的整数增量）
+ * 随机项按持有者类型分口径（P20-003 修复①）：玩家随攻击力派生，敌人维持定值。
+ * 判定依赖 `ctx.ownerType` 而非新增入参，`processDamagePipeline` 签名保持不变。
+ *
+ * @param rng - 随机数生成器，用于伤害浮动（玩家 0~range-1，敌人 0~9 的整数增量）
  */
 function calcAttackDamage(
-  attackerStats: EffectContext['baseStats'],
+  attackerCtx: EffectContext,
   damageType: DamageType,
   rng: Rng
 ): number {
-  const attack = damageType === 'physical' ? attackerStats.physicalAttack : attackerStats.magicAttack;
-  return Math.floor(attack * DAMAGE_BASE_COEFFICIENT) + rng.int(0, DAMAGE_RANDOM_RANGE - 1);
+  const attack = damageType === 'physical'
+    ? attackerCtx.baseStats.physicalAttack
+    : attackerCtx.baseStats.magicAttack;
+  // P20-003：仅玩家侧随机项随攻击力派生，敌人侧维持定值（其随机性由 damage 区间承载）。
+  // 'pet' 走 baseDamageOverride 进管线，不经过本函数，故无需分口径
+  const range = attackerCtx.ownerType === 'player' ? playerDamageRandomRange(attack) : DAMAGE_RANDOM_RANGE;
+  return Math.floor(attack * DAMAGE_BASE_COEFFICIENT) + rng.int(0, range - 1);
 }
 
 /**
@@ -124,7 +150,7 @@ export function processDamagePipeline(
   // P14-022 修复：负的 baseDamageOverride 静默变为 1 点伤害，难定位。改为显式记录并钳制为 0
   const rawDamage = baseDamageOverride !== undefined
     ? Math.max(0, baseDamageOverride)
-    : calcAttackDamage(attackerCtx.baseStats, damageType, rng);
+    : calcAttackDamage(attackerCtx, damageType, rng);
 
   // 提取 passive stat_modifier 的攻击力倍率与最终伤害加成
   const { attackMultiplier, bonusPercent } = extractAttackerModifiers(attackerStatModifiers, damageType);

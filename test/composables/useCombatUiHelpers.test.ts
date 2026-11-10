@@ -15,7 +15,12 @@ import { useCombatUiHelpers } from '@/composables/useCombatUiHelpers';
 import type { Skill } from '@/modules/skill';
 
 const storeMocks = vi.hoisted(() => ({
-  combat: { canCastSkill: vi.fn(() => true) },
+  combat: {
+    canCastSkill: vi.fn(() => true),
+    // P20-002：canCastSkill 新增形态门禁委托——本文件测资源消耗口径，与形态无关，恒放行
+    // （形态门禁的自身用例在 test/modules/combat/store.test.ts P20-002 节）
+    isSkillAllowedInForm: vi.fn(() => true),
+  },
   character: { mana: 100 },
   talent: { effectSummary: { resourceCostReduction: 0 } },
 }));
@@ -46,6 +51,7 @@ describe('useCombatUiHelpers - 技能消耗口径（P18-004）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     storeMocks.combat.canCastSkill.mockReturnValue(true);
+    storeMocks.combat.isSkillAllowedInForm.mockReturnValue(true);
     storeMocks.character.mana = 100;
     storeMocks.talent.effectSummary.resourceCostReduction = 0;
   });
@@ -112,6 +118,16 @@ describe('useCombatUiHelpers - 技能消耗口径（P18-004）', () => {
 
       // Assert：UI 不再内联一份按原价的资源查询
       expect(storeMocks.combat.canCastSkill).toHaveBeenCalledWith(skill, 0.2);
+    });
+
+    // P20-002：形态过滤在技能面板侧真实生效——当前形态不可用的技能即使资源充足也置灰
+    it('形态门禁拒绝时置灰（资源判定通过但 isSkillAllowedInForm=false）', () => {
+      storeMocks.combat.isSkillAllowedInForm.mockReturnValue(false);
+      const skill = makeSkill({ mpCost: 10 });
+      const { canCastSkill } = useCombatUiHelpers();
+
+      expect(canCastSkill(skill)).toBe(false);
+      expect(storeMocks.combat.isSkillAllowedInForm).toHaveBeenCalledWith(skill.id);
     });
   });
 });

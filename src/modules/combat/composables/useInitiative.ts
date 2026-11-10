@@ -234,6 +234,8 @@ export function useInitiative(
     if (next.unitId === 'player') {
       state.turn.value = 'player';
       ctx.skill.tickCooldowns();
+      // P20-002 修复：形态切换冷却与技能冷却同一处按玩家回合推进（原 tickCooldownEnd 无调用方）
+      ctx.form.tickCooldown?.();
       // 玩家回合开始时触发资源系统 onTurnStart 钩子（如怒气/能量回复）
       state.resourceSystems.value.forEach(sys => sys.onTurnStart?.());
       // 触发被动技能 onTurnStart 钩子（如法师法力涌动、德鲁伊自然治愈、牧师神圣冥想）

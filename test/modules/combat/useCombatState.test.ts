@@ -22,6 +22,7 @@
  *  - console.warn spy 验证边界提示
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { nextTick } from 'vue';
 import { useCombatState } from '@/modules/combat/composables/useCombatState';
 import { createCombatContext } from '@/modules/combat/combatContext';
 import { useEnemyStore } from '@/modules/enemy/store';
@@ -225,6 +226,22 @@ describe('useCombatState - 战斗状态 Composable', () => {
       expect(s.currentTarget.value).toBeNull();
     });
 
+    // P20-001 修复：currentTarget 的 find 跑在存活集合上，锁定尸体不再遮挡存活兜底
+    it('currentTarget：targetEnemyId 指向已死亡敌人时落到存活敌人而不是尸体', () => {
+      const store = useEnemyStore();
+      store.$patch({
+        enemiesCache: {
+          e1: makeEnemy({ id: 'e1', hp: 0 }),
+          e2: makeEnemy({ id: 'e2', hp: 50 }),
+        },
+      });
+      const s = useCombatState(createCombatContext());
+      s.enemyIds.value = ['e1', 'e2'];
+      s.targetEnemyId.value = 'e1';
+
+      expect(s.currentTarget.value?.id).toBe('e2');
+    });
+
     it('enemies 响应 enemiesStore 数据变化（HP 实时同步）', () => {
       const store = useEnemyStore();
       store.$patch({
@@ -241,6 +258,73 @@ describe('useCombatState - 战斗状态 Composable', () => {
       });
       expect(s.enemies.value[0].hp).toBe(0);
       expect(s.aliveEnemies.value).toHaveLength(0);
+    });
+  });
+
+  // -------------------- P20-001：目标回落 --------------------
+
+  describe('P20-001：锁定目标死亡后 targetEnemyId 回落到存活目标', () => {
+    /** 构造两名敌人，按传入的 hp 覆写缓存（保留 e1/e2 两个实例） */
+    function patchHp(store: ReturnType<typeof useEnemyStore>, hp: Record<string, number>) {
+      store.$patch({
+        enemiesCache: {
+          e1: makeEnemy({ id: 'e1', hp: hp.e1 }),
+          e2: makeEnemy({ id: 'e2', hp: hp.e2 }),
+        },
+      });
+    }
+
+    it('锁定目标死亡后回落到首个存活敌人', async () => {
+      const store = useEnemyStore();
+      patchHp(store, { e1: 50, e2: 50 });
+      const s = useCombatState(createCombatContext());
+      s.enemyIds.value = ['e1', 'e2'];
+      s.targetEnemyId.value = 'e1';
+
+      patchHp(store, { e1: 0, e2: 50 });
+      await nextTick();
+
+      expect(s.targetEnemyId.value).toBe('e2');
+    });
+
+    it('其他敌人死亡不覆盖玩家对存活目标的手动锁定', async () => {
+      const store = useEnemyStore();
+      patchHp(store, { e1: 50, e2: 50 });
+      const s = useCombatState(createCombatContext());
+      s.enemyIds.value = ['e1', 'e2'];
+      s.targetEnemyId.value = 'e2';
+
+      patchHp(store, { e1: 0, e2: 50 });
+      await nextTick();
+
+      expect(s.targetEnemyId.value).toBe('e2');
+    });
+
+    it('未手动锁定（null）时不代为选中，自动目标由 currentTarget 兜底', async () => {
+      const store = useEnemyStore();
+      patchHp(store, { e1: 50, e2: 50 });
+      const s = useCombatState(createCombatContext());
+      s.enemyIds.value = ['e1', 'e2'];
+
+      patchHp(store, { e1: 0, e2: 50 });
+      await nextTick();
+
+      expect(s.targetEnemyId.value).toBeNull();
+      expect(s.currentTarget.value?.id).toBe('e2');
+    });
+
+    it('全部敌人死亡后 targetEnemyId 置空', async () => {
+      const store = useEnemyStore();
+      patchHp(store, { e1: 50, e2: 50 });
+      const s = useCombatState(createCombatContext());
+      s.enemyIds.value = ['e1', 'e2'];
+      s.targetEnemyId.value = 'e1';
+
+      patchHp(store, { e1: 0, e2: 0 });
+      await nextTick();
+
+      expect(s.targetEnemyId.value).toBeNull();
+      expect(s.currentTarget.value).toBeNull();
     });
   });
 

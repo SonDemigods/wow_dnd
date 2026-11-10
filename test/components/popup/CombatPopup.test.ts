@@ -92,12 +92,12 @@ describe('CombatPopup 战斗弹窗组件', () => {
   });
 
   /** 构造完整 Character 对象，用于 $patch characterStore.character */
-  function buildCharacter(): Character {
+  function buildCharacter(classId: string = 'warrior'): Character {
     return {
       name: '测试勇者',
       factionId: 'alliance',
       raceId: 'human',
-      classId: 'warrior',
+      classId,
       level: 5,
       exp: 50,
       expToNextLevel: 100,
@@ -111,11 +111,11 @@ describe('CombatPopup 战斗弹窗组件', () => {
   }
 
   /** 预设 character + combatStore 为玩家可行动状态 */
-  function setupFightState() {
+  function setupFightState(classId: string = 'warrior') {
     const characterStore = useCharacterStore();
     const combatStore = useCombatStore();
     characterStore.$patch((state) => {
-      state.character = buildCharacter();
+      state.character = buildCharacter(classId);
     });
     combatStore.$patch((state) => {
       state.state = 'fighting';
@@ -189,6 +189,42 @@ describe('CombatPopup 战斗弹窗组件', () => {
     await flushPromises();
 
     expect(combatStore.playerAction).toHaveBeenCalledWith({ type: 'defend' });
+  });
+
+  // P20-002：德鲁伊形态切换入口的职业门禁（口径同「宠物仅猎人/术士」）
+  it('P20-002：非德鲁伊职业不渲染形态切换按钮行', () => {
+    const pinia = createStubPinia();
+    setupFightState('warrior');
+    const wrapper = mount(CombatPopup, {
+      global: { plugins: [pinia] },
+    });
+    expect(wrapper.find('.form-actions').exists()).toBe(false);
+    expect(wrapper.find('.form-btn').exists()).toBe(false);
+  });
+
+  // P20-002：德鲁伊渲染 3 个可切换形态（当前 humanoid 之外的熊/猎豹/枭兽）
+  it('P20-002：德鲁伊渲染形态切换按钮且点击走 playerAction("form") 分发链', async () => {
+    const pinia = createStubPinia();
+    const { combatStore } = setupFightState('druid');
+    vi.mocked(combatStore.playerAction).mockResolvedValue({
+      success: true,
+      type: 'form',
+      message: '切换为熊形态！',
+    });
+
+    const wrapper = mount(CombatPopup, {
+      global: { plugins: [pinia] },
+    });
+
+    const formBtns = wrapper.findAll('.form-btn');
+    expect(formBtns).toHaveLength(3);
+    expect(formBtns[0].text()).toContain('熊形态');
+
+    await formBtns[0].trigger('click');
+    await flushPromises();
+
+    // 不在组件内直调形态 Store，必须走 combatStore.playerAction 分发链
+    expect(combatStore.playerAction).toHaveBeenCalledWith({ type: 'form', formType: 'bear' });
   });
 
   it('点击 .skip-btn 触发 combatStore.skipTurn', async () => {

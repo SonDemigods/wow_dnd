@@ -309,6 +309,26 @@ export function computeBonusChange(currentBonus: Partial<Stats>, delta: Partial<
 }
 
 /**
+ * 从聚合加成中剔除「战斗内临时加成」，得到可落库的持久化快照（P20-002）
+ *
+ * 德鲁伊形态等战斗内临时增益只应存在于内存 `bonusStats`：`applyBonus` 内部会
+ * `await persistCharacter()`，若不排除临时量，玩家中途关页面/组件异常卸载时
+ * `+5 力量 +8 体质` 会被永久烤进存档，且下次登录还会与装备/天赋加成重复叠加。
+ * 逐项取 0 下限，避免临时量异常大于聚合量时写出负值。
+ *
+ * @param bonus - 内存中的聚合加成（含临时部分）
+ * @param transient - 战斗内临时加成（transientBonusStats）
+ * @returns 扣除临时部分后的加成，仅用于落库
+ */
+export function subtractBonusStats(bonus: Partial<Stats>, transient: Partial<Stats>): Partial<Stats> {
+  const result: Partial<Stats> = {};
+  for (const key of Object.keys(bonus) as (keyof Stats)[]) {
+    result[key] = clampBonus((bonus[key] || 0) - (transient[key] || 0));
+  }
+  return result;
+}
+
+/**
  * 计算「移除量 > 当前值」时被 0 下限截掉的属性差额（P18-012）
  *
  * `bonusStats` 是装备/套装/坐骑/天赋/药剂多来源聚合后的**单值**，而

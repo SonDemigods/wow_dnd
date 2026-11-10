@@ -268,7 +268,9 @@ export function usePetAction(
     }
 
     const target = selectPetTarget();
-    if (!target) {
+    // P20-001 修复：门禁补 target.hp > 0（selectPetTarget 已在存活集合内选取，此处为玩家四条
+    // 行动入口统一口径的兜底），目标已死亡时不发起攻击、不消耗宠物回合
+    if (!target || target.hp <= 0) {
       addPetLog({
         eventType: 'combat_event',
         isCrit: false,

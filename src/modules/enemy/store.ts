@@ -122,11 +122,18 @@ export const useEnemyStore = defineStore('enemies', () => {
    *
    * @param id - 敌人实例 ID
    * @param damage - 伤害值
-   * @returns 敌人是否死亡（hp <= 0）
+   * @returns 本次伤害是否造成击杀（敌人由存活变为 hp <= 0）
    */
   function takeDamage(id: string, damage: number): boolean {
     const enemy = enemiesCache.value[id];
     if (!enemy) return false;
+
+    // P20-001 修复：已死敌人（hp<=0）直接返回 false。原实现对尸体执行 Math.max(0, 0 - damage)
+    // 后 `return enemy.hp <= 0` 仍为 true，使「已死」与「本次击杀」无法区分——上层把"打尸体"
+    // 判为"再次击杀"，资源系统 onKill、被动/套装 on_kill 特效与击杀类奖励可被反复刷取。
+    // 调用方（普攻/技能/AOE/物品/宠物/DOT/反伤/调试命令）均只把返回值用作"本次击杀"，
+    // 无任何路径依赖"对已死敌人返回 true"，故收窄语义安全。
+    if (enemy.hp <= 0) return false;
 
     enemy.hp = Math.max(0, enemy.hp - damage);
     return enemy.hp <= 0;

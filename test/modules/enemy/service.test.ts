@@ -106,11 +106,19 @@ describe('generateEnemyStats 等级缩放属性推导', () => {
     expect(stats.magicAttack).toBe(5);
   });
 
-  it('damage 范围随等级缩放', () => {
+  it('damage 范围按降权系数随等级缩放，低于其余战斗属性的 levelScale', () => {
+    // P20-003 修复② 后口径变更：damage 区间与 physicalAttack/magicAttack 是**相加**关系
+    // （普攻 = floor(攻击力×0.4) + random(damage)），两者同按 0.06/级全额缩放等于
+    // 同一份等级收益计费两次。区间改走 ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT（0.03/级），
+    // Lv10 → 1 + 9×0.03 = 1.27（原 1.54）；HP / 攻防仍按 0.06/级全额缩放。
     const template = makeTemplate({ damage: [10, 20] });
     const stats = generateEnemyStats(template, 10);
-    expect(stats.damage[0]).toBe(Math.floor(10 * 1.54));
-    expect(stats.damage[1]).toBe(Math.floor(20 * 1.54));
+    expect(stats.damage[0]).toBe(Math.floor(10 * 1.27));
+    expect(stats.damage[1]).toBe(Math.floor(20 * 1.27));
+    // 不变量：区间缩放严格低于属性缩放（降权生效），且 Lv1 时两者一致（无缩放）
+    expect(stats.damage[0]).toBeLessThan(Math.floor(10 * 1.54));
+    const lv1 = generateEnemyStats(template, 1);
+    expect(lv1.damage).toEqual([10, 20]);
   });
 
   it('返回的 stats 包含六维属性', () => {

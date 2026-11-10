@@ -128,11 +128,15 @@ export class GameBootstrapService {
 
     // P9-077 修复：注入形态系统外部上下文（character/log Store 方法）
     // 使用局部引用，避免与 Layer 3.5 的 characterStore 重复声明
+    // P20-002 修复：形态属性加成按「战斗内临时加成」注入（transient: true）——
+    // applyBonus/removeBonus 内部会整表落库 bonusStats，战斗中途关页面/异常卸载时
+    // 形态增益会被永久烤进存档。character 侧在 persistCharacter 时剔除该部分，
+    // 内存仍生效（战斗面板与伤害管线照常吃到形态加成）。
     setFormContext({
       get maxHp() { return useCharacterStore().maxHp; },
       receiveHeal: (amount) => useCharacterStore().receiveHeal(amount),
-      applyBonus: (delta) => useCharacterStore().applyBonus(delta),
-      removeBonus: (delta) => useCharacterStore().removeBonus(delta),
+      applyBonus: (delta) => useCharacterStore().applyBonus(delta, { transient: true }),
+      removeBonus: (delta) => useCharacterStore().removeBonus(delta, { transient: true }),
       setFormHpMultiplier: (mult) => useCharacterStore().setFormHpMultiplier(mult),
       addLogEntry: (entry) => { useLogStore().addLogEntry(entry); },
     });

@@ -59,7 +59,10 @@ export function useCombatUiHelpers() {
     const reduction = getCostReduction();
     if (characterStore.mana < getEffectiveSkillCost(skill.mpCost ?? 0, reduction)) return false;
     // P18-004：专属资源判定委托 combatStore，避免 UI 再内联一份按原价的重复实现
-    return combatStore.canCastSkill(skill, reduction);
+    // P20-002 修复：叠加德鲁伊形态技能池门禁——切形态后不在当前形态技能池内的技能
+    // 必须在技能面板上就不可用，否则玩家会看到「能点但被施放链拒绝」的不一致体验；
+    // 非德鲁伊恒为 true（口径见 combatContext.isSkillAllowedByForm）
+    return combatStore.canCastSkill(skill, reduction) && combatStore.isSkillAllowedInForm(skill.id);
   }
 
   function getHpPercent(e: { hp: number; maxHp: number }): number {

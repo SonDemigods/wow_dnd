@@ -5,6 +5,8 @@
  * @module combat/forms
  */
 import type { DruidForm, DruidFormType } from './types';
+// P20-002 修复：形态技能池防悬空校验需读取技能表（data 层为只读配置，方向合法）
+import { CLASS_ABILITIES } from '@/data/config_skills';
 
 /**
  * 全部德鲁伊形态定义
@@ -14,6 +16,24 @@ import type { DruidForm, DruidFormType } from './types';
  * 2. 形态间属性差异明显，鼓励根据战况切换
  * 3. 切换形态恢复 10% 生命，作为切换的奖励
  * 4. 技能集互斥，人形形态可使用所有基础技能
+ *
+ * ## P20-002 修复：`availableSkills` 技能池划分依据
+ *
+ * 原配置的 16 个 id（`moonfire` / `wrath` / `shred` / `starfall` …）在
+ * `src/data/config_skills.ts` 中**一个都不存在**，真实德鲁伊技能 id 均带 `druid_` 前缀，
+ * 因此形态互斥语义在生产环境等于 0（技能面板与施放链都过滤不出任何可施放技能）。
+ * 现改引技能表真实存在的 16 个德鲁伊技能（`class_id: 'druid'` 分组），按形态风味划分：
+ *
+ * | 形态 | 定位 | 划分口径 |
+ * |------|------|----------|
+ * | humanoid | 平衡施法/治疗 | 全部恢复系（rejuvenation/lifebloom/regrowth）+ 平衡系直伤（wrath/moonfire/thorns）+ 控制（entangling_roots） |
+ * | bear | 坦克/生存 | 自身减益与回复（barkskin/berserking_regeneration/rejuvenation）+ 唯一的近战物理（feral_charge） |
+ * | cat | 敏捷近战物理 | 物理伤害系（shred/feral_charge）+ 战斗内回复（berserking_regeneration） |
+ * | moonkin | 远程法术爆发 | 全部奥术/自然法术（starfire/wrath/sunfire/moonfire/hurricane/typhoon/stars_fall） |
+ *
+ * 划分只取「形态风味」，不为凑数跨职业取 id：技能池内的 id 必须属于 `class_id: 'druid'`
+ * 分组（由 `validateDruidFormSkillRefs` 在 DEV 期断言）。物理系技能在熊/猎豹可用、
+ * 法术系在枭兽可用，治疗与控制在人形/熊可用，符合"切形态即换打法"的招牌机制。
  */
 export const DRUID_FORMS: Record<DruidFormType, DruidForm> = {
   // ============================================================
@@ -31,7 +51,15 @@ export const DRUID_FORMS: Record<DruidFormType, DruidForm> = {
       defenseMultiplier: 1.0,
       speedMultiplier: 1.0
     },
-    availableSkills: ['healing_touch', 'moonfire', 'wrath', 'rejuvenation'],
+    availableSkills: [
+      'druid_wrath',
+      'druid_moonfire',
+      'druid_thorns',
+      'druid_rejuvenation',
+      'druid_lifebloom',
+      'druid_regrowth',
+      'druid_entangling_roots'
+    ],
     healPercent: 0.10
   },
 
@@ -50,7 +78,12 @@ export const DRUID_FORMS: Record<DruidFormType, DruidForm> = {
       defenseMultiplier: 1.3,  // +30% 防御
       speedMultiplier: 0.8     // -20% 速度
     },
-    availableSkills: ['mangle', 'swipe', 'growl', 'frenzied_regeneration'],
+    availableSkills: [
+      'druid_feral_charge',
+      'druid_barkskin',
+      'druid_berserking_regeneration',
+      'druid_rejuvenation'
+    ],
     healPercent: 0.10
   },
 
@@ -69,7 +102,11 @@ export const DRUID_FORMS: Record<DruidFormType, DruidForm> = {
       defenseMultiplier: 0.9,  // -10% 防御
       speedMultiplier: 1.3     // +30% 速度
     },
-    availableSkills: ['shred', 'rake', 'ferocious_bite', 'prowl'],
+    availableSkills: [
+      'druid_shred',
+      'druid_feral_charge',
+      'druid_berserking_regeneration'
+    ],
     healPercent: 0.10
   },
 
@@ -88,7 +125,15 @@ export const DRUID_FORMS: Record<DruidFormType, DruidForm> = {
       defenseMultiplier: 1.1,  // +10% 防御
       speedMultiplier: 0.9     // -10% 速度
     },
-    availableSkills: ['starfall', 'starsurge', 'moonfire_boosted', 'sunfire'],
+    availableSkills: [
+      'druid_starfire',
+      'druid_wrath',
+      'druid_moonfire',
+      'druid_sunfire',
+      'druid_hurricane',
+      'druid_typhoon',
+      'druid_stars_fall'
+    ],
     healPercent: 0.10
   }
 };
@@ -122,4 +167,47 @@ export function getAllForms(): DruidForm[] {
  */
 export function getSwitchableForms(currentForm: DruidFormType): DruidForm[] {
   return Object.values(DRUID_FORMS).filter(form => form.id !== currentForm);
+}
+
+/**
+ * 校验形态技能池引用的技能 id 全部存在且属于德鲁伊（P20-002 防复发校验）
+ *
+ * 缺陷：形态技能池原先配的 16 个 id 在技能表里一个都没有，而形态过滤一旦接线生效，
+ * 后果不是"报错"而是"所有技能都不可用"——典型的静默配置失效，必须靠校验兜住。
+ * 与 `src/data/validate.ts` 同口径：校验逻辑本身是纯函数（可在单测中直接断言），
+ * 自动执行只在 `import.meta.env.DEV` 块内，生产构建整段被 tree-shaking，运行时零开销。
+ *
+ * 校验规则：`availableSkills` 的每个 id 必须存在于 `CLASS_ABILITIES` 的 `druid` 分组。
+ *
+ * @returns 校验通过的「形态 × 技能」引用数量；存在无效引用时在控制台输出错误日志
+ */
+export function validateDruidFormSkillRefs(): number {
+  const druidSkillIds = new Set(
+    CLASS_ABILITIES.filter(g => g.class_id === 'druid').flatMap(g => g.skills.map(s => s.id))
+  );
+  const errors: string[] = [];
+  let validCount = 0;
+
+  for (const form of Object.values(DRUID_FORMS)) {
+    for (const skillId of form.availableSkills) {
+      if (druidSkillIds.has(skillId)) {
+        validCount++;
+      } else {
+        errors.push(`形态 ${form.id} (${form.name}) 的 availableSkills 引用了不存在或非德鲁伊的技能 "${skillId}"`);
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    console.error(`[数据校验] 德鲁伊形态技能池存在 ${errors.length} 处无效引用:`);
+    errors.forEach(e => console.error(`  - ${e}`));
+  } else {
+    console.log(`[数据校验] 德鲁伊形态技能池校验通过：${validCount} 处「形态 × 技能」引用均为真实德鲁伊技能`);
+  }
+  return validCount;
+}
+
+// 开发环境自动执行形态技能池校验（生产构建 import.meta.env.DEV 为 false，整段被 tree-shaking）
+if (import.meta.env.DEV) {
+  validateDruidFormSkillRefs();
 }
