@@ -232,6 +232,14 @@ vi.mock('@/modules/character/service', () => ({
     }
     return result;
   }),
+  // P20-002：与真实实现同口径（落库时从聚合 bonusStats 中剔除战斗内临时加成，0 下限钳制）
+  subtractBonusStats: vi.fn((bonus: Partial<Stats>, transient: Partial<Stats>) => {
+    const result: Partial<Stats> = {};
+    for (const key of Object.keys(bonus) as (keyof Stats)[]) {
+      result[key] = Math.max(0, (bonus[key] || 0) - (transient[key] || 0));
+    }
+    return result;
+  }),
   // P18-012：与真实实现同口径（delta[k] > current[k] 的差额即为被 0 下限截掉的部分）
   computeSwallowedBonusRemoval: vi.fn((current: Partial<Stats>, delta: Partial<Stats>) => {
     const swallowed: Partial<Stats> = {};
@@ -362,7 +370,12 @@ vi.mock('@/modules/data', () => ({
 }));
 
 // ==================== Mock：getExpForLevel（reset 中使用） ====================
-vi.mock('@/utils/calculations', () => ({
+// P20-008：store 的 HP/MP 重算门禁改由 `affectsHpMp` / `HP_MP_AFFECTING_STATS` 承载，
+// 原「只 stub getExpForLevel」的整体替换会让判据变成 undefined 直接抛错。
+// 改为透传真实模块 + 仅 stub getExpForLevel，使门禁判据本身受真实测试覆盖
+// （若在测试内另写一份判据清单，就重现了本缺陷「两份口径各自漂移」的成因）。
+vi.mock('@/utils/calculations', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/calculations')>()),
   getExpForLevel: vi.fn((lvl: number) => lvl * 100),
 }));
 
@@ -383,6 +396,7 @@ import {
   canAffordGold,
   applyGoldChange,
   computeBonusChange,
+  recalculateHpMp,
   computeResurrection,
   isDead,
   isClassFactionCompatible,
@@ -1501,6 +1515,30 @@ describe('useCharacterStore - 角色 Store', () => {
       expect(characterDbService.saveCharacterData).toHaveBeenCalledTimes(1);
     });
 
+    // P20-008 回归：calculateMaxMana 含 `cha × MP_CHA_COEFFICIENT`，
+    // 原门禁写为 `delta.con || delta.int || delta.wis` 并注释「cha 不影响」——
+    // 注释与公式矛盾，装备/天赋/药剂/加点四条含 cha 的路径全部漏重算 maxMana。
+    it('P20-008：applyBonus 含 cha 时重算 HP/MP，且重算依据含提升后的魅力', async () => {
+      const store = setupLoggedInStore(makeChar());
+      await store.applyBonus({ cha: 5 });
+      expect(recalculateHpMp).toHaveBeenCalledTimes(1);
+      // 必须把含 cha 的有效属性交给 recalculateHpMp，否则 maxMana 快照仍按旧魅力算
+      expect(recalculateHpMp).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({ cha: 15 }));
+    });
+
+    it('P20-008：removeBonus 含 cha 时同样重算（与 applyBonus 对称，卸装口径一致）', async () => {
+      const store = setupLoggedInStore(makeChar());
+      store.$patch({ bonusStats: { cha: 5 } });
+      await store.removeBonus({ cha: 5 });
+      expect(recalculateHpMp).toHaveBeenCalledTimes(1);
+    });
+
+    it('P20-008：applyPotionBonus 含 cha 时重算 HP/MP', async () => {
+      const store = setupLoggedInStore(makeChar());
+      await store.applyPotionBonus({ cha: 2 });
+      expect(recalculateHpMp).toHaveBeenCalledTimes(1);
+    });
+
     it('removeBonus：更新 bonusStats 并重算 HP/MP', async () => {
       const store = setupLoggedInStore(makeChar());
       store.$patch({ bonusStats: { str: 5, con: 3 } });
@@ -1561,6 +1599,46 @@ describe('useCharacterStore - 角色 Store', () => {
 
       expect(reportSpy).not.toHaveBeenCalled();
       reportSpy.mockRestore();
+    });
+  });
+
+  // -------------------- P20-002：战斗内临时加成（德鲁伊形态）不落库 --------------------
+  // 形态加成为战斗内临时加成，不参与落库：内存 bonusStats 含临时增益（战斗口径生效），
+  // transientBonusStats 账本记录临时部分，persistCharacter 落库时以 subtractBonusStats 剔除，
+  // 保证战斗中途崩溃/关页面不会把形态增益永久烤进存档。
+  describe('P20-002：transient 加成口径（transient 选项）', () => {
+    it('applyBonus(transient)：更新 bonusStats 与临时账本但不落库', async () => {
+      const store = setupLoggedInStore(makeChar());
+      await store.applyBonus({ str: 4 }, { transient: true });
+      expect(store.bonusStats).toEqual({ str: 4 });
+      expect(store.transientBonusStats).toEqual({ str: 4 });
+      expect(characterDbService.saveCharacterData).not.toHaveBeenCalled();
+    });
+
+    it('applyBonus(transient)：con 变化也不触发 HP/MP 重算（形态血量由 formHpMultiplier 承载）', async () => {
+      const store = setupLoggedInStore(makeChar());
+      await store.applyBonus({ con: 5 }, { transient: true });
+      expect(recalculateHpMp).not.toHaveBeenCalled();
+    });
+
+    it('removeBonus(transient)：双向回退 bonusStats 与临时账本，均归零', async () => {
+      const store = setupLoggedInStore(makeChar());
+      await store.applyBonus({ str: 4 }, { transient: true });
+      await store.removeBonus({ str: 4 }, { transient: true });
+      // computeBonusChange 口径：键保留、值钳 0（与真实实现一致）
+      expect(store.bonusStats).toEqual({ str: 0 });
+      expect(store.transientBonusStats).toEqual({ str: 0 });
+    });
+
+    it('战斗内其他动作持久化时：落库口径已剔除 transient 部分', async () => {
+      const store = setupLoggedInStore(makeChar());
+      await store.applyBonus({ str: 4 }, { transient: true });
+      // 模拟战斗内任何其他触发 persistCharacter 的动作（获得金币）
+      await store.gainGold(10);
+      expect(characterDbService.saveCharacterData).toHaveBeenCalledTimes(1);
+      const saved = characterDbService.saveCharacterData.mock.calls[0][0];
+      // 落库值为剔除形态临时加成后的净值（4-4=0），而非内存中含增益的 { str: 4 }
+      expect(saved.bonusStats).toEqual({ str: 0 });
     });
   });
 
@@ -1625,7 +1703,17 @@ describe('useCharacterStore - 角色 Store', () => {
       await store.allocateStat('str');
       // P6-057 修复：allocateStat 现在读 effectiveStats.value[stat] 做上限检查，
       // 会触发 computeEffectiveStats mock 调用，此为预期行为
+      expect(recalculateHpMp).not.toHaveBeenCalled();
       expect(characterDbService.saveCharacterData).toHaveBeenCalledTimes(1);
+    });
+
+    it('P20-008：allocateStat 分配 cha 时重算 HP/MP（原判据漏 cha）', async () => {
+      const store = setupLoggedInStore(makeChar({ unallocatedPoints: 3 }));
+      const ok = await store.allocateStat('cha');
+      expect(ok).toBe(true);
+      expect(store.character?.allocatedStats.cha).toBe(1);
+      // 魅力每点 2 点法力（MP_CHA_COEFFICIENT），不重算则 maxMana 快照永远不含该点
+      expect(recalculateHpMp).toHaveBeenCalledTimes(1);
     });
 
     it('allocateStat：unallocatedPoints = 0 时返回 false，不调用纯函数', async () => {

@@ -37,6 +37,7 @@ import {
   type Effect,
   type EffectType,
 } from '../effects';
+import { reportUnlandableResourceGrant, type IManaGrantChannel } from './helpers/resourceGrant';
 
 /**
  * 被动触发上下文
@@ -54,6 +55,8 @@ export function usePassiveSkills(
   log: ReturnType<typeof useCombatLog>,
   // ARCH-6：需完整上下文（读 character.classId/name/hp/maxHp/mana/maxMana；写 character.receiveHeal）
   ctx: ICombatContext,
+  // P20-007：法力授予通道，与 useSetBonusHooks 注入同一实例（被动侧不直连 character.changeMp）
+  manaGrant?: IManaGrantChannel,
   // P3-171：注入 RNG，替代 Math.random()，支持测试确定性回放
   rng: Rng = defaultRng
 ) {
@@ -208,21 +211,38 @@ export function usePassiveSkills(
   }
 
   /**
-   * 应用资源生成效果
-   * 直接调用对应资源系统的 generate 方法
+   * 应用资源生成效果（外部授予语义，P20-004 / P20-007）
+   *
+   * 原实现一律 `sys.generate(amount, 'passive')`：`combo_point`/`holy_power`/`soul_shard`/
+   * `chi`/`soul`/`essence` 的 `generate` 首行即 `if (source !== 'skill') return`，
+   * `rune` 只放行 `turn`/`kill`，被动授予被静默丢弃（`generate` 返回 void，丢弃不可观测）；
+   * 而 `rage`/`fury`/`energy`/`focus`/`runic_power` 走 `*_CAPS[source] ?? amount` 表
+   * （passive=Infinity）照常生效 —— 同一份被动配置在不同职业上效果不一致。
+   * 现改走 `grant()`，两条链路共用「外部授予」契约。
    */
   function applyResourceGen(effect: PassiveEffect): void {
     const resourceType = effect.stat;
     const amount = effect.value;
     if (!resourceType || amount <= 0) return;
 
-    // 遍历当前战斗中的资源系统，找到匹配类型的系统并生成资源
+    // P20-007：法力在 ResourceSystemFactory 里没有对应系统（mage/priest/shaman/druid 返回空数组），
+    // 必须复用套装 'mp' 分支那条注入式通道；被动侧不得再写一份 character.changeMp 直连，
+    // 否则「法力授予」再次分裂成两套口径。
+    if (resourceType === 'mana') {
+      if (manaGrant) manaGrant.grant(amount);
+      else reportUnlandableResourceGrant('被动', resourceType);
+      return;
+    }
+
+    // 遍历当前战斗中的资源系统，把授予量落到匹配类型的系统上
+    let landed = false;
     resourceSystems.value.forEach(sys => {
-      if (sys.type === resourceType) {
-        // P2-43 修复：被动资源生成使用 'passive' 来源，不受 skill 上限限制
-        sys.generate(amount, 'passive');
-      }
+      if (sys.type !== resourceType) return;
+      landed = true;
+      // grant 返回 0 只可能是已达 maxValue 上限（正常业务），不视为缺陷，见 helper 口径说明
+      sys.grant(amount);
     });
+    if (!landed) reportUnlandableResourceGrant('被动', resourceType);
   }
 
   /**

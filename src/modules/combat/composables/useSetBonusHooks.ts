@@ -21,6 +21,7 @@ import { computed } from 'vue';
 import { reportUnownedSetBonusKind, type SetProgress } from '@/modules/equipment';
 import { executeSetBonus, type SetBonusIntent } from '@/modules/equipment';
 import type { ResourceSystem } from '../resources';
+import { reportUnlandableResourceGrant, type IManaGrantChannel } from './helpers/resourceGrant';
 
 /** 套装修正系数聚合（passive 时机效果的消费接口） */
 export interface SetBonusModifiers {
@@ -64,34 +65,53 @@ function collectIntents(
 export function useSetBonusHooks(
   activeSetBonuses: () => ReadonlyArray<SetProgress>,
   resourceSystems: () => ResourceSystem[],
-  /** MP 恢复回调（'mp' 无 ResourceSystem 实例，走 character.changeMp） */
-  applyManaRegen: (amount: number) => void,
+  /**
+   * 法力授予通道（'mp' 无 ResourceSystem 实例，走 character.changeMp）
+   *
+   * P20-007：与被动侧 `usePassiveSkills` 注入的是同一实例，全库法力授予只有这一条通道。
+   */
+  manaGrant: IManaGrantChannel,
 ) {
-  /** 将资源类意图应用到资源系统（no-op 安全：无匹配系统时跳过） */
+  /**
+   * 将资源类意图应用到资源系统
+   *
+   * P20-005 / P20-006：套装授予属「外部授予」语义，一律走 `grant()`，
+   * 不再借用 `'passive'` / `'kill'` 来源走 `generate()`。原实现下
+   * `chi` / `essence` / `soul` / `combo_point` / `holy_power` / `soul_shard` / `rune`
+   * 会被各副资源系统的 `source` 白名单静默拒绝（`rune_regen_2/3` 还会被 +1 节流钳回），
+   * 而 `rage` / `fury` / `energy` / `focus` / `runic_power` 因 CAPS 表放行而正常
+   * ——同一份套装配置在不同职业上效果不一致。
+   * 无匹配资源系统时按去重口径上报（详见 helpers/resourceGrant 的成因说明）。
+   */
   function applyResourceIntents(intents: ReadonlyArray<SetBonusIntent>, rngBool: (p: number) => boolean): void {
     const systems = resourceSystems();
     for (const intent of intents) {
       switch (intent.kind) {
         case 'resource': {
           const sys = systems.find(s => s.type === intent.resource);
-          if (sys) sys.generate(intent.amount, 'passive');
+          if (sys) sys.grant(intent.amount);
+          else reportUnlandableResourceGrant('套装', intent.resource);
           break;
         }
         case 'percent_regen': {
-          // 'mp' 走回调（法力不在资源系统内）；其余按资源系统上限百分比恢复
+          // 'mp' 走法力通道（不在资源系统内）；其余按资源系统上限百分比恢复
           if (intent.resource === 'mp') {
-            applyManaRegen(intent.percent);
+            manaGrant.grantPercent(intent.percent);
           } else {
             const sys = systems.find(s => s.type === intent.resource);
-            if (sys) sys.generate(Math.floor(sys.maxValue * intent.percent), 'passive');
+            if (sys) sys.grant(Math.floor(sys.maxValue * intent.percent));
+            else reportUnlandableResourceGrant('套装', intent.resource);
           }
           break;
         }
         case 'chance_grant': {
-          if (rngBool(intent.chance)) {
-            const sys = systems.find(s => s.type === intent.resource);
-            if (sys) sys.generate(intent.amount, 'kill');
-          }
+          // P20-006：判定成功即必产出。原实现 `generate(amount,'kill')` 被
+          // SoulShardSystem 的 'skill' 白名单拒绝，随机数已消耗却零收益（有效概率为 0），
+          // 概率与收益解耦是最难排查的一种失效。
+          if (!rngBool(intent.chance)) break;
+          const sys = systems.find(s => s.type === intent.resource);
+          if (sys) sys.grant(intent.amount);
+          else reportUnlandableResourceGrant('套装', intent.resource);
           break;
         }
         case 'modifier':

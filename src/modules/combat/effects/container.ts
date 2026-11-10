@@ -23,6 +23,14 @@ const FALLBACK_EFFECT_CONTEXT: EffectContext = {
 };
 
 /**
+ * P20-010：消耗型效果类型清单 —— value 会在结算中被运行时扣减的效果。
+ *
+ * 目前只有护盾：`handlers/shield.ts` 的 getDamageAbsorb 按剩余伤害扣减 effect.value，
+ * 于是 effect.value 表示的是「剩余吸收量」而非「施加时的盾量」。
+ */
+const CONSUMABLE_EFFECT_TYPES: readonly EffectType[] = ['shield'];
+
+/**
  * 为容器添加效果
  * 根据叠加策略处理与已有同类型效果的合并
  *
@@ -52,7 +60,16 @@ export function addEffectToContainer(
   registry?: EffectHandlerRegistry,
   ctx?: EffectContext,
 ): EffectApplyResult {
-  const strategy: StackStrategy = effect.stackStrategy || 'max';
+  // P20-010 修复：消耗型效果（value 被运行时扣减）不得沿用默认的 'max'——
+  // 'max' 的「value 取大」会把已吸收掉的盾量重新补满，配合 remainingTurns 独立取 max，
+  // 「重放同类盾」就等价于「回补已吸收量 + 续期」，可无限维持满额免伤且永不过期，
+  // 与 P14-015「护盾是消耗性资源」的定性直接矛盾。
+  // 故消耗型在未显式声明 stackStrategy 时按 'replace' 处理：新盾整体接管 value/remainingTurns
+  // （二者绑定），已吸收量不补偿——要拿满额盾就得再花一次施法与冷却，这才构成真实取舍。
+  // 非消耗型（attack_up / defense_up / speed_up 等）保持原 'max' 语义不变；
+  // 显式声明 stackStrategy 的效果（配置与测试）一律以显式值优先，不受本修正影响。
+  const strategy: StackStrategy = effect.stackStrategy
+    ?? (CONSUMABLE_EFFECT_TYPES.includes(effect.type) ? 'replace' : 'max');
   const existing = container.effects.find(e => e.type === effect.type);
   const removeCtx = ctx ?? FALLBACK_EFFECT_CONTEXT;
   // P15-016：replace 策略命中同类旧效果并移除后置为 true，最终 push 的 outcome 记为 replaced

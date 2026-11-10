@@ -21,7 +21,7 @@
  *    通过 vi.mocked().mockReturnValue(stub) 注入可控 stub。
  *  - eventBus 使用真实实现，通过 eventBus.on 注册 spy 断言 emit，beforeEach 调用 clearAll。
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ref, computed, shallowRef } from 'vue';
 import { createTestPinia } from '../../utils/setup';
 import { eventBus, GameEvents } from '@/modules/bus';
@@ -77,6 +77,19 @@ vi.mock('@/modules/combat/composables/usePlayerAction', () => ({
 }));
 vi.mock('@/modules/combat/composables/usePassiveSkills', () => ({
   usePassiveSkills: () => mocks.passive,
+}));
+
+// P20-012：套装 on_hit 门禁需要可观测的钩子。原文件走真实 useSetBonusHooks（activeSetBonuses
+// 在测试环境下恒为空、onHit 恒为 no-op），无法断言"零伤害技能不再触发 on_hit"，故改为显式 mock。
+const setBonusHooksMock = vi.hoisted(() => ({
+  onHit: vi.fn(),
+  onKill: vi.fn(),
+  onTurnStart: vi.fn(),
+  setBonusModifiers: { value: { healBonus: 0, critBonus: 0, elementalDamageBonus: 0 } },
+  getPassiveStatModifiers: vi.fn(() => []),
+}));
+vi.mock('@/modules/combat/composables/useSetBonusHooks', () => ({
+  useSetBonusHooks: () => setBonusHooksMock,
 }));
 
 // ==================== Mock：combat service / log service / effects / resources ====================
@@ -140,6 +153,9 @@ import { useSkillStore } from '@/modules/skill/store';
 import { useEnemyStore } from '@/modules/enemy/store';
 import { useCombatStore } from '@/modules/combat/store';
 import { usePetStore } from '@/modules/combat/pets';
+// P20-002：形态动作接线回归测试——ctx.form 使用真实 forms store，经 setFormContext 注入可控依赖
+import { useFormStore, setFormContext, clearFormContext } from '@/modules/combat/forms/store';
+import type { Stats } from '@/modules/character/types';
 
 // ==================== 测试数据构造 helper ====================
 
@@ -1309,6 +1325,85 @@ describe('useCombatStore - 战斗 Store', () => {
       expect(mocks.passive!.onAttack).not.toHaveBeenCalled();
     });
 
+    // ==================== P20-011 / P20-012：伤害契约与命中门禁 ====================
+
+    it('skill：实际伤害为 0（Boss 无敌/全额护盾）时既不吸血也不触发套装 on_hit（P20-011/P20-012）', async () => {
+      // Arrange：playerSkill 已按契约回填「防御后实际伤害」，Boss 无敌阶段该值为 0
+      const store = setupFightingStore([makeEnemy()]);
+      const sys = makeResourceSystem({ type: 'rage' });
+      mocks.state!.resourceSystems.value = [sys];
+      mocks.player!.playerSkill.mockResolvedValueOnce({
+        success: true, type: 'skill', isDodge: false, damage: 0, message: '被完全吸收',
+      } as never);
+
+      // Act
+      await store.playerAction({ type: 'skill', skillId: 'warrior_heroic_strike' });
+
+      // Assert：战士嗜血 5% / 法师法术吸血 4% / 圣骑士正义之力 3% 的基数均为 0 → 不回血；
+      // 套装 rage_gen_on_hit_* 同样不再白拿资源
+      expect(mocks.passive!.onAttack).not.toHaveBeenCalled();
+      expect(setBonusHooksMock.onHit).not.toHaveBeenCalled();
+    });
+
+    it('skill：零伤害的纯增益技能（warrior_battle_shout）不触发套装 on_hit 产资源（P20-012）', async () => {
+      // Arrange：战斗怒吼 type='buff'、耗 6 怒，施放成功但全程无伤害结算
+      const store = setupFightingStore([makeEnemy()]);
+      const sys = makeResourceSystem({ type: 'rage' });
+      mocks.state!.resourceSystems.value = [sys];
+      mocks.player!.playerSkill.mockResolvedValueOnce({
+        success: true, type: 'skill', isDodge: false, message: '获得增益效果！',
+      } as never);
+
+      // Act
+      await store.playerAction({ type: 'skill', skillId: 'warrior_battle_shout' });
+
+      // Assert：施放回资源系统的既有口径不变，但套装 on_hit 不再给战士白补 2~3 点怒气
+      expect(sys.onAttack).toHaveBeenCalled();
+      expect(sys.generate).not.toHaveBeenCalled();
+      expect(setBonusHooksMock.onHit).not.toHaveBeenCalled();
+      expect(mocks.passive!.onAttack).not.toHaveBeenCalled();
+    });
+
+    it('skill：有实际伤害时套装 on_hit 与吸血被动同门槛触发（P20-012 正向）', async () => {
+      // Arrange：damage=18 为防御后实际伤害（与 aoeHits/日志同源）
+      const store = setupFightingStore([makeEnemy()]);
+      mocks.player!.playerSkill.mockResolvedValueOnce({
+        success: true, type: 'skill', isDodge: false, damage: 18, message: '技能命中',
+      } as never);
+
+      // Act
+      await store.playerAction({ type: 'skill', skillId: 'warrior_execute' });
+
+      // Assert：两者基数同为收口后的 damage
+      expect(setBonusHooksMock.onHit).toHaveBeenCalledTimes(1);
+      expect(mocks.passive!.onAttack).toHaveBeenCalledWith(18, 'enemy_1');
+    });
+
+    it('attack：有伤害触发套装 on_hit，damage 为 0 时不触发（P20-012 同一门禁）', async () => {
+      // Arrange：全额护盾/无敌下的普攻结算为 0 点伤害
+      const store = setupFightingStore([makeEnemy()]);
+      mocks.player!.playerAttack.mockReturnValueOnce({
+        success: true, type: 'attack', isDodge: false, damage: 0, message: '被完全吸收',
+      } as never);
+
+      // Act
+      await store.playerAction({ type: 'attack' });
+
+      // Assert
+      expect(setBonusHooksMock.onHit).not.toHaveBeenCalled();
+      expect(mocks.passive!.onAttack).not.toHaveBeenCalled();
+
+      // Act：正常命中
+      mocks.player!.playerAttack.mockReturnValueOnce({
+        success: true, type: 'attack', isDodge: false, damage: 25, message: '造成 25 点伤害',
+      } as never);
+      await store.playerAction({ type: 'attack' });
+
+      // Assert
+      expect(setBonusHooksMock.onHit).toHaveBeenCalledTimes(1);
+      expect(mocks.passive!.onAttack).toHaveBeenCalledWith(25, 'enemy_1');
+    });
+
     it('item：委托 player.playerUseItem 并返回结果', async () => {
       const store = setupFightingStore([makeEnemy()]);
       mocks.player!.playerUseItem.mockResolvedValueOnce({
@@ -1335,20 +1430,22 @@ describe('useCombatStore - 战斗 Store', () => {
       expect(mocks.passive!.onAttack).not.toHaveBeenCalled();
     });
 
-    it('attack：damage 为 undefined 时 passive.onAttack 收到 0（|| 0 兜底）', async () => {
+    // P20-012：命中 = 有伤害结算。原断言是 onAttack(0) 被调用（`|| 0` 兜底），
+    // 但 damage 缺省表示本次行动没有造成任何伤害，on_attack 吸血/挂毒类被动不该空转。
+    it('attack：damage 缺省（无伤害结算）时不触发 passive.onAttack（P20-012）', async () => {
       const store = setupFightingStore([makeEnemy()]);
       const sys = makeResourceSystem();
       mocks.state!.resourceSystems.value = [sys];
-      // success=true, isDodge=false, 但 damage 未定义 → 走 `result.damage || 0` 的 falsy 分支
+      // success=true, isDodge=false, 但 damage 未定义 → 无伤害结算
       mocks.player!.playerAttack.mockReturnValueOnce({
         success: true, type: 'attack', isDodge: false, message: '命中但无伤害',
       } as never);
 
       await store.playerAction({ type: 'attack' });
 
+      // 资源系统的「出手即产资源」口径不变（P15-014 等既有语义），只有伤害依赖项被门禁
       expect(sys.onAttack).toHaveBeenCalled();
-      // P3-146：onAttack 新增 targetId 参数
-      expect(mocks.passive!.onAttack).toHaveBeenCalledWith(0, 'enemy_1');
+      expect(mocks.passive!.onAttack).not.toHaveBeenCalled();
     });
 
     it('playerAction 内部抛错时被 catch 并返回失败结果', async () => {
@@ -1649,6 +1746,177 @@ describe('useCombatStore - 战斗 Store', () => {
 
       // Assert
       expect(sys.generate).toHaveBeenCalledWith(1, 'skill');
+    });
+  });
+
+  // -------------------- P20-002：德鲁伊形态切换动作接线 --------------------
+  // ctx.form 走真实 forms store（本文件未 mock forms），经 setFormContext 注入
+  // 「账本型」formCtx：applyBonus/removeBonus 真实加减六维，用于断言无属性残留。
+  describe('P20-002：形态切换 playerAction("form")', () => {
+    /** 账本型 formCtx：形态加成/回退真实落到六维账本 */
+    function createLedgerCtx() {
+      const ledger: Record<string, number> = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
+      const ctx = {
+        maxHp: 100,
+        receiveHeal: vi.fn().mockResolvedValue(undefined),
+        applyBonus: vi.fn(async (delta: Partial<Stats>) => {
+          for (const k of Object.keys(delta) as Array<keyof Stats>) ledger[k] += delta[k] || 0;
+        }),
+        removeBonus: vi.fn(async (delta: Partial<Stats>) => {
+          for (const k of Object.keys(delta) as Array<keyof Stats>) ledger[k] -= delta[k] || 0;
+        }),
+        setFormHpMultiplier: vi.fn(),
+        addLogEntry: vi.fn(),
+      };
+      return { ctx, ledger };
+    }
+
+    /** 德鲁伊职业 stub（默认 createCharStub 为 warrior） */
+    function setupDruid() {
+      vi.mocked(useCharacterStore).mockReturnValue({
+        ...createCharStub(),
+        classId: 'druid',
+      } as never);
+    }
+
+    /** 断言账本六维全部归零（无属性残留） */
+    function expectLedgerClean(ledger: Record<string, number>) {
+      for (const key of Object.keys(ledger)) {
+        expect(ledger[key]).toBe(0);
+      }
+    }
+
+    afterEach(() => {
+      // 还原全局 formCtx，避免注入泄漏到本文件其他用例
+      clearFormContext();
+    });
+
+    it('未指定 formType：返回中文失败且不消耗回合', async () => {
+      setupDruid();
+      const store = setupFightingStore([makeEnemy()]);
+
+      const result = await store.playerAction({ type: 'form' });
+
+      expect(result.success).toBe(false);
+      expect(result.message).toBe('未指定目标形态！');
+      expect(mocks.initiative!.endPlayerTurn).not.toHaveBeenCalled();
+    });
+
+    it('切换成功：走 playerAction 分发链、结束玩家回合并写中文战斗日志', async () => {
+      setupDruid();
+      const { ctx, ledger } = createLedgerCtx();
+      setFormContext(ctx);
+      const store = setupFightingStore([makeEnemy()]);
+      const formStore = useFormStore();
+      // 让 endPlayerTurn 产生可观察后果：回合指针切到敌方（而非只 spy 函数被调用）
+      mocks.initiative!.endPlayerTurn.mockImplementation(() => {
+        mocks.state!.turn.value = 'enemy';
+      });
+
+      const result = await store.playerAction({ type: 'form', formType: 'bear' });
+
+      expect(result.success).toBe(true);
+      expect(result.message).toBe('切换为熊形态！');
+      expect(formStore.currentForm).toBe('bear');
+      // 消耗回合的可观察后果：回合指针已翻转
+      expect(store.turn).toBe('enemy');
+      expect(mocks.log!.addCombatLog).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('切换为熊形态') }),
+      );
+      // 形态加成经 transient 账本生效（熊：str+5 con+8 dex-3 int-5 wis-3）
+      expect(ledger).toMatchObject({ str: 5, con: 8, dex: -3, int: -5, wis: -3 });
+      // 切换治疗 10% 最大生命
+      expect(ctx.receiveHeal).toHaveBeenCalledWith(10);
+    });
+
+    it('切换失败（冷却中）：返回中文 message 且不消耗回合、不产生治疗', async () => {
+      setupDruid();
+      const { ctx, ledger } = createLedgerCtx();
+      setFormContext(ctx);
+      const store = setupFightingStore([makeEnemy()]);
+      const formStore = useFormStore();
+      formStore.formState.cooldownRemaining = 2;
+
+      const result = await store.playerAction({ type: 'form', formType: 'bear' });
+
+      expect(result.success).toBe(false);
+      expect(result.message).toContain('冷却中');
+      expect(store.turn).toBe('player');
+      expect(mocks.initiative!.endPlayerTurn).not.toHaveBeenCalled();
+      expect(ctx.receiveHeal).not.toHaveBeenCalled();
+      expect(formStore.currentForm).toBe('humanoid');
+      expectLedgerClean(ledger);
+    });
+
+    it('非德鲁伊职业：职业门禁拒绝且不消耗回合（口径同宠物仅猎人/术士）', async () => {
+      const { ctx, ledger } = createLedgerCtx();
+      setFormContext(ctx);
+      // 默认 charStub classId='warrior'
+      const store = setupFightingStore([makeEnemy()]);
+
+      const result = await store.playerAction({ type: 'form', formType: 'bear' });
+
+      expect(result.success).toBe(false);
+      expect(result.message).toBe('只有德鲁伊能切换形态！');
+      expect(store.turn).toBe('player');
+      expect(mocks.initiative!.endPlayerTurn).not.toHaveBeenCalled();
+      expect(ctx.receiveHeal).not.toHaveBeenCalled();
+      expect(useFormStore().currentForm).toBe('humanoid');
+      expectLedgerClean(ledger);
+    });
+
+    it('endCombat：形态回 humanoid、倍率回 1.0、账本无属性残留', async () => {
+      setupDruid();
+      const { ctx, ledger } = createLedgerCtx();
+      setFormContext(ctx);
+      const store = setupFightingStore([makeEnemy()]);
+      const formStore = useFormStore();
+
+      const ok = await store.playerAction({ type: 'form', formType: 'bear' });
+      expect(ok.success).toBe(true);
+      expect(ledger.str).toBe(5);
+
+      await store.endCombat('victory');
+
+      expect(formStore.currentForm).toBe('humanoid');
+      expect(formStore.formState.cooldownRemaining).toBe(0);
+      expect(ctx.setFormHpMultiplier).toHaveBeenLastCalledWith(1);
+      expectLedgerClean(ledger);
+    });
+
+    it('endCombat 无敌人早退分支：形态同样复位（P20-002 补齐 P14-003 分支）', async () => {
+      setupDruid();
+      const { ctx, ledger } = createLedgerCtx();
+      setFormContext(ctx);
+      const store = setupFightingStore();
+      const formStore = useFormStore();
+      // 经真实 switchTo 进入熊形态，保证账本与形态状态一致（reset 回退才可闭环断言）
+      expect((await formStore.switchTo('bear')).success).toBe(true);
+      expect(ledger.str).toBe(5);
+
+      await store.endCombat('victory');
+
+      expect(formStore.currentForm).toBe('humanoid');
+      expect(ctx.setFormHpMultiplier).toHaveBeenLastCalledWith(1);
+      expectLedgerClean(ledger);
+    });
+
+    it('dispose()：角色切换路径同样强制复位形态，倍率与账本无残留', async () => {
+      setupDruid();
+      const { ctx, ledger } = createLedgerCtx();
+      setFormContext(ctx);
+      const store = setupFightingStore([makeEnemy()]);
+      const formStore = useFormStore();
+      expect((await formStore.switchTo('bear')).success).toBe(true);
+      expect(ledger.str).toBe(5);
+
+      store.dispose();
+      // dispose 内形态回退为 fire-and-forget，冲刷微任务等待账本回退完成
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(formStore.currentForm).toBe('humanoid');
+      expect(ctx.setFormHpMultiplier).toHaveBeenCalledWith(1);
+      expectLedgerClean(ledger);
     });
   });
 });

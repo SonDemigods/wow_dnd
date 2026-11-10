@@ -14,6 +14,8 @@
  * COMBAT_SKIP_TURN
  */
 import { defineStore } from 'pinia';
+// P20-002：形态只读视图的计算属性
+import { computed } from 'vue';
 import type { CombatAction, CombatActionResult, CombatResult } from './types';
 import type { EnemyInstance } from '@/modules/enemy';
 import type { Skill } from '@/modules/skill';
@@ -23,7 +25,7 @@ import { generateCombatId } from './service';
 import { createEmptyContainer } from './effects';
 import { ResourceSystemFactory, hasEnoughSkillResource } from './resources';
 
-import { createCombatContext, type ICombatContext } from './combatContext';
+import { createCombatContext, isSkillAllowedByForm, type ICombatContext } from './combatContext';
 import { useCombatState } from './composables/useCombatState';
 import { useCombatLog } from './composables/useCombatLog';
 import { useBossMechanics, type IBossContext } from './composables/useBossMechanics';
@@ -38,8 +40,11 @@ import { usePlayerAction } from './composables/usePlayerAction';
 import { usePassiveSkills } from './composables/usePassiveSkills';
 import { usePetAction, type PetSummonResult } from './composables/usePetAction';
 import { useSetBonusHooks } from './composables/useSetBonusHooks';
+import type { IManaGrantChannel } from './composables/helpers/resourceGrant';
 import { usePetStore } from './pets';
 import type { PetType, PetOwner } from './pets';
+// P20-002：德鲁伊形态切换动作（type='form'）
+import type { DruidFormType } from './forms/types';
 
 /**
  * 战斗状态存储
@@ -49,6 +54,11 @@ export const useCombatStore = defineStore('combat', () => {
 
   // 0. 上下文层（S2：集中所有外部 Store 引用，combat 模块唯一引用外部 Store 的位置）
   const ctx: ICombatContext = createCombatContext();
+
+  // P20-002：德鲁伊形态只读视图（供 UI 形态入口渲染；非德鲁伊恒为人形/空列表）
+  const currentForm = computed(() => ctx.form.currentForm ?? 'humanoid');
+  const switchableForms = computed(() => ctx.form.switchableForms ?? []);
+  const formCooldownRemaining = computed(() => ctx.form.cooldownRemaining ?? 0);
 
   // P2-35 修复：延迟绑定容器（替代 let + null hack）
   // 结构性循环依赖：useInitiative 依赖 useBossMechanics（通过 boss 参数），
@@ -79,7 +89,15 @@ export const useCombatStore = defineStore('combat', () => {
   const boss = useBossMechanics(state, log, bossCtx);
 
   // 5. 被动技能层（需在 enemy 之前创建以便注入）
-  const passive = usePassiveSkills(state, log, ctx);
+  // P20-007：法力授予通道单点创建。mage/priest/shaman/druid 在 ResourceSystemFactory
+  // 里返回空数组（法力走 character.maxMana 而非 ResourceSystem），此前只有套装侧有回调、
+  // 被动侧漏接，stat:'mana' 型被动（法师「奥术专注」击杀回 15 法力等）静默失效。
+  // 套装钩子与被动技能注入的是同一实例，法力授予全库只有这一条通道。
+  const manaGrant: IManaGrantChannel = {
+    grant: (amount) => { void ctx.character.changeMp(amount); },
+    grantPercent: (percent) => { void ctx.character.changeMp(Math.floor(ctx.character.maxMana * percent)); },
+  };
+  const passive = usePassiveSkills(state, log, ctx, manaGrant);
 
   // P3-156：宠物行动层（术士/猎人战斗循环接入，作为战斗与宠物 Store 的唯一桥接点）
   // P3-182：注入 boss，使宠物攻击接入 Boss 防御/反击机制
@@ -102,10 +120,8 @@ export const useCombatStore = defineStore('combat', () => {
   const setBonusHooks = useSetBonusHooks(
     () => ctx.equipment.activeSetBonuses,
     () => state.resourceSystems.value,
-    // mp percent_regen：按 maxMana 百分比恢复法力
-    (percent) => {
-      void ctx.character.changeMp(Math.floor(ctx.character.maxMana * percent));
-    },
+    // P20-007：mp percent_regen 复用与被动侧同一实例的法力授予通道
+    manaGrant,
   );
   // P19-013：套装钩子层已就位，绑定到 holder 供宠物侧暴伤词条取值（延迟绑定，见上方 setBonusHooksHolder）
   setBonusHooksHolder.current = setBonusHooks;
@@ -143,6 +159,8 @@ export const useCombatStore = defineStore('combat', () => {
       // cleanup 会重置所有状态（含 combatResult），需在 cleanup 后重新设置结果供 UI 弹窗展示
       state.combatResult.value = result;
       pet.petStore.reset();
+      // P20-002 修复：形态系统同样需要在无敌人早退分支复位，否则形态加成/倍率残留到战斗外
+      try { await ctx.form.reset?.(); } catch (e) { console.error('[CombatStore] 形态系统复位失败:', e); }
       return;
     }
 
@@ -316,6 +334,9 @@ export const useCombatStore = defineStore('combat', () => {
     } finally {
       // P3-156：无论战斗结果如何，都重置宠物系统（清理激活的召唤物、冷却、日志回调）
       pet.petStore.reset();
+      // P20-002 修复：无论战斗结果如何（含结算异常），都复位形态系统——
+      // 回退形态属性加成、HP 倍率与切换冷却，避免形态增益溢出到战斗外
+      try { await ctx.form.reset?.(); } catch (e) { console.error('[CombatStore] 形态系统复位失败:', e); }
     }
   }
 
@@ -459,6 +480,16 @@ export const useCombatStore = defineStore('combat', () => {
       pet.petStore.clear();
     }
 
+    // P20-002 修复：德鲁伊形态系统生命周期接线（与上方宠物职业门禁同一口径，按 classId 收口在 Store 层）
+    // - 德鲁伊：initialize() 复位为 humanoid 并清零冷却，形态从人形开始
+    // - 非德鲁伊：走 reset()，防止角色切换后上一职业的形态状态/倍率残留进本场战斗
+    //   （reset 在 humanoid 形态下不产生属性副作用）
+    if (ctx.character.classId === 'druid') {
+      ctx.form.initialize?.();
+    } else {
+      void ctx.form.reset?.();
+    }
+
     boss.initBossFeatures(enemiesData);
     initiative.assignEnemyPositions(enemiesData);
 
@@ -563,9 +594,14 @@ export const useCombatStore = defineStore('combat', () => {
           result = player.playerAttack();
           if (result.success && !result.isDodge && !state.combatResult.value) {
             state.resourceSystems.value.forEach(sys => sys.onAttack?.());
-            passive.onAttack(result.damage || 0, state.currentTarget.value?.id);
-            // P14-307：套装 on_hit 触发效果（如战士 T2 攻击额外产生怒气）
-            setBonusHooks.onHit((p) => defaultRng.bool(p));
+            // P20-012：命中门禁「命中 = 有伤害结算」——普攻的 damage 已是 P18-025 收口的
+            // actualDamage，全额吸收/无敌时同为 0，套装 on_hit 与吸血被动同门槛。
+            const dealt = result.damage ?? 0;
+            if (dealt > 0) {
+              passive.onAttack(dealt, state.currentTarget.value?.id);
+              // P14-307：套装 on_hit 触发效果（如战士 T2 攻击额外产生怒气）
+              setBonusHooks.onHit((p) => defaultRng.bool(p));
+            }
           }
           return result;
         case 'skill':
@@ -580,16 +616,27 @@ export const useCombatStore = defineStore('combat', () => {
             state.resourceSystems.value.forEach(sys => {
               sys.onAttack?.();
               if (sys.isSecondary && allowFlatGenerate) {
+                // P20-004 归位说明：这处 +1 属「技能积攒」语义，保持 generate(1,'skill')。
+                // 它由「施放一次普通技能」这一动作驱动、按次累积，与 usePlayerSkill 的
+                // 生成器技能同属技能侧节流通道（副资源 generate 只认 'skill'、
+                // 主资源受 *_CAPS.skill 截断）；若误改为 grant()，会绕过这套节流，
+                // 让副资源在任意来源下无节制累加。外部授予（被动/套装）才走 grant()。
                 sys.generate(1, 'skill');
               }
             });
             // P15-002 修复：仅伤害类技能触发 on_attack 被动（playerSkill 只在伤害分支回填 result.damage），
             // 治疗/增益/减益技能不得触发，否则会给敌人挂 on_attack 减益并经 resource_gen 额外产资源
-            if ((result.damage ?? 0) > 0) {
-              passive.onAttack(result.damage || 0, state.currentTarget.value?.id);
+            // P20-011 修复：result.damage 自本批起是「防御结算后的实际伤害」（技能路径原为面板裸值），
+            // 故该门禁与吸血基数在 attack/skill 四条路径上真正同源。
+            // P20-012 修复：套装 on_hit 原先无门禁（紧邻两行口径不同），零伤害的纯增益/治疗技能
+            // （如 warrior_battle_shout 耗 6 怒）照样经 rage_gen_on_hit_* 白拿资源，与套装文案
+            // 「攻击时产生怒气」不符。统一纳入同一门禁——命中 = 有伤害结算。
+            const dealt = result.damage ?? 0;
+            if (dealt > 0) {
+              passive.onAttack(dealt, state.currentTarget.value?.id);
+              // P14-307：套装 on_hit 触发效果
+              setBonusHooks.onHit((p) => defaultRng.bool(p));
             }
-            // P14-307：套装 on_hit 触发效果
-            setBonusHooks.onHit((p) => defaultRng.bool(p));
           }
           return result;
         case 'item':
@@ -598,6 +645,10 @@ export const useCombatStore = defineStore('combat', () => {
         case 'defend':
           // P17-024：玩家防御姿态（挂 defend_stance 减伤 + 结束回合）
           return player.playerDefend();
+        case 'form':
+          // P20-002：德鲁伊形态切换（成功即消耗回合，与 defend 同口径）
+          if (!action.formType) return { success: false, type: 'form', message: '未指定目标形态！' };
+          return await playerSwitchForm(action.formType);
         case 'flee':
           return player.playerFlee();
         default:
@@ -642,6 +693,60 @@ export const useCombatStore = defineStore('combat', () => {
     } finally {
       playerActing = false;
     }
+  }
+
+  // ==================== Action：德鲁伊形态切换（P20-002） ====================
+
+  /**
+   * 玩家切换德鲁伊形态
+   *
+   * 由 `playerAction` 的 `'form'` 分支调用（与 attack/skill/item/defend/flee 并列），
+   * 回合态、初始化门态、重入锁与控制效果检查均由 `playerAction` 统一完成，
+   * 本函数不重复取锁（否则会撞上 playerAction 已持有的 playerActing 锁）。
+   *
+   * 设计决策（P20-002）：切换成功即**消耗当前回合**，与 `playerDefend` / `summonPet` 同口径。
+   * 形态是常驻属性/倍率切换，若自由切换等于每回合免费反复取增益，
+   * 也与防御动作「牺牲一次输出换取生存」的定位不一致。
+   * 失败不消耗回合，`message` 供 UI 做失败 toast（项目口径「失败必 toast」）。
+   *
+   * @param targetForm - 目标形态
+   * @returns 战斗动作结果（`type='form'`）
+   */
+  async function playerSwitchForm(targetForm: DruidFormType): Promise<CombatActionResult> {
+    // 职业门禁：形态为德鲁伊专属机制（口径同宠物仅猎人/术士，收口在 Store 层）
+    if (ctx.character.classId !== 'druid') {
+      return { success: false, type: 'form', message: '只有德鲁伊能切换形态！' };
+    }
+
+    const result = await ctx.form.switchTo?.(targetForm);
+    if (!result?.success) {
+      return { success: false, type: 'form', message: result?.reason || '形态切换失败！' };
+    }
+
+    const formName = result.formName || '新形态';
+    log.addCombatLog({
+      actorType: 'player', actorId: 'player', actorName: ctx.character.name,
+      eventType: 'combat_event', isCrit: false, isDodge: false,
+      message: `${ctx.character.name} 切换为${formName}，形态属性生效`
+    });
+    initiative.endPlayerTurn();
+
+    return { success: true, type: 'form', message: `切换为${formName}！` };
+  }
+
+  /**
+   * 形态技能池门禁（P20-002）
+   *
+   * 德鲁伊只能施放当前形态 `availableSkills` 内的技能；**其他职业不受形态限制**——
+   * 形态永久停在 humanoid，而 humanoid 技能池只含德鲁伊技能，若不按职业收口
+   * 会把全职业的技能全部过滤掉。施放链（usePlayerSkill）与技能面板
+   * （useCombatUiHelpers.canCastSkill）共用本口径，保证「看得见」与「打得出去」一致。
+   *
+   * @param skillId - 技能 ID
+   * @returns 当前形态下是否可施放
+   */
+  function isSkillAllowedInForm(skillId: string): boolean {
+    return isSkillAllowedByForm(ctx, skillId);
   }
 
   // ==================== Action：宠物召唤/解散（P3-156） ====================
@@ -745,6 +850,9 @@ export const useCombatStore = defineStore('combat', () => {
     // P19-007：角色切换需连养成数据（growth / lastParticipated）一并清空，
     // 战斗结束用的是 pet.reset()（保留养成），二者不可混用
     pet.petStore.resetForCharacter();
+    // P20-002 修复：角色切换/应用释放时同样强制复位形态系统，回退形态属性加成与倍率，
+    // 避免上一角色的形态增益残留到新角色会话
+    void ctx.form.reset?.();
   }
 
   // ==================== 导出 ====================
@@ -791,6 +899,10 @@ export const useCombatStore = defineStore('combat', () => {
     hasActivePet: pet.petStore.hasActivePet,
     activePet: pet.petStore.activePet,
     unlockedPets: pet.petStore.unlockedPets,
+    // P20-002：德鲁伊形态系统状态（仅德鲁伊消费，供战斗行动栏形态入口渲染）
+    currentForm,
+    switchableForms,
+    formCooldownRemaining,
 
     // Action
     startCombat,
@@ -803,6 +915,8 @@ export const useCombatStore = defineStore('combat', () => {
     addEffectToPlayer: state.addEffectToPlayer,
     // 资源系统辅助方法
     canCastSkill,
+    // P20-002：形态技能池门禁（施放链与技能面板共用同一口径）
+    isSkillAllowedInForm,
     // P18-026：consumeSkillResource 已删除（第二个按原价扣费的入口）
     // P3-156：宠物召唤/解散
     summonPet,

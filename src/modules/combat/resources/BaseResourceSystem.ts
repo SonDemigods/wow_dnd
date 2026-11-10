@@ -70,6 +70,24 @@ export abstract class BaseResourceSystem implements ResourceSystem {
   abstract generate(amount: number, source: ResourceSource): void;
 
   /**
+   * 外部授予（被动 / 套装 / 机制的一次性资源给予）的默认实现（P20-004~007）
+   *
+   * 刻意**不经过** `generate`：子类的 `generate` 承担的是「技能积攒」节流
+   * （副资源只认 `'skill'`、符文每来源 +1 等），被动/套装借用它会被静默丢弃。
+   * 这里只复用与 `generate` 相同的上限钳制（`applyGeneration` 内含 maxValue 裁剪、
+   * 整数化与 NaN/负数防御，maxValue 已含天赋 `addMaxBonus` 的派生上限），
+   * 因此 `rage`/`fury`/`energy`/`focus`/`runic_power` 这些原本 CAPS 表就放行
+   * `'passive'`（Infinity）的资源，授予量与改造前逐项相同。
+   *
+   * @returns 实际授予量，0 表示已达上限或入参非法
+   */
+  grant(amount: number): number {
+    const before = this._value.value;
+    this.applyGeneration(amount);
+    return this._value.value - before;
+  }
+
+  /**
    * 内部生成资源的辅助方法，应用整数化和边界约束。
    * 子类的 `generate` 实现应通过此方法实际增加值。
    */

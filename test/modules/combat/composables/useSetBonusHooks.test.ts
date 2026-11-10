@@ -19,6 +19,10 @@ import { useSetBonusHooks } from '@/modules/combat/composables/useSetBonusHooks'
 import type { SetProgress } from '@/modules/equipment/setService';
 import type { SetBonusEffect, SetBonusTier } from '@/modules/equipment/setTypes';
 import type { ResourceSystem, ResourceType } from '@/modules/combat/resources';
+import type { IManaGrantChannel } from '@/modules/combat/composables/helpers/resourceGrant';
+
+/** 法力授予通道空实现（本文件不关注法力，P20-007 后为必填注入项） */
+const NO_MANA_GRANT: IManaGrantChannel = { grant: () => {}, grantPercent: () => {} };
 
 /** errorReporter 用 stub 捕获上报，避免测试环境写 localStorage */
 const mocks = vi.hoisted(() => ({
@@ -46,12 +50,13 @@ function makeProgress(setId: string, bonuses: SetBonusEffect[], requiredPieces =
 }
 
 /** 构造资源系统 mock（仅 applyResourceIntents 用到的字段） */
-function makeSystem(type: ResourceType, maxValue = 100): ResourceSystem & { generate: ReturnType<typeof vi.fn> } {
+function makeSystem(type: ResourceType, maxValue = 100): ResourceSystem & { generate: ReturnType<typeof vi.fn>; grant: ReturnType<typeof vi.fn> } {
   return {
     type,
     maxValue,
     generate: vi.fn(),
-  } as unknown as ResourceSystem & { generate: ReturnType<typeof vi.fn> };
+    grant: vi.fn(),
+  } as unknown as ResourceSystem & { generate: ReturnType<typeof vi.fn>; grant: ReturnType<typeof vi.fn> };
 }
 
 describe('useSetBonusHooks 战斗侧套装钩子（P15-213）', () => {
@@ -65,7 +70,7 @@ describe('useSetBonusHooks 战斗侧套装钩子（P15-213）', () => {
     const progress = makeProgress('combat_p213_percent', [
       { kind: 'percent_stat', stat: 'dex', percent: 0.03, description: '2件：敏捷提升 3%' },
     ]);
-    const { onHit } = useSetBonusHooks(() => [progress], () => [], () => {});
+    const { onHit } = useSetBonusHooks(() => [progress], () => [], NO_MANA_GRANT);
 
     // Act
     onHit(() => true);
@@ -88,7 +93,7 @@ describe('useSetBonusHooks 战斗侧套装钩子（P15-213）', () => {
     const progress = makeProgress('combat_p213_resource', [
       { kind: 'resource', resource: 'energy', perTurn: 2, description: '2件：每回合 +2 能量' },
     ]);
-    const { onTurnStart } = useSetBonusHooks(() => [progress], () => [], () => {});
+    const { onTurnStart } = useSetBonusHooks(() => [progress], () => [], NO_MANA_GRANT);
 
     onTurnStart();
 
@@ -102,12 +107,12 @@ describe('useSetBonusHooks 战斗侧套装钩子（P15-213）', () => {
     const progress = makeProgress('combat_p213_dedup', [
       { kind: 'percent_stat', stat: 'str', percent: 0.05, description: '2件：力量提升 5%' },
     ]);
-    const { onHit } = useSetBonusHooks(() => [progress], () => [], () => {});
+    const { onHit } = useSetBonusHooks(() => [progress], () => [], NO_MANA_GRANT);
 
     // Act：同一装配连续触发两个时机（on_hit / on_kill）
     onHit(() => true);
     const firstRound = mocks.errorReporter.report.mock.calls.length;
-    useSetBonusHooks(() => [progress], () => [], () => {}).onKill(() => true);
+    useSetBonusHooks(() => [progress], () => [], NO_MANA_GRANT).onKill(() => true);
 
     // Assert：首次上报一次，后续被模块级集合去重
     expect(firstRound).toBe(1);
@@ -118,7 +123,7 @@ describe('useSetBonusHooks 战斗侧套装钩子（P15-213）', () => {
     const progress = makeProgress('combat_p213_passive_percent', [
       { kind: 'percent_stat', stat: 'int', percent: 0.04, description: '2件：智力提升 4%' },
     ]);
-    const { setBonusModifiers } = useSetBonusHooks(() => [progress], () => [], () => {});
+    const { setBonusModifiers } = useSetBonusHooks(() => [progress], () => [], NO_MANA_GRANT);
 
     // Act：读取 passive 修正（computed 内部以 source='passive' 调 collectIntents）
     const modifiers = setBonusModifiers.value;
@@ -138,16 +143,18 @@ describe('useSetBonusHooks 战斗侧套装钩子（P15-213）', () => {
       { kind: 'trigger', triggerId: 'rage_gen_on_hit_1', description: '2件：攻击时产生怒气' },
     ]);
     const rage = makeSystem('rage');
-    const { onHit } = useSetBonusHooks(() => [progress], () => [rage], () => {});
+    const { onHit } = useSetBonusHooks(() => [progress], () => [rage], NO_MANA_GRANT);
 
     // Act
     onHit(() => true);
 
     // Assert：stat / trigger 都不上报
     expect(mocks.errorReporter.report).not.toHaveBeenCalled();
-    // Assert：trigger 执行器仍下发 resource 意图并应用到怒气系统
-    expect(rage.generate).toHaveBeenCalledTimes(1);
-    expect(rage.generate).toHaveBeenCalledWith(1, 'passive');
+    // Assert：trigger 执行器仍下发 resource 意图，并按「外部授予」语义落到怒气系统
+    // （P20-004~007 授予契约收口后口径变更：套装侧不再借 generate(amount,'passive') 下发）
+    expect(rage.grant).toHaveBeenCalledTimes(1);
+    expect(rage.grant).toHaveBeenCalledWith(1);
+    expect(rage.generate).not.toHaveBeenCalled();
   });
 
   it('crit 修正以 0~1 小数下发 crit_chance，不预乘 100（P16-003）', () => {
@@ -155,7 +162,7 @@ describe('useSetBonusHooks 战斗侧套装钩子（P15-213）', () => {
     const progress = makeProgress('combat_p1603_crit', [
       { kind: 'trigger', triggerId: 'crit_bonus_3_percent', description: '2件：暴击率提升 3%' },
     ]);
-    const { getPassiveStatModifiers } = useSetBonusHooks(() => [progress], () => [], () => {});
+    const { getPassiveStatModifiers } = useSetBonusHooks(() => [progress], () => [], NO_MANA_GRANT);
 
     // Act
     const modifiers = getPassiveStatModifiers();
@@ -165,20 +172,72 @@ describe('useSetBonusHooks 战斗侧套装钩子（P15-213）', () => {
     expect(modifiers).toEqual([{ stat: 'crit_chance', value: 0.03 }]);
   });
 
-  it('trigger 的 percent_regen(mp) 走 applyManaRegen 回调且不上报', () => {
+  it('trigger 的 percent_regen(mp) 走法力授予通道 grantPercent 且不上报', () => {
     // Arrange：mp_regen_5_percent 为 on_turn_start 触发，产出 percent_regen('mp') 意图
     const progress = makeProgress('combat_p213_mp', [
       { kind: 'trigger', triggerId: 'mp_regen_5_percent', description: '2件：每回合恢复 5% 法力' },
     ]);
-    const applyManaRegen = vi.fn();
-    const { onTurnStart } = useSetBonusHooks(() => [progress], () => [], applyManaRegen);
+    const manaGrant = vi.fn();
+    const { onTurnStart } = useSetBonusHooks(
+      () => [progress],
+      () => [],
+      { grant: () => {}, grantPercent: manaGrant },
+    );
 
     // Act
     onTurnStart();
 
-    // Assert：mp 不在资源系统内，交由回调按百分比恢复；trigger 不上报
-    expect(applyManaRegen).toHaveBeenCalledTimes(1);
-    expect(applyManaRegen).toHaveBeenCalledWith(0.05);
+    // Assert：mp 不在资源系统内，交由法力通道按百分比恢复；trigger 不上报
+    // （P20-004~007 授予契约收口后口径变更：原 applyManaRegen(percent) 收编为
+    //  IManaGrantChannel.grantPercent(percent)，与被动侧共用同一通道实例）
+    expect(manaGrant).toHaveBeenCalledTimes(1);
+    expect(manaGrant).toHaveBeenCalledWith(0.05);
+    expect(mocks.errorReporter.report).not.toHaveBeenCalled();
+  });
+
+  it('授予无对应资源系统时按来源去重上报（P20-005 无落点可观测）', () => {
+    // Arrange：牧师套装的 rage_gen_on_hit 在无怒气系统的职业上属配置契约缺陷
+    const progress = makeProgress('combat_p20_unlandable', [
+      { kind: 'trigger', triggerId: 'rage_gen_on_hit_1', description: '2件：攻击时产生怒气' },
+    ]);
+    const { onHit } = useSetBonusHooks(() => [progress], () => [], NO_MANA_GRANT);
+
+    // Act：连续两次触发
+    onHit(() => true);
+    const firstRound = mocks.errorReporter.report.mock.calls.length;
+    useSetBonusHooks(() => [progress], () => [], NO_MANA_GRANT).onHit(() => true);
+
+    // Assert：首次上报一条中文记录，第二次被「来源:资源类型」去重
+    expect(firstRound).toBe(1);
+    expect(mocks.errorReporter.report).toHaveBeenCalledTimes(1);
+    const [error, , context] = mocks.errorReporter.report.mock.calls[0] as [
+      Error,
+      string,
+      { context: string; grantOrigin: string; resourceType: string },
+    ];
+    expect(error.message).toContain('rage');
+    expect(error.message).toContain('不会生效');
+    expect(context.grantOrigin).toBe('套装');
+    expect(context.resourceType).toBe('rage');
+  });
+
+  it('chance_grant 判定成功即必产出，判定失败不产出也不消耗落点（P20-006）', () => {
+    // Arrange：术士 T1 四件套 soul_shard_on_kill_20_percent（击杀 20% 概率 +1 碎片）
+    const progress = makeProgress('combat_p2006_chance', [
+      { kind: 'trigger', triggerId: 'soul_shard_on_kill_20_percent', description: '击杀时 20% 概率额外产生 1 个灵魂碎片' },
+    ]);
+    const shard = makeSystem('soul_shard', 5);
+    const { onKill } = useSetBonusHooks(() => [progress], () => [shard], NO_MANA_GRANT);
+
+    // Act / Assert：判定成功 → 必产出 1 片（原实现走 generate(1,'kill') 被 'skill' 白名单吞掉）
+    onKill(() => true);
+    expect(shard.grant).toHaveBeenCalledTimes(1);
+    expect(shard.grant).toHaveBeenCalledWith(1);
+
+    // Act / Assert：判定失败 → 不落任何授予
+    shard.grant.mockClear();
+    onKill(() => false);
+    expect(shard.grant).not.toHaveBeenCalled();
     expect(mocks.errorReporter.report).not.toHaveBeenCalled();
   });
 });

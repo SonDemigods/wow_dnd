@@ -22,7 +22,11 @@ export interface Effect {
   source: 'skill' | 'item' | 'enemy' | 'passive' | 'player';
   /** 来源名称 */
   sourceName: string;
-  /** 叠加策略，默认 'max' */
+  /**
+   * 叠加策略。缺省时非消耗型取 'max'，消耗型（护盾，见 container.ts 的
+   * CONSUMABLE_EFFECT_TYPES）取 'replace' —— P20-010：护盾的 value 是「剩余吸收量」，
+   * 'max' 会把已吸收量回补，故新盾整体接管 value/remainingTurns。
+   */
   stackStrategy?: StackStrategy;
   /** P3-180：最大叠加层数（仅对 additive/independent 策略生效，默认 5） */
   maxStacks?: number;

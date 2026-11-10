@@ -9,7 +9,7 @@
  * 4. applyHeal：
  *    - on_attack 触发：按 damage × value 吸血
  *    - 其他触发：按 maxHp × value 百分比治疗
- * 5. applyResourceGen：调用 resourceSystems 中匹配类型系统的 generate
+ * 5. applyResourceGen：调用 resourceSystems 中匹配类型系统的 grant（外部授予语义）
  * 6. getDamageReduction：多个 damage_reduction 取最大值，condition 过滤
  * 7. getStatModifiers：返回满足条件的 stat_modifier 列表
  * 8. evaluateCondition：支持 hp < 0.3 等条件表达式
@@ -452,10 +452,10 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
   // -------------------- applyResourceGen --------------------
 
   describe('applyResourceGen：资源生成', () => {
-    it('匹配资源类型时调用 generate', async () => {
-      const generate = vi.fn();
+    it('匹配资源类型时调用 grant', async () => {
+      const grant = vi.fn();
       const state = makeStateMock();
-      state.resourceSystems.value = [{ type: 'rage', generate } as never];
+      state.resourceSystems.value = [{ type: 'rage', grant } as never];
 
       const passive = makePassive({
         trigger: 'on_combat_start',
@@ -467,14 +467,15 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
       await p.loadPassives();
 
       p.onCombatStart();
-      // P2-43 修复：被动资源生成使用 'passive' 来源，不受 skill 上限限制
-      expect(generate).toHaveBeenCalledWith(30, 'passive');
+      // P20-004~007 授予契约收口后口径变更：被动授予属「外部授予」语义，
+      // 走 grant(amount) 而非 generate(amount,'passive')（后者被副资源 source 白名单吞掉）
+      expect(grant).toHaveBeenCalledWith(30);
     });
 
-    it('resourceType 缺失时不调用 generate', async () => {
-      const generate = vi.fn();
+    it('resourceType 缺失时不调用 grant', async () => {
+      const grant = vi.fn();
       const state = makeStateMock();
-      state.resourceSystems.value = [{ type: 'rage', generate } as never];
+      state.resourceSystems.value = [{ type: 'rage', grant } as never];
 
       const passive = makePassive({
         trigger: 'on_combat_start',
@@ -486,13 +487,13 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
       await p.loadPassives();
 
       p.onCombatStart();
-      expect(generate).not.toHaveBeenCalled();
+      expect(grant).not.toHaveBeenCalled();
     });
 
-    it('amount <= 0 时不调用 generate', async () => {
-      const generate = vi.fn();
+    it('amount <= 0 时不调用 grant', async () => {
+      const grant = vi.fn();
       const state = makeStateMock();
-      state.resourceSystems.value = [{ type: 'rage', generate } as never];
+      state.resourceSystems.value = [{ type: 'rage', grant } as never];
 
       const passive = makePassive({
         trigger: 'on_combat_start',
@@ -504,13 +505,14 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
       await p.loadPassives();
 
       p.onCombatStart();
-      expect(generate).not.toHaveBeenCalled();
+      expect(grant).not.toHaveBeenCalled();
     });
 
-    it('无匹配资源类型系统时不调用 generate', async () => {
-      const generate = vi.fn();
+    it('无匹配资源类型系统时不调用 grant，并按来源去重上报（P20-004~007）', async () => {
+      const grant = vi.fn();
       const state = makeStateMock();
-      state.resourceSystems.value = [{ type: 'mana', generate } as never];
+      state.resourceSystems.value = [{ type: 'mana', grant } as never];
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
 
       const passive = makePassive({
         trigger: 'on_combat_start',
@@ -522,7 +524,12 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
       await p.loadPassives();
 
       p.onCombatStart();
-      expect(generate).not.toHaveBeenCalled();
+      expect(grant).not.toHaveBeenCalled();
+      // 无落点属配置契约缺陷，需可观测（上限钳制导致的 grant 返回 0 不在此列，见 helper 口径）
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      const context = reportSpy.mock.calls[0][2] as { grantOrigin: string; resourceType: string };
+      expect(context.grantOrigin).toBe('被动');
+      expect(context.resourceType).toBe('rage');
     });
   });
 
@@ -530,9 +537,9 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
 
   describe('probability：概率触发', () => {
     it('probability 未设置时必定触发', async () => {
-      const generate = vi.fn();
+      const grant = vi.fn();
       const state = makeStateMock();
-      state.resourceSystems.value = [{ type: 'rage', generate } as never];
+      state.resourceSystems.value = [{ type: 'rage', grant } as never];
 
       const passive = makePassive({
         trigger: 'on_combat_start',
@@ -544,13 +551,13 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
       await p.loadPassives();
 
       p.onCombatStart();
-      expect(generate).toHaveBeenCalledWith(30, 'passive');
+      expect(grant).toHaveBeenCalledWith(30);
     });
 
     it('probability=0.3 且 rng.next() < 0.3 时触发', async () => {
-      const generate = vi.fn();
+      const grant = vi.fn();
       const state = makeStateMock();
-      state.resourceSystems.value = [{ type: 'rage', generate } as never];
+      state.resourceSystems.value = [{ type: 'rage', grant } as never];
 
       const passive = makePassive({
         trigger: 'on_damaged',
@@ -558,17 +565,17 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
       });
       getPassivesByClassIdMock.mockReturnValue([passive]);
 
-      const p = usePassiveSkills(state, makeLogMock(), makeMockCtx(), createRngFromFn(() => 0.2));
+      const p = usePassiveSkills(state, makeLogMock(), makeMockCtx(), undefined, createRngFromFn(() => 0.2));
       await p.loadPassives();
 
       p.onDamaged(10);
-      expect(generate).toHaveBeenCalledWith(5, 'passive');
+      expect(grant).toHaveBeenCalledWith(5);
     });
 
     it('probability=0.3 且 rng.next() >= 0.3 时不触发', async () => {
-      const generate = vi.fn();
+      const grant = vi.fn();
       const state = makeStateMock();
-      state.resourceSystems.value = [{ type: 'rage', generate } as never];
+      state.resourceSystems.value = [{ type: 'rage', grant } as never];
 
       const passive = makePassive({
         trigger: 'on_damaged',
@@ -576,17 +583,17 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
       });
       getPassivesByClassIdMock.mockReturnValue([passive]);
 
-      const p = usePassiveSkills(state, makeLogMock(), makeMockCtx(), createRngFromFn(() => 0.5));
+      const p = usePassiveSkills(state, makeLogMock(), makeMockCtx(), undefined, createRngFromFn(() => 0.5));
       await p.loadPassives();
 
       p.onDamaged(10);
-      expect(generate).not.toHaveBeenCalled();
+      expect(grant).not.toHaveBeenCalled();
     });
 
     it('probability=0 时永不触发', async () => {
-      const generate = vi.fn();
+      const grant = vi.fn();
       const state = makeStateMock();
-      state.resourceSystems.value = [{ type: 'rage', generate } as never];
+      state.resourceSystems.value = [{ type: 'rage', grant } as never];
 
       const passive = makePassive({
         trigger: 'on_damaged',
@@ -594,17 +601,17 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
       });
       getPassivesByClassIdMock.mockReturnValue([passive]);
 
-      const p = usePassiveSkills(state, makeLogMock(), makeMockCtx(), createRngFromFn(() => 0));
+      const p = usePassiveSkills(state, makeLogMock(), makeMockCtx(), undefined, createRngFromFn(() => 0));
       await p.loadPassives();
 
       p.onDamaged(10);
-      expect(generate).not.toHaveBeenCalled();
+      expect(grant).not.toHaveBeenCalled();
     });
 
     it('probability=1 时必定触发（跳过随机检查）', async () => {
-      const generate = vi.fn();
+      const grant = vi.fn();
       const state = makeStateMock();
-      state.resourceSystems.value = [{ type: 'rage', generate } as never];
+      state.resourceSystems.value = [{ type: 'rage', grant } as never];
 
       const passive = makePassive({
         trigger: 'on_combat_start',
@@ -616,7 +623,7 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
       await p.loadPassives();
 
       p.onCombatStart();
-      expect(generate).toHaveBeenCalledWith(30, 'passive');
+      expect(grant).toHaveBeenCalledWith(30);
     });
   });
 

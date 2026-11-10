@@ -32,6 +32,9 @@ import { useQuestStore } from '@/modules/quest';
 import { useLogStore, type LogEntry } from '@/modules/log';
 import { useInventoryStore, type Item } from '@/modules/inventory';
 import { useFormStore } from '@/modules/combat/forms';
+// P20-002：形态接线（切换/冷却/技能池门禁）需要的形态类型
+import type { DruidFormType } from '@/modules/combat/forms';
+import type { DruidForm } from '@/modules/combat/forms';
 // P14-307：套装触发效果接入（读取 activeSetBonuses，SetProgress[]）
 import { useEquipmentStore } from '@/modules/equipment';
 import type { SetProgress } from '@/modules/equipment/setService';
@@ -139,11 +142,35 @@ export interface ICombatQuery {
     readonly unlockedPets: string[];
   };
 
-  /** 形态域（只读）：来自 useFormStore 的倍率（P12-006 修复） */
+  /**
+   * 形态域：来自 useFormStore 的倍率（P12-006 修复）与形态生命周期/查询入口（P20-002 接线）
+   *
+   * 新增成员一律声明为**可选**（与 T1-3 的 `cooldownReduction?` 同一手法）：
+   * 既有测试与 mock 上下文只需提供三个倍率，消费侧统一用 `?.` 兜底，
+   * 避免接线动作废全部战斗测试的 mock。
+   */
   form: {
     readonly damageMultiplier: number;
     readonly defenseMultiplier: number;
     readonly speedMultiplier: number;
+    /** 当前形态（非德鲁伊恒为 humanoid） */
+    readonly currentForm?: DruidFormType;
+    /** 可切换形态列表（不含当前形态） */
+    readonly switchableForms?: DruidForm[];
+    /** 形态切换冷却剩余回合数 */
+    readonly cooldownRemaining?: number;
+    /** 进入战斗时初始化形态系统（默认复位为 humanoid，冷却清零） */
+    initialize?(): void;
+    /** 退出战斗时复位形态系统并回退形态属性加成 */
+    reset?(): Promise<void>;
+    /** 玩家回合推进形态切换冷却 */
+    tickCooldown?(): void;
+    /** 切换到目标形态（成功时回传形态名称，供战斗日志/提示消费） */
+    switchTo?(targetForm: DruidFormType): Promise<{ success: boolean; reason?: string; formName?: string }>;
+    /** 查询是否可切换到目标形态（含冷却/解锁门禁） */
+    canSwitch?(targetForm: DruidFormType): boolean;
+    /** 查询技能是否在当前形态的技能池内 */
+    isSkillAvailable?(skillId: string): boolean;
   };
 
   /** 装备域（只读）：P14-307 套装触发效果接入，激活套装进度列表 */
@@ -219,10 +246,12 @@ export interface ICombatCommand {
     /**
      * 使用物品（按 itemId）。
      * P16-004：战斗侧由本上下文结算伤害型效果，故固定以 `settleDamage: true` 调用背包侧。
+     * P20-017：`extraHealBonus` 下发战斗侧的套装治疗加成（百分点），
+     * 使背包侧入血量与战斗侧事件飘字/返回值同口径。
      */
-    useItem(itemId: string): Promise<boolean>;
-    /** P10-029 修复：按索引使用指定物品组 */
-    useItemByIndex(index: number): Promise<boolean>;
+    useItem(itemId: string, extraHealBonus?: number): Promise<boolean>;
+    /** P10-029 修复：按索引使用指定物品组（P20-017：同样携带套装治疗加成） */
+    useItemByIndex(index: number, extraHealBonus?: number): Promise<boolean>;
     addItem(itemId: string, quantity: number): number;
   };
 }
@@ -325,8 +354,12 @@ export function createCombatContext(): ICombatContext {
       // P16-004 修复：战斗侧会自行结算 physical_damage / magic_damage（usePlayerItem），
       // 必须显式声明 settleDamage，背包侧才允许消耗伤害型物品；
       // 背包 UI 等非战斗入口不带该声明，攻击卷轴不再被白耗。
-      useItem: (itemId) => inventoryStore.useItem(itemId, { settleDamage: true }),
-      useItemByIndex: (index) => inventoryStore.useItemByIndex(index, { settleDamage: true }),
+      // P20-017 修复：转发战斗侧套装治疗加成（百分点），否则背包侧入血量不含 `heal_bonus_*`，
+      // 与战斗侧事件飘字形成两套口径且套装治疗加成对药水永久失效。
+      useItem: (itemId, extraHealBonus) =>
+        inventoryStore.useItem(itemId, { settleDamage: true, extraHealBonus }),
+      useItemByIndex: (index, extraHealBonus) =>
+        inventoryStore.useItemByIndex(index, { settleDamage: true, extraHealBonus }),
       getItemInfo: (itemId) => inventoryStore.getItemInfo(itemId),
       addItem: (itemId, quantity) => inventoryStore.addItem(itemId, quantity),
     },
@@ -354,6 +387,16 @@ export function createCombatContext(): ICombatContext {
       get damageMultiplier() { return formStore.damageMultiplier; },
       get defenseMultiplier() { return formStore.defenseMultiplier; },
       get speedMultiplier() { return formStore.speedMultiplier; },
+      // P20-002 修复：形态系统首次接入战斗生命周期，暴露初始化/冷却/复位/切换/查询入口
+      get currentForm() { return formStore.currentForm; },
+      get switchableForms() { return formStore.switchableForms; },
+      get cooldownRemaining() { return formStore.formState.cooldownRemaining; },
+      initialize: () => formStore.initialize(),
+      reset: () => formStore.reset(),
+      tickCooldown: () => formStore.tickCooldownEnd(),
+      switchTo: (targetForm) => formStore.switchTo(targetForm),
+      canSwitch: (targetForm) => formStore.canSwitch(targetForm),
+      isSkillAvailable: (skillId) => formStore.isSkillAvailable(skillId),
     },
     equipment: {
       // P14-307：暴露激活套装进度（SetProgress[] 含 activeTiers）。
@@ -369,6 +412,24 @@ export function createCombatContext(): ICombatContext {
       },
     },
   };
+}
+
+/**
+ * 形态技能池门禁（P20-002）
+ *
+ * 德鲁伊只能施放当前形态 `availableSkills` 内的技能；**其他职业不受形态限制**——
+ * 非德鲁伊形态恒为 humanoid，而 humanoid 技能池只含德鲁伊技能，若不按职业收口
+ * 会把全职业的技能全部过滤掉（这正是接线最容易踩的坑）。
+ * 施放链（usePlayerSkill）、`combatStore.isSkillAllowedInForm`（技能面板）共用本函数，
+ * 保证「看得见」与「打得出去」口径一致。
+ *
+ * @param ctx - 战斗上下文
+ * @param skillId - 技能 ID
+ * @returns 当前形态下是否可施放该技能
+ */
+export function isSkillAllowedByForm(ctx: ICombatContext, skillId: string): boolean {
+  if (ctx.character.classId !== 'druid') return true;
+  return ctx.form.isSkillAvailable?.(skillId) ?? true;
 }
 
 /**

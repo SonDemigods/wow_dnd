@@ -27,6 +27,8 @@ const characterMock = {
   name: '英雄',
   hp: 100,
   maxHp: 100,
+  // P20-017：百分比回蓝按 maxMana 换算，mock 需提供该快照（与 maxHp 对称）
+  maxMana: 200,
   takeDamage: vi.fn(),
   attributes: {
     physicalAttack: 20,
@@ -35,6 +37,8 @@ const characterMock = {
     magicDefense: 8,
     critChance: 0,
     dodgeChance: 0,
+    // P20-017：显式置 0，使既有用例的期望量不变，治疗加成用例按需临时改写
+    healBonus: 0,
   } as never,
   effectiveStats: { dex: 10 } as never,
 };
@@ -227,6 +231,8 @@ function makeMockCtx(): ICombatContext {
       get classId() { return 'warrior' as never; },
       get hp() { return characterMock.hp; },
       get maxHp() { return characterMock.maxHp; },
+      // P20-017：百分比回蓝量依赖 maxMana 快照
+      get maxMana() { return characterMock.maxMana; },
       get attributes() { return characterMock.attributes; },
       get effectiveStats() { return characterMock.effectiveStats; },
       takeDamage: characterMock.takeDamage,
@@ -271,6 +277,8 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     characterMock.hp = 100;
+    // P20-017：治疗加成复位（个别用例按需改写，避免跨用例污染）
+    (characterMock.attributes as unknown as { healBonus: number }).healBonus = 0;
     pipeResultMock.finalDamage = 40;
     pipeResultMock.absorbed = 0;
     rollPlayerCritMock.mockReturnValue({ isCrit: false, multiplier: 1 });
@@ -517,6 +525,71 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
         amount: 30,
       }));
     });
+    // P20-017 回归：治疗药的实际入血量由背包侧按同一公式计算，
+    // 战斗侧必须把套装治疗加成（百分点）随调用下发，否则两侧口径不一致
+    it('P20-017：healBonus 与 percentValue 同时计入事件量与返回值（原两套口径）', async () => {
+      (characterMock.attributes as unknown as { healBonus: number }).healBonus = 25;
+      inventoryStoreMock.getItemInfo.mockReturnValue({
+        name: '优质生命药水', kind: 'consumable', capabilities: ['describable', 'usable', 'stackable', 'sellable'],
+        effects: [{ type: 'health_restore', value: 20, percentValue: 15 }],
+      });
+
+      const result = await usePlayerItem(
+        makeStateMock(), makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(), makeBossMock(), makePassiveMock(),
+      ).playerUseItem('item1');
+
+      // 原缺陷：事件量 = floor(20×1.25)=25（漏 15% 部分），返回值 = 20+15=35（漏 healBonus）
+      // (20 + floor(100×15/100)) × (1 + 25/100) = 35 × 1.25 = 43.75 → 43
+      const { eventBus, GameEvents } = await import('@/modules/bus');
+      expect(eventBus.emit).toHaveBeenCalledWith(GameEvents.COMBAT_CAST_HEAL, expect.objectContaining({
+        healType: 'health',
+        amount: 43,
+      }));
+      expect(result.heal).toBe(43);
+      expect(inventoryStoreMock.useItem).toHaveBeenCalledWith('item1', 25);
+    });
+
+    it('P20-017：套装治疗加成并入百分点后下发并计入事件量', async () => {
+      inventoryStoreMock.getItemInfo.mockReturnValue({
+        name: '生命药水', kind: 'consumable', capabilities: ['describable', 'usable', 'stackable', 'sellable'],
+        effects: [{ type: 'health_restore', value: 20 }],
+      });
+      const hooks = {
+        onKill: vi.fn(),
+        // 套装 heal_bonus_20：加性小数 0.20，转百分点后与面板 healBonus 同口径
+        setBonusModifiers: { value: { healBonus: 0.2, critBonus: 0, elementalDamageBonus: 0 } },
+        getPassiveStatModifiers: vi.fn((): [] => []),
+      } as never;
+
+      const result = await usePlayerItem(
+        makeStateMock(), makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(), makeBossMock(), makePassiveMock(), hooks,
+      ).playerUseItem('item1');
+
+      // 面板 healBonus=0 + 套装 20 → 20 × 1.2 = 24（修复前恒为 20，套装治疗特效对药水永久失效）
+      expect(inventoryStoreMock.useItem).toHaveBeenCalledWith('item1', 20);
+      expect(result.heal).toBe(24);
+    });
+
+    it('P20-017：mana_restore 计入 percentValue 但不吃任何治疗加成', async () => {
+      (characterMock.attributes as unknown as { healBonus: number }).healBonus = 50;
+      inventoryStoreMock.getItemInfo.mockReturnValue({
+        name: '超级法力药水', kind: 'consumable', capabilities: ['describable', 'usable', 'stackable', 'sellable'],
+        effects: [{ type: 'mana_restore', value: 30, percentValue: 20 }],
+      });
+
+      const result = await usePlayerItem(
+        makeStateMock(), makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(), makeBossMock(), makePassiveMock(),
+      ).playerUseItem('item1');
+
+      // 30 + floor(200×20/100)=40 → 70；healBonus 只作用于生命，此处必须不生效
+      // 原缺陷：事件量取 value=30（漏 percentValue），返回值取 70，两者不一致
+      const { eventBus, GameEvents } = await import('@/modules/bus');
+      expect(eventBus.emit).toHaveBeenCalledWith(GameEvents.COMBAT_CAST_HEAL, expect.objectContaining({
+        healType: 'mana',
+        amount: 70,
+      }));
+      expect(result.heal).toBe(70);
+    });
   });
 
   describe('边界路径', () => {
@@ -527,7 +600,8 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
         makeStateMock(), makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(), makeBossMock(), makePassiveMock(),
       ).playerUseItem('item1');
 
-      expect(inventoryStoreMock.useItem).toHaveBeenCalledWith('item1');
+      // P20-017：调用附带治疗加成合计（本 mock 面板与套装均为 0）
+      expect(inventoryStoreMock.useItem).toHaveBeenCalledWith('item1', 0);
       expect(result.success).toBe(true);
       expect(result.message).toContain('物品');
     });
@@ -607,7 +681,8 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
 
       // Assert
       expect(result.success).toBe(false);
-      expect(inventoryStoreMock.useItemByIndex).toHaveBeenCalledWith(3);
+      // P20-017：第二参为治疗加成合计（本 mock 为 0）
+      expect(inventoryStoreMock.useItemByIndex).toHaveBeenCalledWith(3, 0);
       expect(inventoryStoreMock.useItem).not.toHaveBeenCalled();
       expect(enemyStoreMock.takeDamage).not.toHaveBeenCalled();
     });
@@ -688,7 +763,7 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
       ).playerUseItem('oak_staff');
 
       // useItem 被调用（内部 findItemIndex 返回 -1 → 返回 false，不消耗）
-      expect(inventoryStoreMock.useItem).toHaveBeenCalledWith('oak_staff');
+      expect(inventoryStoreMock.useItem).toHaveBeenCalledWith('oak_staff', 0);
       // P15-001：装备类物品消耗返回 false 不阻塞效果施加（P14-002 设计意图），仍视为成功
       expect(result.success).toBe(true);
     });

@@ -5,6 +5,9 @@
  * @module combat
  */
 
+// P20-002：德鲁伊形态切换动作（type='form'）的目标形态类型（纯类型导入，无运行时依赖）
+import type { DruidFormType } from './forms/types';
+
 // ============================================================================
 // 枚举类型
 // ============================================================================
@@ -45,11 +48,14 @@ export type CombatResult = 'victory' | 'defeat' | 'fled';
  *   usePlayerAction.playerDefend，挂 defend_stance 减伤效果并结束回合）；
  *   敌方防御同样消费该枚举值（useEnemyAction 防御决策回传 `CombatActionResult.type='defend'`，
  *   UI 依此展示防御样式）。
+ * - `form`：德鲁伊切换形态（P20-002 接线）。与 `defend` 同口径**消耗当前回合**——
+ *   形态是常驻属性/倍率切换，自由切换等于免费反复取增益，与防御动作
+ *   「牺牲一次输出换取生存」的定位不一致。
  *
  * @see store.ts playerAction 根据此值分发到不同的处理函数
  * @see CombatActionResult.type 此值在结果中回传，供 UI 层决策展示样式
  */
-export type CombatActionType = 'attack' | 'item' | 'flee' | 'skill' | 'defend';
+export type CombatActionType = 'attack' | 'item' | 'flee' | 'skill' | 'defend' | 'form';
 
 /**
  * 战斗事件类型枚举
@@ -101,6 +107,7 @@ export type CombatEventType =
  * @property {string} [itemId] - 物品 ID（仅 type='item' 时有效）
  * @property {number} [index] - 物品在背包中的索引（仅 type='item' 时有效，指定使用哪一组物品）
  * @property {string} [skillId] - 技能 ID（仅 type='skill' 时有效）
+ * @property {DruidFormType} [formType] - 目标形态（仅 type='form' 时有效，P20-002）
  * @property {'player' | 'enemy'} [target] - 目标类型（当前版本仅支持 'enemy'）
  *
  * @see store.ts playerAction 接收此接口作为参数
@@ -110,6 +117,8 @@ export interface CombatAction {
   itemId?: string;
   index?: number;
   skillId?: string;
+  /** P20-002：德鲁伊形态切换的目标形态（仅 type='form' 时有效） */
+  formType?: DruidFormType;
   target?: 'player' | 'enemy';
 }
 
@@ -143,7 +152,7 @@ export interface AoeHitInfo {
  *
  * @property {boolean} success - 是否执行成功（false 时仅 message 有效）
  * @property {CombatActionType} type - 执行的动作类型
- * @property {number} [damage] - 造成的伤害值
+ * @property {number} [damage] - 防御结算后的实际造成伤害合计（见下方 P20-011 契约）
  * @property {number} [heal] - 生命恢复值
  * @property {boolean} [isCrit] - 是否暴击
  * @property {boolean} [isDodge] - 是否被闪避
@@ -157,6 +166,22 @@ export interface AoeHitInfo {
 export interface CombatActionResult {
   success: boolean;
   type: CombatActionType;
+  /**
+   * 伤害值 — 固定契约（P20-011）：**防御结算后的实际造成伤害合计**
+   *
+   * 即「本次行动真正从目标身上扣掉的血量合计」，必须已经过攻防修正减伤
+   * （processDamagePipeline）、暴击倍率、AOE 惩罚（PLAYER_AOE_DAMAGE_PENALTY）、
+   * 站位减伤（applyPositionRules）、Boss 无敌/护盾（applyBossDefenseMechanics）。
+   * AOE 技能返回 aoeHits 各目标实际伤害之和（与 aoeHits 逐条严格同源）。
+   *
+   * 之所以固化成契约而非各路径各自约定：本字段是吸血被动（passive.onAttack，
+   * floor(伤害 × 比例)）与套装 on_hit 门禁的唯一基数，也与 UI 飘字同源。
+   * 曾出现技能路径回填 castSkill 面板裸值，导致 Boss 无敌/全额护盾（实际伤害 0）时
+   * 仍在回血、技能吸血系统性虚高 1.5~3 倍。
+   *
+   * 新增动作路径时不得回填面板/期望值；确有该需求请另设显式命名字段。
+   * 未造成伤害的路径（增益/治疗/减益/闪避）应保持本字段缺省。
+   */
   damage?: number;
   heal?: number;
   /** 恢复资源类型（P14-902：物品恢复飘字需区分生命/法力，缺省按 health 处理） */

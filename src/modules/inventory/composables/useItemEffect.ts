@@ -7,6 +7,7 @@ import { useCharacterStore } from '@/modules/character';
 import { errorReporter } from '@/utils/errorReport';
 import { findItemIndex, computeStatBonus } from '../service';
 import { hasCapability } from '@/modules/item';
+import { computeItemHeal, computeItemManaRestore } from '@/utils/calculations';
 import type { InventoryState } from './useInventoryState';
 
 /**
@@ -24,6 +25,16 @@ export interface UseItemOptions {
    * 却不产生任何伤害，还提示使用成功。
    */
   settleDamage?: boolean;
+  /**
+   * 调用方追加的治疗加成（百分点，P20-017）
+   *
+   * 面板 `healBonus` 由角色侧派生，背包侧本就能读到；但**套装治疗加成**
+   * （`heal_bonus_*`，如圣骑士/德鲁伊 T1/T2/T3）只存在于战斗侧的
+   * `setBonusHooks.setBonusModifiers`，背包侧无来源。
+   * 原实现因此在战斗内喝药时套装治疗加成永久失效。现由战斗适配器显式下发，公式仍由
+   * `computeItemHeal` 单点定义，避免战斗侧另算一套导致飘字与入血不符。
+   */
+  extraHealBonus?: number;
 }
 
 export function useItemEffect(state: InventoryState) {
@@ -143,19 +154,22 @@ export function useItemEffect(state: InventoryState) {
     await persistInventory();
 
     // 全部通过校验并完成消耗后统一应用效果
+    // P20-017 修复：恢复量改由 `computeItemHeal` / `computeItemManaRestore` 单点计算。
+    // 原实现只算「固定值 + 按上限百分比」而漏掉 healBonus，与战斗侧 usePlayerItem 的
+    // 事件飘字（含 healBonus、漏 percentValue）互为两套口径，导致飘字虚报、
+    // 面板治疗加成与套装 `heal_bonus_*` 对药水完全无效。
+    const healBonusPercent = (characterStore.attributes.healBonus ?? 0) + (options?.extraHealBonus ?? 0);
     for (const effect of nonStatEffects) {
       const { type, value, percentValue } = effect;
       const numValue = typeof value === 'number' ? value : 0;
       if (type === 'health_restore') {
-        const percentHeal = percentValue
-          ? Math.floor(characterStore.maxHp * percentValue / 100)
-          : 0;
-        await characterStore.receiveHeal(numValue + percentHeal);
+        await characterStore.receiveHeal(
+          computeItemHeal(numValue, percentValue, characterStore.maxHp, healBonusPercent)
+        );
       } else if (type === 'mana_restore') {
-        const percentHeal = percentValue
-          ? Math.floor(characterStore.maxMana * percentValue / 100)
-          : 0;
-        await characterStore.changeMp(numValue + percentHeal);
+        await characterStore.changeMp(
+          computeItemManaRestore(numValue, percentValue, characterStore.maxMana)
+        );
       }
     }
 

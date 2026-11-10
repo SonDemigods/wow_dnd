@@ -14,7 +14,7 @@
  */
 import type { CombatActionResult, AoeHitInfo, CombatResult } from '../types';
 import type { EnemyInstance } from '@/modules/enemy';
-import { talentDamageMultiplier, type ICombatContext } from '../combatContext';
+import { talentDamageMultiplier, isSkillAllowedByForm, type ICombatContext } from '../combatContext';
 import { triggerTalentProcs } from './helpers/talentProc';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { PLAYER_AOE_DAMAGE_PENALTY, HEAL_BONUS_DIVISOR, PET_CHOMP_RATIO } from '@/config/combat';
@@ -118,6 +118,32 @@ export function usePlayerSkill(
     }
     if (skill?.specialAction === 'dismiss_pet' && !pet.petStore.hasActivePet) {
       return { success: false, type: 'skill', message: '当前没有激活的召唤物！' };
+    }
+
+    // P20-001 修复：指向敌人的单体伤害技能，施放前（未扣资源/冷却、未消耗回合）先校验目标存活，
+    // 与 playerAttack / playerUseItem 同一入口门禁。原实现只在 castSkill 之后判 !target，
+    // 目标已死亡时 MP 与冷却照扣且「结束回合作为惩罚」。
+    // AOE 无单体目标（按存活集合逐个结算）不适用本门禁；self/ally 目标由下方 P3-179 分支按既有口径处理。
+    if (
+      skill
+      && (skill.type === 'physical_damage' || skill.type === 'magic_damage')
+      && skill.targetType !== 'all_enemies'
+      && skill.targetType !== 'self'
+      && skill.targetType !== 'ally'
+      && (!currentTarget.value || currentTarget.value.hp <= 0)
+    ) {
+      return { success: false, type: 'skill', message: '没有可攻击的目标！' };
+    }
+
+    // P20-002 修复：德鲁伊形态技能池门禁（与 combatStore.isSkillAllowedInForm 同一口径）。
+    // 放在资源/冷却扣除之前：形态不符属于玩家操作错误，未扣资源、未消耗回合，
+    // 直接返回中文拒绝文案供 UI toast（原实现完全无形态过滤，切形态不改技能可用性）。
+    if (!isSkillAllowedByForm(ctx, skillId)) {
+      return {
+        success: false,
+        type: 'skill',
+        message: '当前形态无法使用该技能！'
+      };
     }
 
     // BIZ-10：检查专属资源（怒气/能量/连击点等）是否足够（MP 由 castSkill 内部检查）
@@ -376,6 +402,9 @@ export function usePlayerSkill(
           });
         }
 
+        // P20-011：实际伤害合计（吸血/套装 on_hit 门禁的唯一基数，与 aoeHits 严格同源）
+        const aoeTotalDamage = aoeHits.reduce((sum, h) => sum + h.damage, 0);
+
         // AOE 技能可能附带 buff/debuff 效果
         if (skill?.buffs && skill.buffs.length > 0) {
           applySkillBuffs(skill, targetType);
@@ -392,7 +421,10 @@ export function usePlayerSkill(
         return {
           success: true,
           type: 'skill',
-          damage: result.damage,
+          // P20-011 修复：返回逐目标实际结算伤害之和（原返回 result.damage 面板裸值——
+          // 未过减伤管线、未乘暴击、未乘 AOE 惩罚、未扣站位减伤与 Boss 无敌/护盾，
+          // 且与 aoeHits 的逐目标伤害毫无对应）。本字段是吸血被动与 on_hit 门禁的唯一基数。
+          damage: aoeTotalDamage,
           aoeHits,
           message: `${skill?.name || '技能'} 对所有敌人造成了范围伤害！`
         };
@@ -592,7 +624,11 @@ export function usePlayerSkill(
           }
         }
         // P11-001 修复：添加 return 防止落入末尾 P9-005 兜底重复调用 endPlayerTurn
-        return { success: true, type: 'skill', damage: result.damage, message: result.message };
+        // P20-011 修复：damage 返回防御结算后的实际伤害 actualSkillDamage（原返回 result.damage
+        // 面板裸值，未过减伤管线/暴击/站位减伤/Boss 无敌与护盾），与 P3-178 的日志口径、
+        // playerAttack 的 actualDamage 口径（P18-025）统一。狩猎指令的宠物撕咬属宠物伤害，
+        // 不计入玩家本次命中的吸血基数（与 playerAttack 不含宠物攻击同口径）。
+        return { success: true, type: 'skill', damage: actualSkillDamage, message: result.message };
       }
     } else if (result.appliedEffects && result.appliedEffects.length > 0) {
       // buff/debuff 技能：将效果应用到目标
@@ -759,7 +795,8 @@ export function usePlayerSkill(
     return {
       success: true,
       type: 'skill',
-      damage: result.damage,
+      // P20-011：此兜底分支未走任何伤害结算（伤害分支已在上方各自 return），
+      // 按 damage 契约（防御后实际伤害）不得回填 castSkill 的面板值，故不返回 damage。
       heal: result.heal,
       message: result.message
     };

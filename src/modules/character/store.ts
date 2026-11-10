@@ -25,6 +25,8 @@ import {
   applyGoldChange,
   canAffordGold,
   computeBonusChange,
+  // P20-002：落库前剔除战斗内临时加成
+  subtractBonusStats,
   computeSwallowedBonusRemoval,
   computeInitialStats,
   recalculateHpMp,
@@ -41,7 +43,8 @@ import {
   isTierUnlocked
 } from './service';
 import { getMountOptionById, MOUNT_TIERS } from '@/data/config_mounts';
-import { getExpForLevel } from '@/utils/calculations';
+// P20-008：HP/MP 重算门禁改由公式系数派生的属性清单承载（原 `con || int || wis` 漏 cha）
+import { getExpForLevel, affectsHpMp, HP_MP_AFFECTING_STATS } from '@/utils/calculations';
 import { BASE_STAT_VALUE, MAX_STAT } from '@/config/character';
 import { errorReporter } from '@/utils/errorReport';
 // P15-962：坐骑配置失效自愈时的用户提示（与 shop store 出售失败提示同模式）
@@ -103,6 +106,19 @@ export const useCharacterStore = defineStore('character', () => {
   const character = ref<Character | null>(null);
   const characterList = ref<CharacterListItem[]>([]);
   const bonusStats = ref<Partial<Stats>>({});
+  /**
+   * P20-002 修复：战斗内临时加成（德鲁伊形态等），已包含在 `bonusStats` 内但**不参与落库**
+   *
+   * 缺陷背景：形态加成走 `applyBonus`，而 `applyBonus` 内部 `await persistCharacter()`
+   * 会把 `bonusStats` 整体写进 IndexedDB。战斗中途关页面 / 组件异常卸载时，
+   * `+5 力量 +8 体质` 之类的形态增益会被永久烤进存档，且下次登录还会与装备/天赋
+   * 加成重复叠加（这些来源按各自的 `lastAppliedStats` 基线重新 apply，不会自我修正）。
+   * 采用「落库时剔除」而非「施加时不落库」：战斗内任何其他 `persistCharacter`
+   * （经验、金币、法力等）同样会写出 `bonusStats`，只在 apply 处跳过持久化挡不住这些路径。
+   * 口径：内存含临时加成（战斗面板/伤害管线照常吃到形态增益），落库一律剔除；
+   * HP/MP 上限不受临时加成影响（形态血量由 `formHpMultiplier` 单独承载，避免双重计入）。
+   */
+  const transientBonusStats = ref<Partial<Stats>>({});
   const raceBonus = ref<Partial<Stats>>({});
   const classBonus = ref<Partial<Stats>>({});
 
@@ -267,10 +283,11 @@ export const useCharacterStore = defineStore('character', () => {
       if (petData && character.value) {
         character.value.petData = petData;
       }
+      // P20-002：落库前剔除战斗内临时加成，异常退出（关页面/崩溃）不会污染存档
       const storage = characterDbService.toStorageFormat(
         currentCharacterId.value,
         character.value,
-        bonusStats.value,
+        subtractBonusStats(bonusStats.value, transientBonusStats.value),
         petData
       );
       await characterDbService.saveCharacterData(storage);
@@ -542,6 +559,8 @@ export const useCharacterStore = defineStore('character', () => {
     // 避免 await 期间 watcher 读到新 ID 配旧角色（与 createCharacter 顺序对齐）
     character.value = characterDbService.fromStorageFormat(data);
     bonusStats.value = data.bonusStats || {};
+    // P20-002：读档以 DB 值为唯一事实来源，临时加成基线随之清零（DB 侧本就不含它）
+    transientBonusStats.value = {};
     // P12-006 修复：切换角色时重置形态 HP 倍率
     resetFormHpMultiplier();
 
@@ -600,6 +619,8 @@ export const useCharacterStore = defineStore('character', () => {
       await gameStore.setCurrentCharacterId(null);
       character.value = null;
       bonusStats.value = {};
+      // P20-002：角色不再持有内存加成，临时加成基线同步清零
+      transientBonusStats.value = {};
       raceBonus.value = {};
       classBonus.value = {};
       // P15-102 修复：删除当前角色时重置天赋模块，回收 unlock_pet 宠物解锁与 lastAppliedStats 基线。
@@ -652,6 +673,8 @@ export const useCharacterStore = defineStore('character', () => {
     await gameStore.setCurrentCharacterId(null);
     character.value = null;
     bonusStats.value = {};
+    // P20-002：登出会走 persistCharacter（已剔除临时加成），内存基线同样清零
+    transientBonusStats.value = {};
     raceBonus.value = {};
     classBonus.value = {};
     // P15-102 修复：登出时重置天赋模块，回收 unlock_pet 已解锁宠物（本轮会话宠物状态无其他回收点）
@@ -762,12 +785,25 @@ export const useCharacterStore = defineStore('character', () => {
 
   // ==================== Action：属性加成 ====================
 
-  /** 应用属性加成（装备等，供其他模块直接调用） */
-  async function applyBonus(delta: Partial<Stats>): Promise<void> {
+  /**
+   * 应用属性加成（装备等，供其他模块直接调用）
+   *
+   * @param delta - 加成量
+   * @param options - `transient: true` 表示战斗内临时加成（P20-002）：
+   *                  计入内存 `bonusStats` 供战斗口径消费，但不重算 HP/MP、不落库，
+   *                  且落库时会被 `subtractBonusStats` 剔除
+   */
+  async function applyBonus(delta: Partial<Stats>, options?: { transient?: boolean }): Promise<void> {
     if (!character.value) return;
     bonusStats.value = computeBonusChange(bonusStats.value, delta, true);
-    // P3-6：仅当影响 HP/MP 的属性（体质/智力/感知）变化时才重算（HP←con，MP←int/wis，cha 不影响）
-    if (delta.con || delta.int || delta.wis) {
+    if (options?.transient) {
+      transientBonusStats.value = computeBonusChange(transientBonusStats.value, delta, true);
+      return;
+    }
+    // P20-008 修复：原门禁写为 `delta.con || delta.int || delta.wis` 并注释「cha 不影响」，
+    // 但 calculateMaxMana 含 `+ cha × MP_CHA_COEFFICIENT`（系数 2）——注释与公式矛盾，
+    // 门禁为假阴性。改由公式系数派生的清单判据 affectsHpMp 承载，四个调用点同源。
+    if (affectsHpMp(delta)) {
       const effStats = computeEffectiveStats(
         character.value.stats,
         character.value.potionStats,
@@ -779,9 +815,19 @@ export const useCharacterStore = defineStore('character', () => {
     await persistCharacter();
   }
 
-  /** 移除属性加成（装备卸下等，供其他模块直接调用） */
-  async function removeBonus(delta: Partial<Stats>): Promise<void> {
+  /**
+   * 移除属性加成（装备卸下等，供其他模块直接调用）
+   *
+   * @param delta - 移除量（正值）
+   * @param options - `transient: true` 表示回退战斗内临时加成（P20-002），口径同 `applyBonus`
+   */
+  async function removeBonus(delta: Partial<Stats>, options?: { transient?: boolean }): Promise<void> {
     if (!character.value) return;
+    if (options?.transient) {
+      bonusStats.value = computeBonusChange(bonusStats.value, delta, false);
+      transientBonusStats.value = computeBonusChange(transientBonusStats.value, delta, false);
+      return;
+    }
     // P18-012：扣除量 > 当前 bonusStats 时，computeBonusChange 的 0 下限会把归属其他来源
     // （装备/套装/坐骑/天赋/药剂）的加成静默截掉，且装备侧只在穿卸时重新 applyBonus、
     // 不会自愈。此处不改算式（按来源分账为中期方案），先把被吞的量上报出来使其可观测。
@@ -800,8 +846,8 @@ export const useCharacterStore = defineStore('character', () => {
       );
     }
     bonusStats.value = computeBonusChange(bonusStats.value, delta, false);
-    // P3-6：与 applyBonus 保持对称，仅当影响 HP/MP 的属性（体质/智力/感知）变化时才重算
-    if (delta.con || delta.int || delta.wis) {
+    // P20-008：与 applyBonus 同源判据（含 cha），对称性由同一函数保证而非注释约定
+    if (affectsHpMp(delta)) {
       const effStats = computeEffectiveStats(
         character.value.stats,
         character.value.potionStats,
@@ -865,8 +911,8 @@ export const useCharacterStore = defineStore('character', () => {
   async function applyPotionBonus(delta: Partial<Stats>): Promise<void> {
     if (!character.value) return;
     character.value = applyPotionBonusPure(character.value, delta);
-    // P3-6：与 applyBonus 保持一致，仅当影响 HP/MP 的属性（体质/智力/感知）变化时才重算
-    if (delta.con || delta.int || delta.wis) {
+    // P20-008：与 applyBonus 同源判据（属性药剂含 cha 时同样需重算 maxMana）
+    if (affectsHpMp(delta)) {
       const effStats = computeEffectiveStats(
         character.value.stats,
         character.value.potionStats,
@@ -902,8 +948,9 @@ export const useCharacterStore = defineStore('character', () => {
     // 避免属性已通过药剂/装备达到上限但仍消耗升级点
     if (effectiveStats.value[stat] >= MAX_STAT) return false;
     const newChar = allocateStatPure(character.value, stat);
-    // P3-6：仅 con/int/wis 影响 HP/MP 上限（HP←con，MP←int/wis，str/dex/cha 不影响）
-    const needsRecalc = stat === 'con' || stat === 'int' || stat === 'wis';
+    // P20-008 修复：原判据 `stat === 'con' || 'int' || 'wis'` 同样漏 cha（公式含 cha×2 法力），
+    // 改为查 HP_MP_AFFECTING_STATS 清单，与 applyBonus/removeBonus/applyPotionBonus 同源
+    const needsRecalc = HP_MP_AFFECTING_STATS.includes(stat);
     character.value = needsRecalc
       ? recalculateHpMp(
           newChar,
@@ -1396,6 +1443,8 @@ async function setMountChoice(tierIndex: number, optionId: string | null): Promi
     spendGold,
     applyBonus,
     removeBonus,
+    // P20-002：战斗内临时加成账本（供测试与诊断断言，不落库）
+    transientBonusStats,
     persistCharacter,
     setPetDataProvider,
     // 四层属性 Action

@@ -218,7 +218,10 @@ export function usePlayerAction(
    */
   function playerAttack(): CombatActionResult {
     const target = currentTarget.value;
-    if (!target) {
+    // P20-001 修复：入口门禁补 target.hp > 0（与技能/物品/宠物攻击同口径）。
+    // 原只判 !target，一旦 currentTarget 命中尸体（历史实现如此），伤害打在尸体上、
+    // 本回合白耗且 takeDamage 仍回报"击杀"。此处拒绝且不消耗回合。
+    if (!target || target.hp <= 0) {
       return { success: false, type: 'attack', message: '没有可攻击的目标！' };
     }
 

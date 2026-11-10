@@ -3,7 +3,7 @@
  * @description 覆盖：
  * 1. getDamageAbsorb 直接方法测试（含边界值 0/正数/大值/护盾耗尽）
  * 2. 生命周期钩子存在性断言（仅 getDamageAbsorb 定义）
- * 3. 叠加规则（max/independent/replace）
+ * 3. 叠加规则（缺省=replace（P20-010）/ 显式 max / independent / replace）
  * 4. registry 集成端到端测试（reduceSum）
  *
  * 注意：shield 的 getDamageAbsorb 会修改 effect.value（扣减护盾余量）。
@@ -150,7 +150,10 @@ describe('shieldHandler', () => {
       registry.register(shieldHandler);
     });
 
-    it('max 策略（默认）：取最大 value 与最大 remainingTurns', () => {
+    // P20-010 修复：护盾的 value 会被 getDamageAbsorb 扣成「剩余吸收量」，缺省的 'max'
+    // 合并把已吸收量回补、又独立把 remainingTurns 取大，等价于「重放同类盾 = 回补 + 续期」。
+    // 消耗型效果的缺省策略改为 'replace'：新盾整体接管 value/remainingTurns。
+    it('缺省策略（P20-010 起为 replace）：新盾接管 value 与 remainingTurns', () => {
       const container = createEmptyContainer();
       addEffectToContainer(container, makeEffect('shield', 30, 2));
       addEffectToContainer(container, makeEffect('shield', 50, 4));
@@ -161,10 +164,20 @@ describe('shieldHandler', () => {
       expect(registry.reduceSum(container, 'getDamageAbsorb', ctx, 40)).toBe(40);
     });
 
-    it('max 策略：新护盾值更小时保留旧值', () => {
+    it('缺省策略（P20-010）：新盾值更小同样接管，不保留旧盾余量、不续期', () => {
       const container = createEmptyContainer();
       addEffectToContainer(container, makeEffect('shield', 80, 4));
       addEffectToContainer(container, makeEffect('shield', 20, 2));
+      expect(container.effects).toHaveLength(1);
+      // 原断言是保留 80/4：弱盾重放反而把持续续到 4 回合，正是 P20-010 的缺陷面
+      expect(container.effects[0].value).toBe(20);
+      expect(container.effects[0].remainingTurns).toBe(2);
+    });
+
+    it('显式声明 max 仍按取大合并（策略机制本身未被 P20-010 改动）', () => {
+      const container = createEmptyContainer();
+      addEffectToContainer(container, makeEffect('shield', 80, 4, { stackStrategy: 'max' }));
+      addEffectToContainer(container, makeEffect('shield', 20, 2, { stackStrategy: 'max' }));
       expect(container.effects).toHaveLength(1);
       expect(container.effects[0].value).toBe(80);
       expect(container.effects[0].remainingTurns).toBe(4);

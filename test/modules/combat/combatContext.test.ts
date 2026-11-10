@@ -58,6 +58,8 @@ const logStub = {
 
 const inventoryStub = {
   useItem: vi.fn().mockResolvedValue(true),
+  // P20-017：适配器新增 useItemByIndex 的治疗加成转发，stub 需可断言
+  useItemByIndex: vi.fn().mockResolvedValue(true),
   getItemInfo: vi.fn().mockReturnValue(null),
   addItem: vi.fn().mockReturnValue(1),
 };
@@ -282,7 +284,20 @@ describe('combatContext - 战斗上下文工厂（A2 读写分离）', () => {
       await ctx.inventory.useItem('potion-1');
       // P16-004：战斗侧自行结算伤害型效果，必须带 settleDamage 声明，
       // 背包侧才会允许消耗攻击卷轴等伤害型物品
-      expect(inventoryStub.useItem).toHaveBeenCalledWith('potion-1', { settleDamage: true });
+      expect(inventoryStub.useItem).toHaveBeenCalledWith('potion-1', { settleDamage: true, extraHealBonus: undefined });
+    });
+
+    it('inventory.useItem 转发战斗侧套装治疗加成（P20-017）', async () => {
+      const ctx = createCombatContext();
+      await ctx.inventory.useItem('potion-1', 20);
+      // 套装 heal_bonus 只在战斗侧可见，必须随调用下发，背包侧才能算出同一入血量
+      expect(inventoryStub.useItem).toHaveBeenCalledWith('potion-1', { settleDamage: true, extraHealBonus: 20 });
+    });
+
+    it('inventory.useItemByIndex 同样转发治疗加成（P20-017）', async () => {
+      const ctx = createCombatContext();
+      await ctx.inventory.useItemByIndex(2, 15);
+      expect(inventoryStub.useItemByIndex).toHaveBeenCalledWith(2, { settleDamage: true, extraHealBonus: 15 });
     });
 
     it('inventory.addItem 委托到 inventoryStore.addItem 并返回数量', () => {

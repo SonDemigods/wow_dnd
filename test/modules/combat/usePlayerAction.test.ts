@@ -982,7 +982,8 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
 
       const result = await action.playerUseItem('item1');
 
-      expect(inventoryStoreMock.useItem).toHaveBeenCalledWith('item1');
+      // P20-017：第二参为治疗加成合计（本 mock 面板与套装均为 0）
+      expect(inventoryStoreMock.useItem).toHaveBeenCalledWith('item1', 0);
       expect(result.success).toBe(true);
       expect(result.type).toBe('item');
       // 非伤害型物品调用 endPlayerTurn（aliveEnemies.length > 0 时不调用 endCombat）
@@ -1693,7 +1694,8 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
 
       const result = await action.playerUseItem('item1');
 
-      expect(inventoryStoreMock.useItem).toHaveBeenCalledWith('item1');
+      // P20-017：第二参为治疗加成合计（本 mock 面板与套装均为 0）
+      expect(inventoryStoreMock.useItem).toHaveBeenCalledWith('item1', 0);
       expect(result.success).toBe(true);
       expect(result.message).toContain('物品');
     });

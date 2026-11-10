@@ -19,8 +19,8 @@ import {
 } from '../effects';
 import { rollPlayerCrit } from './helpers/critCalc';
 import { hasCapability } from '@/modules/item/capabilityRegistry';
-// P8-102 修复：引入治疗加成换算除数，用于 restoreEffect 接入 healBonus
-import { HEAL_BONUS_DIVISOR } from '@/config/combat';
+// P20-017 修复：恢复量公式收口到 utils/calculations，与背包侧施加同函数（原 HEAL_BONUS_DIVISOR 随本地公式一并移除）
+import { computeItemHeal, computeItemManaRestore } from '@/utils/calculations';
 import { defaultRng } from '@/utils/rng';
 import type { useCombatState } from './useCombatState';
 import type { useCombatLog } from './useCombatLog';
@@ -89,7 +89,9 @@ export function usePlayerItem(
     );
 
     // P15-001 修复：伤害型效果必须先确认存在可攻击目标再消耗物品，避免无目标时白扣物品
-    if (damageEffect && !currentTarget.value) {
+    // P20-001 修复：门禁补 target.hp > 0，与普攻/技能/宠物攻击同口径——锁定目标已死亡时
+    // 直接拒绝，既不消耗物品也不消耗回合（原先伤害会打在尸体上并被判为"再次击杀"）
+    if (damageEffect && (!currentTarget.value || currentTarget.value.hp <= 0)) {
       return { success: false, type: 'item', message: '没有可攻击的目标！' };
     }
 
@@ -98,11 +100,17 @@ export function usePlayerItem(
     // P15-001 修复：消耗结果决定后续效果是否施加——消耗品消耗失败时不得造成伤害/恢复，
     // 与 UI 侧 useItem 行为对齐（原实现先施加伤害再无条件消耗，导致伤害卷轴伤害白落、物品不扣）
     // P14-002：装备类（法杖主动技能等）useItem 返回 false 是设计意图，不阻塞效果施加
+    // P20-017 修复：套装治疗加成（加性小数 0.10 = +10%，转百分点与面板 healBonus 同口径，
+    // 取值口径照抄 usePlayerSkill 的 `setHealBonus`）随调用下发给背包侧，
+    // 使「实际入血量」与本地事件量/返回值同源；否则背包侧算不出同一套公式。
+    const healBonus = ctx.character.attributes.healBonus ?? 0;
+    const setHealBonus = (setBonusHooks?.setBonusModifiers.value.healBonus ?? 0) * 100;
+    const healBonusPercent = healBonus + setHealBonus;
     let consumed: boolean;
     if (index !== undefined && index >= 0) {
-      consumed = await ctx.inventory.useItemByIndex(index);
+      consumed = await ctx.inventory.useItemByIndex(index, healBonusPercent);
     } else {
-      consumed = await ctx.inventory.useItem(itemId);
+      consumed = await ctx.inventory.useItem(itemId, healBonusPercent);
     }
     if (isConsumable && !consumed) {
       return { success: false, type: 'item', message: `无法使用 ${itemInfo?.name || '物品'}！` };
@@ -113,8 +121,9 @@ export function usePlayerItem(
 
       if ((type === 'magic_damage' || type === 'physical_damage') && typeof value === 'number' && value > 0) {
         // 伤害型物品：对当前目标造成伤害（消耗为异步，此处重新读取当前目标）
+        // P20-001：异步消耗期间目标可能已死亡，重新读取后同样按 hp > 0 门禁放行
         const target = currentTarget.value;
-        if (!target) {
+        if (!target || target.hp <= 0) {
           return { success: false, type: 'item', message: '没有可攻击的目标！' };
         }
 
@@ -188,32 +197,26 @@ export function usePlayerItem(
     }
 
     // 生命/法力恢复音效事件
-    // P14-902 修复：记录实际恢复量（与 inventory useItemEffect 应用口径一致：固定值 + 按上限百分比），
-    // 供 UI 层恢复飘字使用，替代前后 HP/MP 差值计算（await 期间敌人回合伤害会抵消差值导致显示错误）
+    // P20-017 修复：事件量与返回值统一由 `computeItemHeal` / `computeItemManaRestore` 计算，
+    // 与背包侧施加的入血量三者同源。原实现产出两套互不相容的量——
+    // 事件量 `floor(value × (1 + healBonus/DIVISOR))` 漏 percentValue，
+    // 返回值 `value + percentHeal` 漏 healBonus，飘字与日志虚报且与 P8-102 结论相悖。
     let restoreAmount: number | undefined;
     let restoreHealType: 'health' | 'mana' | undefined;
     if (restoreEffect) {
-      const { type, value } = restoreEffect;
-      if ((type === 'health_restore' || type === 'mana_restore') && typeof value === 'number' && value > 0) {
-        // P8-102 修复：health_restore 接入 healBonus 加成，mana_restore 不受 healBonus 影响
-        const healBonus = ctx.character.attributes.healBonus ?? 0;
-        const eventAmount = type === 'health_restore'
-          ? Math.floor(value * (1 + healBonus / HEAL_BONUS_DIVISOR))
-          : value;
-        eventBus.emit(GameEvents.COMBAT_CAST_HEAL, {
-          amount: eventAmount,
-          healType: type === 'mana_restore' ? 'mana' : 'health',
-          targetName: ctx.character.name
-        });
-      }
-      // P14-902 修复：实际恢复量 = 固定值 + 按上限百分比恢复（useItemEffect 应用时不叠加 healBonus，两者不可混用）
+      const { type, value, percentValue } = restoreEffect;
       const numValue = typeof value === 'number' ? value : 0;
-      const percentValue = restoreEffect.percentValue;
-      const percentHeal = typeof percentValue === 'number' && percentValue > 0
-        ? Math.floor((type === 'mana_restore' ? ctx.character.maxMana : ctx.character.maxHp) * percentValue / 100)
-        : 0;
-      restoreAmount = numValue + percentHeal;
-      restoreHealType = type === 'mana_restore' ? 'mana' : 'health';
+      if (type === 'health_restore') {
+        const amount = computeItemHeal(numValue, percentValue, ctx.character.maxHp, healBonusPercent);
+        restoreAmount = amount;
+        restoreHealType = 'health';
+        eventBus.emit(GameEvents.COMBAT_CAST_HEAL, { amount, healType: 'health', targetName: ctx.character.name });
+      } else if (type === 'mana_restore') {
+        const amount = computeItemManaRestore(numValue, percentValue, ctx.character.maxMana);
+        restoreAmount = amount;
+        restoreHealType = 'mana';
+        eventBus.emit(GameEvents.COMBAT_CAST_HEAL, { amount, healType: 'mana', targetName: ctx.character.name });
+      }
     }
 
     // 战斗日志

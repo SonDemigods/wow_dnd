@@ -75,11 +75,35 @@ export interface ResourceSystem {
   readonly isSecondary: boolean;
 
   /**
-   * 生成资源
+   * 生成资源（**技能积攒**语义）
+   *
+   * 供自带节流规则的通道调用：技能生成器、回合开始、击杀回能等。
+   * 实现类按 `source` 差异化裁剪（副资源只认 `'skill'`、怒气按 `RAGE_CAPS` 截断），
+   * 因此它**不适合**承载被动 / 套装的一次性给予（见 `grant`）。
+   *
    * @param amount - 期望生成量（实现类可按 source 调整实际获取量）
    * @param source - 资源来源（攻击/受伤/回合/技能/击杀）
    */
   generate(amount: number, source: ResourceSource): void;
+
+  /**
+   * 授予资源（**外部授予**语义，P20-004~007 新增）
+   *
+   * 承载职业被动（`resource_gen`）、套装触发（`kind:'resource'` /
+   * `percent_regen` / `chance_grant`）这类「配置写死给多少就给多少」的一次性给予。
+   * 与 `generate` 的分工是接口级收口：这两类下发方原本借用 `'passive'` / `'kill'`
+   * 来源走 `generate`，被副资源系统的 `source` 白名单静默丢弃，
+   * 而 `rage`/`fury`/`energy`/`focus`/`runic_power` 又因 CAPS 表放行——
+   * 同一份配置在不同职业上效果不一致。把两种语义拆成两个显式入口后，
+   * 新增下发方不会再与 `source` 白名单各自成文（漂移根因）。
+   *
+   * 约束：只受 `maxValue`（含天赋 `addMaxBonus` 派生上限）钳制，
+   * **不受各子系统 `source` 白名单与每来源节流约束**。
+   *
+   * @param amount - 期望授予量
+   * @returns 实际授予量（0 表示被上限吞掉或入参非法，调用方据此判定是否可观测）
+   */
+  grant(amount: number): number;
 
   /**
    * 消耗资源

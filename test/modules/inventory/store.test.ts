@@ -41,6 +41,10 @@ const mocks = vi.hoisted(() => ({
     applyBonus: vi.fn().mockResolvedValue(undefined),
     // 四层属性：属性药剂永久叠加到药剂层（plan.md §3.5）
     applyPotionBonus: vi.fn().mockResolvedValue(undefined),
+    // P20-017：恢复量按 maxHp/maxMana 快照与面板 healBonus 换算，stub 需提供这三项
+    maxHp: 100,
+    maxMana: 200,
+    attributes: { healBonus: 0 },
   },
   logStore: {
     addLogEntry: vi.fn(),
@@ -166,6 +170,8 @@ describe('useInventoryStore - 背包 Store', () => {
     vi.clearAllMocks();
     // P3-153 扩展：重置 gameStore.currentCharacterId
     mocks.gameStore.currentCharacterId = null;
+    // P20-017：治疗加成复位（个别用例按需改写）
+    mocks.characterStore.attributes.healBonus = 0;
     // P15-300 修复：persistInventory 增加"已成功加载"门禁，
     // 默认先完成一次加载（加载产生的调用随即清空，不计入各用例断言）；
     // 需要"未加载"场景的用例自行 createTestPinia 重建 store
@@ -509,6 +515,46 @@ describe('useInventoryStore - 背包 Store', () => {
       expect(result).toBe(true);
       expect(mocks.characterStore.receiveHeal).toHaveBeenCalledWith(50);
       expect(store.inventory).toEqual([inv('p1', 1)]);
+    });
+
+    // P20-017 回归：入血/回蓝量必须由 `computeItemHeal` / `computeItemManaRestore` 单点算出，
+    // 与战斗侧事件飘字、返回值三者同源。原实现漏 healBonus，战斗侧另算一套漏 percentValue。
+    it('P20-017：health_restore 同时计入 percentValue 与面板 healBonus', async () => {
+      mocks.characterStore.attributes.healBonus = 25;
+      const store = useInventoryStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        inventory: [inv('p1', 1)],
+        itemTemplates: mapOf(makeItem({ effects: [{ type: 'health_restore', value: 20, percentValue: 15 }] } as Partial<Item>)),
+      });
+      await store.useItem('p1');
+      // (20 + floor(100 × 15 / 100)) × (1 + 25/100) = 35 × 1.25 = 43.75 → 43
+      expect(mocks.characterStore.receiveHeal).toHaveBeenCalledWith(43);
+    });
+
+    it('P20-017：mana_restore 计入 percentValue 但不吃 healBonus', async () => {
+      mocks.characterStore.attributes.healBonus = 50;
+      const store = useInventoryStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        inventory: [inv('p1', 1)],
+        itemTemplates: mapOf(makeItem({ effects: [{ type: 'mana_restore', value: 30, percentValue: 20 }] } as Partial<Item>)),
+      });
+      await store.useItem('p1');
+      // 30 + floor(200 × 20 / 100) = 70；治疗加成按设计只作用于生命
+      expect(mocks.characterStore.changeMp).toHaveBeenCalledWith(70);
+    });
+
+    it('P20-017：调用方下发的 extraHealBonus（战斗侧套装加成）计入入血量', async () => {
+      const store = useInventoryStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        inventory: [inv('p1', 1)],
+        itemTemplates: mapOf(makeItem({ effects: [{ type: 'health_restore', value: 20 }] } as Partial<Item>)),
+      });
+      await store.useItem('p1', { extraHealBonus: 20 });
+      // 面板 healBonus 0 + 套装 20 百分点 → 20 × 1.2 = 24（修复前恒为 20）
+      expect(mocks.characterStore.receiveHeal).toHaveBeenCalledWith(24);
     });
 
     it('单件消耗品使用后槽位移除', async () => {
