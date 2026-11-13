@@ -1,7 +1,7 @@
 # 当前待修复问题
 
-> 最近批次：2026-11-09 第二十轮 以战斗为绝对核心的全量玩法逻辑深审，共 **36 项**（P1 3 项 / P2 16 项 / P3 17 项）
-> 修复进度：**第一批（3 项 P1）已于 2026-11-10 归档**（见 [fixed_20261110091942.md](./fixed_20261110091942.md)）；**第二批「契约漂移与结算一致性」9 项 P2（P20-004 ~ 008 / 010 ~ 012 / 017）已于 2026-11-10 归档**（见 [fixed_20261110093840.md](./fixed_20261110093840.md)），**本文件剩余 24 项待修复**（P2 7 项 / P3 17 项）
+> 最近批次：2026-11-09 第二十轮 以战斗为绝对核心的全量玩法逻辑深审，共 **36 项**（P1 3 项 / P2 16 项 / P3 17 项）；另有**档案外新编 P20-037 一项**（第四批由用户 TODO 复现出来的「Store 间状态转发固化为快照」缺陷，与前 36 项均不重叠），本轮累计 **37 项**
+> 修复进度：**第一批（3 项 P1）已于 2026-11-10 归档**（见 [fixed_20261110091942.md](./fixed_20261110091942.md)）；**第二批「契约漂移与结算一致性」9 项 P2（P20-004 ~ 008 / 010 ~ 012 / 017）已于 2026-11-10 归档**（见 [fixed_20261110093840.md](./fixed_20261110093840.md)）；**第三批「玩法接线 + 死 API」6 项（P20-009 / 013 / 015 / 016 / 032 / 033）已于 2026-11-11 归档**（见 [fixed_20261111134046.md](./fixed_20261111134046.md)）；**第四批「用户体感两项」2 项（P20-037 新编 / P20-023）已于 2026-11-12 归档**（见 [fixed_20261112092404.md](./fixed_20261112092404.md)），**第五批「数值标定与配置区间」3 项（P20-036 校验器与配置收口 / P20-034 敌方技能总倍率 / P20-035 治疗量与冷却）已于 2026-11-13 归档**（见 [fixed_20261113094908.md](./fixed_20261113094908.md)），**本文件剩余 14 项待修复**（P2 1 项 / P3 13 项）
 > 本轮方法：**十组并行深审**（战斗回合调度与状态机 / 伤害管线与效果系统 / 玩家动作与职业资源 / 敌方 AI 与 Boss 机制 / 宠物与德鲁伊形态 / 角色属性与天赋成长 / 装备套装与物品 / 配置数值标定与引用完整性 / 战斗外围奖励经济循环 / 战斗展示层与入口）+ 主代理逐条回读源码复核
 > 取证口径：**36 项中 P20-001 / 002 / 004~017 / 018 / 019 与 P20-028 已由主代理逐行回读源码 + 在 `src/data` 定位驱动配置条目确认**；P20-003（数值标定）的公式口径已核实并在第一批修复中经 246 条「区域 × 敌人」全量扫描回归（详见归档）；P20-020~027 / 029~035 为审查组给出、主代理抽样确认的展示层与卫生类问题
 > 往轮定位：第十九轮 33 项已于 2026-11-09 全部清零并归档（见 [fixed_20261109103135.md](./fixed_20261109103135.md)），本文件不再保留其待修复条目
@@ -16,14 +16,17 @@
 |------|------|------|
 | 战斗核心正确性（状态机 / 竞态） | P20-018 / 019 / 020 | 3 |
 | ~~契约漂移与结算一致性（资源来源 / 命中门禁 / 护盾 / 吸血 / 治疗）~~ | ~~P20-004 ~ 008 / 010 ~ 012 / 017~~ | 0（第二批已归档） |
-| 玩法未接线（宠物 / Boss 召唤与阶段 / 敌方 AI） | P20-009 / 013 / 015 / 016 / 033 | 5 |
-| 数值标定与遭遇可胜性 | P20-034 / 035 | 2 |
+| ~~玩法未接线（宠物 / Boss 召唤与阶段 / 敌方 AI）~~ | ~~P20-009 / 013 / 015 / 016 / 033~~ | 0（第三批已归档） |
+| ~~数值标定与遭遇可胜性~~ | ~~P20-034 / 035~~（P20-003 已在第一批归档） | 0（第五批已归档） |
 | 奖励结算口径（召唤物发奖 / 落库时机 / 满包） | P20-014 / 028 ~ 031 | 5 |
-| 展示层数值与状态可读性 | P20-021 ~ 027 | 7 |
-| 死 API / 死配置 / 校验器缺口 | P20-032 / 036 | 2 |
-| **合计** | 余 P20-009 / 013 ~ 016 / 018 ~ 036 | **24** |
+| 展示层数值与状态可读性 | P20-021 ~ 022 / 024 ~ 027 | 6 |
+| ~~死 API / 死配置 / 校验器缺口~~ | ~~P20-032（第三批）/ P20-036（第五批）~~ | 0（均已归档） |
+| **合计** | 余 P20-014 / 018 ~ 031 | **14** |
 | ~~已修（第一批归档）~~ | ~~P20-001 / 002 / 003~~ | 0 |
 | ~~已修（第二批归档）~~ | ~~P20-004 / 005 / 006 / 007 / 008 / 010 / 011 / 012 / 017~~ | 0 |
+| ~~已修（第三批归档）~~ | ~~P20-009 / 013 / 015 / 016 / 032 / 033~~ | 0 |
+| ~~已修（第四批归档，用户体感两项）~~ | ~~P20-023（效果英文名表分叉）+ 新编 P20-037（宠物状态转发生成快照）~~ | 0 |
+| ~~已修（第五批归档，数值标定与配置区间）~~ | ~~P20-036（数值判据 + buffs 校验单源）/ P20-034（阶段×技能总倍率）/ P20-035（tier 按等级取 + 零冷却治疗内置冷却 + healBonus 取整）~~ | 0 |
 
 ---
 
@@ -32,34 +35,9 @@
 > 本批原 3 项 P1 已于 2026-11-10 修复完成并归档：P20-001 目标锁尸体 / P20-002 德鲁伊形态整体未接线 / P20-003 遭遇可胜性数值。修复内容、验证数字与本批新增判据见 [fixed_20261110091942.md](./fixed_20261110091942.md)。
 ---
 
-## P2（7 项）
+## P2（1 项）
 
-> 本批原 16 项 P2 中的 9 项（P20-004 / 005 / 006 / 007 / 008 / 010 / 011 / 012 / 017，即「契约漂移与结算一致性」全类）已于 2026-11-10 修复完成并归档，修复内容与新增判据见 [fixed_20261110093840.md](./fixed_20261110093840.md)。以下 7 项为玩法接线（009 / 013 / 015 / 016）、奖励口径（014）与数值标定（034 / 035）。
-
-### P20-009 宠物 `reset()` 硬编码 `warlock`：猎人解锁列表逐场丢失并被污染落库
-
-- **位置**：[pets/store.ts#L163-L183](file:///d:/openSource/wow_dnd/src/modules/combat/pets/store.ts#L163-L183)、[pets/store.ts#L192-L197](file:///d:/openSource/wow_dnd/src/modules/combat/pets/store.ts#L192-L197)
-- **表现**：
-
-  ```ts
-  function reset(): void {
-    currentOwner.value = 'warlock';
-    state.value = createInitialPetState('warlock');
-    ...
-  }
-  ```
-
-  而 `initialize` 仅在 `previousOwner === owner` 时恢复旧解锁列表。猎人链路：战斗结束 `reset()` → `currentOwner='warlock'`、解锁列表被换成术士默认 → 下一场 `initialize(level, log, 'hunter')` 判 `previousOwner !== owner` → **旧解锁不恢复**，只剩 `wolf`/`bear` + 天赋解锁。
-- **可达性**：任何猎人宠物职业的战斗结束即触发；此窗口内任一 `persistCharacter` 会经 `exportPetData` 把**术士的默认解锁列表写入猎人存档**并固化。驯服所得宠物（`mob_boar` / `mob_raptor` → `boar`/`cat`）逐场丢失。
-- **建议**：`reset()` 不改写 `currentOwner`（战斗级重置只清"本场态"，owner 属角色级，由 `initialize`/`resetForCharacter` 管）；`initialize` 改为无条件保留同 owner 的解锁列表、跨 owner 时按 owner 过滤而不是直接采用新 owner 的默认值。
-
-### P20-013 Boss 召唤物无上限，且站位分配存在两套相反口径
-
-- **位置**：[useBossMechanics.ts#L147-L171](file:///d:/openSource/wow_dnd/src/modules/combat/composables/useBossMechanics.ts#L147-L171)、[useInitiative.ts#L46-L73](file:///d:/openSource/wow_dnd/src/modules/combat/composables/useInitiative.ts#L46-L73)
-- **表现**：`summon_minions` 只校验 `count <= 0`，**无存活召唤物计数、无召唤上限**；槽位分配 `backAvailableCol ?? 0` 在 3×2 六格占满后回落到 `{row:'back', col:0}`——与 Boss 的固定位同格。而 `useInitiative` 的开战分配器在满位时是**不写入任何位置**，两处同名职责行为相反；`enemyPositions` 只增不删，死怪长期占格使冲突提前。
-- **可达性**：`config_bosses.ts:452`（亡者领主 `summon_minions, intervalTurns:3, count:3, minionId:'mob_skeleton'`）、`:124`（亡灵骑士 `count:2`）。开战仅 Boss 占 `{back,0}`，第 1 轮召 3 只占满 front，第 2 轮 `backAvailableCol === undefined` → 与 Boss 同格（总计 7 单位 > 6 格）。
-- **影响**：每 3 回合稳定 +3 敌，先攻序被无限稀释、玩家回合占比骤降；第 7 个单位起与 Boss 同格渲染重叠，且被判为 `back` 排而吃到 `BACK_ROW_DAMAGE_REDUCTION_PERCENT`（20%）物理减伤——**不该吃减伤的单位白拿减伤**。
-- **建议**：① 抽 `assignEnemySlot(positions)` 单一函数供开战与召唤共用，无空位时显式落 `"overflow"`（不参与站位减伤，UI 换行渲染）；② 单位死亡/移除时删除其位置记录；③ 加 `MAX_ALIVE_SUMMONS` 与存活计数（死亡时回退），满位时放弃召唤并写日志。
+> 本批原 16 项 P2 中的 9 项（P20-004 / 005 / 006 / 007 / 008 / 010 / 011 / 012 / 017，即「契约漂移与结算一致性」全类）已于 2026-11-10 修复完成并归档，修复内容与新增判据见 [fixed_20261110093840.md](./fixed_20261110093840.md)；玩法接线 4 项（P20-009 / 013 / 015 / 016）已于 2026-11-11 修复完成并归档，见 [fixed_20261111134046.md](./fixed_20261111134046.md)。以下 1 项为奖励口径（014）；数值标定两项（034 / 035）已于 2026-11-13 修复完成并归档，见 [fixed_20261113094908.md](./fixed_20261113094908.md)。
 
 ### P20-014 胜利结算对机制召唤物全额发奖，并计入击杀类任务进度
 
@@ -69,41 +47,13 @@
 - **影响**：① 拖延战术收益更高——Boss 战拖 15 回合即多 8 只骷髅 = +160 经验、+64 金、外加 8 次区域掉落 roll；② 击杀类任务可完全不打野生目标怪、只刷单场 Boss 召唤物完成，「探索换进度」语义被架空。
 - **建议**：给 `EnemyInstance` 增加 `origin: 'native' | 'summon' | 'split'` 来源标记；胜利结算时召唤物跳过掉落（`lootPool` 置空）、xp/gold 按比例缩减或设单场总上限；`onEnemyKilled` 按 `origin === 'native'` 过滤，或明确文档化为设计意图并在任务面板说明。
 
-### P20-015 Boss 阶段 `statMultipliers` 不回退，且回血跨阈值可重复触发同一阶段
-
-- **位置**：[boss/engine.ts#L337-L357](file:///d:/openSource/wow_dnd/src/modules/boss/engine.ts#L337-L357)、[combat.ts#L359](file:///d:/openSource/wow_dnd/src/config/combat.ts#L359)
-- **表现**：`applyPhaseStats` 首行 `if (!phase.statMultipliers) return;`——切到**无倍率的阶段**（即所有 Boss 的 `hpThreshold: 0` 基础阶段）时直接返回，上一阶段的属性倍率与狂暴补回**留在 `boss.base` 上**。倍率本身基于 `runtime.originalBaseStats` 快照重算（这点正确，无连乘污染），但"回退到基础阶段"这条路径根本没进函数。此外 `phaseIndex` 按当前血量比实时计算，回血跨回阈值会让同一阶段重复触发。
-- **可达性**：`config_bosses.ts:271` 巨魔战王 `statMultipliers: { physicalAttack: 1.3 }` 挂在 0.4 阶段，`:258` maxHp 140；`BOSS_HALF_HEAL_CHANCE = 0.2` 半血治疗 + `regenerate` 技能可把血线从 39% 抬回 54%，跨回 0.4 阈值 → 阶段台词与`【阶段转换】`日志反复重播、`aiStrategy` 在 aggressive/balanced 抖动。
-- **影响**："正常"阶段的 Boss 永久保留 1.3×物攻 + 狂暴倍率；玩家可用治疗反复消耗 Boss 阶段倍率，阶段机制从"递进难度"退化为"一次性永久增益"。
-- **建议**：① `applyPhaseStats` 在 `!phase.statMultipliers` 时**按 `originalBaseStats` 还原四项基础属性**（只额外补回 enrage），不要提前 return；② `runtime.triggeredPhaseIndexes: Set<number>` 保证同一 `phaseIndex` 只触发一次转换日志与一次性效果。
-
-### P20-016 Boss 范围/蓄力攻击不吃嘲讽、不结算宠物，「范围」语义只打玩家
-
-- **位置**：[useEnemyAction.ts#L662-L692](file:///d:/openSource/wow_dnd/src/modules/combat/composables/useEnemyAction.ts#L662-L692)、[useEnemyAction.ts#L707-L735](file:///d:/openSource/wow_dnd/src/modules/combat/composables/useEnemyAction.ts#L707-L735)、对照 [useEnemyAction.ts#L516](file:///d:/openSource/wow_dnd/src/modules/combat/composables/useEnemyAction.ts#L516)、[:584](file:///d:/openSource/wow_dnd/src/modules/combat/composables/useEnemyAction.ts#L584)
-- **表现**：单体普攻（`:516`）与单体技能（`:584`）都走 `selectEnemyAttackTarget`（内含 `taunt` 优先与 `hasActivePet` 判定），但 `aoeNextAttack`（`:662-692`）与 `charging`（`:707-735`）两条分支**直接 `applyEnemyDamageToPlayer`**，绕过目标选择器。
-- **可达性**：`config_bosses.ts:96/185/333/393/486` 等 10+ 阶段配 `aoe_attack`（`intervalTurns:2~5`）；嘲讽来源为猎人/术士宠物技能（`hunterPets.ts` / `warlockPets.ts` 施加 `taunt`）。
-- **影响**：宠物嘲讽在 Boss 最疼的一回合完全失效（保命手段精准失灵）；"范围攻击"实际只命中玩家且永不命中宠物，敌我 AOE 口径不对称（玩家 AOE 会打宠物）。
-- **建议**：两条分支统一走目标选择器，并把"玩家方单位集合"抽象为 `getPlayerSideUnits()`（玩家 + 存活宠物），玩家侧与敌方侧 AOE 共用同一集合分摊。
-
-### P20-034 敌方技能倍率与阶段倍率相乘无总上限：首领单发技能为其普攻 6 倍
-
-- **位置**：[enemy/store.ts#L278-L280](file:///d:/openSource/wow_dnd/src/modules/enemy/store.ts#L278-L280)（`coefficient` 缺省 1）、[skill/service.ts#L146-L157](file:///d:/openSource/wow_dnd/src/modules/skill/service.ts#L146-L157)、[boss/engine.ts#L353-L356](file:///d:/openSource/wow_dnd/src/modules/boss/engine.ts#L353-L356)
-- **表现**：敌人技能伤害 ≈ `attack × coefficient + value`（`coefficient` 缺省 1），而玩家同档技能只用 0.50~0.98 的 tier 系数；`applyPhaseStats` 又把 `magicAttack` 整体乘以阶段倍率，与技能 `coefficient` **叠乘无上限**。
-- **可达性**：`config_skills.ts:2989 shadow_bolt`（`coefficient 1.3 / value 30`）被 `boss_lich`（`config_bosses.ts:135-154`）与 `boss_void_lord` 引用；`config_bosses.ts:485` 虚空领主「空间裂变」阶段 `magicAttack × 1.4`。Lv17 `mAtk` 98 → 阶段后 137 → `round(137×1.3+30)=209` → 减伤后约 147 = Lv17 玩家 HP 的 73%（单发）。
-- **影响**：首领单发技能是其普攻的 6 倍量级，跨 3~6 倍；阶段切换后近乎秒杀，玩家没有任何反制窗口。
-- **建议**：敌方技能系数收口到 0.35~0.55 区间，`value` 部分改按 `× (1 + 0.06(L-1))` 随等级缩放；对「阶段倍率 × 技能 coefficient」设总上限（如 2.0）并在 `validate.ts` 断言。
-
-### P20-035 零冷却治疗技能 + 魅力同时放大治疗量与法力池：玩家永不濒死
-
-- **位置**：[skill/service.ts#L150-L157](file:///d:/openSource/wow_dnd/src/modules/skill/service.ts#L150-L157)、[config_skills.ts#L448-L459](file:///d:/openSource/wow_dnd/src/data/config_skills.ts#L448-L459)、[config/character.ts#L114-L117](file:///d:/openSource/wow_dnd/src/config/character.ts#L114-L117)
-- **表现**：技能等级 tier **只按 `unlockLevel` 取值**（不按当前角色等级），`paladin_holy_light` 为 `value 38 / cooldown 0 / mpCost 12 / statKey cha / unlockLevel 1` → 治疗量恒 `38 + cha × 0.30` 不随等级成长；而 `cha` 同时把 `maxMana` 每点 +2，即**同一个属性同时提高奶量与奶池**。
-- **可达性**：Lv16 圣骑士 `cha≈55` → 治疗 ≈54/回合，`maxMana = 50 + 50×2 + 110 ≈ 240` → 可奶 20 发共 1080 治疗；同区敌人减伤后普攻仅 11~16/回合。
-- **影响**：玩家永不濒死，战斗只能靠约 16/回合的输出拖满 14+ 回合（与 P20-003 的"打不死 Boss"叠加成**永不失败也永不结束**的空转局）；6 维中 `cha`/`wis` 对多数职业无有效输出收益，属性点预算实质退化为 3~4 维内卷。
-- **建议**：治疗/伤害 tier 按 `max(unlockLevel, 当前等级)` 取；零冷却治疗技能补内置冷却 1；把 `cha` 的低系数改为可进位量级（或按 10 分制累加后统一取整，当前 `floor(wis×0.2 + cha×0.1)` 让 wis 需 5 点才 +1 治疗）。
+> P20-034（敌方技能倍率与阶段倍率叠乘无上限）与 P20-035（零冷却治疗 + tier 冻结在解锁等级 + healBonus 截断）已于 2026-11-13 修复完成并归档，根因、设计决策与回归测试见 [fixed_20261113094908.md](./fixed_20261113094908.md)。
 
 ---
 
-## P3（17 项）
+## P3（13 项）
+
+> 原 17 项 P3 中的 P20-032（死 API / 死配置清理）与 P20-033（敌方治疗量与「全场」技能口径）已于 2026-11-11 修复完成并归档，见 [fixed_20261111134046.md](./fixed_20261111134046.md)；P20-023（效果英文名表分叉，即「敌人徽章渲染成 `taunt -0`」）已于 2026-11-12 修复完成并归档，见 [fixed_20261112092404.md](./fixed_20261112092404.md)；P20-036（DEV 校验器零数值不变量 + `validateSkillBuffs` 另立枚举清单）已于 2026-11-13 修复完成并归档，见 [fixed_20261113094908.md](./fixed_20261113094908.md)。
 
 ### P20-018 战斗日志 `forceAll` 全量重放，且每条写入后跑一次全表计数
 
@@ -139,13 +89,6 @@
 - **表现**：AOE 的 `aoeHits.push` 在 `if (actualAoeDamage > 0)` **之外**，特效层对每个 hit 也无 `damage > 0` 守卫；而单发分支（`:340`）反而有守卫——两条路径口径相反。
 - **可达性**：Boss 机制置 `runtime.invulnerable` 或护盾未击破 → 法师 AOE 施放 → 全体敌人飘「-0」；站位减伤 floor 到 0 同理。
 - **建议**：`aoeHits` 仅 push `damage > 0` 的命中，或特效层按 `hit.damage > 0` 才出飘字（与单发分支同口径），归零时改出「免疫/吸收」类提示（见 P20-024）。
-
-### P20-023 敌人效果徽章名走组件私有表，标记型效果渲染成「taunt -0」
-
-- **位置**：[CombatPopup.vue#L71](file:///d:/openSource/wow_dnd/src/components/popup/CombatPopup.vue#L71) + `:739-744`、[useCombatUiHelpers.ts#L126-L131](file:///d:/openSource/wow_dnd/src/composables/useCombatUiHelpers.ts#L126-L131)、[effect-type.ts#L59-L62](file:///d:/openSource/wow_dnd/src/modules/combat/effects/effect-type.ts#L59-L62)
-- **表现**：敌人徽章名用组件内私有 `effectLabels` 表（缺 `taunt`）→ 直接显示英文 key；`taunt` 归减益且 `value: 0`，`formatEffectValue` 强加负号 → 渲染成 `taunt -0 2回合`。宠物状态条走 `getEffectTypeName` 显示「嘲讽」——**同一效果两处不一致**。
-- **可达性**：召唤带嘲讽技能的宠物（虚空行者/猎人熊）→ 宠物施放嘲讽 → 敌人卡出现 `taunt -0`。P19-015 只收口了「分类」，名称表仍分叉。
-- **建议**：徽章名统一用 `getEffectTypeName`（删组件私有表）；`formatEffectValue` 对 `value === 0` 返回空串（标记型效果不显示数值）。
 
 ### P20-024 站位减伤与 Boss 无敌/护盾在 UI 上零表达，玩家无法解释伤害突变
 
@@ -205,29 +148,7 @@
 - **影响**：双倍奖励静默缩水，玩家无从感知；与 P6-103「兜底折现」口径不一致。
 - **建议**：判定条件改 `actualAmount < quantity`，差额走同一折现兜底并补发 `INVENTORY_FULL`。
 
-### P20-032 三套「能否装备」校验并行且结论互相矛盾，四组死 API / 死配置字段
-
-- **位置**：[slotRegistry.ts#L277-L310](file:///d:/openSource/wow_dnd/src/modules/equipment/slotRegistry.ts#L277-L310)、[equipment/service.ts#L145-L168](file:///d:/openSource/wow_dnd/src/modules/equipment/service.ts#L145-L168)、[useEquipmentOps.ts#L296-L306](file:///d:/openSource/wow_dnd/src/modules/equipment/composables/useEquipmentOps.ts#L296-L306)、[equipment/db.ts#L178-L182](file:///d:/openSource/wow_dnd/src/modules/equipment/db.ts#L178-L182)、[descriptors.ts#L144-L180](file:///d:/openSource/wow_dnd/src/modules/item/descriptors.ts#L144-L180)、[combat/store.ts#L801](file:///d:/openSource/wow_dnd/src/modules/combat/store.ts#L801)
-- **表现**（四个同族卫生问题，一并处置）：
-  1. **三套装备校验互相矛盾且全部无用**：`slotRegistry.canEquip` 仅被同文件 `getAvailableSlots` 使用，而 `getAvailableSlots` / `getOccupiedSlots` 全库零调用方；`service.canEquipItem` 仅被 `useEquipmentOps.canEquip` 使用，后者经 store 导出后组件层零引用。真实穿装链路是 `InventoryPopup.vue:513-535`（`template.slots` + `isSlotLocked` 自实现）+ `equipItem` 内部门控。其中 `service.ts:163-165` 的「所有可用槽位已被占用 → `canEquip:false`」与 `equipItem` 的**替换式穿装语义相反**——一旦被 UI 接入即禁止换装（P15-217 注释已承认两套 API 结论相反）。
-  2. **`EquipmentItem.occupies` 只写不读**：读侧 `mapTemplateToEquipmentItem` 仍保留「DB 列优先 + `SUBTYPE_OCCUPIES` 兜底」，但运行时占用判定实际走 `isSlotLockedByTwoHanded`（读 `grip`）。后台把 `occupies` 写成错误值不报错也不生效——"看起来可配、实际是死字段"的陷阱，而 P19-018 关于 `grip` 的一致性解释反而掩盖了它。
-  3. **`describeItem` 零生产调用方**：组件层只 import `describeEffect` 自行拼文案；`describeItem` 内部还把 `classRestriction.join('、')`、`setId` 原样输出为英文内部键（`warrior` / `warrior_t1`），一旦被接入玩家会看到内部 ID。
-  4. **`advanceTurn` 原样导出为 store 公共 API**：它只推进 `currentInitiativeIndex` / `turnCount`，不含效果 tick、冷却推进、回合派发与控制门控。当前全库零调用点，但任何接线都会造成"回合数涨了但没人行动、DOT 与冷却漏推进"。
-- **建议**：① 删除无调用方的 `slotRegistry.canEquip` / `getAvailableSlots` / `getOccupiedSlots` 与 `useEquipmentOps.canEquip`，或改造为「按目标槽位 + 允许替换」的**唯一**校验并被 `InventoryPopup` 复用；② `occupies` 与 `grip` 一样由 `SUBTYPE_OCCUPIES` 强制派生（或直接删字段）；③ 删 `describeItem` 与 `describable` 占位链路，或把职业名/套装名翻译后接入并让 UI 复用；④ `advanceTurn` 从 store return 中移除（内部专用），确需外部推进则导出 `advanceToNextUnit`。
-
-### P20-033 敌方治疗量忽略技能配置值、敌方「全场」技能只打单体
-
-- **位置**：[enemy/store.ts#L283-L288](file:///d:/openSource/wow_dnd/src/modules/enemy/store.ts#L283-L288)、[useEnemyAction.ts#L584-L636](file:///d:/openSource/wow_dnd/src/modules/combat/composables/useEnemyAction.ts#L584-L636)、[combat.ts#L253](file:///d:/openSource/wow_dnd/src/config/combat.ts#L253)
-- **表现**：① 敌方治疗量恒为 `maxHp × ENEMY_HEAL_HP_RATIO(0.15)`，**完全忽略技能配置的 `effect.value`**；`type:'health_restore'` 的技能不产生任何伤害。② 敌方技能按 `damageType` 走单体结算，既不识别 `targetType:'all_enemies'`，也不吃 `ENEMY_AOE_DAMAGE_MULTIPLIER(0.8)`。
-- **可达性**：`config_skills.ts:3068 soul_drain`（`value 25`、文案「吸取目标生命力并转化为自身生命」）被 `config_bosses.ts:122/152/271/450/481` 引用 → 虚空领主 Lv20 一次 `soul_drain` **回 99 HP 而对玩家造成 0 伤害**，配置值 25 形同虚设，"被吸取"完全读不到；`dragon_breath`(`:2857`) / `frost_breath`(`:2913`) / `blizzard`(`:2926`) / `giant_stomp`(`:3012`) / `inferno`(`:3103`) / `rock_barrage`(`:3118`) / `plague_cloud`(`:3133`) / `tidal_wave`(`:3042`) 等 10 条 `targetType:'all_enemies'` 全部只打单体。
-- **影响**：技能文案与实现不符；技能版 AOE 无 0.8 惩罚（比 `aoe_attack` 机制更"疼"的名义值）却只打单体、不打宠物，与 P20-016 同根。
-- **建议**：治疗量取 `effect.value` 与 maxHp 比例中的确定一项并在配置注释与 `validate.ts` 固化口径；`soul_drain` 类拆为「对目标伤害 + 自疗」两段效果；敌方侧按 `targetType` 分流，`all_enemies` 时对玩家方单位集合各结算一次并乘 AOE 倍率（与 P20-016 共用 `getPlayerSideUnits()`）。
-
-### P20-036 12 个 DEV 校验全为引用/顺序校验，零数值不变量
-
-- **位置**：[data/validate.ts](file:///d:/openSource/wow_dnd/src/data/validate.ts)（`:35 / :86 / :130 / :183 / :225 / :270 / :320 / :439 / :472 / :513 / :569 / :660`）
-- **表现**：现有校验覆盖套装、职业技能、Boss `skillPool`、天赋、任务地点等**引用与顺序**类不变量；P20-003 / 013 / 015 / 033 / 034 / 035 全都没有任何自动回归，同类数值缺陷会反复复发（第十七、十八轮已各修过一批调平问题）。另有 10 种 Boss 机制（`charge_attack / split / arena_hazard / steal_buff / healing_zone / invulnerable / revive / reflect_damage / counter_stance / summon_elite`）与 `BOSS_ELITE_STAT_MULTIPLIER` / `BOSS_REVIVE_HP_RATIO` / `BOSS_CHARGE_ATTACK_MULTIPLIER` 三常量**零数据驱动**，回归测试覆盖不到；46 只小怪**一律没有 `skillPool` 与 `aiStrategy`**（`config_mobs.ts` 检索零命中），全部落到 `balanced` 回退，敌方技能系统与策略差异在 100% 小怪战斗中为空转。
-- **建议**：新增 `validateNumericBands`（DEV 块，运行时零开销）断言：① 区域 `levelRange` vs 敌人基准 HP/伤害的 TTK 区间；② Boss 基准等级不得越出所在区域 `levelRange`；③ `collect` 任务目标量 vs 目标物掉落率的可完成期望；④ 阶段倍率 × 技能 coefficient 总上限；⑤ `dangerLevel ≥ 危险` 的小怪必须有 `skillPool`。并给 10 种无数据机制补最小验证配置或后台模板，使其消费方可被测试覆盖（或按「设计保留」显式记录）。
+> P20-036（DEV 校验器零数值不变量 + `validateSkillBuffs` 另立枚举清单）已于 2026-11-13 修复完成并归档：新增 `validateNumericBands()` 三条判据（collect 可完成性 / 阶段×技能总倍率 / 高危小怪技能池）、`validateSkillBuffs` 收口 `isEffectType` 单源、15 个敌方技能系数收口 0.35~0.55、23 只危险小怪补 `skillPool`+`aiStrategy`。根因、判据与回归测试见 [fixed_20261113094908.md](./fixed_20261113094908.md)。
 
 ---
 
@@ -235,9 +156,10 @@
 
 1. ~~**第一批（三项 P1）**：P20-001（目标锁尸体）/ P20-002（德鲁伊形态：接线 + 数据 + 回退对称 + 存档污染，原列第三批）/ P20-003（遭遇可胜性：随机项派生 + damage 降权 + 护盾上限 + Boss 越级校验，原列第四批）~~ **已于 2026-11-10 完成并归档**
 2. ~~**第二批（资源与结算契约收口，收益面最大）**：P20-004 → P20-005 → P20-006 → P20-007（四条同源，统一 `grant` / `generate` 契约后一次修完）→ P20-011（`damage` 契约）→ P20-012（命中门禁，依赖 011）→ P20-010（护盾剩余量）→ P20-017（治疗量单源，含套装 `heal_bonus`）→ P20-008（`cha` 门禁）。沿用第一批新增判据：**契约枚举必须逐值比对「下发方」与「守卫方」的放行集合**。~~ **已于 2026-11-10 完成并归档**（9 项一次修完，实际落地顺序与计划一致；新增判据见归档「本批新增的审查判据」5 条）
-3. **第三批（玩法接线）**：P20-009（宠物 owner）→ P20-013（召唤上限 + 站位单源）→ P20-015（阶段回退）→ P20-016 + P20-033（玩家方单位集合单源）→ P20-032（死 API 清理）
-4. **第四批（数值标定，先落地校验器再调平）**：P20-036（补齐 `validateNumericBands`；第一批已落地的 `validateBossLevelRanges` / `validateBossMechanicCombos` / `balance-invariants` 三条可直接复用扩展）→ P20-034 → P20-035；顺带收口第一批遗留的「5 个散布型 Boss 补 `baseLevel`」「`boss_dragon_whelp` Lv1 区 TTK=22 偏难」
-5. **第五批（奖励口径与展示层）**：P20-014 → P20-018（日志全量重放）→ P20-019（跨场指针竞态）→ P20-020（胜负判定单源化，顺带为未来反伤/反击机制解锁安全）→ P20-028 → P20-029 → P20-030 → P20-031 → P20-021 → P20-022 → P20-023 → P20-024 → P20-025 → P20-026 → P20-027
+3. ~~**第三批（玩法接线）**：P20-009（宠物 owner）→ P20-013（召唤上限 + 站位单源）→ P20-015（阶段回退）→ P20-016 + P20-033（玩家方单位集合单源）→ P20-032（死 API 清理）~~ **已于 2026-11-11 完成并归档**（6 项一次修完，实际落地顺序为 013 → 032 → 015 → 016 + 033 → 009；新增判据见归档「本批新增的审查判据」7 条）
+4. ~~**第四批（用户体感两项，插队于数值标定之前）**：P20-037（宠物状态转发固化为快照，来源是 `TODO.md` 的「召唤宠物看不到宠物」）→ P20-023（效果英文名表分叉，来源是 `TODO.md` 的「战斗日志里有英文变量」）~~ **已于 2026-11-12 完成并归档**（两项一次修完，落地顺序与计划一致；顺带把同族的天赋面板 tooltip 英文枚举一并收口，新增判据见归档「本批新增的审查判据」6 条）
+5. ~~**第五批（数值标定，先落地校验器再调平；原第四批）**：P20-036（补齐 `validateNumericBands`；第一批已落地的 `validateBossLevelRanges` / `validateBossMechanicCombos` / `balance-invariants` 三条可直接复用扩展）→ P20-034 → P20-035~~ **已于 2026-11-13 完成并归档**（三项一次修完，落地顺序与计划一致；新增判据见归档「本批新增的审查判据」8 条）。**顺带两项本批未触及，随第六批处置**：① 5 个散布型 Boss 补 `baseLevel`（`validateBossLevelRanges` 目前对缺 `baseLevel` 的 Boss 只能跳过）；② `boss_dragon_whelp` Lv1 区 TTK=22 偏难。另有本批登记的标定遗留：**「tier 按施法者等级取」的后置标定未做**（`balance-invariants` 的玩家模型只算普攻、不含技能伤害，该改动 +30%~60% 的技能放大无 TTK 回归覆盖），详见归档遗留表。
+6. **第六批（奖励口径与展示层；原第五批，P20-023 已提前在第四批改完并从中移除）**：P20-014 → P20-018（日志全量重放）→ P20-019（跨场指针竞态）→ P20-020（胜负判定单源化，顺带为未来反伤/反击机制解锁安全）→ P20-028 → P20-029 → P20-030 → P20-031 → P20-021 → P20-022 → P20-024 → P20-025 → P20-026 → P20-027；另并入第四批遗留的三个展示层/工具小项：「面向玩家的英文枚举逐族审计」「效果徽章数值空串残留多余空格」「Store 返回块裸属性转发的静态检查」；另并入第五批遗留两项：「5 个散布型 Boss 补 `baseLevel`」「`boss_dragon_whelp` Lv1 区 TTK=22 偏难」
 
 长线课题（非缺陷，勿在本轮处置）：商店价格曲线统一经济重平衡；后台表单字段级 schema 化（`FormField` 升级为可声明枚举/引用/单位的完整契约）；按来源分账的 `bonusStats`（替代当前 0 下限截断 + 可观测化）；`src/data` 无 `thorn` 与 10 种无数据 Boss 机制的"补数据 or 明确保留"决策。
 
@@ -382,6 +304,10 @@
 
 | 轮次 | 主题 | 归档 | 项数 |
 |------|------|------|------|
+| 2026-11-13 | 第二十轮 第五批（数值标定与配置区间）：`validateNumericBands` 三条数值判据（collect 可完成性 / 阶段×技能总倍率 / 高危小怪技能池）+ `validateSkillBuffs` 收口 `isEffectType` 单源 + 15 个敌方技能系数收口 0.35~0.55 + 23 只危险小怪补 `skillPool`、敌方技能与阶段倍率叠乘设 2.0 总上限闸、技能 tier 改按施法者等级取 + 零冷却治疗补内置冷却 + `healBonus` 取整口径 | [fixed_20261113094908.md](./fixed_20261113094908.md) | 3 |
+| 2026-11-12 | 第二十轮 第四批（用户体感两项）：战斗 Store 对 petStore 裸属性转发导致宠物三项状态固化为建店快照（召唤看不到宠物，新编 P20-037）、效果中文名三份分叉导致徽章渲染 `taunt -0` 与日志/天赋面板直插英文枚举（P20-023） | [fixed_20261112092404.md](./fixed_20261112092404.md) | 2 |
+| 2026-11-11 | 第二十轮 第三批（玩法接线 + 死 API）：宠物 `reset()` owner 硬编码、Boss 召唤上限与站位分配单源、Boss 阶段倍率回退与演出去重、玩家方单位集合单源（嘲讽 / AOE / 全场技能）、敌方治疗量取回配置值、三套矛盾装备校验与死 API 清理 | [fixed_20261111134046.md](./fixed_20261111134046.md) | 6 |
+| 2026-11-10 | 第二十轮 第二批（契约漂移与结算一致性）：资源 `source` / `kind` 契约、命中门禁、护盾剩余量、吸血、治疗量单源（含套装 `heal_bonus`）、`cha` 门禁 | [fixed_20261110093840.md](./fixed_20261110093840.md) | 9 |
 | 2026-11-10 | 第二十轮 第一批（三项 P1）：目标锁尸体与 `takeDamage` 击杀语义收窄、德鲁伊形态全链路接线（含 `cooldownTurns` 0→2 堵治疗刷取、形态加成不入存档）、遭遇可胜性数值调平（随机项派生 / damage 降权 / 护盾上限 / Boss 越级校验） | [fixed_20261110091942.md](./fixed_20261110091942.md) | 3 |
 | 2026-11-09 | 第十九轮 第四+五批：在途互斥 / 引用完整性 / 数值健壮 / 卫生（本轮 33 项清零） | [fixed_20261109103135.md](./fixed_20261109103135.md) | 15 |
 | 2026-11-07 | 第十九轮 第三批：配置变更后的缓存失效与回填、监听生命周期所有权、加成差额回退 | [fixed_20261107161931.md](./fixed_20261107161931.md) | 7 |
@@ -414,6 +340,9 @@
 |------|------|
 | `vitest run` | **255 文件 / 7056 用例全绿**（2026-11-09 本轮审查开始前实测复现，耗时约 127s） |
 | 第一批修复后基线 | **258 文件 / 7125 用例全绿**（2026-11-10 主代理亲自复跑：`vue-tsc --noEmit` 退出码 0、`eslint src test` 0 error / 107 warning 与开轮同量）；后续批次以此为参照，**只增不减** |
+| 第三批修复后基线 | **262 文件 / 7230 用例全绿**（2026-11-11 主代理亲自复跑：`vue-tsc --noEmit` 0 错误、`eslint src test` 0 error / 107 warning） |
+| 第四批修复后基线 | **262 文件 / 7243 用例全绿**（2026-11-12 主代理亲自复跑：`vue-tsc --noEmit` 0 错误、`eslint src test` 0 error / 107 warning；+13 例为 P20-037 反向验证用例 1 例 + P20-023 中文名表/徽章/技能文案 12 例）；第五批起以此为参照 |
+| 第五批修复后基线 | **262 文件 / 7276 用例全绿**（2026-11-13 主代理亲自复跑：`vue-tsc --noEmit` 0 错误、`eslint src test --ext .ts,.vue` 0 error / 107 warning；+33 例中 P20-036 数值判据 17 例、P20-035 技能 tier/内置冷却/`healBonus` 取整 15 例）；第六批起以此为参照。**顺带修回本批自伤**：`config_skills.ts` 被 PowerShell 以 `UTF8Encoding($true)` 写回时误加 BOM，被 `test/source-encoding.test.ts`（P18-030 无 BOM 守卫）拦下后剥除——脚本改 `src` 文件一律用 `$false` |
 | 工作区 | `dev` 分支，HEAD `1b10c12 docs(文档): 归档第十九轮第四五批并清零待修复清单`；仅 `TODO.md` 与工具缓存目录未跟踪 |
 | 审查覆盖 | 十组并行深审覆盖 `src/modules/combat/*`（含 ai / effects / forms / pets / resources / composables）、`character`、`equipment`、`item` / `item-template`、`inventory`、`skill`、`enemy`、`boss`、`shop`、`quest`、`exploration`、`map`、`log`、`base`、`console`、战斗相关组件与 `src/config` / `src/data` 数值配置 |
 | 判据沿用 | 沿用第十九轮三条判据：① 代码可达性推断必须先在**全量 `src/data`** 找到驱动条目（P20-020 / P20-N24 / P20-N25 据此计入「不成立」）；② 「异步入口无互斥」不等于重复执行，须确认幂等门禁字段确在 `await` 之后变更（P20-019 成立因指针在 await 后被旧任务改写；P20-N28 据此不成立）；③ 生命周期类缺陷判据是「注册与注销是否同一生命周期、单例内存态是否随角色重建」（P20-009 属后者）。**本轮新增第四判据**：`source` / `kind` / `target` 这类**契约枚举**在"下发方"与"守卫方"各自成文时，必须逐枚举值比对放行集合——本轮 P20-004~006 三条同源缺陷全部源于此。 |
