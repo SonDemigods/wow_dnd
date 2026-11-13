@@ -617,6 +617,9 @@ export function isBossCombat(enemy: EnemyInstance): boolean;
 ```typescript
 export class CombatDbService {
   async saveCombatLog(log: CombatLog): Promise<void>;
+  // P20-018：批量写入入口（单事务 bulkPut + 每批一次 pruneCombatLogs）；
+  // saveCombatLog 等价于批量大小为 1 的调用
+  async saveCombatLogs(logs: readonly CombatLog[]): Promise<void>;
   async getCombatLogs(combatId: string): Promise<CombatLog[]>;
   async getAllCombatLogs(): Promise<CombatLog[]>;
   async deleteCombatLog(battleLogId: string): Promise<void>;
