@@ -21,6 +21,7 @@ import {
 } from '../effects';
 import type { useCombatState } from './useCombatState';
 import type { useCombatLog } from './useCombatLog';
+import { pickEnemySlot, countFreeEnemySlots } from '../service';
 import {
   BOSS_COUNTER_DAMAGE_RATIO,
   BOSS_REVIVE_HP_RATIO,
@@ -29,6 +30,7 @@ import {
   BOSS_SPLIT_HP_RATIO,
   BOSS_ARENA_HAZARD_BASE_DAMAGE,
   BOSS_STEALABLE_BUFF_TYPES,
+  MAX_ALIVE_BOSS_SUMMONS,
 } from '@/config/combat';
 
 /**
@@ -125,6 +127,17 @@ export function useBossMechanics(
    * P2-32 约定：失败时清理已创建的小怪并记录错误（优雅降级，不向上抛出）。
    * P3-173 约定：异步间隙战斗结束（逃跑/死亡）时中止写入，防止污染已清理的状态。
    *
+   * P20-013 修复（两处）：
+   * 1. **同时存活上限**：原实现只校验 `count <= 0`，既无存活计数也无上限，按
+   *    `intervalTurns` 无限重复召唤（亡者领主每 3 回合 +3），敌方单位数无界增长、
+   *    先攻序被无限稀释。现按 `runtime.summonedEnemyIds` 统计存活召唤物（死亡自动回退名额），
+   *    受 `MAX_ALIVE_BOSS_SUMMONS` 约束；满位放弃召唤并写日志，部分放行时日志说明只上几只。
+   * 2. **站位与开战布阵同源**：原先在此手写取位，前排满后 `backAvailableCol ?? 0` 会回落到
+   *    `{back, col:0}`——与 Boss 固定位同格（渲染重叠），且被判为后排而白拿
+   *    `BACK_ROW_DAMAGE_REDUCTION_PERCENT` 物理减伤。现改与 `assignEnemyPositions` 共用
+   *    `pickEnemySlot`，满位一律不上场（与 `useInitiative` 口径一致），并在取位前先
+   *    `pruneEnemyPositions` 释放死者占格。
+   *
    * @param boss - Boss 实例（召唤等级取 base.level）
    * @param opts.count - 召唤数量
    * @param opts.minionId - 小怪模板 ID
@@ -142,33 +155,58 @@ export function useBossMechanics(
       enhance?: (minion: EnemyInstance) => void;
     },
   ): void {
-    const { base } = boss;
+    const { base, runtime } = boss;
     const { count, minionId, label, message, enhance } = opts;
     if (count <= 0) return;
+
+    // P20-013①：先回收死者占格，再按「存活召唤物数」算剩余名额
+    state.pruneEnemyPositions();
+    const aliveSummonIds = (runtime.summonedEnemyIds ?? []).filter(id =>
+      state.enemies.value.some(e => e.id === id && e.hp > 0)
+    );
+    runtime.summonedEnemyIds = aliveSummonIds;
+    const summonCapacity = Math.max(0, MAX_ALIVE_BOSS_SUMMONS - aliveSummonIds.length);
+    const slotCapacity = countFreeEnemySlots(Object.values(state.enemyPositions.value));
+    const allowedCount = Math.min(count, summonCapacity, slotCapacity);
+    if (allowedCount <= 0) {
+      log.addCombatLog({
+        actorType: 'system', actorId: 'system', actorName: '系统',
+        eventType: 'combat_event', targetType: 'enemy', targetId: base.id,
+        targetName: base.name, isCrit: false, isDodge: false,
+        message: summonCapacity <= 0
+          ? `${base.name} 试图召唤${label}，但它的召唤物已达同时存活上限（${MAX_ALIVE_BOSS_SUMMONS}）！`
+          : `战场已经没有空位，${base.name} 召唤的${label}无法入场！`
+      });
+      return;
+    }
+    if (allowedCount < count) {
+      log.addCombatLog({
+        actorType: 'system', actorId: 'system', actorName: '系统',
+        eventType: 'combat_event', targetType: 'enemy', targetId: base.id,
+        targetName: base.name, isCrit: false, isDodge: false,
+        message: `${base.name} 的召唤仪式受到压制，只召唤出 ${allowedCount} / ${count} 只${label}。`
+      });
+    }
+
     // 异步批量创建小怪，一次性重建先攻顺序
     (async () => {
       const newMinions: { id: string; name: string }[] = [];
       try {
-        for (let i = 0; i < count; i++) {
+        for (let i = 0; i < allowedCount; i++) {
           const minion = await bossCtx.createMinion(minionId, base.level);
           // P3-173：战斗在 createMinion 期间可能已结束（玩家逃跑/死亡），guard 防止写入已清理的状态
           if (state.state.value !== 'fighting') return;
           if (minion) {
             enhance?.(minion);
-            // P2-41 修复：分配位置时优先前排，前排满时使用后排，避免位置重叠
-            const existingPos = Object.values(state.enemyPositions.value);
-            const frontUsedCols = existingPos.filter(p => p.row === 'front').map(p => p.col);
-            const backUsedCols = existingPos.filter(p => p.row === 'back').map(p => p.col);
-            const frontAvailableCol = [0, 1, 2].find(c => !frontUsedCols.includes(c));
-            const backAvailableCol = [0, 1, 2].find(c => !backUsedCols.includes(c));
-            const { row, col } = frontAvailableCol !== undefined
-              ? { row: 'front' as const, col: frontAvailableCol }
-              : { row: 'back' as const, col: backAvailableCol ?? 0 };
+            // P20-013②：与开战布阵共用 pickEnemySlot（小怪优先前排），名额已预先按空格数钳制
+            const slot = pickEnemySlot(Object.values(state.enemyPositions.value), ['front', 'back']);
+            if (!slot) break;
             state.enemyPositions.value = {
               ...state.enemyPositions.value,
-              [minion.id]: { row, col }
+              [minion.id]: slot
             };
             state.enemyIds.value.push(minion.id);
+            runtime.summonedEnemyIds = [...(runtime.summonedEnemyIds ?? []), minion.id];
             newMinions.push({ id: minion.id, name: minion.name });
           }
         }
@@ -202,6 +240,9 @@ export function useBossMechanics(
             state.enemyIds.value = newIds;
           }
         }
+        // P20-013①：回滚本轮登记的召唤物名额，避免失败的小怪永久占用上限
+        const failedIds = new Set(newMinions.map(m => m.id));
+        runtime.summonedEnemyIds = (runtime.summonedEnemyIds ?? []).filter(id => !failedIds.has(id));
         log.addCombatLog({
           actorType: 'system', actorId: 'system', actorName: '系统',
           eventType: 'combat_event', targetType: 'enemy', targetId: base.id,

@@ -24,6 +24,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { nextTick } from 'vue';
 import { useCombatState } from '@/modules/combat/composables/useCombatState';
+import { pickEnemySlot } from '@/modules/combat/service';
 import { createCombatContext } from '@/modules/combat/combatContext';
 import { useEnemyStore } from '@/modules/enemy/store';
 import { createTestPinia } from '../../utils/setup';
@@ -605,6 +606,66 @@ describe('useCombatState - 战斗状态 Composable', () => {
       store.$patch({ enemiesCache: { e9: makeEnemy({ id: 'e9' }) } });
       s.enemyIds.value = ['e9'];
       expect(s.applyPositionRules('e9', 'physical', 100)).toBe(100);
+    });
+  });
+
+  /**
+   * P20-013：站位记录原先只增不删，死怪长期占格使 3×2 网格提前占满，
+   * Boss 召唤物只能回落到与 Boss 同格的 {back, col:0}
+   */
+  describe('pruneEnemyPositions：死亡 / 已移除单位的站位释放（P20-013）', () => {
+    it('死亡单位的站位被释放，返回释放条数', () => {
+      const s = useCombatState(createCombatContext());
+      const store = useEnemyStore();
+      store.$patch({
+        enemiesCache: { e1: makeEnemy({ id: 'e1', hp: 0 }), e2: makeEnemy({ id: 'e2', hp: 50 }) }
+      });
+      s.enemyIds.value = ['e1', 'e2'];
+      s.enemyPositions.value = { e1: { row: 'front', col: 0 }, e2: { row: 'back', col: 0 } };
+
+      expect(s.pruneEnemyPositions()).toBe(1);
+      expect(s.enemyPositions.value).toEqual({ e2: { row: 'back', col: 0 } });
+    });
+
+    it('已从 enemyIds 移除的单位同样释放', () => {
+      const s = useCombatState(createCombatContext());
+      const store = useEnemyStore();
+      store.$patch({ enemiesCache: { gone: makeEnemy({ id: 'gone' }) } });
+      s.enemyIds.value = [];
+      s.enemyPositions.value = { gone: { row: 'front', col: 1 } };
+
+      expect(s.pruneEnemyPositions()).toBe(1);
+      expect(s.enemyPositions.value).toEqual({});
+    });
+
+    it('全部存活时不重建站位表（返回 0 且引用不变，避免每轮无谓重渲染）', () => {
+      const s = useCombatState(createCombatContext());
+      const store = useEnemyStore();
+      store.$patch({ enemiesCache: { e1: makeEnemy({ id: 'e1', hp: 30 }) } });
+      s.enemyIds.value = ['e1'];
+      s.enemyPositions.value = { e1: { row: 'front', col: 0 } };
+      const current = s.enemyPositions.value;
+
+      expect(s.pruneEnemyPositions()).toBe(0);
+      expect(s.enemyPositions.value).toBe(current);
+    });
+
+    it('释放后的空格可被 pickEnemySlot 重新分配（与召唤路径衔接）', () => {
+      const s = useCombatState(createCombatContext());
+      const store = useEnemyStore();
+      store.$patch({
+        enemiesCache: {
+          boss: makeEnemy({ id: 'boss', hp: 500 }),
+          dead: makeEnemy({ id: 'dead', hp: 0 })
+        }
+      });
+      s.enemyIds.value = ['boss', 'dead'];
+      s.enemyPositions.value = { boss: { row: 'back', col: 0 }, dead: { row: 'front', col: 0 } };
+
+      s.pruneEnemyPositions();
+
+      expect(pickEnemySlot(Object.values(s.enemyPositions.value), ['front', 'back']))
+        .toEqual({ row: 'front', col: 0 });
     });
   });
 });

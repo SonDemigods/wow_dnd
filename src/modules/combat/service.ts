@@ -8,7 +8,7 @@ import type { EnemyInstance } from '../enemy/types';
 import type { DamageType } from './effects/types';
 import { generateId } from '@/utils/db-helpers';
 import { defaultRng, type Rng } from '@/utils/rng';
-import { FLEE_BASE_CHANCE, FLEE_DEX_COEFFICIENT, BACK_ROW_DAMAGE_REDUCTION_PERCENT } from '@/config/combat';
+import { FLEE_BASE_CHANCE, FLEE_DEX_COEFFICIENT, BACK_ROW_DAMAGE_REDUCTION_PERCENT, ENEMY_GRID_COLS } from '@/config/combat';
 
 /**
  * 暴击判定
@@ -100,4 +100,71 @@ export function computePositionDamageMultiplier(
   if (targetRow !== 'back' || !hasFrontRowBlocker) return 1;
   if (damageType !== 'physical') return 1;
   return 1 - BACK_ROW_DAMAGE_REDUCTION_PERCENT / 100;
+}
+
+/**
+ * 敌人站位格（3×2 网格中的一格）
+ *
+ * P20-013：原先「开战分配器」（useInitiative.assignEnemyPositions）与「召唤分配器」
+ * （useBossMechanics.spawnMinions）各写一份取位逻辑且满位行为相反（前者不写位置、
+ * 后者回落到 `{back, col:0}` 与 Boss 同格），故收口为下面的单一纯函数。
+ */
+export interface EnemySlot {
+  /** 所在排 */
+  row: 'front' | 'back';
+  /** 列下标（0 ~ ENEMY_GRID_COLS-1） */
+  col: number;
+}
+
+/**
+ * 在 3×2 站位网格中挑选一个空位（P20-013）
+ *
+ * 开战布阵与 Boss 召唤共用此函数，两处只剩「优先填哪一排」这一个差异参数，
+ * 满位行为则完全一致：**返回 null 表示无空位**，由调用方决定放弃布阵 / 放弃召唤，
+ * 绝不再回落到已占用的格子（原召唤路径的 `backAvailableCol ?? 0` 会让第 7 个单位
+ * 与 Boss 同格渲染，并被判定为后排而白吃 `BACK_ROW_DAMAGE_REDUCTION_PERCENT` 减伤）。
+ *
+ * 注意：`taken` 只应包含**存活**单位的站位——死亡单位的记录由
+ * `useCombatState.pruneEnemyPositions` 在新一轮开始时释放，否则死怪会长期占格。
+ *
+ * @param taken - 已被占用的格子（调用方按存活单位过滤，可含 undefined 占位）
+ * @param rowOrder - 行的填充优先顺序（Boss 用 `['back','front']`，小怪用 `['front','back']`）
+ * @returns 空位；网格已占满时返回 null
+ */
+export function pickEnemySlot(
+  taken: readonly (EnemySlot | undefined)[],
+  rowOrder: readonly EnemySlot['row'][] = ['front', 'back']
+): EnemySlot | null {
+  const used = new Set(
+    taken.filter((slot): slot is EnemySlot => slot !== undefined).map(slot => `${slot.row}:${slot.col}`)
+  );
+  for (const row of rowOrder) {
+    for (let col = 0; col < ENEMY_GRID_COLS; col++) {
+      if (!used.has(`${row}:${col}`)) return { row, col };
+    }
+  }
+  return null;
+}
+
+/**
+ * 统计站位网格中的空位数（P20-013）
+ *
+ * Boss 一次召唤多只小怪时，需要先把"最多能上几只"算清楚再开始异步创建，
+ * 避免创建了实体却因无空位而丢弃（半成品状态）。口径与 `pickEnemySlot` 一致：
+ * 同一格被记录多次也只算已占用。
+ *
+ * @param taken - 已被占用的格子（调用方按存活单位过滤）
+ * @returns 剩余空格数
+ */
+export function countFreeEnemySlots(taken: readonly (EnemySlot | undefined)[]): number {
+  const used = new Set(
+    taken.filter((slot): slot is EnemySlot => slot !== undefined).map(slot => `${slot.row}:${slot.col}`)
+  );
+  let free = 0;
+  for (const row of ['front', 'back'] as const) {
+    for (let col = 0; col < ENEMY_GRID_COLS; col++) {
+      if (!used.has(`${row}:${col}`)) free++;
+    }
+  }
+  return free;
 }

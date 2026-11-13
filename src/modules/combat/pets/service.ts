@@ -73,13 +73,51 @@ export function getSummonablePetDefinitions(owner: PetOwner, resourceAmount: num
 }
 
 /**
+ * 查询宠物归属的主人职业（P20-009：解锁列表按 owner 过滤的前置查询）
+ *
+ * 未知 ID 返回 null，调用方据此剔除脏数据，避免把不存在的宠物写进解锁列表并落库。
+ *
+ * @param petType - 宠物类型 ID
+ * @returns 宠物所属职业；ID 不存在于任一定义表时为 null
+ */
+export function getPetOwnerOf(petType: PetType): PetOwner | null {
+  if (petType in WARLOCK_PETS) return 'warlock';
+  if (petType in HUNTER_PETS) return 'hunter';
+  return null;
+}
+
+/**
+ * 按所有者职业过滤宠物 ID（P20-009）
+ *
+ * 用途：解锁列表是角色级长线数据（随 exportPetData 落库），单例 petStore 在跨职业
+ * 复用时必须只保留属于当前 owner 的解锁项，否则上一职业（或术士默认）的宠物会被
+ * 写进本角色存档。
+ *
+ * @param petTypes - 待过滤的宠物 ID 列表
+ * @param owner - 目标所有者职业
+ * @returns 属于该职业且定义存在的宠物 ID（保持原顺序）
+ */
+export function filterPetIdsByOwner(petTypes: readonly PetType[], owner: PetOwner): PetType[] {
+  return petTypes.filter(petType => getPetOwnerOf(petType) === owner);
+}
+
+/**
  * 获取默认已解锁宠物列表（按所有者职业）
  *
  * @param owner - 所有者职业
  * @returns 默认已解锁的宠物类型列表
  */
 export function getDefaultUnlockedPets(owner: PetOwner): PetType[] {
-  return owner === 'warlock' ? [...DEFAULT_UNLOCKED_PETS] : [...DEFAULT_UNLOCKED_HUNTER_PETS];
+  const defaults: readonly PetType[] = owner === 'warlock' ? DEFAULT_UNLOCKED_PETS : DEFAULT_UNLOCKED_HUNTER_PETS;
+  // P20-009 修复：默认解锁列表参与「按 owner 过滤 + 并集保留」的前提是列表内宠物全部
+  // 归属该职业，配置漂移会静默把另一职业的宠物烤进角色存档，故开发期断言该配置约束
+  if (import.meta.env.DEV) {
+    const mismatched = defaults.filter(petType => getPetOwnerOf(petType) !== owner);
+    if (mismatched.length > 0) {
+      console.warn(`[宠物配置] owner=${owner} 的默认解锁列表含不属于该职业的宠物: ${mismatched.join(', ')}`);
+    }
+  }
+  return [...defaults];
 }
 
 // ============================================================

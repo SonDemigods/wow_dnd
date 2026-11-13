@@ -12,7 +12,7 @@ import type { Effect, EffectContainer, DamageType } from '../effects';
 import type { ResourceSystem } from '../resources';
 import type { ICombatContext } from '../combatContext';
 import type { AreaLootPool } from '@/modules/exploration/types';
-import { isBossCombat, computePositionDamageMultiplier } from '../service';
+import { isBossCombat, computePositionDamageMultiplier, type EnemySlot } from '../service';
 import {
   createEmptyContainer,
   createDefaultRegistry,
@@ -47,7 +47,7 @@ export function useCombatState(ctx: ICombatContext) {
   /** Boss 出场演出数据（按敌人 ID 索引，战斗开始后立即清空） */
   const bossIntros = ref<Record<string, BossIntro>>({});
   /** 敌人位置映射（enemyId -> { row: 'front'|'back', col: 0-2 }），3×2 网格布局 */
-  const enemyPositions = ref<Record<string, { row: 'front' | 'back'; col: number }>>({});
+  const enemyPositions = ref<Record<string, EnemySlot>>({});
 
   /** 当前回合（'pet' 为召唤物回合，玩家不可操作） */
   const turn = ref<'player' | 'enemy' | 'pet'>('player');
@@ -273,6 +273,27 @@ export function useCombatState(ctx: ICombatContext) {
     return Math.floor(damage * multiplier);
   }
 
+  /**
+   * 释放已死亡 / 已移除敌人的站位记录（P20-013）
+   *
+   * `enemyPositions` 原先只增不删：死怪长期占格，使 3×2 网格提前占满，
+   * Boss 召唤物只能回落到与 Boss 同格的 `{back, col:0}`（详见 `pickEnemySlot` 注释）。
+   * 站位记录的唯一职责是「渲染 + 站位减伤」，二者都只针对存活单位
+   * （`applyPositionRules` 的前排阻挡已按 `hp > 0` 过滤），故死亡即释放不影响任何结算。
+   *
+   * @returns 被释放的记录数（供调用方按需判断/断言）
+   */
+  function pruneEnemyPositions(): number {
+    const aliveIds = new Set(aliveEnemies.value.map(e => e.id));
+    const entries = Object.keys(enemyPositions.value);
+    const stale = entries.filter(id => !aliveIds.has(id));
+    if (stale.length === 0) return 0;
+    const next = { ...enemyPositions.value };
+    for (const id of stale) delete next[id];
+    enemyPositions.value = next;
+    return stale.length;
+  }
+
   return {
     // 响应式状态
     state,
@@ -314,5 +335,6 @@ export function useCombatState(ctx: ICombatContext) {
     reset,
     addEffectToPlayer,
     applyPositionRules,
+    pruneEnemyPositions,
   };
 }

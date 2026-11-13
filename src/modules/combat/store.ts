@@ -896,9 +896,16 @@ export const useCombatStore = defineStore('combat', () => {
     bossIntros: state.bossIntros,
     currentTarget: state.currentTarget,
     // P3-156：宠物系统状态（术士/猎人战斗循环）
-    hasActivePet: pet.petStore.hasActivePet,
-    activePet: pet.petStore.activePet,
-    unlockedPets: pet.petStore.unlockedPets,
+    // P20-037 修复：三项必须用 `computed` 转发，不能直接取属性值。
+    // `pet.petStore` 是 Pinia Store 代理，读一次 `.hasActivePet` 拿到的是**已解包的当前值**
+    // （computed 已被代理拆成 boolean），写进本 Store 后就固化成构造时快照（false / null / 初始解锁数组）；
+    // Pinia 只做一次 `assign(store, setupStore)`，之后 petStore 再怎么变都不会回流。
+    // 后果是战斗弹窗的宠物卡（`CombatPopup.vue` 的 `PetHpBar` 渲染条件）永不出现、
+    // 召唤按钮文案恒为「召唤」、召唤弹窗解锁列表恒为建店初值——即「召唤宠物看不到宠物」。
+    // 同一 return 块里 `state.*` 与上方 `currentForm` 之所以安全，是因为它们传的是 ref/computed 本身。
+    hasActivePet: computed(() => pet.petStore.hasActivePet),
+    activePet: computed(() => pet.petStore.activePet),
+    unlockedPets: computed(() => pet.petStore.unlockedPets),
     // P20-002：德鲁伊形态系统状态（仅德鲁伊消费，供战斗行动栏形态入口渲染）
     currentForm,
     switchableForms,
@@ -910,7 +917,9 @@ export const useCombatStore = defineStore('combat', () => {
     skipTurn,
     endCombat,
     reset: state.reset,
-    advanceTurn: initiative.advanceTurn,
+    // P20-032④：`advanceTurn` 不再作为战斗 Store 的公共 API 暴露（全仓零调用方）。
+    // 推进回合的唯一入口是玩家行动 / 结束回合链路里的 `initiative.advanceToNextUnit()`，
+    // 单独暴露一个"跳过当前单位一格"的入口会绕过 playerActing 锁与回合结束门禁。
     toggleCombatSpeed: initiative.toggleCombatSpeed,
     addEffectToPlayer: state.addEffectToPlayer,
     // 资源系统辅助方法

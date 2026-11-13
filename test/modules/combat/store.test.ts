@@ -500,6 +500,28 @@ describe('useCombatStore - 战斗 Store', () => {
       const store = useCombatStore();
       expect(store.currentTarget).toBeNull();
     });
+
+    it('宠物三项状态随 petStore 变化回流，不得固化为构造时快照（P20-037）', () => {
+      const petStore = usePetStore();
+      const store = useCombatStore();
+      // 构造时即读取一次，固化快照的实现会永远停留在这一组值上
+      expect(store.hasActivePet).toBe(false);
+      expect(store.activePet).toBeNull();
+
+      petStore.initialize(10, undefined, 'warlock');
+      petStore.summon('imp', 10);
+      expect(store.hasActivePet).toBe(true);
+      expect(store.activePet?.petId).toBe('imp');
+
+      // 解锁列表同理：构造后新增的解锁要能被战斗弹窗读到（否则召唤弹窗恒为建店初值）
+      petStore.unlockPet('succubus');
+      expect(store.unlockedPets.map(p => p.id)).toContain('succubus');
+
+      // 解散后同样回流，与召唤侧口径对称（宠物卡消失）
+      petStore.dismiss();
+      expect(store.hasActivePet).toBe(false);
+      expect(store.activePet).toBeNull();
+    });
   });
 
   // -------------------- P1-2：宠物职业门禁 --------------------
@@ -1079,10 +1101,11 @@ describe('useCombatStore - 战斗 Store', () => {
       expect(store.enemies).toEqual([]);
     });
 
-    it('advanceTurn：委托 initiative.advanceTurn', () => {
+    it('advanceTurn 不再作为 Store 公共 API 暴露（P20-032④）', () => {
       const store = setupFightingStore([makeEnemy()]);
-      store.advanceTurn();
-      expect(mocks.initiative!.advanceTurn).toHaveBeenCalled();
+      // 原实现把 initiative.advanceTurn（"先攻索引 +1 格"）作为公共 API 导出，全仓零调用方，
+      // 且任何外部调用都会绕过 playerActing 锁与回合结束门禁，故从 Store 返回值中移除。
+      expect((store as unknown as Record<string, unknown>).advanceTurn).toBeUndefined();
     });
 
     it('toggleCombatSpeed：委托 initiative.toggleCombatSpeed，速度在 1/2 间切换', () => {

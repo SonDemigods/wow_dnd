@@ -288,12 +288,20 @@ export const useEnemyStore = defineStore('enemies', () => {
 
     if (isHeal) {
       // 生命恢复技能：恢复敌人生命值
-      // P9-088 修复：治疗量基于敌人最大生命值比例而非物理攻击力
+      // P9-088 修复：治疗量不再基于物理攻击力（低攻击力的敌人治疗量近乎为 0），
+      // 改为与生命池相关的口径。
+      // P20-033① 修复：**治疗量以技能配置的 `effect.value` 为权威**，未配置（缺省或 0）
+      // 时才回落到 `maxHp × ENEMY_HEAL_HP_RATIO`。原实现完全忽略 `effect.value`，
+      // 于是 `soul_drain`（灵魂汲取，配置 `value: 25`）实际回的是"最大生命 15%"——
+      // 配置读起来是一回事、跑起来是另一回事，后台调这一列毫无反馈。
+      // 口径固化和自检见 `src/data/validate.ts` 的 `validateEnemyHealSkills`。
+      // 说明：`coefficient`（攻击力系数）不参与治疗量，治疗不与攻击力挂钩。
       recordCooldown(id, skillId, skill.cooldown);
-      const healAmount = Math.min(
-        Math.floor(enemy.maxHp * ENEMY_HEAL_HP_RATIO),
-        enemy.maxHp - enemy.hp
-      );
+      const configuredHeal = skill.effect.value ?? 0;
+      const healTarget = configuredHeal > 0
+        ? configuredHeal
+        : Math.floor(enemy.maxHp * ENEMY_HEAL_HP_RATIO);
+      const healAmount = Math.min(healTarget, enemy.maxHp - enemy.hp);
       enemy.hp = enemy.hp + healAmount;
       return { success: true, damage: -healAmount, isHeal: true };
     }

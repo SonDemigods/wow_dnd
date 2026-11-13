@@ -105,6 +105,8 @@ function makeStateMock() {
     playerEffects: ref<EffectContainer>(createEmptyContainer()),
     enemyEffects: ref<Record<string, EffectContainer>>({}),
     enemyPositions: ref<Record<string, { row: 'front' | 'back'; col: number }>>({}),
+    // P20-013：advanceToNextUnit 每轮开始释放死者站位，mock 只需提供同名入口
+    pruneEnemyPositions: vi.fn(() => 0),
     bossPhaseManagers: new Map<string, unknown>(),
     bossInstances: new Map(),
     resourceSystems: ref<unknown[]>([]),
@@ -571,6 +573,20 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       expect(state.currentInitiativeIndex.value).toBe(0);
       expect(state.effectRegistry.tickAll).toHaveBeenCalled();
       expect(state.turnCount.value).toBe(1);
+      // P20-013：新一轮开始同样释放死者站位记录
+      expect(state.pruneEnemyPositions).toHaveBeenCalledTimes(1);
+    });
+
+    it('同一轮内推进（索引未回绕）不释放站位记录（P20-013）', () => {
+      const state = makeStateMock();
+      state.initiativeOrder.value = ['player', 'e1'];
+      state.currentInitiativeIndex.value = 0;
+      const init = useInitiative(state, makeLogMock(), makeMockCtx(), makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
+
+      init.advanceToNextUnit();
+
+      expect(state.currentInitiativeIndex.value).toBe(1);
+      expect(state.pruneEnemyPositions).not.toHaveBeenCalled();
     });
 
     it('resourceSystems 中 onTurnStart 为空时安全跳过（可选链）', () => {
@@ -1057,6 +1073,8 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       // mock phaseManager 返回阶段切换
       const phaseManager = {
         getCurrentPhase: vi.fn(() => ({ phase, changed: true })),
+        // P20-015②：阶段转换演出按 currentPhaseIndex 去重，mock 需提供该响应式索引
+        currentPhaseIndex: ref(0),
         reset: vi.fn(),
       };
       state.bossPhaseManagers.set('boss1', phaseManager);
@@ -1070,7 +1088,9 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       init.singleEnemyTurn('boss1');
 
       // 阶段切换时调用 applyPhaseStats
-      expect(applyPhaseStats).toHaveBeenCalledWith(wrapAsBossInstance(bossEnemy), phase);
+      // P20-015②：断言取 store 中的实际实例（阶段演出会往 runtime 登记 triggeredPhaseIndexes，
+      // 重新 wrap 一份新实例做深比较会因该字段缺失而失败）
+      expect(applyPhaseStats).toHaveBeenCalledWith(state.bossInstances.get('boss1'), phase);
       // aiStrategy 被更新（P3-175：通过 ctx.enemy.setAiStrategy 调用）
       expect(ctx.enemy.setAiStrategy).toHaveBeenCalledWith('boss1', 'aggressive');
       // 阶段转换日志
@@ -1078,6 +1098,51 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
         eventType: 'combat_event',
         message: expect.stringContaining('阶段转换'),
       }));
+    });
+
+    /**
+     * P20-015②：半血治疗 / regenerate 把血线抬回阈值之上会让同一阶段被反复判为"刚进入"，
+     * 原实现每次都会重播【阶段转换】日志、阶段台词与 transitionEffect 特效。
+     * 现按 runtime.triggeredPhaseIndexes 去重：属性与 AI 策略仍同步，演出不重复。
+     */
+    it('重复进入同一阶段时只同步属性与策略，不再重播阶段转换演出（P20-015②）', () => {
+      const state = makeStateMock();
+      const bossEnemy = makeEnemy({ id: 'boss1', isBoss: true, hp: 30, maxHp: 100 });
+      const phase = makeBossPhase({ dialogue: ['力量回来了！'] });
+      bossEnemy.phases = [phase];
+      state.enemies = computed(() => [bossEnemy]);
+      state.initiativeOrder.value = ['player', 'boss1'];
+      state.currentInitiativeIndex.value = 1;
+      const phaseManager = {
+        // 两次调用都上报 changed（模拟血线反复跨越阈值）
+        getCurrentPhase: vi.fn(() => ({ phase, changed: true })),
+        currentPhaseIndex: ref(0),
+        reset: vi.fn(),
+      };
+      state.bossPhaseManagers.set('boss1', phaseManager);
+      const bossInstance = wrapAsBossInstance(bossEnemy);
+      state.bossInstances.set('boss1', bossInstance);
+      vi.mocked(processBossPhaseMechanics).mockReturnValue([]);
+      const ctx = makeMockCtx();
+      const log = makeLogMock();
+      const init = useInitiative(state, log, ctx, makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
+
+      init.singleEnemyTurn('boss1');
+      init.singleEnemyTurn('boss1');
+
+      const transitionLogs = log.addCombatLog.mock.calls
+        .map(c => (c[0] as { message: string }).message)
+        .filter(m => m.includes('阶段转换'));
+      expect(transitionLogs).toHaveLength(1);
+      const dialogueLogs = log.addCombatLog.mock.calls
+        .map(c => (c[0] as { message: string }).message)
+        .filter(m => m.includes('力量回来了！'));
+      expect(dialogueLogs).toHaveLength(1);
+      // 状态对齐不受去重影响：两次都同步了属性乘数与 AI 策略
+      expect(vi.mocked(applyPhaseStats).mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(ctx.enemy.setAiStrategy).toHaveBeenCalledWith('boss1', 'aggressive');
+      // 去重依据已登记
+      expect(bossInstance.runtime.triggeredPhaseIndexes).toEqual([0]);
     });
 
     it('Boss 阶段切换时发射 COMBAT_BOSS_PHASE 事件', async () => {
@@ -1090,6 +1155,8 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       state.currentInitiativeIndex.value = 1;
       const phaseManager = {
         getCurrentPhase: vi.fn(() => ({ phase, changed: true })),
+        // P20-015②：阶段转换演出按 currentPhaseIndex 去重，mock 需提供该响应式索引
+        currentPhaseIndex: ref(0),
         reset: vi.fn(),
       };
       state.bossPhaseManagers.set('boss1', phaseManager);
@@ -1116,6 +1183,8 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       state.currentInitiativeIndex.value = 1;
       const phaseManager = {
         getCurrentPhase: vi.fn(() => ({ phase, changed: true })),
+        // P20-015②：阶段转换演出按 currentPhaseIndex 去重，mock 需提供该响应式索引
+        currentPhaseIndex: ref(0),
         reset: vi.fn(),
       };
       state.bossPhaseManagers.set('boss1', phaseManager);
@@ -1142,6 +1211,7 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       // changed: false，阶段未切换
       const phaseManager = {
         getCurrentPhase: vi.fn(() => ({ phase, changed: false })),
+        currentPhaseIndex: ref(0),
         reset: vi.fn(),
       };
       state.bossPhaseManagers.set('boss1', phaseManager);
@@ -1171,6 +1241,7 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       state.currentInitiativeIndex.value = 1;
       const phaseManager = {
         getCurrentPhase: vi.fn(() => ({ phase, changed: false })),
+        currentPhaseIndex: ref(0),
         reset: vi.fn(),
       };
       state.bossPhaseManagers.set('boss1', phaseManager);
@@ -1276,6 +1347,8 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       state.currentInitiativeIndex.value = 1;
       const phaseManager = {
         getCurrentPhase: vi.fn(() => ({ phase, changed: true })),
+        // P20-015②：阶段转换演出按 currentPhaseIndex 去重，mock 需提供该响应式索引
+        currentPhaseIndex: ref(0),
         reset: vi.fn(),
       };
       state.bossPhaseManagers.set('boss1', phaseManager);
@@ -1304,6 +1377,8 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       state.currentInitiativeIndex.value = 1;
       const phaseManager = {
         getCurrentPhase: vi.fn(() => ({ phase, changed: true })),
+        // P20-015②：阶段转换演出按 currentPhaseIndex 去重，mock 需提供该响应式索引
+        currentPhaseIndex: ref(0),
         reset: vi.fn(),
       };
       state.bossPhaseManagers.set('boss1', phaseManager);
@@ -1316,7 +1391,7 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       // aiStrategy 缺失，不应赋值（保持 undefined）
       expect(bossEnemy.aiStrategy).toBeUndefined();
       // 阶段切换日志仍记录
-      expect(applyPhaseStats).toHaveBeenCalledWith(wrapAsBossInstance(bossEnemy), phase);
+      expect(applyPhaseStats).toHaveBeenCalledWith(state.bossInstances.get('boss1'), phase);
     });
 
     it('阶段切换且 transitionEffect 缺失时事件 effect 默认为 darken', async () => {
@@ -1330,6 +1405,8 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       state.currentInitiativeIndex.value = 1;
       const phaseManager = {
         getCurrentPhase: vi.fn(() => ({ phase, changed: true })),
+        // P20-015②：阶段转换演出按 currentPhaseIndex 去重，mock 需提供该响应式索引
+        currentPhaseIndex: ref(0),
         reset: vi.fn(),
       };
       state.bossPhaseManagers.set('boss1', phaseManager);
@@ -1356,6 +1433,7 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       state.currentInitiativeIndex.value = 1;
       const phaseManager = {
         getCurrentPhase: vi.fn(() => ({ phase, changed: false })),
+        currentPhaseIndex: ref(0),
         reset: vi.fn(),
       };
       state.bossPhaseManagers.set('boss1', phaseManager);
@@ -1566,8 +1644,10 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
   // -------------------- 边界分支补充：assignEnemyPositions 超出格子 --------------------
 
   describe('边界分支补充：assignEnemyPositions Boss 超出后排', () => {
-    it('Boss 数量超过后排位置时 col 回退为 0', () => {
-      // 覆盖 useInitiative.ts 第 48 行：backSlots.shift() ?? 0 falsy 分支
+    it('Boss 数量超过后排位置时溢到前排，不再与首个 Boss 同格（P20-013）', () => {
+      // 旧实现为 `backSlots.shift() ?? 0`：第 4 个 Boss 会回退到 {back, col:0}，
+      // 与首个 Boss 同格（渲染重叠 + 被误判为该格单位）。
+      // 现与召唤路径共用 pickEnemySlot，后排满后按 ['back','front'] 继续找空位。
       const state = makeStateMock();
       const init = useInitiative(state, makeLogMock(), makeMockCtx(), makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
 
@@ -1578,8 +1658,16 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
 
       init.assignEnemyPositions(bosses);
 
-      // 第 4 个 Boss 的 col 回退为 0（backSlots 已空，?? 0）
-      expect(state.enemyPositions.value['boss3']).toEqual({ row: 'back', col: 0 });
+      const positions = state.enemyPositions.value;
+      // 前 3 个 Boss 依次占后排 0/1/2
+      expect(positions['boss0']).toEqual({ row: 'back', col: 0 });
+      expect(positions['boss1']).toEqual({ row: 'back', col: 1 });
+      expect(positions['boss2']).toEqual({ row: 'back', col: 2 });
+      // 第 4 个 Boss 溢到前排，不再与 boss0 同格
+      expect(positions['boss3']).toEqual({ row: 'front', col: 0 });
+      // 不变量：任意两个单位的站位不重复
+      const slots = Object.values(positions).map(p => `${p.row}:${p.col}`);
+      expect(new Set(slots).size).toBe(slots.length);
     });
 
     it('前排和后排都满时第 7 个普通敌人不分配位置', () => {

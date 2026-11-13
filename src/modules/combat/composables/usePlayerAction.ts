@@ -38,6 +38,8 @@ import {
   type EffectType,
   // P19-015：驱散的增益/减益分类与 UI 展示共用 effects 层的单一分类来源
   isBuffEffectType,
+  // P20-023：战斗日志面向玩家，效果类型必须渲染成中文名，不得直插英文枚举
+  getEffectTypeName,
 } from '../effects';
 import { rollPlayerCrit } from './helpers/critCalc';
 import { usePlayerSkill } from './usePlayerSkill';
@@ -324,7 +326,7 @@ export function usePlayerAction(
           targetType: p.target === 'enemy' ? 'enemy' : 'player',
           targetId: p.target === 'enemy' ? target.id : 'player',
           targetName: p.target === 'enemy' ? target.name : ctx.character.name,
-          message: `天赋触发：${p.effectType}`,
+          message: `天赋触发：${getEffectTypeName(p.effectType)}`,
         });
       }
     }

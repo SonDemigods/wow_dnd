@@ -60,6 +60,7 @@ const bossCreateFnMock = vi.fn();
 import { enemyDbService } from '@/modules/enemy/db';
 import { createEnemyInstance, calculateEnemyDamage } from '@/modules/enemy/service';
 import { useEnemyStore, setBossCreateFn } from '@/modules/enemy/store';
+import { ENEMY_HEAL_HP_RATIO } from '@/config/combat';
 
 // ==================== 测试数据构造 helper ====================
 
@@ -402,7 +403,12 @@ describe('useEnemyStore - 敌人 Store', () => {
       expect(store.getCooldownRemaining('e1', 'sk-1')).toBe(3);
     });
 
-    it('治疗技能：恢复 hp，damage 为负值', () => {
+    /**
+     * P20-033①：治疗量口径单源化——以技能配置的 `effect.value` 为权威，
+     * 缺省/为 0 才回落到 `maxHp × ENEMY_HEAL_HP_RATIO`；`coefficient` 不参与治疗量。
+     * 旧实现完全忽略 `effect.value`，`soul_drain` 配的 25 白配。
+     */
+    it('治疗技能：按技能配置的 effect.value 回血，damage 为负值（P20-033①）', () => {
       const store = useEnemyStore();
       store.$patch({
         enemiesCache: { e1: makeEnemyInstance({ id: 'e1', hp: 30, maxHp: 100, magicAttack: 10, skillPool: ['sk-1'] }) },
@@ -414,8 +420,39 @@ describe('useEnemyStore - 敌人 Store', () => {
       const result = store.useSkill('e1', 'sk-1');
       expect(result.success).toBe(true);
       expect(result.isHeal).toBe(true);
-      expect(result.damage).toBeLessThanOrEqual(0);
-      expect(store.enemiesCache['e1'].hp).toBeGreaterThan(30);
+      // 配置 value=20 → 回 20（旧实现会回 100×15%=15，配置被忽略）
+      expect(result.damage).toBe(-20);
+      expect(store.enemiesCache['e1'].hp).toBe(50);
+    });
+
+    it('治疗技能：未配置 effect.value 时回落 maxHp × ENEMY_HEAL_HP_RATIO（P20-033①）', () => {
+      const store = useEnemyStore();
+      store.$patch({
+        enemiesCache: { e1: makeEnemyInstance({ id: 'e1', hp: 30, maxHp: 200, skillPool: ['sk-1'] }) },
+      });
+      skillStoreMocks.getSkill.mockReturnValue(
+        makeSkill({ id: 'sk-1', type: 'health_restore', cooldown: 1, effect: { type: 'health_restore', value: 0 } })
+      );
+
+      const result = store.useSkill('e1', 'sk-1');
+
+      expect(result.damage).toBe(-Math.floor(200 * ENEMY_HEAL_HP_RATIO));
+      expect(store.enemiesCache['e1'].hp).toBe(30 + Math.floor(200 * ENEMY_HEAL_HP_RATIO));
+    });
+
+    it('治疗技能：治疗量不超过缺失生命（不溢出治疗，P20-033①）', () => {
+      const store = useEnemyStore();
+      store.$patch({
+        enemiesCache: { e1: makeEnemyInstance({ id: 'e1', hp: 95, maxHp: 100, skillPool: ['sk-1'] }) },
+      });
+      skillStoreMocks.getSkill.mockReturnValue(
+        makeSkill({ id: 'sk-1', type: 'health_restore', cooldown: 1, effect: { type: 'health_restore', value: 40 } })
+      );
+
+      const result = store.useSkill('e1', 'sk-1');
+
+      expect(result.damage).toBe(-5);
+      expect(store.enemiesCache['e1'].hp).toBe(100);
     });
 
     it('buff 技能：返回 buffs 列表', () => {

@@ -433,18 +433,112 @@ export function useEnemyAction(
   // ==================== P0-3：嘲讽与宠物承伤 ====================
 
   /**
-   * 选择敌人攻击目标（P0-3）
+   * 玩家方参战单位标识（P20-016② / P20-033②）
+   *
+   * 玩家方只有两种单位：玩家本体与唯一出战宠物（宠物系统同时只允许一只出战）。
+   */
+  type PlayerSideUnit = 'player' | 'pet';
+
+  /**
+   * 玩家方参战单位集合 —— 单一口径（P20-016② / P20-033② 修复）
+   *
+   * 缺陷：敌方"范围/蓄力/全场"类攻击原先在本文件里各自手写"打谁"——
+   * `aoeNextAttack`（Boss `aoe_attack` 机制）、`charging`（`charge_attack` 机制）两条分支
+   * 直接 `applyEnemyDamageToPlayer`，既绕过单体路径的目标选择器（宠物 `taunt` 在最疼的一回合
+   * 完全失效），也永不命中宠物；`targetType:'all_enemies'` 的敌方技能同样只结算玩家单体。
+   * 而玩家侧 AOE 是会命中宠物的，敌我口径不对称。
+   *
+   * "玩家方有谁"原先散落 4 处各写一遍，现统一由本函数给出：存活出战宠物存在时
+   * 玩家方 = 玩家 + 宠物。单体（`selectEnemyAttackTarget`）在集合内挑一个，
+   * 范围（`applyEnemyAoeToPlayerSide`）对集合全体各结算一次。
+   */
+  function getPlayerSideUnits(): PlayerSideUnit[] {
+    return pet?.petStore.hasActivePet && pet.petStore.activePet ? ['player', 'pet'] : ['player'];
+  }
+
+  /** 玩家方承伤单位的日志称呼（同一份集合渲染成文案，避免每条日志各写一遍） */
+  function describePlayerSideUnits(units: readonly PlayerSideUnit[]): string {
+    return units.includes('pet') ? `${ctx.character.name} 与其宠物` : ctx.character.name;
+  }
+
+  /**
+   * 选择敌人攻击目标（P0-3；P20-016② 收口到玩家方单位集合）
    *
    * 规则：
-   * 1. 未注入宠物系统或宠物不在场 → 'player'
+   * 1. 未注入宠物系统或宠物不在场 → 'player'（集合里只有玩家）
    * 2. 敌人效果容器带 `taunt`（嘲讽）且宠物存活 → 'pet'（强制）
    * 3. 无嘲讽时按 ENEMY_ATTACK_PET_CHANCE 概率转火宠物
    */
-  function selectEnemyAttackTarget(e: EnemyInstance): 'player' | 'pet' {
-    if (!pet?.petStore.hasActivePet || !pet.petStore.activePet) return 'player';
+  function selectEnemyAttackTarget(e: EnemyInstance): PlayerSideUnit {
+    if (!getPlayerSideUnits().includes('pet')) return 'player';
     const container = enemyEffects.value[e.id];
     if (container && hasEffect(container, 'taunt')) return 'pet';
     return enemyRollRng.bool(ENEMY_ATTACK_PET_CHANCE) ? 'pet' : 'player';
+  }
+
+  /**
+   * 敌方范围伤害对玩家方全体单位各结算一次（P20-016② / P20-033② 修复）
+   *
+   * 每个单位各自过一次判定并复用既有承伤管线，不在此重复实现任何结算规则：
+   * - 玩家：按玩家面板 `dodgeChance` 判闪避，命中走 `applyEnemyDamageToPlayer`
+   *   （站位减伤、被动/形态减伤、护盾吸收、死亡结算都在管线内）
+   * - 宠物：与单体路径同口径——**宠物不参与闪避判定**，直接走 `applyEnemyDamageToPet`
+   *
+   * @param e - 施放的敌人
+   * @param perUnitDamage - 单个单位承伤基数（范围倍率由调用方在此之前乘好）
+   * @param damageType - 伤害类型（物理 / 魔法）
+   * @param options.skill - 技能来源（技能类范围攻击传，普攻变体不传）
+   * @param options.label - 日志中的攻击名称（如"范围攻击"/"蓄力重击"）
+   * @returns 汇总：总伤害、任一单位暴击、命中单位数、玩家方单位总数、是否被全体闪避
+   */
+  function applyEnemyAoeToPlayerSide(
+    e: EnemyInstance,
+    perUnitDamage: number,
+    damageType: DamageType,
+    options: { skill?: { id: string; name: string }; label: string },
+  ): { totalDamage: number; anyCrit: boolean; hitCount: number; unitCount: number; allDodged: boolean } {
+    const { skill, label } = options;
+    const units = getPlayerSideUnits();
+    let totalDamage = 0;
+    let anyCrit = false;
+    let hitCount = 0;
+
+    for (const unit of units) {
+      if (unit === 'pet') {
+        const petCrit = rollCritical(toCritProbability(e.critChance), enemyRollRng);
+        const { actualDamage } = applyEnemyDamageToPet(e, perUnitDamage, skill, damageType, petCrit);
+        totalDamage += actualDamage;
+        anyCrit = anyCrit || petCrit;
+        hitCount++;
+        continue;
+      }
+
+      const isDodge = rollDodge(ctx.character.attributes.dodgeChance / 100);
+      if (isDodge) {
+        addCombatLog({
+          actorType: 'enemy', actorId: e.id, actorName: e.name,
+          eventType: 'combat_miss', targetType: 'player', targetId: 'player',
+          targetName: ctx.character.name, skillId: skill?.id, skillName: skill?.name,
+          isCrit: false, isDodge: true,
+          message: `${e.name} 的${label}被 ${ctx.character.name} 闪避了！`
+        });
+        eventBus.emit(GameEvents.COMBAT_DODGE, {
+          attackerName: e.name, dodgerName: ctx.character.name, dodgerType: 'player'
+        });
+        continue;
+      }
+
+      const isCrit = rollCritical(toCritProbability(e.critChance), enemyRollRng);
+      const { actualDamage } = applyEnemyDamageToPlayer(e, perUnitDamage, skill, damageType, isCrit);
+      totalDamage += actualDamage;
+      anyCrit = anyCrit || isCrit;
+      hitCount++;
+    }
+
+    return {
+      totalDamage, anyCrit, hitCount, unitCount: units.length,
+      allDodged: hitCount === 0
+    };
   }
 
   /**
@@ -576,10 +670,39 @@ export function useEnemyAction(
   /**
    * 敌人使用技能攻击（内部方法）
    * @param damage - 技能伤害值
-   * @param skill - 技能信息（含可选 type 字段，用于决定伤害类型）
+   * @param skill - 技能信息（含可选 type 字段，用于决定伤害类型；
+   *   含可选 targetType 字段，'all_enemies' 走玩家方全体结算）
    * @param e - 执行攻击的敌人
    */
-  function enemyAttackWithSkill(damage: number, skill: { id: string; name: string; type?: string }, e: EnemyInstance): CombatActionResult {
+  function enemyAttackWithSkill(
+    damage: number,
+    skill: { id: string; name: string; type?: string; targetType?: 'single' | 'all_enemies' | 'self' | 'ally' },
+    e: EnemyInstance
+  ): CombatActionResult {
+    // P20-033② 修复：`targetType === 'all_enemies'` 的敌方技能（`dragon_breath` / `whirlwind`
+    // / `soul_shatter` / `shadow_aos` 等 10 个）原先与单体技能走同一条结算路径，
+    // 既不识别 targetType，也不吃 `ENEMY_AOE_DAMAGE_MULTIPLIER`（而敌方普攻变体的范围攻击会吃），
+    // 于是玩家带宠物时敌方全场技能只造成约 50% 的"应有的总输出"，玩家侧多单位反而占便宜。
+    // 现按玩家方单位集合全体结算，并补上与普攻变体同一范围倍率口径。
+    if (skill.targetType === 'all_enemies') {
+      const damageType = mapSkillTypeToDamageType(skill.type);
+      const aoePerUnit = Math.round(damage * ENEMY_AOE_DAMAGE_MULTIPLIER);
+      const aoe = applyEnemyAoeToPlayerSide(e, aoePerUnit, damageType, { skill, label: skill.name });
+      const targets = describePlayerSideUnits(getPlayerSideUnits());
+      addCombatLog({
+        actorType: 'system', actorId: 'system', actorName: '系统',
+        eventType: 'combat_event', isCrit: aoe.anyCrit, isDodge: aoe.allDodged,
+        message: aoe.allDodged
+          ? `${e.name} 的 ${skill.name} 被${targets}全部闪避！`
+          : `${e.name} 的 ${skill.name} 命中 ${aoe.hitCount}/${aoe.unitCount} 个玩家方单位，共造成 ${aoe.totalDamage} 点伤害！`
+      });
+      return {
+        success: true, type: 'skill', damage: aoe.totalDamage, isCrit: aoe.anyCrit,
+        isDodge: aoe.allDodged || undefined,
+        message: aoe.allDodged ? `你闪避了敌人的 ${skill.name}！` : `${e.name} 使用 ${skill.name}！`
+      };
+    }
+
     // P0-3：嘲讽/概率目标选择，技能攻击同样尊重宠物目标
     if (selectEnemyAttackTarget(e) === 'pet') {
       const damageType = mapSkillTypeToDamageType(skill.type);
@@ -666,41 +789,28 @@ export function useEnemyAction(
       const rawDamage = ctx.enemy.calculateDamage(e);
       // P3-147：敌方 AOE 倍率从 1.3（反向加强）改为 0.8（与玩家 0.7 对齐，略高保留 Boss 威胁感）
       const aoeDamage = Math.round(rawDamage * ENEMY_AOE_DAMAGE_MULTIPLIER);
-
-      // 检查玩家闪避
-      const dodgeChance = ctx.character.attributes.dodgeChance / 100;
-      const isDodge = rollDodge(dodgeChance);
-
-      if (isDodge) {
-        addCombatLog({
-          actorType: 'enemy', actorId: e.id, actorName: e.name,
-          eventType: 'combat_miss', targetType: 'player', targetId: 'player',
-          targetName: ctx.character.name, isCrit: false, isDodge: true,
-          message: `${e.name} 的范围攻击被 ${ctx.character.name} 闪避了！`
-        });
-        eventBus.emit(GameEvents.COMBAT_DODGE, {
-          attackerName: e.name, dodgerName: ctx.character.name, dodgerType: 'player'
-        });
-        return { success: true, type: 'attack', isDodge: true, message: '你闪避了敌人的范围攻击！' };
-      }
-
       // P3-169：根据敌人攻击类型传入正确的 damageType
       const aoeDamageType: DamageType = e.attackType === 'magical' ? 'magical' : 'physical';
-      // P15-701 修复：范围攻击属于普攻变体，同样走敌人暴击判定，避免暴击链路在此断档
-      const isAoeCrit = rollCritical(toCritProbability(e.critChance), enemyRollRng);
-      // 通过管线统一处理伤害（含护盾吸收 + 攻防修正 + 日志）
-      const { actualDamage: actualAoeDamage } = applyEnemyDamageToPlayer(e, aoeDamage, undefined, aoeDamageType, isAoeCrit);
+
+      // P20-016② 修复：原实现只 `applyEnemyDamageToPlayer` 打玩家单体，"范围攻击"名不副实
+      // ——既不命中宠物（玩家侧 AOE 却会打宠物，敌我对称性被破坏），也让宠物的 `taunt`
+      // 在 Boss 最疼的一回合完全失效。现按玩家方单位集合全体结算。
+      const aoe = applyEnemyAoeToPlayerSide(e, aoeDamage, aoeDamageType, { label: '范围攻击' });
+      const aoeTargets = describePlayerSideUnits(getPlayerSideUnits());
 
       // 补充 AOE 特殊日志
       addCombatLog({
         actorType: 'system', actorId: 'system', actorName: '系统',
-        eventType: 'combat_event', isCrit: isAoeCrit, isDodge: false,
-        message: `${e.name} 发动范围攻击${isAoeCrit ? '（暴击）' : ''}，对 ${ctx.character.name} 造成 ${actualAoeDamage} 点伤害！`
+        eventType: 'combat_event', isCrit: aoe.anyCrit, isDodge: aoe.allDodged,
+        message: aoe.allDodged
+          ? `${e.name} 发动范围攻击，被${aoeTargets}全部闪避！`
+          : `${e.name} 发动范围攻击${aoe.anyCrit ? '（暴击）' : ''}，命中 ${aoe.hitCount}/${aoe.unitCount} 个玩家方单位，共造成 ${aoe.totalDamage} 点伤害！`
       });
 
       return {
-        success: true, type: 'attack', damage: actualAoeDamage, isCrit: isAoeCrit,
-        message: `${e.name} 发动了范围攻击！`
+        success: true, type: 'attack', damage: aoe.totalDamage, isCrit: aoe.anyCrit,
+        isDodge: aoe.allDodged || undefined,
+        message: aoe.allDodged ? '你闪避了敌人的范围攻击！' : `${e.name} 发动了范围攻击！`
       };
     }
 
@@ -710,6 +820,19 @@ export function useEnemyAction(
     if (isChargeAttack && bossInstance) {
       bossInstance.runtime.charging = false;
       const rawDamage = Math.round(ctx.enemy.calculateDamage(e) * BOSS_CHARGE_ATTACK_MULTIPLIER);
+      // P3-169：根据敌人攻击类型传入正确的 damageType
+      const chargeDamageType: DamageType = e.attackType === 'magical' ? 'magical' : 'physical';
+
+      // P20-016② 修复：蓄力攻击是"单体重击"而非范围攻击，但仍原先绕过目标选择器直接打玩家，
+      // 使宠物嘲讽在最需要挡刀的一回合失效。现与普攻同一口径走 selectEnemyAttackTarget。
+      if (selectEnemyAttackTarget(e) === 'pet') {
+        const petCrit = rollCritical(toCritProbability(e.critChance), enemyRollRng);
+        const { actualDamage: petDamage } = applyEnemyDamageToPet(e, rawDamage, undefined, chargeDamageType, petCrit);
+        return {
+          success: true, type: 'attack', damage: petDamage, isCrit: petCrit,
+          message: `${e.name} 的蓄力攻击命中你的宠物，造成 ${petDamage} 点伤害！`
+        };
+      }
 
       // 检查玩家闪避
       const dodgeChance = ctx.character.attributes.dodgeChance / 100;
@@ -728,8 +851,6 @@ export function useEnemyAction(
         return { success: true, type: 'attack', isDodge: true, message: '你闪避了敌人的蓄力攻击！' };
       }
 
-      // P3-169：根据敌人攻击类型传入正确的 damageType
-      const chargeDamageType: DamageType = e.attackType === 'magical' ? 'magical' : 'physical';
       // 与普攻同一暴击判定口径（P15-701）
       const isChargeCrit = rollCritical(toCritProbability(e.critChance), enemyRollRng);
       const { actualDamage } = applyEnemyDamageToPlayer(e, rawDamage, undefined, chargeDamageType, isChargeCrit);
@@ -796,7 +917,13 @@ export function useEnemyAction(
             const skillData = availableSkills.find(s => s.id === decision.skillId);
             return enemyAttackWithSkill(
               result.damage,
-              { id: decision.skillId, name: skillData?.name || decision.skillId, type: cachedFullSkill?.type },
+              {
+                id: decision.skillId,
+                name: skillData?.name || decision.skillId,
+                type: cachedFullSkill?.type,
+                // P20-033②：透传 targetType，'all_enemies' 技能改走玩家方全体结算
+                targetType: cachedFullSkill?.targetType,
+              },
               e
             );
           }

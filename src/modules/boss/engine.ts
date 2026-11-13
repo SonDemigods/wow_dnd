@@ -349,14 +349,20 @@ export function processBossPhaseMechanics(boss: BossInstance, phase: BossPhase, 
  * 应用阶段属性乘数到 Boss 实例
  *
  * 阶段切换时调用，将 statMultipliers 中的倍率应用到 Boss 的战斗属性上。
- * 未配置的乘数不会修改对应属性。写入的是 boss.base 上的可选字段（如 physicalAttack），
- * 而非 Stats（六维属性），因此无需 as any 转换。
+ * 写入的是 boss.base 上的可选字段（如 physicalAttack），而非 Stats（六维属性），
+ * 因此无需 as any 转换。
+ *
+ * P20-015① 修复：**每次阶段切换都按 `originalBaseStats` 快照重算四项基础属性**，
+ * 原实现在 `!phase.statMultipliers` 时直接 `return`，而所有 Boss 的基础阶段
+ * （`hpThreshold: 0`）都不配 statMultipliers —— 于是"切回基础阶段"这条路径根本没进函数，
+ * 上一阶段的倍率（如巨魔战王 0.4 阶段的 `physicalAttack × 1.3`）永久留在 `boss.base` 上，
+ * 阶段机制从"递进难度"退化成"一次性永久增益"，玩家还能用治疗把血线抬过阈值来反复
+ * 消耗阶段倍率。现改为：本阶段配了乘数就按乘数算，没配就还原为快照原值。
  *
  * @param boss - 组合式 Boss 实例（boss.base 战斗属性被原地修改）
  * @param phase - 目标阶段配置
  */
 export function applyPhaseStats(boss: BossInstance, phase: BossPhase): void {
-  if (!phase.statMultipliers) return;
   const m = phase.statMultipliers;
 
   // P7-021 修复：首次调用时保存原始 base 属性快照，后续基于快照重算，防止阶段切换累积连乘
@@ -370,11 +376,16 @@ export function applyPhaseStats(boss: BossInstance, phase: BossPhase): void {
   }
   const orig = boss.runtime.originalBaseStats;
 
-  // P6-006 修复：改用 !== undefined 判断，允许配置乘数 0（用于清零属性）
-  if (m.physicalAttack !== undefined) boss.base.physicalAttack = Math.round((orig.physicalAttack ?? 10) * m.physicalAttack);
-  if (m.magicAttack !== undefined) boss.base.magicAttack = Math.round((orig.magicAttack ?? 10) * m.magicAttack);
-  if (m.physicalDefense !== undefined) boss.base.physicalDefense = Math.round((orig.physicalDefense ?? 5) * m.physicalDefense);
-  if (m.magicDefense !== undefined) boss.base.magicDefense = Math.round((orig.magicDefense ?? 5) * m.magicDefense);
+  // P6-006 修复：用 !== undefined 判断，允许配置乘数 0（用于清零属性）
+  // P20-015①：乘数缺省时回落快照原值（而非"跳过不改"），否则回退到基础阶段清不掉上一阶段倍率
+  if (m?.physicalAttack !== undefined) boss.base.physicalAttack = Math.round((orig.physicalAttack ?? 10) * m.physicalAttack);
+  else boss.base.physicalAttack = orig.physicalAttack ?? 10;
+  if (m?.magicAttack !== undefined) boss.base.magicAttack = Math.round((orig.magicAttack ?? 10) * m.magicAttack);
+  else boss.base.magicAttack = orig.magicAttack ?? 10;
+  if (m?.physicalDefense !== undefined) boss.base.physicalDefense = Math.round((orig.physicalDefense ?? 5) * m.physicalDefense);
+  else boss.base.physicalDefense = orig.physicalDefense ?? 5;
+  if (m?.magicDefense !== undefined) boss.base.magicDefense = Math.round((orig.magicDefense ?? 5) * m.magicDefense);
+  else boss.base.magicDefense = orig.magicDefense ?? 5;
 
   // P12-008 修复：阶段切换后重新应用狂暴倍率，防止 applyPhaseStats 从快照重算时清除 enrage 效果
   // P15-006 修复：与 enrage 执行器保持一致，两攻同步补回倍率（法系 Boss 的狂暴只挂魔攻）

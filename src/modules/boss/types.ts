@@ -305,6 +305,23 @@ export interface BossRuntimeState {
   reflectDamage?: number;
   /** 待召唤小怪数量（summon_minions 机制累加，由 combat store 消费后清零） */
   pendingSummons?: number;
+  /**
+   * 本 Boss 机制召唤物的实例 ID 列表（P20-013：同时存活召唤物的计数依据）
+   *
+   * 缺陷：召唤只校验 `count > 0`，无任何存活计数与上限，按 `intervalTurns` 无限重复，
+   * 敌方单位数无界增长。combat 层在每次召唤前按存活过滤回收死者的名额，
+   * 使「同时存活的机制召唤物」受 `MAX_ALIVE_BOSS_SUMMONS` 约束。
+   */
+  summonedEnemyIds?: string[];
+  /**
+   * 已触发过「阶段转换演出」的阶段索引（P20-015②：同一阶段只演一次）
+   *
+   * 缺陷：`phaseIndex` 按当前血量比实时定位，`BOSS_HALF_HEAL_CHANCE` 半血治疗与
+   * `regenerate` 技能能把血线抬回阈值之上，于是同一阶段被反复判定为"刚进入"，
+   * 【阶段转换】日志、阶段台词与 `transitionEffect` 特效反复重播。
+   * combat 层在阶段转换演出前查此列表，重复进入同一阶段只同步属性与 AI 策略。
+   */
+  triggeredPhaseIndexes?: number[];
   /** 下次攻击是否为 AOE（aoe_attack 机制标记，攻击后由 combat store 清除） */
   aoeNextAttack?: boolean;
   /** 待召唤精英怪标记（summon_elite 机制设置，由 useBossMechanics.applyMechanicEffect 消费） */

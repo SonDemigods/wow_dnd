@@ -31,6 +31,7 @@ import {
   unlockPet as unlockPetFn,
   lockPet as lockPetFn,
   getPetDefinition,
+  filterPetIdsByOwner,
   getSummonablePetDefinitions,
   getGrowth,
   getPetLevel,
@@ -40,6 +41,14 @@ import {
 } from './service';
 import { WARLOCK_PETS } from './warlockPets';
 import { HUNTER_PETS } from './hunterPets';
+
+/**
+ * 默认所有者职业（宠物系统无人物归属时的兜底值）
+ *
+ * P20-009：只有 `resetForCharacter`（换一整套养成）会把它写回状态；
+ * 战斗级 `reset()` 属于「一场战斗结束」，owner 是角色级数据，不得用该兜底值覆盖。
+ */
+const DEFAULT_PET_OWNER: PetOwner = 'warlock';
 
 /**
  * 术士召唤系统 Store
@@ -61,7 +70,7 @@ export const usePetStore = defineStore('warlock-pets', () => {
   /** 当前主人等级（用于创建宠物实例） */
   const currentLevel = ref<number>(1);
   /** 当前所有者职业（决定加载哪套宠物数据） */
-  const currentOwner = ref<PetOwner>('warlock');
+  const currentOwner = ref<PetOwner>(DEFAULT_PET_OWNER);
   /**
    * 宠物养成数据（P2-1：经验/额外等级/亲密度，长线数据）
    *
@@ -148,29 +157,30 @@ export const usePetStore = defineStore('warlock-pets', () => {
   // ============================================================
 
   /**
-   * 初始化宠物系统
+   * 初始化宠物系统（一场战斗开始）
    *
    * 根据主人职业加载对应的宠物数据（术士/猎人）。
    *
    * P14-203 修复：保留已解锁宠物，不覆盖为默认值。
-   * 天赋解锁的宠物在 initialize 后重新应用（startCombat 中已处理），
-   * 但 initialize 本身不应静默清除已解锁列表。
+   * P20-009 修复：解锁列表属角色级长线数据（exportPetData 落库），此处按「本职业默认列表
+   * ∪ 既有解锁中属于本职业的部分」重建，不再以 `previousOwner === owner` 作为保留前提——
+   * 一旦 owner 与解锁列表短暂不一致（如角色切换未走 resetForCharacter、存档含历史脏数据），
+   * 旧实现会把整份既有解锁直接丢弃，天赋解锁与驯服所得（boar / cat）逐场丢失。
+   * 跨职业时按 owner 过滤，既保留本职业已有解锁，也不把上一职业的解锁写进本角色存档。
    *
    * @param level - 主人等级
    * @param logFn - 战斗日志回调（可选）
    * @param owner - 所有者职业（默认 'warlock'，猎人传 'hunter'）
    */
-  function initialize(level: number, logFn?: (message: string) => void, owner: PetOwner = 'warlock'): void {
+  function initialize(level: number, logFn?: (message: string) => void, owner: PetOwner = DEFAULT_PET_OWNER): void {
     const previousUnlocked = state.value.unlockedPets;
-    const previousOwner = currentOwner.value;
     currentOwner.value = owner;
     state.value = createInitialPetState(owner);
-    // P14-203：恢复已解锁宠物（天赋解锁的不被覆盖），仅保留属于当前 owner 的宠物
-    if (previousOwner === owner && previousUnlocked.length > 0) {
-      for (const petId of previousUnlocked) {
-        if (!state.value.unlockedPets.includes(petId)) {
-          state.value = unlockPetFn(state.value, petId);
-        }
+    // P20-009：按定义表归属过滤，属于本 owner 的既有解锁（天赋解锁 / 驯服所得）无条件保留，
+    // 不属于本 owner 的一律丢弃（顺带清理历史存档里的跨职业脏数据）
+    for (const petId of filterPetIdsByOwner(previousUnlocked, owner)) {
+      if (!state.value.unlockedPets.includes(petId)) {
+        state.value = unlockPetFn(state.value, petId);
       }
     }
     currentLevel.value = level;
@@ -183,15 +193,19 @@ export const usePetStore = defineStore('warlock-pets', () => {
   }
 
   /**
-   * 重置宠物系统（战斗结束时调用）
+   * 重置宠物系统（一场战斗结束时调用）
    *
-   * 同时重置 currentOwner 为默认值 'warlock'，防止角色切换后
-   * 上一职业的宠物数据残留（如从术士切到猎人时仍显示术士宠物）。
-   * startCombat 中的 initialize 会根据当前职业重新设置正确的 owner。
+   * P20-009 修复：只清「本场态」（激活宠物、重召冷却、主人等级、日志回调），
+   * owner 与已解锁列表属角色级数据，原实现在此硬编码 `currentOwner='warlock'` 并按术士
+   * 默认列表重建解锁列表，导致：
+   * 1. 猎人每打完一场 owner 被改成 warlock，下一场 initialize 判为「跨职业」不再恢复旧解锁，
+   *    天赋解锁与驯服所得（boar / cat）逐场丢失；
+   * 2. 战斗结束到下一次 importPetData 之间的任一 persistCharacter，会经 exportPetData
+   *    把术士默认解锁列表写进猎人存档并固化。
+   * owner 与解锁列表的归属变更只发生在 initialize（进场）与 resetForCharacter（换角色）。
    */
   function reset(): void {
-    currentOwner.value = 'warlock';
-    state.value = createInitialPetState('warlock');
+    state.value = { ...state.value, activePet: null, resummonCooldown: 0 };
     currentLevel.value = 1;
     logCallback.value = null;
   }
@@ -199,15 +213,18 @@ export const usePetStore = defineStore('warlock-pets', () => {
   /**
    * 角色级重置（P19-007：装配层 dispose / 角色切换时调用）
    *
-   * 与 `reset()` 的分工：`reset()` 是「一场战斗结束」的重置，**必须保留**养成数据
-   * （`growth` / `lastParticipated`），否则战斗结束到下一次 `importPetData` 之间的任何
-   * `persistCharacter` 都会把空养成写回存档，养成永久丢失。
+   * 与 `reset()` 的分工：`reset()` 是「一场战斗结束」的重置，**必须保留**角色级数据
+   * （`growth` / `lastParticipated` / `currentOwner` / 已解锁列表），否则战斗结束到下一次
+   * `importPetData` 之间的任何 `persistCharacter` 都会把空养成、术士默认解锁写回当前角色存档。
    *
-   * 角色切换属于「换了一整套养成」，养成数据必须一并清空——否则 `petStore` 单例把上一角色
-   * 的亲密度 / 经验 / `bonusLevel` 原样带给新角色，并经 provider 写进新角色的存档行，污染永久化。
+   * 角色切换属于「换了一整套养成」，角色级数据必须一并清空——否则 `petStore` 单例把上一角色
+   * 的亲密度 / 经验 / `bonusLevel` / 解锁列表原样带给新角色，并经 provider 写进新角色的存档行，
+   * 污染永久化。解锁列表清空而非回填默认值：新角色的默认列表由其职业在 `initialize` 时给出，
+   * 天赋解锁与驯服所得由 `importPetData` 恢复。
    */
   function resetForCharacter(): void {
-    reset();
+    clear();
+    currentOwner.value = DEFAULT_PET_OWNER;
     growth.value = {};
     lastParticipated.value = null;
   }

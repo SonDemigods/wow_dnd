@@ -6,8 +6,9 @@
  * 2. Getters：activePet / hasActivePet / unlockedPets / allPets /
  *    activePetDefinition / activePetSoulShardCost
  * 3. Actions：
- *    - initialize（warlock 默认 / hunter 加载猎人物 / 传 logFn）
- *    - reset（清空状态）
+ *    - initialize（warlock 默认 / hunter 加载猎人物 / 传 logFn / 按 owner 过滤保留解锁）
+ *    - reset（只清本场态，owner 与解锁列表属角色级数据不受影响，P20-009）
+ *    - resetForCharacter（角色切换连 owner / 解锁列表 / 养成一并清空，P20-009）
  *    - setLogCallback / updateLevel
  *    - unlockPet / lockPet（锁定激活宠物时一并解散）
  *    - canSummon（解锁 / 资源 / 已有激活）
@@ -133,7 +134,7 @@ describe('usePetStore 宠物召唤 Store', () => {
   // ============================================================
 
   describe('reset', () => {
-    it('清空状态并恢复默认等级', () => {
+    it('清空本场态并恢复默认等级，owner 与解锁列表属角色级数据不受影响', () => {
       store.initialize(15, undefined, 'hunter');
       store.updateLevel(20);
       store.unlockPet('cat');
@@ -142,10 +143,12 @@ describe('usePetStore 宠物召唤 Store', () => {
       store.reset();
 
       expect(store.currentLevel).toBe(1);
-      // reset 重置 currentOwner 为默认 warlock，防止角色切换后残留旧数据
-      expect(store.currentOwner).toBe('warlock');
-      expect(store.state.unlockedPets).toEqual(['imp', 'voidwalker']);
       expect(store.activePet).toBeNull();
+      // P20-009 修复：原断言（reset 把 owner 回写 warlock、解锁列表回写术士默认）正是缺陷本体，
+      // 与新契约「战斗级 reset 不得改写 owner 与角色级解锁列表」直接冲突，按新契约改写为：
+      // owner 与解锁列表由 initialize / resetForCharacter 管理，reset 只清本场态
+      expect(store.currentOwner).toBe('hunter');
+      expect(store.state.unlockedPets).toEqual(['wolf', 'bear', 'cat']);
     });
 
     it('清空已注入的日志回调', () => {
@@ -155,6 +158,151 @@ describe('usePetStore 宠物召唤 Store', () => {
       const ok = store.summon('imp', 10);
       expect(ok).toBe(true);
       expect(logFn).not.toHaveBeenCalled();
+    });
+  });
+
+  // ============================================================
+  // P20-009：owner 与解锁列表的角色级归属
+  // ============================================================
+
+  describe('P20-009：owner 与解锁列表的角色级归属', () => {
+    it('战斗结束（reset）不改变 owner：猎人打完一场仍是 hunter', () => {
+      // Arrange
+      store.initialize(10, undefined, 'hunter');
+      store.summon('wolf', 100);
+
+      // Act
+      store.reset();
+
+      // Assert
+      expect(store.currentOwner).toBe('hunter');
+    });
+
+    it('同 owner 连打两场：已解锁列表（含驯服所得 boar）逐场保留', () => {
+      // Arrange：第一场——驯服所得野猪（onCombatEnd 驯服链路写入的就是 unlockPet 同一入口）
+      store.initialize(10, undefined, 'hunter');
+      store.unlockPet('boar');
+      store.summon('boar', 100);
+      store.onCombatEnd(200, true);
+
+      // Act：第一场结束 → 第二场开始
+      store.reset();
+      store.initialize(10, undefined, 'hunter');
+
+      // Assert
+      expect(store.state.unlockedPets).toEqual(['wolf', 'bear', 'boar']);
+    });
+
+    it('驯服所得宠物跨三场战斗不丢失（含落库口径）', () => {
+      // Arrange：随机源固定为 0 → tameChance(0.35) 必中，保证断言确定性
+      const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
+      store.initialize(10, undefined, 'hunter');
+      store.summon('wolf', 100);
+
+      // Act & Assert：连续三场，每场结束即落库（exportPetData 即 persistCharacter 的数据源）
+      for (let battle = 1; battle <= 3; battle++) {
+        store.onCombatEnd(200, true, ['mob_boar']);
+        store.reset();
+        store.initialize(10, undefined, 'hunter');
+        expect(store.exportPetData().unlockedPets).toContain('boar');
+      }
+      expect(store.exportPetData().unlockedPets).toEqual(['wolf', 'bear', 'boar']);
+      randomSpy.mockRestore();
+    });
+
+    it('战斗结束后立即落库不再写入术士默认解锁列表', () => {
+      // Arrange
+      store.initialize(10, undefined, 'hunter');
+      store.unlockPet('devilsaur');
+      store.summon('wolf', 100);
+
+      // Act：战斗结束，窗口内触发 persistCharacter
+      store.reset();
+
+      // Assert：落库的是猎人自己的解锁列表，而非术士默认 ['imp', 'voidwalker']
+      expect(store.exportPetData().unlockedPets).toEqual(['wolf', 'bear', 'devilsaur']);
+    });
+
+    it('跨 owner 切换不把上一 owner 的默认列表写进本角色存档', () => {
+      // Arrange：术士打完一场
+      store.initialize(10, undefined, 'warlock');
+      store.unlockPet('succubus');
+      store.reset();
+
+      // Act：切到猎人进场
+      store.initialize(10, undefined, 'hunter');
+
+      // Assert
+      expect(store.currentOwner).toBe('hunter');
+      expect(store.state.unlockedPets).toEqual(['wolf', 'bear']);
+      expect(store.exportPetData().unlockedPets).not.toContain('imp');
+      expect(store.exportPetData().unlockedPets).not.toContain('succubus');
+    });
+
+    it('反向跨 owner（猎人 → 术士）同样只保留本职业解锁', () => {
+      store.initialize(10, undefined, 'hunter');
+      store.unlockPet('cat');
+      store.reset();
+
+      store.initialize(10, undefined, 'warlock');
+
+      expect(store.state.unlockedPets).toEqual(['imp', 'voidwalker']);
+      expect(store.exportPetData().unlockedPets).not.toContain('wolf');
+      expect(store.exportPetData().unlockedPets).not.toContain('cat');
+    });
+
+    it('解锁列表中的未知宠物 ID（存档脏数据）进场时被剔除', () => {
+      // Arrange：importPetData 的解锁列表是 string[]，历史存档可能写入已不存在的 ID
+      store.importPetData({ unlockedPets: ['imp', 'voidwalker', 'mob_wolf'], growth: {}, lastPetType: null });
+      expect(store.state.unlockedPets).toContain('mob_wolf');
+
+      // Act
+      store.initialize(10, undefined, 'warlock');
+
+      // Assert：无定义表的 ID 归属未知，一律剔除，避免继续落库或被召唤链路取到空定义
+      expect(store.state.unlockedPets).toEqual(['imp', 'voidwalker']);
+    });
+
+    it('owner 标记滞后于解锁列表时（历史脏存档）仍保留本职业解锁', () => {
+      // Arrange：读档链路先恢复解锁列表，此时 currentOwner 仍是默认的 warlock
+      store.importPetData({
+        unlockedPets: ['wolf', 'bear', 'cat'],
+        growth: {},
+        lastPetType: null,
+      });
+      expect(store.currentOwner).toBe('warlock');
+
+      // Act：猎人进场
+      store.initialize(10, undefined, 'hunter');
+
+      // Assert：旧实现按 previousOwner !== owner 判定直接丢弃整份解锁，现按宠物归属过滤
+      expect(store.state.unlockedPets).toEqual(['wolf', 'bear', 'cat']);
+    });
+
+    it('resetForCharacter 清空解锁列表与 owner，既不残留上一角色也不回填术士默认', () => {
+      // Arrange
+      store.initialize(10, undefined, 'hunter');
+      store.unlockPet('boar');
+      store.importPetData({ unlockedPets: ['boar'], growth: {}, lastPetType: 'boar' });
+
+      // Act：角色切换
+      store.resetForCharacter();
+
+      // Assert
+      expect(store.currentOwner).toBe('warlock');
+      expect(store.state.unlockedPets).toEqual([]);
+      expect(store.exportPetData().unlockedPets).toEqual([]);
+    });
+
+    it('resetForCharacter 后新角色进场得到本职业默认列表（无上一角色残留）', () => {
+      store.initialize(10, undefined, 'hunter');
+      store.unlockPet('boar');
+      store.resetForCharacter();
+
+      store.initialize(7, undefined, 'warlock');
+
+      expect(store.state.unlockedPets).toEqual(['imp', 'voidwalker']);
+      expect(store.growth).toEqual({});
     });
   });
 

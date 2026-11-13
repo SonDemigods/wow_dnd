@@ -43,6 +43,7 @@ import {
   type IBossContext,
 } from '@/modules/combat/composables/useBossMechanics';
 import { createEmptyContainer, type EffectContainer } from '@/modules/combat/effects';
+import { MAX_ALIVE_BOSS_SUMMONS } from '@/config/combat';
 import { wrapAsBossInstance } from '@/modules/boss/service';
 import type { EnemyInstance } from '@/modules/enemy/types';
 import type { BossPhase, BossIntro, BossEnemyInstance } from '@/modules/boss/types';
@@ -61,6 +62,10 @@ function makeStateMock() {
     effectRegistry: { get: () => undefined },
     enemyPositions: ref<Record<string, { row: 'front' | 'back'; col: number }>>({}),
     enemyIds: ref<string[]>([]),
+    // P20-013：spawnMinions 会按存活敌人统计召唤物名额并先释放死者占格，
+    // 默认空列表（= 无存活召唤物，上限不生效），需要验证上限的用例自行覆盖
+    enemies: ref<unknown[]>([]),
+    pruneEnemyPositions: vi.fn(() => 0),
   } as never;
 }
 
@@ -639,6 +644,166 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
       expect(firstCall.eventType).toBe('combat_event');
       // finally 重置 pendingSummons（runtime 字段）
       expect(bossInstance.runtime.pendingSummons).toBe(0);
+    });
+
+    /**
+     * P20-013：召唤物同时存活上限 + 站位与开战布阵同源
+     *
+     * 缺陷回顾：summon_minions 只校验 count > 0，无存活计数与上限（亡者领主每 3 回合稳定 +3），
+     * 且前排满后 `backAvailableCol ?? 0` 会回落到与 Boss 同格的 {back, col:0}，
+     * 使第 7 个单位渲染重叠并被误判为后排而白拿物理减伤。
+     */
+    describe('召唤物存活上限与站位同源（P20-013）', () => {
+      /** 构造 n 个存活召唤物并登记到 runtime + state.enemies */
+      function seedAliveSummons(
+        state: { runtime?: unknown; enemies: { value: unknown[] } },
+        runtime: { summonedEnemyIds?: string[] },
+        count: number
+      ): void {
+        const ids = Array.from({ length: count }, (_, i) => `s${i}`);
+        runtime.summonedEnemyIds = [...ids];
+        state.enemies.value = ids.map(id => ({ id, hp: 10 }));
+      }
+
+      it('存活召唤物已达上限时放弃召唤，不创建小怪并写日志', async () => {
+        const state = makeStateMock();
+        const log = makeLogMock();
+        const bossCtx = makeBossCtxMock({ createMinion: vi.fn().mockResolvedValue({ id: 'm1', name: '骷髅' }) });
+        const boss = useBossMechanics(state, log, bossCtx);
+
+        const bossInstance = wrapAsBossInstance(makeBossEnemy({ name: '亡者领主' }));
+        seedAliveSummons(state, bossInstance.runtime, MAX_ALIVE_BOSS_SUMMONS);
+        bossInstance.runtime.pendingSummons = 3;
+        const phase = makePhase({ mechanics: [{ type: 'summon_minions', intervalTurns: 3 }] });
+
+        boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+        await flushPromises();
+
+        expect(bossCtx.createMinion).not.toHaveBeenCalled();
+        expect(bossCtx.rebuildInitiativeOrder).not.toHaveBeenCalled();
+        expect(state.enemyIds.value).toEqual([]);
+        const messages = log.addCombatLog.mock.calls.map(c => (c[0] as { message: string }).message);
+        expect(messages.some(m => m.includes('上限'))).toBe(true);
+      });
+
+      it('召唤物死亡后名额自动回退，死者不再占用上限', async () => {
+        const state = makeStateMock();
+        const log = makeLogMock();
+        const bossCtx = makeBossCtxMock({
+          createMinion: vi.fn()
+            .mockResolvedValueOnce({ id: 'm1', name: '骷髅A' })
+            .mockResolvedValueOnce({ id: 'm2', name: '骷髅B' })
+        });
+        const boss = useBossMechanics(state, log, bossCtx);
+
+        const bossInstance = wrapAsBossInstance(makeBossEnemy({ name: '亡者领主' }));
+        // 上限只占 2 个名额，但其中 s0 已阵亡 → 剩余名额 = 上限 - 1
+        seedAliveSummons(state, bossInstance.runtime, 2);
+        (state.enemies.value as Array<{ id: string; hp: number }>).find(e => e.id === 's0')!.hp = 0;
+        bossInstance.runtime.pendingSummons = 2;
+        const phase = makePhase({ mechanics: [{ type: 'summon_minions', intervalTurns: 3 }] });
+
+        boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+        await flushPromises();
+
+        expect(bossCtx.createMinion).toHaveBeenCalledTimes(2);
+        // 阵亡者的名额已回收，新召唤物登记在存活者之后
+        expect(bossInstance.runtime.summonedEnemyIds).toEqual(['s1', 'm1', 'm2']);
+      });
+
+      it('名额不足时只召唤可用数量，并在日志中说明实际数量', async () => {
+        const state = makeStateMock();
+        const log = makeLogMock();
+        const bossCtx = makeBossCtxMock({
+          createMinion: vi.fn().mockResolvedValue({ id: 'm1', name: '骷髅' })
+        });
+        const boss = useBossMechanics(state, log, bossCtx);
+
+        const bossInstance = wrapAsBossInstance(makeBossEnemy({ name: '亡者领主' }));
+        // 只剩 2 个名额（上限 4 - 存活 2），但本轮要求召唤 3 只
+        seedAliveSummons(state, bossInstance.runtime, MAX_ALIVE_BOSS_SUMMONS - 2);
+        bossInstance.runtime.pendingSummons = 3;
+        const phase = makePhase({ mechanics: [{ type: 'summon_minions', intervalTurns: 3 }] });
+
+        boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+        await flushPromises();
+
+        expect(bossCtx.createMinion).toHaveBeenCalledTimes(2);
+        const messages = log.addCombatLog.mock.calls.map(c => (c[0] as { message: string }).message);
+        expect(messages.some(m => m.includes('2 / 3'))).toBe(true);
+      });
+
+      it('前排占满时召唤物落到后排空格，不再与 Boss 同格', async () => {
+        const state = makeStateMock();
+        const log = makeLogMock();
+        const bossCtx = makeBossCtxMock({ createMinion: vi.fn().mockResolvedValue({ id: 'm1', name: '骷髅' }) });
+        const boss = useBossMechanics(state, log, bossCtx);
+
+        // 开战格局：Boss 固定后排 0，前排 3 格已被原生小怪占满
+        state.enemyPositions.value = {
+          boss: { row: 'back', col: 0 },
+          n0: { row: 'front', col: 0 },
+          n1: { row: 'front', col: 1 },
+          n2: { row: 'front', col: 2 },
+        };
+        const bossInstance = wrapAsBossInstance(makeBossEnemy({ name: '亡者领主' }));
+        bossInstance.runtime.pendingSummons = 1;
+        const phase = makePhase({ mechanics: [{ type: 'summon_minions', intervalTurns: 3 }] });
+
+        boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+        await flushPromises();
+
+        // 旧实现回落到 {back, col:0}（与 Boss 同格并白拿后排减伤）
+        expect(state.enemyPositions.value['m1']).toEqual({ row: 'back', col: 1 });
+      });
+
+      it('站位网格占满时放弃召唤并写日志，不产生无站位的幽灵单位', async () => {
+        const state = makeStateMock();
+        const log = makeLogMock();
+        const bossCtx = makeBossCtxMock({ createMinion: vi.fn().mockResolvedValue({ id: 'm1', name: '骷髅' }) });
+        const boss = useBossMechanics(state, log, bossCtx);
+
+        state.enemyPositions.value = {
+          b0: { row: 'back', col: 0 }, b1: { row: 'back', col: 1 }, b2: { row: 'back', col: 2 },
+          f0: { row: 'front', col: 0 }, f1: { row: 'front', col: 1 }, f2: { row: 'front', col: 2 },
+        };
+        const bossInstance = wrapAsBossInstance(makeBossEnemy({ name: '亡者领主' }));
+        bossInstance.runtime.pendingSummons = 2;
+        const phase = makePhase({ mechanics: [{ type: 'summon_minions', intervalTurns: 3 }] });
+
+        boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+        await flushPromises();
+
+        expect(bossCtx.createMinion).not.toHaveBeenCalled();
+        expect(Object.keys(state.enemyPositions.value)).toHaveLength(6);
+        const messages = log.addCombatLog.mock.calls.map(c => (c[0] as { message: string }).message);
+        expect(messages.some(m => m.includes('空位'))).toBe(true);
+      });
+
+      it('召唤失败时回滚本轮登记的名额，失败小怪不永久占用上限', async () => {
+        const state = makeStateMock();
+        const log = makeLogMock();
+        const bossCtx = makeBossCtxMock({
+          createMinion: vi.fn()
+            .mockResolvedValueOnce({ id: 'm1', name: '骷髅A' })
+            .mockRejectedValueOnce(new Error('创建失败'))
+        });
+        const boss = useBossMechanics(state, log, bossCtx);
+
+        const bossInstance = wrapAsBossInstance(makeBossEnemy({ name: '亡者领主' }));
+        bossInstance.runtime.pendingSummons = 2;
+        const phase = makePhase({ mechanics: [{ type: 'summon_minions', intervalTurns: 3 }] });
+
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+        await flushPromises();
+        errSpy.mockRestore();
+
+        // m1 已被清理（不在站位表 / enemyIds），其名额也应一并回滚
+        expect(state.enemyPositions.value['m1']).toBeUndefined();
+        expect(state.enemyIds.value).not.toContain('m1');
+        expect(bossInstance.runtime.summonedEnemyIds).toEqual([]);
+      });
     });
 
     it('召唤物种类走 params.minionId（P17-023）', async () => {

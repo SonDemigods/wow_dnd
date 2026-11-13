@@ -8,6 +8,8 @@
  * 4. rollFleeSuccess —— 逃跑判定
  * 5. generateCombatId / generateBattleLogId —— ID 生成
  * 6. isBossCombat —— Boss 战判定
+ * 7. computePositionDamageMultiplier —— 站位减伤倍率（P17-022）
+ * 8. pickEnemySlot / countFreeEnemySlots —— 3×2 站位分配（P20-013）
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
@@ -19,6 +21,8 @@ import {
   generateBattleLogId,
   isBossCombat,
   computePositionDamageMultiplier,
+  pickEnemySlot,
+  countFreeEnemySlots,
 } from '@/modules/combat/service';
 import type { EnemyInstance } from '@/modules/enemy/types';
 
@@ -152,5 +156,59 @@ describe('computePositionDamageMultiplier 站位减伤倍率（P17-022）', () =
 
   it('无站位数据时返回 1', () => {
     expect(computePositionDamageMultiplier(undefined, true, 'physical')).toBe(1);
+  });
+});
+
+/**
+ * P20-013：站位分配的单一职责入口
+ *
+ * 缺陷回顾：开战布阵（useInitiative）与 Boss 召唤（useBossMechanics）各写一份取位逻辑，
+ * 满位行为相反——前者不写位置、后者回落到 {back, col:0} 与 Boss 同格，
+ * 于是第 7 个单位起渲染重叠，并被误判为后排而白拿 20% 物理减伤。
+ */
+describe('pickEnemySlot / countFreeEnemySlots 站位分配（P20-013）', () => {
+  it('空格时按优先排从左到右分配', () => {
+    expect(pickEnemySlot([], ['front', 'back'])).toEqual({ row: 'front', col: 0 });
+    expect(pickEnemySlot([], ['back', 'front'])).toEqual({ row: 'back', col: 0 });
+  });
+
+  it('优先排内继续找空位，不跨排抢占', () => {
+    expect(pickEnemySlot([{ row: 'front', col: 0 }], ['front', 'back'])).toEqual({ row: 'front', col: 1 });
+    expect(pickEnemySlot([{ row: 'back', col: 0 }], ['back', 'front'])).toEqual({ row: 'back', col: 1 });
+  });
+
+  it('优先排占满后溢出到另一排', () => {
+    const frontFull = [{ row: 'front', col: 0 }, { row: 'front', col: 1 }, { row: 'front', col: 2 }];
+    expect(pickEnemySlot(frontFull, ['front', 'back'])).toEqual({ row: 'back', col: 0 });
+  });
+
+  it('undefined 占位不计入占用（站位表按 id 索引，可能含缺失项）', () => {
+    expect(pickEnemySlot([undefined, { row: 'front', col: 1 }], ['front', 'back'])).toEqual({ row: 'front', col: 0 });
+  });
+
+  it('网格满时返回 null —— 绝不回落到已占用的格子', () => {
+    const allSlots: Array<{ row: 'front' | 'back'; col: number }> = [];
+    for (const row of ['front', 'back'] as const) {
+      for (let col = 0; col < 3; col++) allSlots.push({ row, col });
+    }
+    expect(pickEnemySlot(allSlots, ['front', 'back'])).toBeNull();
+    expect(pickEnemySlot(allSlots, ['back', 'front'])).toBeNull();
+  });
+
+  it('重复记录同一格只算一次占用', () => {
+    const duplicated = [{ row: 'back' as const, col: 0 }, { row: 'back' as const, col: 0 }];
+    expect(pickEnemySlot(duplicated, ['back', 'front'])).toEqual({ row: 'back', col: 1 });
+    expect(countFreeEnemySlots(duplicated)).toBe(5);
+  });
+
+  it('countFreeEnemySlots 与 pickEnemySlot 口径一致：满位为 0、空格为 6', () => {
+    expect(countFreeEnemySlots([])).toBe(6);
+    expect(countFreeEnemySlots([undefined])).toBe(6);
+    const allSlots: Array<{ row: 'front' | 'back'; col: number }> = [];
+    for (const row of ['front', 'back'] as const) {
+      for (let col = 0; col < 3; col++) allSlots.push({ row, col });
+    }
+    expect(countFreeEnemySlots(allSlots)).toBe(0);
+    expect(countFreeEnemySlots(allSlots.slice(0, 4))).toBe(2);
   });
 });

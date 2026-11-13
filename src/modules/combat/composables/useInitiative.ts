@@ -11,6 +11,7 @@ import type { ICombatContext } from '../combatContext';
 import { eventBus, GameEvents } from '../../bus';
 import { processBossPhaseMechanics, applyPhaseStats } from '@/modules/boss';
 import { INITIATIVE_DEFAULT_SPEED } from '@/config/combat';
+import { pickEnemySlot, type EnemySlot } from '../service';
 import { createEmptyContainer } from '../effects';
 import type { useCombatState } from './useCombatState';
 import type { useCombatLog } from './useCombatLog';
@@ -41,32 +42,29 @@ export function useInitiative(
   /**
    * 分配敌人位置到 3×2 网格（前排 3 格 + 后排 3 格）
    * Boss 优先放在后排左侧（首位），普通敌人优先填满前排
+   *
+   * P20-013 修复：取位逻辑收口到 `pickEnemySlot`，与 Boss 召唤路径共用同一实现。
+   * 原实现在此手写 `frontSlots.shift() / backSlots.shift()`，满位时**不写入任何位置**，
+   * 而召唤路径满位时回落到 `{row:'back', col:0}` 与 Boss 同格——两处同名职责行为相反。
+   * 现两处只剩「优先填哪一排」这一个差异参数，满位一律返回 null（不写入重叠格子）。
+   *
    * @param enemiesData - 敌人数据数组
    */
   function assignEnemyPositions(enemiesData: EnemyInstance[]): void {
-    const positions: Record<string, { row: 'front' | 'back'; col: number }> = {};
-    const frontSlots: number[] = [0, 1, 2]; // 前排 3 个位置
-    const backSlots: number[] = [0, 1, 2];  // 后排 3 个位置
+    const positions: Record<string, EnemySlot> = {};
 
     // 分离 Boss 和普通敌人
     const bosses = enemiesData.filter(e => e.isBoss);
     const normals = enemiesData.filter(e => !e.isBoss);
 
-    // Boss 优先占后排左侧（首位）位置
+    // Boss 优先占后排（左侧起），普通敌人优先填满前排再溢到后排
     for (const bossEnemy of bosses) {
-      const col = backSlots.shift() ?? 0;
-      positions[bossEnemy.id] = { row: 'back', col };
+      const slot = pickEnemySlot(Object.values(positions), ['back', 'front']);
+      if (slot) positions[bossEnemy.id] = slot;
     }
-
-    // 普通敌人优先填满前排，再填后排
     for (const enemy of normals) {
-      if (frontSlots.length > 0) {
-        const col = frontSlots.shift()!;
-        positions[enemy.id] = { row: 'front', col };
-      } else if (backSlots.length > 0) {
-        const col = backSlots.shift()!;
-        positions[enemy.id] = { row: 'back', col };
-      }
+      const slot = pickEnemySlot(Object.values(positions), ['front', 'back']);
+      if (slot) positions[enemy.id] = slot;
     }
 
     state.enemyPositions.value = positions;
@@ -224,6 +222,9 @@ export function useInitiative(
 
     // 新一轮开始时，对所有效果执行一次 tick（不再每个敌人回合 tick）
     if (state.currentInitiativeIndex.value === 0) {
+      // P20-013：每轮开始释放一次死者站位记录（原 enemyPositions 只增不删，
+      // 死怪长期占格会让 3×2 网格提前占满，Boss 召唤物只能与 Boss 同格）
+      state.pruneEnemyPositions();
       tickAllEffects();
       // P3-170：tickAllEffects 可能因 DOT 击杀触发 endCombat，需在继续前检查战斗状态
       if (state.state.value !== 'fighting') return;
@@ -556,27 +557,37 @@ export function useInitiative(
             // P3-175：通过 Store action 修改，替代直接修改 e.aiStrategy
             ctx.enemy.setAiStrategy(e.id, currentPhase.aiStrategy);
           }
-          log.addCombatLog({
-            actorType: 'system', actorId: 'system', actorName: '系统',
-            eventType: 'combat_event', targetType: 'enemy', targetId: e.id,
-            targetName: e.name, isCrit: false, isDodge: false,
-            message: `【阶段转换】${e.name} 进入 "${currentPhase.name}" 阶段！`
-          });
-          // 发射阶段转换事件（UI 特效）
-          eventBus.emit(GameEvents.COMBAT_BOSS_PHASE, {
-            enemyId: e.id,
-            enemyName: e.name,
-            phaseName: currentPhase.name,
-            effect: currentPhase.transitionEffect || 'darken'
-          });
-          if (currentPhase.dialogue && currentPhase.dialogue.length > 0) {
-            for (const line of currentPhase.dialogue) {
-              log.addCombatLog({
-                actorType: 'system', actorId: 'system', actorName: e.name,
-                eventType: 'combat_event', targetType: 'enemy', targetId: e.id,
-                targetName: e.name, isCrit: false, isDodge: false,
-                message: `"${line}"`
-              });
+          // P20-015② 修复：同一阶段的转换演出只播一次。
+          // 阶段索引按当前血量比实时定位，`BOSS_HALF_HEAL_CHANCE` 半血治疗与 `regenerate`
+          // 技能会把血线抬回阈值之上，于是同一阶段被反复判为"刚进入"，【阶段转换】日志、
+          // 阶段台词与 transitionEffect 特效反复重播（玩家侧观感是 Boss 无限重申阶段台词）。
+          // 属性倍率与 AI 策略仍随当前阶段同步（那是状态对齐，不是一次性演出）。
+          const phaseIndex = phaseManager.currentPhaseIndex.value;
+          const playedPhases = bossInstance.runtime.triggeredPhaseIndexes ?? [];
+          if (!playedPhases.includes(phaseIndex)) {
+            bossInstance.runtime.triggeredPhaseIndexes = [...playedPhases, phaseIndex];
+            log.addCombatLog({
+              actorType: 'system', actorId: 'system', actorName: '系统',
+              eventType: 'combat_event', targetType: 'enemy', targetId: e.id,
+              targetName: e.name, isCrit: false, isDodge: false,
+              message: `【阶段转换】${e.name} 进入 "${currentPhase.name}" 阶段！`
+            });
+            // 发射阶段转换事件（UI 特效）
+            eventBus.emit(GameEvents.COMBAT_BOSS_PHASE, {
+              enemyId: e.id,
+              enemyName: e.name,
+              phaseName: currentPhase.name,
+              effect: currentPhase.transitionEffect || 'darken'
+            });
+            if (currentPhase.dialogue && currentPhase.dialogue.length > 0) {
+              for (const line of currentPhase.dialogue) {
+                log.addCombatLog({
+                  actorType: 'system', actorId: 'system', actorName: e.name,
+                  eventType: 'combat_event', targetType: 'enemy', targetId: e.id,
+                  targetName: e.name, isCrit: false, isDodge: false,
+                  message: `"${line}"`
+                });
+              }
             }
           }
         }

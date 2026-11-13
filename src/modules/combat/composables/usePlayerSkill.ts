@@ -26,6 +26,8 @@ import {
   type Effect,
   type EffectType,
   type DamageType,
+  // P20-023：战斗日志面向玩家，效果类型必须渲染成中文名，不得直插英文枚举
+  getEffectTypeName,
 } from '../effects';
 import { rollPlayerCrit } from './helpers/critCalc';
 // P14-010 修复：使用共享资源检查/消耗辅助函数，消除与 combat/store.ts 的重复实现
@@ -497,7 +499,7 @@ export function usePlayerSkill(
               targetType: p.target === 'enemy' ? 'enemy' : 'player',
               targetId: p.target === 'enemy' ? target.id : 'player',
               targetName: p.target === 'enemy' ? target.name : ctx.character.name,
-              message: `天赋触发：${p.effectType}`,
+              message: `天赋触发：${getEffectTypeName(p.effectType)}`,
             });
           }
         }

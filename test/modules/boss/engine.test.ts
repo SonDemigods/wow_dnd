@@ -482,7 +482,7 @@ describe('processBossPhaseMechanics', () => {
 });
 
 describe('applyPhaseStats', () => {
-  it('未配置 statMultipliers 时不修改属性', () => {
+  it('未配置 statMultipliers 时属性等于快照原值（首次调用即不改动）', () => {
     const boss = makeBoss({ physicalAttack: 100 });
     const phase: BossPhase = {
       hpThreshold: 1.0, name: 'P1', dialogue: [], aiStrategy: 'balanced', mechanics: []
@@ -590,5 +590,74 @@ describe('applyPhaseStats', () => {
     };
     applyPhaseStats(wrapAsBossInstance(boss), phase);
     expect(boss.physicalAttack).toBe(152); // round(101 * 1.5) = round(151.5) = 152
+  });
+
+  /**
+   * P20-015①：切到无 statMultipliers 的阶段（所有 Boss 的 hpThreshold:0 基础阶段）时
+   * 必须按快照还原四项基础属性。原实现在此提前 return，上一阶段倍率永久留在 base 上，
+   * 阶段机制退化为"一次性永久增益"，玩家还能靠半血治疗反复消耗阶段倍率。
+   */
+  describe('回退到无乘数阶段时还原基础属性（P20-015①）', () => {
+    const basePhase: BossPhase = {
+      hpThreshold: 0, name: '基础', dialogue: [], aiStrategy: 'balanced', mechanics: []
+    };
+    const buffedPhase: BossPhase = {
+      hpThreshold: 0.4, name: '狂暴阶段', dialogue: [], aiStrategy: 'aggressive', mechanics: [],
+      statMultipliers: { physicalAttack: 1.3, magicAttack: 2, physicalDefense: 0.5, magicDefense: 1.5 }
+    };
+
+    it('四个属性全部按 originalBaseStats 还原', () => {
+      const boss = makeBoss({ physicalAttack: 100, magicAttack: 50, physicalDefense: 40, magicDefense: 20 });
+      const instance = wrapAsBossInstance(boss);
+
+      applyPhaseStats(instance, buffedPhase);
+      expect(boss.physicalAttack).toBe(130);
+      expect(boss.magicAttack).toBe(100);
+      expect(boss.physicalDefense).toBe(20);
+      expect(boss.magicDefense).toBe(30);
+
+      applyPhaseStats(instance, basePhase);
+      expect(boss.physicalAttack).toBe(100);
+      expect(boss.magicAttack).toBe(50);
+      expect(boss.physicalDefense).toBe(40);
+      expect(boss.magicDefense).toBe(20);
+    });
+
+    it('再次进入同一乘数阶段不会连乘（仍基于快照重算）', () => {
+      const boss = makeBoss({ physicalAttack: 100 });
+      const instance = wrapAsBossInstance(boss);
+
+      applyPhaseStats(instance, buffedPhase);
+      applyPhaseStats(instance, basePhase);
+      applyPhaseStats(instance, buffedPhase);
+
+      expect(boss.physicalAttack).toBe(130);
+    });
+
+    it('回退后仍补回 enrage 倍率（狂暴不被基础阶段清掉）', () => {
+      const boss = makeBoss({ physicalAttack: 100, magicAttack: 50 });
+      const instance = wrapAsBossInstance(boss);
+      instance.runtime.enraged = true;
+      instance.runtime.enrageMultiplier = 2;
+
+      applyPhaseStats(instance, buffedPhase);
+      applyPhaseStats(instance, basePhase);
+
+      expect(boss.physicalAttack).toBe(200); // round(100 × 2)
+      expect(boss.magicAttack).toBe(100); // round(50 × 2)
+    });
+
+    it('乘数为 0 时按 0 计算（P6-006 语义保留，不被"缺省回落"吞掉）', () => {
+      const boss = makeBoss({ physicalAttack: 100 });
+      const instance = wrapAsBossInstance(boss);
+      const zeroPhase: BossPhase = {
+        hpThreshold: 0.3, name: '缴械', dialogue: [], aiStrategy: 'passive', mechanics: [],
+        statMultipliers: { physicalAttack: 0 }
+      };
+
+      applyPhaseStats(instance, zeroPhase);
+
+      expect(boss.physicalAttack).toBe(0);
+    });
   });
 });

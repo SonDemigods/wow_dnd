@@ -576,6 +576,120 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
       expect(state.bossInstances.get(enemy.id)!.runtime.aoeNextAttack).toBe(false);
     });
 
+    /**
+     * P20-016②：敌方"范围/蓄力"攻击原先绕过目标选择器直接打玩家单体，
+     * 既不命中宠物（玩家侧 AOE 却会打宠物），也让宠物嘲讽在最疼的一回合失效。
+     * 现统一走 getPlayerSideUnits()（玩家 + 存活宠物）。
+     */
+    describe('范围/蓄力攻击的玩家方单位集合（P20-016②）', () => {
+      it('宠物参战时范围攻击同时命中玩家与宠物（总伤害为两者之和）', () => {
+        const state = makeStateMock();
+        const log = makeLogMock();
+        const ctx = makeMockCtx();
+        ctx.enemy.calculateDamage.mockReturnValue(10);
+        const petMock = makePetTargetMock();
+        const action = useEnemyAction(state, log, ctx, undefined, petMock);
+
+        const enemy = makeEnemy({ id: 'e1', name: '巨龙' });
+        state.bossInstances.set(enemy.id, wrapAsBossInstance(enemy));
+        state.bossInstances.get(enemy.id)!.runtime.aoeNextAttack = true;
+        const result = action.enemyAction(enemy);
+
+        expect(result.success).toBe(true);
+        // 玩家与宠物各承 pipeResult.finalDamage=20；旧实现只算玩家 → 20
+        expect(petMock.petTakeDamage).toHaveBeenCalledTimes(1);
+        expect(result.damage).toBe(40);
+        const lastLog = log.addCombatLog.mock.calls[log.addCombatLog.mock.calls.length - 1][0];
+        expect(lastLog.message).toContain('命中 2/2');
+      });
+
+      it('玩家闪避不保护宠物：宠物仍各自过一次判定并被命中', () => {
+        vi.mocked(rollDodge).mockReturnValue(true);
+        const state = makeStateMock();
+        const log = makeLogMock();
+        const ctx = makeMockCtx();
+        ctx.enemy.calculateDamage.mockReturnValue(10);
+        const petMock = makePetTargetMock();
+        const action = useEnemyAction(state, log, ctx, undefined, petMock);
+
+        const enemy = makeEnemy({ id: 'e1', name: '巨龙' });
+        state.bossInstances.set(enemy.id, wrapAsBossInstance(enemy));
+        state.bossInstances.get(enemy.id)!.runtime.aoeNextAttack = true;
+        const result = action.enemyAction(enemy);
+
+        // 宠物与玩家不同：单体路径口径就是"宠物不参与闪避判定"，故必定承伤
+        expect(petMock.petTakeDamage).toHaveBeenCalledTimes(1);
+        expect(result.damage).toBe(20);
+        expect(result.isDodge).toBeUndefined();
+        const lastLog = log.addCombatLog.mock.calls[log.addCombatLog.mock.calls.length - 1][0];
+        expect(lastLog.message).toContain('命中 1/2');
+      });
+
+      it('蓄力攻击尊重宠物嘲讽：由宠物代为承伤', () => {
+        const state = makeStateMock();
+        const log = makeLogMock();
+        const ctx = makeMockCtx();
+        ctx.enemy.calculateDamage.mockReturnValue(10);
+        state.enemyEffects.value['e1'] = makeTauntContainer();
+        const petMock = makePetTargetMock();
+        const action = useEnemyAction(state, log, ctx, undefined, petMock);
+
+        const enemy = makeEnemy({ id: 'e1', name: '巨龙' });
+        state.bossInstances.set(enemy.id, wrapAsBossInstance(enemy));
+        state.bossInstances.get(enemy.id)!.runtime.charging = true;
+        const result = action.enemyAction(enemy);
+
+        expect(result.success).toBe(true);
+        expect(petMock.petTakeDamage).toHaveBeenCalledWith(20);
+        expect(result.damage).toBe(20);
+        expect(result.message).toContain('宠物');
+      });
+
+      it('targetType=all_enemies 的敌方技能对玩家方全体结算并吃范围倍率', () => {
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        const state = makeStateMock();
+        const log = makeLogMock();
+        const ctx = makeMockCtx();
+        ctx.enemy.getAvailableSkills.mockReturnValue([{ id: 'dragon_breath', name: '龙息' }]);
+        ctx.enemy.useSkill.mockReturnValue({ success: true, damage: 50, isHeal: false });
+        ctx.skill.getSkill.mockReturnValue({ type: 'magic_damage', targetType: 'all_enemies' } as never);
+        const petMock = makePetTargetMock();
+        const action = useEnemyAction(state, log, ctx, undefined, petMock);
+
+        const enemy = makeEnemy({ id: 'e1', name: '巨龙', aiStrategy: 'aggressive' });
+        const result = action.enemyAction(enemy);
+
+        expect(result.type).toBe('skill');
+        expect(petMock.petTakeDamage).toHaveBeenCalledTimes(1);
+        // 两个单位各承一次（旧实现只打玩家单体）
+        expect(result.damage).toBe(40);
+        // 单单位伤害 = round(50 × ENEMY_AOE_DAMAGE_MULTIPLIER)=40，证明全场技能补上了范围倍率口径
+        expect(ctx.character.takeDamage).toBeDefined();
+        const hitLog = log.addCombatLog.mock.calls.find(
+          (c: never[]) => (c[0] as { message: string }).message.includes('命中 2/2')
+        );
+        expect(hitLog).toBeDefined();
+      });
+
+      it('单体技能（targetType=single）仍只结算一个单位', () => {
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        const state = makeStateMock();
+        const ctx = makeMockCtx();
+        ctx.enemy.getAvailableSkills.mockReturnValue([{ id: 'sk1', name: '猛击' }]);
+        ctx.enemy.useSkill.mockReturnValue({ success: true, damage: 50, isHeal: false });
+        ctx.skill.getSkill.mockReturnValue({ type: 'physical_damage', targetType: 'single' } as never);
+        const petMock = makePetTargetMock();
+        const action = useEnemyAction(state, makeLogMock(), ctx, undefined, petMock);
+
+        const enemy = makeEnemy({ id: 'e1', name: '巨龙', aiStrategy: 'aggressive' });
+        const result = action.enemyAction(enemy);
+
+        expect(result.type).toBe('skill');
+        // 单体：玩家或宠物二者之一，不同时承伤
+        expect(petMock.petTakeDamage.mock.calls.length + ctx.character.takeDamage.mock.calls.length).toBe(1);
+      });
+    });
+
     // -------- basic_attack 决策 --------
     it('无可用技能时执行普通攻击', () => {
       // mock Math.random 避免 BALANCED_DEFEND_CHANCE(10%) 随机命中 defend
