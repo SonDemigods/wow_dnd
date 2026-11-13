@@ -9,6 +9,8 @@ import { describe, expect, it } from 'vitest';
 import {
   BUFF_EFFECT_TYPES,
   DEBUFF_EFFECT_TYPES,
+  EFFECT_TYPE_NAMES,
+  getEffectTypeName,
   isBuffEffectType,
   isDebuffEffectType,
   isEffectType,
@@ -61,5 +63,42 @@ describe('效果分类表（P19-015）', () => {
     expect(BUFF_EFFECT_TYPES.has('shield')).toBe(true);
     expect(DEBUFF_EFFECT_TYPES.has('poison')).toBe(true);
     expect(BUFF_EFFECT_TYPES.size + DEBUFF_EFFECT_TYPES.size).toBe(ALL_EFFECT_TYPES.length);
+  });
+});
+
+/**
+ * P20-023：效果中文名表作为「全库唯一面向玩家的效果名来源」。
+ * 原库内有三份私有名字表（CombatPopup 组件私有表 / useSkillDisplay 表 / effects 层），
+ * 措辞不同且组件表缺 taunt，导致敌人徽章直接渲染出 `taunt -0`、宠物状态条同一效果显示「嘲讽」。
+ */
+describe('效果中文名表（P20-023）', () => {
+  it('中文名表覆盖全部 EffectType，无漏登记', () => {
+    const unnamed = ALL_EFFECT_TYPES.filter(t => !(t in EFFECT_TYPE_NAMES));
+    expect(unnamed).toEqual([]);
+  });
+
+  it('中文名表无多余键（不得登记非法 EffectType）', () => {
+    const extra = Object.keys(EFFECT_TYPE_NAMES).filter(t => !isEffectType(t));
+    expect(extra).toEqual([]);
+  });
+
+  it('中文名均为纯中文（面向玩家的文案不得混入英文枚举）', () => {
+    for (const name of Object.values(EFFECT_TYPE_NAMES)) {
+      expect(name).toMatch(/^[\u4e00-\u9fa5A-Za-z0-9]+$/);
+      expect(name).not.toMatch(/[a-z]+_[a-z]+/);
+    }
+  });
+
+  it('taunt 有中文名（原组件私有表缺该项，徽章直接渲染英文 key）', () => {
+    expect(getEffectTypeName('taunt')).toBe('嘲讽');
+  });
+
+  it('thorn / defend_stance 有中文名（原组件私有表与 useSkillDisplay 表措辞不一致）', () => {
+    expect(getEffectTypeName('thorn')).toBe('反伤');
+    expect(getEffectTypeName('defend_stance')).toBe('防御姿态');
+  });
+
+  it('未知类型原样返回（脏数据便于定位，不静默变成空串）', () => {
+    expect(getEffectTypeName('unknown_effect')).toBe('unknown_effect');
   });
 });

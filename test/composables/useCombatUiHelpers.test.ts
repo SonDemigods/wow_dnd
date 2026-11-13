@@ -175,3 +175,36 @@ describe('useCombatUiHelpers - 效果分类（P19-015）', () => {
     }
   });
 });
+
+/**
+ * P20-023：效果徽章的名字与数值口径。
+ * 原徽章名走 CombatPopup 组件私有表（缺 taunt → 渲染成 `taunt -0`），
+ * 数值侧对 value 为 0 的标记型效果仍输出 `-0`，两处叠加成「taunt -0」这类无效信息。
+ */
+describe('useCombatUiHelpers - 效果徽章文案（P20-023）', () => {
+  it('标记型效果（value 为 0）不输出数值，不再出现「-0」', () => {
+    const { formatEffectValue } = useCombatUiHelpers();
+
+    expect(formatEffectValue('taunt', 0)).toBe('');
+    expect(formatEffectValue('stun', 0)).toBe('');
+    expect(formatEffectValue('shield', 0)).toBe('');
+  });
+
+  it('非零数值仍按增益 / 减益带符号', () => {
+    const { formatEffectValue } = useCombatUiHelpers();
+
+    expect(formatEffectValue('taunt', 1)).toBe('-1');
+    expect(formatEffectValue('shield', 20)).toBe('+20');
+  });
+
+  it('徽章名走 effects 层唯一中文名表（含 taunt，组件不再维护私有表）', async () => {
+    const effects = await import('@/modules/combat/effects');
+    const { getEffectTypeName } = useCombatUiHelpers();
+
+    for (const type of [...effects.BUFF_EFFECT_TYPES, ...effects.DEBUFF_EFFECT_TYPES]) {
+      expect(getEffectTypeName(type)).toBe(effects.getEffectTypeName(type));
+    }
+    expect(getEffectTypeName('taunt')).toBe('嘲讽');
+    expect(getEffectTypeName('unknown_effect')).toBe('unknown_effect');
+  });
+});

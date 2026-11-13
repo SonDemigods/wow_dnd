@@ -9,6 +9,11 @@ import type { Talent, TalentTree, TalentAllocation, TalentEffect, ProcEffect } f
 import { TALENT_POINT_RULES, calculateTotalTalentPoints } from './types';
 import { configCache } from '@/modules/config';
 import type { DamageType } from '@/modules/combat';
+// P20-023 修复：天赋面板 tooltip 的「概率施加 XXX」面向玩家，必须取全库唯一效果中文名表。
+// 这里走 `effects/effect-type` 深路径而非 `@/modules/combat` 桶文件：后者会连带导出 combat store
+// （combat store 又引 character store），把本已有的「仅 type 导入」变成运行时环依赖；
+// `effect-type.ts` 本身零 import，不引入任何模块间依赖。
+import { getEffectTypeName } from '@/modules/combat/effects/effect-type';
 import type { Stats } from '../types';
 
 // ============================================================
@@ -566,7 +571,7 @@ function describeEffect(effect: TalentEffect, rank: number, maxRank: number): Ta
     };
   }
   if (effect.type === 'proc') {
-    const text = `命中时机触发：${formatPercent(effect.chance)} 概率施加 ${effect.effectType}（${effect.turns} 回合）`;
+    const text = `命中时机触发：${formatPercent(effect.chance)} 概率施加 ${getEffectTypeName(effect.effectType)}（${effect.turns} 回合）`;
     return {
       label: '触发',
       currentText: rank > 0 ? text : '',

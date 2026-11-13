@@ -233,6 +233,40 @@ describe('useSkillDisplay - 技能展示工具函数', () => {
       expect(getSkillEffectText(skill)).toBe('unknown_debuff (3回合)');
     });
 
+    /**
+     * P20-023：局部富文案表只覆盖了部分 EffectType，原实现对未登记的**合法**类型
+     * （vulnerable / taunt / thorn / defend_stance）直接透出英文 key，玩家在技能详情里看到英文变量。
+     */
+    it('P20-023：debuff 表未登记的合法类型回落中文名（vulnerable）', () => {
+      const skill = makeSkill({
+        type: 'debuff',
+        effect: { type: 'debuff', value: 0 },
+        buffs: [{ type: 'vulnerable', value: 15, turns: 2 }],
+      });
+      expect(getSkillEffectText(skill)).toBe('易伤 -15 (2回合)');
+    });
+
+    it('P20-023：标记型减益（taunt，value 为 0）回落中文名且不带「-0」', () => {
+      const skill = makeSkill({
+        type: 'debuff',
+        effect: { type: 'debuff', value: 0 },
+        buffs: [{ type: 'taunt', value: 0, turns: 1 }],
+      });
+      expect(getSkillEffectText(skill)).toBe('嘲讽 (1回合)');
+    });
+
+    it('P20-023：buff 表未登记的合法类型回落中文名（thorn / defend_stance）', () => {
+      const skill = makeSkill({
+        type: 'buff',
+        effect: { type: 'buff', value: 0 },
+        buffs: [
+          { type: 'thorn', value: 8, turns: 3 },
+          { type: 'defend_stance', value: 0, turns: 2 },
+        ],
+      });
+      expect(getSkillEffectText(skill)).toBe('反伤 +8 (3回合)，防御姿态 (2回合)');
+    });
+
     it('未知 effect.type 返回 ${value}', () => {
       const skill = { ...makeSkill(), effect: { type: 'unknown', value: 99 } } as Skill;
       expect(getSkillEffectText(skill)).toBe('99');

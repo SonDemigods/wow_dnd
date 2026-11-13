@@ -71,16 +71,46 @@ export function isDebuffEffectType(type: string): boolean {
   return DEBUFF_EFFECT_TYPES.has(type as EffectType);
 }
 
+/**
+ * 效果类型中文名表（P20-023：全库唯一来源）
+ *
+ * 口径：**任何面向玩家的文案**只能取本表，不得再建私有名称表。此前同一效果有三份名字：
+ * `CombatPopup.vue` 的组件私有 `effectLabels`（缺 `taunt`，敌人徽章直接渲染成 `taunt -0`）、
+ * `useSkillDisplay.ts` 的 `effectTypeNames`（措辞不同），宠物状态条又走后者 → 同一效果两处不一致。
+ *
+ * 类型写成 `Record<EffectType, string>`，新增效果类型时编译期即强制补名字；
+ * 下方 DEV 断言再兜「值集合与本表键集不一致」这类漏项。
+ */
+export const EFFECT_TYPE_NAMES: Record<EffectType, string> = {
+  poison: '中毒', burn: '灼烧', stun: '眩晕', freeze: '冰冻',
+  silence: '沉默', shield: '护盾', attack_up: '加攻', attack_down: '降攻',
+  defense_up: '加防', defense_down: '降防', speed_up: '加速', speed_down: '减速',
+  regen: '回复', vulnerable: '易伤', thorn: '反伤', taunt: '嘲讽',
+  defend_stance: '防御姿态',
+};
+
+/** 效果类型中文名（接受任意字符串，未知类型原样返回，供 UI 传 `Effect['type']` 之外的来源） */
+export function getEffectTypeName(type: string): string {
+  const name = EFFECT_TYPE_NAMES[type as EffectType];
+  if (name === undefined && import.meta.env.DEV) {
+    console.warn(`[效果名称] 未登记中文名的效果类型：${type}`);
+  }
+  return name ?? type;
+}
+
 // P19-015：开发期断言两张分类表覆盖全部 EffectType 且互不重叠，防新增类型漏归类
+// P20-023：同一断言扩展到中文名表——漏登记中文名就是玩家看到英文 key 的唯一成因
 if (import.meta.env.DEV) {
   const uncovered = [...EFFECT_TYPE_VALUES].filter(
     t => !BUFF_EFFECT_TYPES.has(t as EffectType) && !DEBUFF_EFFECT_TYPES.has(t as EffectType)
   );
   const overlapped = [...BUFF_EFFECT_TYPES].filter(t => DEBUFF_EFFECT_TYPES.has(t));
-  if (uncovered.length > 0 || overlapped.length > 0) {
+  const unnamed = [...EFFECT_TYPE_VALUES].filter(t => !(t in EFFECT_TYPE_NAMES));
+  if (uncovered.length > 0 || overlapped.length > 0 || unnamed.length > 0) {
     console.error(
       `[效果分类校验] 分类表不完整：未覆盖 ${uncovered.join(', ') || '无'}` +
-      `；同时归入增益与减益 ${overlapped.join(', ') || '无'}`
+      `；同时归入增益与减益 ${overlapped.join(', ') || '无'}` +
+      `；缺中文名 ${unnamed.join(', ') || '无'}`
     );
   }
 }

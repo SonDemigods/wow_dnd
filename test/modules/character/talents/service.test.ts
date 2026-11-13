@@ -903,7 +903,9 @@ describe('talents/service - 天赋纯函数服务层', () => {
       expect(displays[0].nextText).toBe('受到伤害减免 5%');
       expect(displays[1].label).toBe('触发');
       expect(displays[1].currentText).toBe('');
-      expect(displays[1].nextText).toContain('15% 概率施加 burn');
+      // P20-023：原断言 `15% 概率施加 burn` 固化的正是「把英文枚举直接渲染给玩家」这一缺陷，
+      // 按新契约改为中文名（效果名全库唯一来源 `EFFECT_TYPE_NAMES`）
+      expect(displays[1].nextText).toContain('15% 概率施加 灼烧');
     });
   });
 

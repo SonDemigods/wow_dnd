@@ -25,6 +25,8 @@ export {
   isBuffEffectType,
   isDebuffEffectType,
 } from './effect-type';
+// P20-023：效果中文名的唯一来源（战斗徽章、宠物状态条、技能面板、战斗日志共用）
+export { EFFECT_TYPE_NAMES, getEffectTypeName } from './effect-type';
 
 // 注册表
 export { EffectHandlerRegistry } from './handler';

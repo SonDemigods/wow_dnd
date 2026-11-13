@@ -68,7 +68,7 @@
                   <!-- Buff/Debuff 效果指示器 -->
                   <div v-if="getEnemyEffectCount(e.id) > 0" class="effects-indicator enemy-effects">
                     <span v-for="eff in getEnemyEffects(e.id)" :key="eff.id" :class="['effect-badge', 'effect-' + eff.type, isBuffEffect(eff.type) ? 'effect-buff' : 'effect-debuff']">
-                      <BaseIcon :name="getEffectIcon(eff.type)" :gradient="isBuffEffect(eff.type) ? 'buff' : 'debuff'" :size="12" /> {{ effectLabels[eff.type] || eff.type }} {{ formatEffectValue(eff.type, eff.value) }} {{ eff.remainingTurns }}回合
+                      <BaseIcon :name="getEffectIcon(eff.type)" :gradient="isBuffEffect(eff.type) ? 'buff' : 'debuff'" :size="12" /> {{ getEffectTypeName(eff.type) }} {{ formatEffectValue(eff.type, eff.value) }} {{ eff.remainingTurns }}回合
                     </span>
                   </div>
                   <!-- 浮动伤害数字（每个敌人独立） -->
@@ -139,7 +139,7 @@
             <template v-if="combatStore.playerEffects.effects.length > 0">
               <div class="effects-indicator">
                 <span v-for="eff in combatStore.playerEffects.effects" :key="eff.id" :class="['effect-badge', 'effect-' + eff.type, isBuffEffect(eff.type) ? 'effect-buff' : 'effect-debuff']">
-                  <BaseIcon :name="getEffectIcon(eff.type)" :gradient="isBuffEffect(eff.type) ? 'buff' : 'debuff'" :size="12" /> {{ effectLabels[eff.type] || eff.type }} {{ formatEffectValue(eff.type, eff.value) }} {{ eff.remainingTurns }}回合
+                  <BaseIcon :name="getEffectIcon(eff.type)" :gradient="isBuffEffect(eff.type) ? 'buff' : 'debuff'" :size="12" /> {{ getEffectTypeName(eff.type) }} {{ formatEffectValue(eff.type, eff.value) }} {{ eff.remainingTurns }}回合
                 </span>
               </div>
             </template>
@@ -524,7 +524,7 @@ const {
   getEnemiesInSlot, getEnemyEffects, getEnemyEffectCount,
   buildItemDescription, getSkillEffectText, getTargetTypeText,
   getDamageTypeClass, getDamageTypeIcon,
-  isBuffEffect, formatEffectValue, getEffectIcon,
+  isBuffEffect, formatEffectValue, getEffectIcon, getEffectTypeName,
 } = useCombatUiHelpers();
 
 // 状态
@@ -765,14 +765,6 @@ function handlePetDismiss(): void {
     showPetSummonModal.value = false;
   }
 }
-
-/** 效果类型标签 */
-const effectLabels: Record<string, string> = {
-  poison: '中毒', burn: '灼烧', stun: '眩晕', freeze: '冰冻', silence: '沉默',
-  shield: '护盾', attack_up: '攻击↑', attack_down: '攻击↓', defense_up: '防御↑',
-  defense_down: '防御↓', speed_up: '速度↑', speed_down: '速度↓', regen: '恢复',
-  thorn: '反伤', vulnerable: '易伤', defend_stance: '防御姿态',
-};
 
 const resultText = computed(() => {
   switch (combatStore.combatResult) {

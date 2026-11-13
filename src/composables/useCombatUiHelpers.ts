@@ -11,7 +11,7 @@ import { useSkillDisplay } from '@/composables/useSkillDisplay';
 import { describeEffect } from '@/modules/item/descriptors';
 import { EFFECT_ICONS as CONFIG_EFFECT_ICONS, EFFECT_ICON_FALLBACK } from '@/config/icons';
 // P19-015：buff / debuff 分类的唯一来源（与驱散、宠物状态条共用同一张表）
-import { isBuffEffectType, isDebuffEffectType } from '@/modules/combat/effects';
+import { isBuffEffectType, isDebuffEffectType, getEffectTypeName } from '@/modules/combat/effects';
 import type { Skill } from '@/modules/skill';
 import type { Item } from '@/modules/inventory';
 import type { CombatLog } from '@/modules/combat';
@@ -127,6 +127,9 @@ export function useCombatUiHelpers() {
   }
 
   function formatEffectValue(type: string, value: number): string {
+    // P20-023 修复：标记型效果（嘲讽 / 眩晕 / 沉默等 value 恒为 0）不显示数值，
+    // 原实现渲染成「嘲讽 -0」，玩家读作「减了 0 点」的无效信息
+    if (value === 0) return '';
     if (isBuffEffect(type)) return `+${value}`;
     // P5-015 修复：debuff 显示为负值
     if (isDebuffEffect(type)) return `-${value}`;
@@ -143,5 +146,7 @@ export function useCombatUiHelpers() {
     buildItemDescription, getSkillEffectText, getTargetTypeText,
     getDamageTypeClass, getDamageTypeIcon,
     isBuffEffect, isDebuffEffect, formatEffectValue, getEffectIcon,
+    // P20-023：效果徽章的名字也走全库唯一中文名表，组件不得再建私有表
+    getEffectTypeName,
   };
 }
