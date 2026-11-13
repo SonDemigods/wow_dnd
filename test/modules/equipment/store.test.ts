@@ -7,8 +7,8 @@
  * 3. Actions：
  *    - equipItem（成功装备+应用 bonus / 槽位不匹配拒绝 / 等级不足拒绝 / 职业限制拒绝 / 背包无物拒绝）
  *    - unequipItem（成功卸下+放回背包 / 空槽位 / 未初始化）
- *    - canEquip（等级不足 / 职业限制 / 指定槽位校验 / 无槽位时 canEquipItem）
  *    - getEquipment / getEquippedItem / getEquipmentTemplate
+ *      （canEquip 为零调用方死 API，P20-032① 已删除，其门禁语义由 equipItem 用例覆盖）
  *    - addEquipmentTemplate（removeEquipmentTemplate 为零调用方死代码，P15-211 已删除）
  *    - initialize（加载模板 + 解析 ID 映射 + 模板缺失上报）
  *    - clearState（P15-214 删除两套分叉的 reset 后，状态清理统一由 clearState 承担）
@@ -417,48 +417,12 @@ describe('useEquipmentStore - 装备 Store', () => {
     });
   });
 
-  // -------------------- Actions: canEquip --------------------
-  describe('Actions: canEquip', () => {
-    it('等级不足返回 false', () => {
-      const store = useEquipmentStore();
-      mocks.characterStore.level = 3;
-      const weapon = makeWeapon({ levelRequirement: 5 });
-      expect(store.canEquip(weapon, 'weapon1')).toBe(false);
-    });
-
-    it('职业限制不匹配返回 false', () => {
-      const store = useEquipmentStore();
-      mocks.characterStore.classId = 'warrior';
-      const weapon = makeWeapon({ classRestriction: ['mage'] });
-      expect(store.canEquip(weapon, 'weapon1')).toBe(false);
-    });
-
-    it('指定槽位不兼容返回 false，兼容返回 true', () => {
-      const store = useEquipmentStore();
-      const weapon = makeWeapon({ slots: ['weapon1'] });
-      // 武器不能装护甲槽
-      expect(store.canEquip(weapon, 'helm')).toBe(false);
-      // 武器装主手槽
-      expect(store.canEquip(weapon, 'weapon1')).toBe(true);
-    });
-
-    it('不指定槽位且有空闲兼容槽位时返回 true', () => {
-      const store = useEquipmentStore();
-      const weapon = makeWeapon({ slots: ['weapon1', 'weapon2'] });
-      expect(store.canEquip(weapon)).toBe(true);
-    });
-
-    it('不指定槽位且所有兼容槽位已占用时返回 false', () => {
-      const store = useEquipmentStore();
-      const weapon = makeWeapon({ slots: ['weapon1'] });
-      store.$patch({
-        equipment: buildEquipment({ weapon1: { item: makeWeapon({ id: 'old' }), equippedAt: 1 } }),
-      });
-      expect(store.canEquip(weapon)).toBe(false);
-    });
-  });
-
   // -------------------- Actions: 查询 --------------------
+  // P20-032①：原 `Actions: canEquip`（5 例）随死 API `store.canEquip` 一并删除。
+  // 该入口经 store 导出后组件层零引用，且「不指定槽位」分支依赖已删除的
+  // service.canEquipItem（与替换装备语义相反）。它校验的等级 / 职业 / 槽位门禁
+  // 由上面的 `Actions: equipItem` 用例组（等级不足拒绝 / 职业限制拒绝 / 槽位不匹配拒绝）
+  // 覆盖，未丢失行为覆盖。
   describe('Actions: 查询', () => {
     it('getEquipment 返回浅拷贝，修改不影响内部状态', () => {
       const store = useEquipmentStore();
@@ -980,24 +944,8 @@ describe('useEquipmentStore - 装备 Store', () => {
     });
   });
 
-  // -------------------- Actions: canEquip 等级校验补充分支 --------------------
-  describe('Actions: canEquip 等级校验补充分支', () => {
-    it('有 levelRequirement 且等级满足时通过等级校验', () => {
-      const store = useEquipmentStore();
-      mocks.characterStore.level = 10;
-      const weapon = makeWeapon({ levelRequirement: 5, slots: ['weapon1'] });
-      // 等级 10 >= 5，通过等级校验，且槽位兼容
-      expect(store.canEquip(weapon, 'weapon1')).toBe(true);
-    });
-
-    it('有 levelRequirement 且等级满足但不指定槽位时走 canEquipItem', () => {
-      const store = useEquipmentStore();
-      mocks.characterStore.level = 10;
-      const weapon = makeWeapon({ levelRequirement: 5, slots: ['weapon1', 'weapon2'] });
-      // 不指定槽位，有空闲兼容槽位 → canEquipItem 返回 canEquip=true
-      expect(store.canEquip(weapon)).toBe(true);
-    });
-  });
+  // P20-032①：原 `Actions: canEquip 等级校验补充分支`（2 例）随死 API 一并删除；
+  // 等级满足的正向路径由 `Actions: equipItem` 的「成功装备」用例覆盖。
 
   // -------------------- Getters: totalStats 无 bonus 分支 --------------------
   describe('Getters: totalStats 无 bonus 分支', () => {
@@ -1211,48 +1159,9 @@ describe('useEquipmentStore - 装备 Store', () => {
       });
     });
 
-    // ---------- canEquip 双手武器校验 ----------
-    describe('canEquip 双手武器校验', () => {
-      it('双手武器在 weapon2 空闲时可装备到 weapon1', () => {
-        const store = useEquipmentStore();
-        const twoHanded = makeTwoHandedWeapon();
-        expect(store.canEquip(twoHanded, 'weapon1')).toBe(true);
-      });
-
-      it('双手武器在 weapon2 已占用时可装备到 weapon1', () => {
-        const store = useEquipmentStore();
-        const shield = makeWeapon({
-          id: 'shield', subtype: 'shield', grip: 'off_hand',
-          slots: ['weapon2'], occupies: ['weapon2'],
-        });
-        store.$patch({
-          equipment: buildEquipment({ weapon2: { item: shield, equippedAt: 1 } }),
-        });
-        const twoHanded = makeTwoHandedWeapon();
-        expect(store.canEquip(twoHanded, 'weapon1')).toBe(true);
-      });
-
-      it('weapon1 装备双手武器后 canEquip 单手武器到 weapon2 返回 false', () => {
-        const store = useEquipmentStore();
-        const twoHanded = makeTwoHandedWeapon();
-        store.$patch({
-          equipment: buildEquipment({ weapon1: { item: twoHanded, equippedAt: 1 } }),
-        });
-        const oneHanded = makeWeapon({ slots: ['weapon1', 'weapon2'] });
-        expect(store.canEquip(oneHanded, 'weapon2')).toBe(false);
-      });
-
-      it('weapon1 装备双手武器后 canEquip（不指定槽位）单手武器返回 false', () => {
-        const store = useEquipmentStore();
-        const twoHanded = makeTwoHandedWeapon();
-        store.$patch({
-          equipment: buildEquipment({ weapon1: { item: twoHanded, equippedAt: 1 } }),
-        });
-        const oneHanded = makeWeapon({ slots: ['weapon1', 'weapon2'] });
-        // weapon1 被占用、weapon2 被锁定 → 无可用槽位
-        expect(store.canEquip(oneHanded)).toBe(false);
-      });
-    });
+    // P20-032①：原 `canEquip 双手武器校验`（4 例）随死 API 一并删除。同样的四个场景
+    // （双手武器装主手 / 副手已占用仍装主手 / 主手双手武器时副手不可用）已由上面的
+    // `equipItem 双手武器装备` 用例组在真实穿戴链路上覆盖，覆盖强度更高（走完整副作用）。
 
     // ---------- isSlotLocked 槽位锁定查询 ----------
     describe('isSlotLocked 槽位锁定查询', () => {

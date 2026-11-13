@@ -210,7 +210,9 @@ describe('EquipmentDbService - 装备数据层（fake-indexeddb 真实 CRUD）',
       expect(result!.value).toBe(50);
       // P3.1：slots 始终由 subtype='sword' 派生为 ['weapon1','weapon2']，忽略输入 slots
       expect(result!.slots).toEqual(['weapon1', 'weapon2']);
-      expect(result!.occupies).toEqual(['weapon1']);
+      // P20-032②：occupies 与 slots 一样由 subtype 派生（sword 未在 SUBTYPE_OCCUPIES 中
+      // 列出 → 回落 slots），DB 传入的 ['weapon1'] 被忽略
+      expect(result!.occupies).toEqual(['weapon1', 'weapon2']);
       expect(result!.levelRequirement).toBe(5);
       expect(result!.stackable).toBe(false);
     });
@@ -235,7 +237,7 @@ describe('EquipmentDbService - 装备数据层（fake-indexeddb 真实 CRUD）',
       reportSpy.mockRestore();
     });
 
-    it('P19-018：单手剑 grip 与 subtype 一致时不上报', async () => {
+    it('P19-018：单手剑 grip 与 subtype 一致时不上报握持漂移', async () => {
       const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
       await equipmentDbService.saveEquipmentTemplate(
         makeEquipmentItem({ id: 'p19_018_sword', subtype: 'sword', grip: 'one_handed' })
@@ -244,7 +246,58 @@ describe('EquipmentDbService - 装备数据层（fake-indexeddb 真实 CRUD）',
       const result = await equipmentDbService.getEquipmentTemplate('p19_018_sword');
 
       expect(result!.grip).toBe('one_handed');
-      expect(reportSpy).not.toHaveBeenCalled();
+      // P20-032②：本用例的 fixture 手写 occupies=['weapon1']（非派生值），会另触发一条
+      // occupies 漂移上报，与本用例关注的握持口径无关，故按 context 精确断言 grip 未上报
+      expect(reportSpy.mock.calls.some(c => String(c[2]?.context).includes('P19-018'))).toBe(false);
+      reportSpy.mockRestore();
+    });
+
+    // -------------------- P20-032②：occupies 一律由 subtype 派生 --------------------
+    // 原缺陷：occupies「DB 列优先」，而实际占用判定只读 grip，后台改这一列既不生效也不报错，
+    // 成为「看起来可配」的死字段。现改为派生为准 + 脏列上报（与 grip 同口径）。
+    it('P20-032：DB occupies 列与派生值不一致时以派生为准并上报', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      await equipmentDbService.saveEquipmentTemplate(
+        makeEquipmentItem({ id: 'p20_032_sword', subtype: 'sword', grip: 'one_handed' })
+      );
+      // 模拟后台把 occupies 列改成与子类型派生值不同的集合
+      await db.config_equipment_items.update('p20_032_sword', { occupies: ['weapon1'] });
+
+      const result = await equipmentDbService.getEquipmentTemplate('p20_032_sword');
+
+      expect(result).not.toBeNull();
+      expect(result!.occupies).toEqual(['weapon1', 'weapon2']);
+      expect(reportSpy.mock.calls.some(c => String(c[2]?.context).includes('P20-032'))).toBe(true);
+      reportSpy.mockRestore();
+    });
+
+    it('P20-032：occupies 集合等价（仅顺序不同）时视为一致，不上报', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      await equipmentDbService.saveEquipmentTemplate(
+        makeEquipmentItem({
+          id: 'p20_032_greatbow', subtype: 'greatbow', grip: 'two_handed',
+          occupies: ['weapon2', 'weapon1']
+        })
+      );
+
+      const result = await equipmentDbService.getEquipmentTemplate('p20_032_greatbow');
+
+      expect(result!.occupies).toEqual(['weapon1', 'weapon2']);
+      expect(reportSpy.mock.calls.some(c => String(c[2]?.context).includes('P20-032'))).toBe(false);
+      reportSpy.mockRestore();
+    });
+
+    it('P20-032：DB 无 occupies 列（旧数据）时按派生补齐且不上报', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      await equipmentDbService.saveEquipmentTemplate(
+        makeEquipmentItem({ id: 'p20_032_helm', subtype: 'helm', grip: undefined })
+      );
+      await db.config_equipment_items.update('p20_032_helm', { occupies: null });
+
+      const result = await equipmentDbService.getEquipmentTemplate('p20_032_helm');
+
+      expect(result!.occupies).toEqual(['helm']);
+      expect(reportSpy.mock.calls.some(c => String(c[2]?.context).includes('P20-032'))).toBe(false);
       reportSpy.mockRestore();
     });
 

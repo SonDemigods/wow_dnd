@@ -123,6 +123,40 @@ function reportGripDrift(
   );
 }
 
+/** 已上报过的「DB occupies 列与子类型派生值不一致」条目（id + DB 值指纹），避免每次加载模板都重复上报 */
+const reportedOccupiesDrift = new Set<string>();
+
+/** 槽位集合是否等价（occupies 是集合语义，顺序不参与比较） */
+function isSameSlotSet(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const set = new Set(a);
+  return b.every(slot => set.has(slot));
+}
+
+/**
+ * P20-032②：DB 中残留的 occupies 列与 `subtype` 派生值不一致时上报一次
+ *
+ * 运行时一律以派生值为准（见 `mapTemplateToEquipmentItem`），此处只让「后台把 occupies
+ * 写成别的值」可观测。原实现让 DB 列直接覆盖派生值，而实际占用判定走 `grip`
+ * （`isSlotLockedByTwoHanded`），于是 occupies 成了「看起来可配、改了不生效也不报错」
+ * 的死字段——后台误改后既不生效也无从发现。
+ */
+function reportOccupiesDrift(
+  id: string,
+  subtype: EquipmentSubtype,
+  dbOccupies: readonly string[],
+  derivedOccupies: readonly EquipmentSlot[]
+): void {
+  const key = `${id}|${[...dbOccupies].sort().join(',')}`;
+  if (reportedOccupiesDrift.has(key)) return;
+  reportedOccupiesDrift.add(key);
+  errorReporter.report(
+    new Error(`装备模板 occupies 列与子类型不一致，已按子类型 ${subtype} 派生为 ${derivedOccupies.join('/')}（DB 值 ${dbOccupies.join('/')}）`),
+    'manual',
+    { context: `P20-032 装备占用槽位权威口径：${id}` },
+  );
+}
+
 /**
  * 装备数据层服务
  *
@@ -145,7 +179,7 @@ export class EquipmentDbService {
    * - subtype：优先用 DB 值；缺失时由 `deriveSubtypeFromLegacy` 兜底推导（旧 DB 数据无此列）
    * - grip：优先用 DB 值；缺失时由 subtype 经 `deriveGrip` 派生（护甲返回 undefined）
    * - slots：始终由 subtype 经 `deriveSlots` 派生（忽略 DB 中的旧 armor1-4 格式 slots）
-   * - occupies：优先用 DB 值；缺失时查 `SUBTYPE_OCCUPIES`（双手武器占 2 槽），否则同 slots
+   * - occupies：始终由 subtype 经 `SUBTYPE_OCCUPIES`（缺失时回落 slots）派生（P20-032②）
    * - classRestriction / setId：直传（可选字段，undefined 表示无限制/无套装）
    *
    * P3 TS-10 审计决策（2026-07-31）：
@@ -166,20 +200,25 @@ export class EquipmentDbService {
     // 行的 grip 写成 one_handed（或历史脏列）后，装备双手武器不再清空副手、副手锁定失效
     // （`isSlotLockedByTwoHanded` 读 item.grip），玩家同时持有双手武器与副手的全部加成
     // （白拿一个槽），且能正常落库、重载稳定复现。
-    // occupies 保留「DB 列优先 + SUBTYPE_OCCUPIES 兜底」：单手武器 slots 为
-    // ['weapon1','weapon2']（可装位置）而 occupies 只含 ['weapon1']（实际占用），
-    // 两者语义不同，不能由 slots 派生。不一致的 grip 仍上报一次，使脏列可观测。
+    // P20-032②：occupies 同样改为「派生为准 + 脏列上报」（原先「DB 列优先」是死字段陷阱）。
+    // 不一致的 grip / occupies 均上报一次，使脏列可观测。
     const grip: WeaponGrip | undefined = deriveGrip(subtype);
     if (data.grip && data.grip !== grip) {
       reportGripDrift(data.id, subtype, String(data.grip), grip);
     }
     // slots：始终由 subtype 派生（忽略 data.slots，可能是旧 armor1-4 格式）
     const slots = deriveSlots(subtype);
-    // occupies：优先用 DB 值，否则由 subtype 派生（双手武器占 2 槽，其余同 slots）
-    // P12-013 修复：空数组 occupies 为 falsy 陷阱，需检查 length > 0
-    const occupies: EquipmentSlot[] = (Array.isArray(data.occupies) && data.occupies.length > 0)
-      ? (data.occupies as EquipmentSlot[])
-      : (SUBTYPE_OCCUPIES[subtype] ?? slots);
+    // P20-032② 修复：occupies 与 slots / grip 一样**一律由 subtype 派生**，忽略 DB 列。
+    // 原实现「occupies 优先取 DB 列」让这一列看起来可配，但实际占用判定只读 grip
+    // （`isSlotLockedByTwoHanded`），后台改成任何值都不生效、也不报错，属死字段；
+    // 现改为派生 + 脏列上报，口径与 slots / grip 完全一致。
+    // 语义说明：单手武器 SUBTYPE_OCCUPIES 未列出 → 回落 slots（「可装位置」即「可能占用集合」），
+    // 「装哪占哪」由 grip 决定的副手锁定表达，不在模板级 occupies 上体现。
+    // P12-013 修复保留：空数组 occupies 为 falsy 陷阱，判空需检查 length > 0
+    const occupies: EquipmentSlot[] = [...(SUBTYPE_OCCUPIES[subtype] ?? slots)];
+    if (Array.isArray(data.occupies) && data.occupies.length > 0 && !isSameSlotSet(data.occupies, occupies)) {
+      reportOccupiesDrift(data.id, subtype, data.occupies as string[], occupies);
+    }
 
     return {
       id: data.id,

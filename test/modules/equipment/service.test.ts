@@ -5,9 +5,11 @@
  * 1. ALL_EQUIPMENT_SLOTS / createEmptySlotMap —— 槽位基础设施
  * 2. validateSlot —— 装备与槽位匹配校验（类型匹配 + 槽位兼容）
  * 3. computeEquipBonus —— 装备属性加成计算（含浅拷贝保护 + 六维白名单裁剪 P15-216）
- * 4. canEquipItem —— 可装备性综合判断
- * 5. getEquipmentBySlot —— 槽位查询（含兜底）
- * 6. checkClassRestriction —— 职业限制校验
+ * 4. getEquipmentBySlot —— 槽位查询（含兜底）
+ * 5. checkClassRestriction —— 职业限制校验
+ * 6. isSlotLockedByTwoHanded —— 双手武器副手锁定
+ *
+ * P20-032①：原 `canEquipItem`（可装备性综合判断）为零调用方死校验，已删除，用例随之移除。
  *
  * P3.3b：套装件数统计与激活奖励计算已迁移至 setService.ts，对应测试在 setService.test.ts。
  */
@@ -18,7 +20,6 @@ import {
   validateSlot,
   computeEquipBonus,
   EQUIPMENT_BONUS_STAT_KEYS,
-  canEquipItem,
   getEquipmentBySlot,
   checkClassRestriction,
   isSlotLockedByTwoHanded,
@@ -166,38 +167,10 @@ describe('computeEquipBonus 装备属性加成', () => {
   });
 });
 
-describe('canEquipItem 可装备性判断', () => {
-  it('有空闲兼容槽位时返回 canEquip=true', () => {
-    const weapon = makeItem({ type: 'weapon', slots: ['weapon1'] });
-    const result = canEquipItem(weapon, emptyEquipment());
-    expect(result.canEquip).toBe(true);
-    expect(result.reason).toBe('');
-  });
-
-  it('无兼容槽位时返回 canEquip=false', () => {
-    const weapon = makeItem({ type: 'weapon', slots: ['helm'] });
-    const result = canEquipItem(weapon, emptyEquipment());
-    expect(result.canEquip).toBe(false);
-    expect(result.reason).toContain('槽位');
-  });
-
-  it('所有兼容槽位被占用时返回 canEquip=false', () => {
-    const weapon = makeItem({ type: 'weapon', slots: ['weapon1'] });
-    const equipment = emptyEquipment();
-    equipment.weapon1 = makeEquipped(weapon);
-    const result = canEquipItem(weapon, equipment);
-    expect(result.canEquip).toBe(false);
-    expect(result.reason).toContain('占用');
-  });
-
-  it('多兼容槽位中有一个空闲时返回 canEquip=true', () => {
-    const weapon = makeItem({ type: 'weapon', slots: ['weapon1', 'weapon2'] });
-    const equipment = emptyEquipment();
-    equipment.weapon1 = makeEquipped(weapon);
-    const result = canEquipItem(weapon, equipment);
-    expect(result.canEquip).toBe(true);
-  });
-});
+// P20-032①：原 `canEquipItem 可装备性判断`（4 例）随死 API 删除一并移除。
+// 它的「所有兼容槽位已被占用 → 不可装备」与真正生效的 equipment/store.ts `equipItem`
+// 语义相反（替换装备本就是既有行为，旧装备自动回背包），且全仓零调用方。
+// 穿戴门禁的实际行为由 test/modules/equipment/store.test.ts 的 equipItem 用例覆盖。
 
 describe('getEquipmentBySlot 槽位查询', () => {
   it('返回指定槽位的装备', () => {
@@ -244,76 +217,9 @@ describe('checkClassRestriction 职业限制', () => {
 // P3.2：双手武器联动测试
 // ============================================================================
 
-describe('P3.2 双手武器联动 canEquipItem', () => {
-  /** 构造双手武器（greatsword，占主+副两槽） */
-  function makeTwoHandedWeapon(overrides: Partial<EquipmentItem> = {}): EquipmentItem {
-    return makeItem({
-      id: 'two_handed_w',
-      name: '双手巨剑',
-      subtype: 'greatsword',
-      grip: 'two_handed',
-      slots: ['weapon1'],
-      occupies: ['weapon1', 'weapon2'],
-      ...overrides,
-    });
-  }
-
-  it('双手武器在 weapon1/weapon2 都空闲时可装备', () => {
-    const weapon = makeTwoHandedWeapon();
-    const result = canEquipItem(weapon, emptyEquipment());
-    expect(result.canEquip).toBe(true);
-    expect(result.reason).toBe('');
-  });
-
-  it('双手武器在 weapon2 已占用时可装备（P11-104：equipItem 自动卸下 weapon2）', () => {
-    const weapon = makeTwoHandedWeapon();
-    const equipment = emptyEquipment();
-    equipment.weapon2 = makeEquipped(makeItem({ id: 'shield', subtype: 'shield', grip: 'off_hand', slots: ['weapon2'], occupies: ['weapon2'] }));
-    const result = canEquipItem(weapon, equipment);
-    expect(result.canEquip).toBe(true);
-    expect(result.reason).toBe('');
-  });
-
-  it('双手武器在 weapon1 已占用时不可装备', () => {
-    const weapon = makeTwoHandedWeapon();
-    const equipment = emptyEquipment();
-    equipment.weapon1 = makeEquipped(makeItem({ id: 'old_w' }));
-    const result = canEquipItem(weapon, equipment);
-    expect(result.canEquip).toBe(false);
-    expect(result.reason).toContain('占用');
-  });
-
-  it('单手武器在 weapon1 装备双手武器后不可装到 weapon2（被锁定）', () => {
-    const oneHanded = makeItem({
-      id: 'sword',
-      subtype: 'sword',
-      grip: 'one_handed',
-      slots: ['weapon1', 'weapon2'],
-      occupies: ['weapon1'],
-    });
-    const equipment = emptyEquipment();
-    // weapon1 已装备双手武器
-    equipment.weapon1 = makeEquipped(makeTwoHandedWeapon({ id: 'two_handed_equipped' }));
-    const result = canEquipItem(oneHanded, equipment);
-    // weapon1 被占用、weapon2 被锁定 → 无可用槽位
-    expect(result.canEquip).toBe(false);
-  });
-
-  it('盾牌在 weapon1 装备双手武器后不可装到 weapon2', () => {
-    const shield = makeItem({
-      id: 'shield',
-      subtype: 'shield',
-      grip: 'off_hand',
-      slots: ['weapon2'],
-      occupies: ['weapon2'],
-    });
-    const equipment = emptyEquipment();
-    equipment.weapon1 = makeEquipped(makeTwoHandedWeapon());
-    const result = canEquipItem(shield, equipment);
-    expect(result.canEquip).toBe(false);
-    expect(result.reason).toContain('槽位');
-  });
-});
+// P20-032①：原 `P3.2 双手武器联动 canEquipItem`（5 例）随死 API 删除一并移除。
+// 双手武器联动的真实口径（装主手自动卸副手 / 主手双手武器时副手锁定）由下面的
+// `isSlotLockedByTwoHanded` 用例组与 store.test.ts 的 equipItem 用例组覆盖，未丢失覆盖。
 
 describe('P3.2 isSlotLockedByTwoHanded 槽位锁定查询', () => {
   /** 构造双手武器 */

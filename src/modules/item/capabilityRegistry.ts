@@ -44,9 +44,10 @@ import type {
 /**
  * 默认 describable 处理器（类型闭合用）
  *
- * describe 返回空数组。调用方走 `descriptors.ts` 的 `describeItem`，
- * 该函数已按能力查询（hasCapability）分发描述逻辑。
+ * describe 返回空数组。调用方走 `descriptors.ts` 的细粒度出口
+ * （`getRarityName` / `getStatName` / `describeEffect`），由各弹窗自行拼装展示行。
  * 处理器保留供未来"按能力动态分派描述"场景使用。
+ * P20-032③：原注释指向的 `describeItem` 已作为零调用死 API 删除。
  */
 const defaultDescribableHandler: DescribableHandler = {
   describe(_item: Item): string[] {
@@ -73,9 +74,10 @@ const defaultUsableHandler: UsableHandler = {
 /**
  * 默认 equippable 处理器（类型闭合用）
  *
- * canEquip 返回 ok:true 占位。调用方走 `equipment/service.ts` 的 `canEquipItem`
- * （复用 slotRegistry 校验槽位/职业/等级），equip/unequip 返回意图供 store 层应用。
+ * canEquip 返回 ok:true 占位。调用方走 `equipment/store.ts` 的 `equipItem`
+ * （内部逐条校验槽位 / 职业 / 等级 / 双手锁定 / 背包装备栏），equip/unequip 返回意图供 store 层应用。
  * 处理器保留供未来"按能力动态分派装备校验"场景使用。
+ * P20-032①：原注释指向的 `equipment/service.ts` 的 `canEquipItem` 已作为零调用死校验删除。
  */
 const defaultEquippableHandler: EquippableHandler = {
   canEquip(_item: Item, _equipment, _targetSlot): CapabilityCheckResult {

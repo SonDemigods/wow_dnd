@@ -57,7 +57,7 @@ export const useEquipmentStore = defineStore('equipment', () => {
     // 查询
     getEquipment: state.getEquipment,
     getEquippedItem: state.getEquippedItem,
-    canEquip: ops.canEquip,
+    // P20-032①：`canEquip` 死 API 已删除（组件层零引用，穿戴门禁由 equipItem 内部逐条校验）
     isSlotLocked: ops.isSlotLocked,
     getEquipmentTemplate: state.getEquipmentTemplate,
 

@@ -8,7 +8,7 @@ import { useLogStore } from '@/modules/log';
 import { generateLogId } from '@/modules/log';
 import { errorReporter } from '@/utils/errorReport';
 import {
-  validateSlot, computeEquipBonus, canEquipItem, checkClassRestriction,
+  validateSlot, computeEquipBonus, checkClassRestriction,
   SLOT_CONFIG, isSlotLockedByTwoHanded,
 } from '../service';
 import type { EquipmentState } from './useEquipmentState';
@@ -293,22 +293,20 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
     return equippedItem;
   }
 
-  function canEquip(item: EquipmentItem, slot?: EquipmentSlot): boolean {
-    const characterStore = useCharacterStore();
-    if (item.levelRequirement && characterStore.level < item.levelRequirement) return false;
-    if (!checkClassRestriction(item, characterStore.classId)) return false;
-    if (slot) {
-      if (!validateSlot(item, slot)) return false;
-      // P8-015 修复：双手武器装 weapon1 时自动卸下 weapon2，不再阻止装备
-      if (slot === 'weapon2' && isSlotLockedByTwoHanded(equipment.value, 'weapon2')) return false;
-      return true;
-    }
-    return canEquipItem(item, equipment.value).canEquip;
-  }
+  /**
+   * P20-032① 删除的死 API：`canEquip(item, slot?)`
+   *
+   * 经 `equipment/store.ts` 导出后组件层零引用——`InventoryPopup` 的穿戴门禁是自己
+   * 查 `template.slots` + `isSlotLocked` 后调用 `equipItem`，真正的校验在 `equipItem`
+   * 内部逐条执行（职业 / 等级 / 槽位 / 双手锁定 / 背包装备栏）。这一层不仅没人用，
+   * 其「不传 slot」分支还依赖 `service.canEquipItem` 的「所有兼容槽位已满 → 不可装备」，
+   * 与 `equipItem` 的替换装备语义相反。删除以免后续改动落到不生效的分支上；
+   * `isSlotLocked` 保留（UI 渲染锁定遮罩在用）。
+   */
 
   function isSlotLocked(slot: EquipmentSlot): boolean {
     return isSlotLockedByTwoHanded(equipment.value, slot);
   }
 
-  return { equipItem, unequipItem, canEquip, isSlotLocked };
+  return { equipItem, unequipItem, isSlotLocked };
 }

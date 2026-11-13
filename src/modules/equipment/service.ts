@@ -18,10 +18,12 @@
  * |------|---------|---------|------|
  * | 槽位定义 | `ALL_EQUIPMENT_SLOTS`, `createEmptySlotMap` | - | 所有模块公用的槽位基础设施 |
  * | 槽位校验 | `validateSlot` | `getSlotType` | 检查装备类型是否匹配槽位 |
- * | 槽位占用 | - | `isSlotOccupied` | 检查槽位是否已有装备 |
  * | 属性加成 | `computeEquipBonus` | - | 计算装备的属性提升 |
- * | 可装备性 | `canEquipItem` | - | 综合判断物品是否可装备 |
+ * | 槽位锁定 | `isSlotLockedByTwoHanded` | - | 双手武器占用副手的锁定查询 |
  * | 槽位查询 | `getEquipmentBySlot` | - | 按槽位查询已装备物品 |
+ *
+ * P20-032①：原「槽位占用 / 可装备性」两类（`isSlotOccupied` / `canEquipItem`）已删除，
+ * 可装备性判断的唯一权威是 `equipment/store.ts` 的 `equipItem`。
  */
 import type { EquipmentItem, EquipmentSlot, EquippedItem } from './types';
 import type { Stats } from '@/modules/character';
@@ -68,25 +70,6 @@ export function validateSlot(itemTemplate: EquipmentItem, slot: EquipmentSlot): 
   return validateSubtypeSlot(itemTemplate.subtype, slot);
 }
 
-// ==================== 槽位占用检查 ====================
-
-/**
- * 检查指定槽位是否已被占用
- *
- * 仅判断槽位值是否为 null，不做其他校验。
- * 此函数为模块内部使用，不对外导出。
- *
- * @param equipment - 当前装备状态
- * @param slot - 目标槽位
- * @returns 是否已被占用（非 null 即为占用）
- */
-function isSlotOccupied(
-  equipment: Record<EquipmentSlot, EquippedItem | null>,
-  slot: EquipmentSlot
-): boolean {
-  return equipment[slot] !== null;
-}
-
 // ==================== 属性加成计算 ====================
 
 /**
@@ -125,48 +108,16 @@ export function computeEquipBonus(itemTemplate: EquipmentItem): Partial<Stats> {
   return bonus;
 }
 
-// ==================== 可装备性检查 ====================
-
-/**
- * 检查物品是否可以装备到当前装备状态中
- *
- * 综合判断逻辑：
- * 1. 筛选装备的兼容槽位（通过 validateSlot 校验）
- * 2. 双手武器联动过滤：若 weapon1 已装备双手武器，weapon2 被锁定，从候选中排除
- * 3. 双手武器额外校验：双手武器需要 weapon2 也空闲（占用主+副两槽）
- * 4. 若无兼容槽位 → 不可装备
- * 5. 若所有兼容槽位都已被占用 → 不可装备
- * 6. 否则可装备（至少有一个空闲的兼容槽位）
- *
- * @param itemTemplate - 装备模板
- * @param equipment - 当前装备状态
- * @returns 校验结果对象，含 canEquip 标志和不可装备原因
- */
-export function canEquipItem(
-  itemTemplate: EquipmentItem,
-  equipment: Record<EquipmentSlot, EquippedItem | null>
-): { canEquip: boolean; reason: string } {
-  // P11-104 修复：移除双手武器+weapon2 存在时的硬拒绝逻辑。
-  // 双手武器在有 weapon2 时应返回 canEquip=true，由 equipItem 自动卸下 weapon2（P8-015）。
-  const compatibleSlots = itemTemplate.slots.filter(slot => {
-    if (!validateSlot(itemTemplate, slot)) return false;
-    // 双手武器联动：weapon1 装备双手武器时，weapon2 被锁定，不可作为候选槽位
-    if (slot === 'weapon2' && equipment.weapon1?.item.grip === 'two_handed') {
-      return false;
-    }
-    return true;
-  });
-  if (compatibleSlots.length === 0) {
-    return { canEquip: false, reason: '该装备没有可用的槽位' };
-  }
-
-  const allOccupied = compatibleSlots.every(slot => isSlotOccupied(equipment, slot));
-  if (allOccupied) {
-    return { canEquip: false, reason: '所有可用槽位已被占用' };
-  }
-
-  return { canEquip: true, reason: '' };
-}
+// ==================== 可装备性检查（P20-032① 已删除） ====================
+//
+// 本文件曾有 `canEquipItem(itemTemplate, equipment)`（连同只被它使用的内部
+// `isSlotOccupied`），与 `slotRegistry.canEquip` / `useEquipmentOps.canEquip` 构成
+// 「三套互相矛盾的装备校验」：三者对同一场景（如「所有兼容槽位已满」）给出相反答案——
+// 而替换装备本就是 `equipItem` 的既有语义（旧装备自动回背包），该处返回 false 是错的。
+// 三者的调用方均为零：真实链路是 `InventoryPopup` 自查 `template.slots` + `isSlotLocked`
+// 后调用 `equipItem`，由 `equipItem` 逐条做职业 / 等级 / 双手 / 单手占位 / 背包装备栏门禁。
+// 保留死校验只会掩盖真实门禁，故一并删除；可装备性判断的唯一权威是 equipment/store.ts
+// 的 `equipItem` 校验链。
 
 // ==================== 双手武器槽位锁定查询 ====================
 
