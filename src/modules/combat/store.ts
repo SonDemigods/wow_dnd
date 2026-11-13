@@ -18,10 +18,12 @@ import { defineStore } from 'pinia';
 import { computed } from 'vue';
 import type { CombatAction, CombatActionResult, CombatResult } from './types';
 import type { EnemyInstance } from '@/modules/enemy';
+// P20-014：胜利结算的来源分流（机制召唤物折算奖励 / 不计任务进度）
+import { calculateVictoryRewards, isMechanicSummon } from '@/modules/enemy';
 import type { Skill } from '@/modules/skill';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { generateLogId } from '@/modules/log';
-import { generateCombatId } from './service';
+import { generateCombatId, resolveCombatOutcome } from './service';
 import { createEmptyContainer } from './effects';
 import { ResourceSystemFactory, hasEnoughSkillResource } from './resources';
 
@@ -183,9 +185,18 @@ export const useCombatStore = defineStore('combat', () => {
 
       const enemyNames = state.enemies.value.map(e => e.name).join('、');
 
+      // P20-014：按来源分流。机制召唤物/分裂体的 dataId 与区域野怪模板同 id
+      // （boss_undead_knight 召的正是 mob_skeleton），只凭 dataId 无从区分，
+      // 于是"拖延打召唤物"可全额刷经验金币、刷区域掉落、刷击杀类任务进度。
+      // 口径三条：① exp/gold 按 BOSS_SUMMON_REWARD_RATIO 折算（calculateVictoryRewards）
+      // ② 不掉任何掉落（useLootHandler.handleLoot 内守卫）③ 不上报击杀任务进度与
+      // 猎人驯服候选（本文件用 nativeEnemies 过滤）。
+      const nativeEnemies = state.enemies.value.filter(e => !isMechanicSummon(e));
+
       if (result === 'victory') {
-        totalExp = state.enemies.value.reduce((sum, e) => sum + (e.expReward || 0), 0);
-        totalGold = state.enemies.value.reduce((sum, e) => sum + (e.goldReward || 0), 0);
+        const rewards = calculateVictoryRewards(state.enemies.value);
+        totalExp = rewards.exp;
+        totalGold = rewards.gold;
 
         state.combatResult.value = result;
         state.expGained.value = totalExp;
@@ -239,8 +250,10 @@ export const useCombatStore = defineStore('combat', () => {
         // P7-002 修复：await + catch 防止 unhandled rejection 和竞态
         // P15-501 修复：并发上报安全 —— questStore.onEnemyKilled 内部按角色串行排队，
         // 链内读取最新实例并复核状态，故此处 Promise.all 可保留
+        // P20-014：只上报原生怪，机制召唤物不计击杀类任务进度
+        // （否则 westfall_skeletons 这类任务可以不打任何野生骷髅、只刷单场 Boss 召唤物完成）
         await Promise.all(
-          state.enemies.value
+          nativeEnemies
             .filter(e => e.dataId)
             .map(e => ctx.quest.onEnemyKilled(e.dataId!))
         ).catch(err => console.error('[CombatStore] onEnemyKilled 失败:', err));
@@ -294,10 +307,12 @@ export const useCombatStore = defineStore('combat', () => {
       // P2-1：宠物养成结算（胜利获得经验/亲密度，未参战宠物亲密度衰减）。
       // 放在 cleanup/reset 之前，此时 activePet 与 unlockedPets 仍在
       // P17-016：传入本场击败敌人的模板 ID（dataId），供猎人驯服判定
+      // P20-014：驯服候选同样只认原生怪——驯服是"探索遇到野兽并驯服"的收益，
+      // 不应由 Boss 机制召唤物供给（现网召唤物 id 与可驯服 id 无交集，属防御性收口）
       pet.petStore.onCombatEnd(
         result === 'victory' ? totalExp : 0,
         result === 'victory',
-        state.enemies.value.map(e => e.dataId)
+        nativeEnemies.map(e => e.dataId)
       );
 
       // P2-46 修复：await saveLogs，避免 dispose/角色切换时日志写入丢失
@@ -497,12 +512,12 @@ export const useCombatStore = defineStore('combat', () => {
 
     // P15-011 修复：初始化 await 窗口内敌人全部异常死亡 / 玩家死亡时，常规结算路径
     // （玩家行动、敌人回合、效果 tick）皆不命中，补一次胜/负条件检查，走同一 endCombat 收口
-    if (state.enemies.value.length > 0 && state.enemies.value.every(e => e.hp <= 0)) {
-      await endCombat('victory');
-      return;
-    }
-    if (ctx.character.hp <= 0) {
-      await endCombat('defeat');
+    // P20-020 修复：判定条件收口到 resolveCombatOutcome。原写法是 `victory` 在前、
+    // `defeat` 在后，与回合内各路径的 defeat 优先相反——同回合双灭时这里会判成胜利并发奖，
+    // 而玩家已死必须走复活流程，两侧口径互斥。
+    const openingOutcome = resolveCombatOutcome(state.enemies.value, ctx.character.hp);
+    if (openingOutcome) {
+      await endCombat(openingOutcome);
       return;
     }
 

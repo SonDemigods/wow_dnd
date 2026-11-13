@@ -8,10 +8,13 @@
  *   - P2-4：校验 maxAmount >= minAmount，防止配置错误产生负数掉落数量
  *   - P2-2：检查 addItem 返回值，背包满时通过 EventBus 发射 INVENTORY_FULL 事件
  *   - BIZ-11：使用物品名称而非 itemId，与冒险日志保持一致
+ *   - P20-014：Boss 机制召唤物 / 分裂体不参与任何掉落结算
+ *   - P20-030：满包差额按物品价值折现为金币，且不再对玩家谎报「获得物品 x0！」
  *
  * 仅依赖 log（战斗日志）与 ctx（背包/冒险日志），无需 state/initiative/endCombat。
  */
 import type { EnemyInstance } from '@/modules/enemy';
+import { isMechanicSummon } from '@/modules/enemy';
 import type { ICombatContext } from '../combatContext';
 import type { AreaLootPool } from '@/modules/exploration';
 import type { ItemRarity } from '@/modules/item';
@@ -109,39 +112,79 @@ export function useLootHandler(
 
   /**
    * 将物品入袋并记录日志（Boss drops 和怪物 roll 共用）
+   *
+   * P20-030 修复：满包不再"蒸发 + 谎报"。
+   * - 旧口径无论实际入包多少都写「获得物品 X x{actualAmount}！」，`actualAmount = 0`
+   *   时等于对玩家谎报；且未入包部分无任何补偿，稀有 Boss 件（如 `rune_carved_sword`，
+   *   dropRate 0.15）撞满包即永久消失。
+   * - 新口径：① 只在 `actualAmount > 0` 时记「获得物品」日志（数量按实收）；
+   *   ② 差额按物品价值折现为金币（与探索宝箱 `grantFallbackReward` 的"折现兜底"同法），
+   *   并记一条「背包已满」日志，玩家可从冒险日志追损；
+   *   ③ `INVENTORY_FULL` 仍按原口径发射（toast 显示 x/y）。
+   *
+   * 折现金币走 `ctx.character.gainGold`：该 Action 先同步改内存再 `await persistCharacter()`，
+   * 故此处 `void` 调用不会丢账（与 `endCombat` 对 handleDeath 的既有处理一致）。
    */
   function addItemToInventory(e: EnemyInstance, itemId: string, amount: number): void {
     const itemInfo = ctx.inventory.getItemInfo(itemId);
     if (itemInfo) {
       // P2-2：检查 addItem 返回值，背包满时提示玩家
       const actualAmount = ctx.inventory.addItem(itemId, amount);
-      if (actualAmount < amount) {
-        eventBus.emit(GameEvents.INVENTORY_FULL, {
-          itemName: itemInfo.name,
-          actualAmount,
-          expectedAmount: amount,
+      const itemName = itemInfo.name || itemId;
+
+      // BIZ-11：使用物品名称而非 itemId，与冒险日志保持一致
+      // P20-030：一件也没入包时不再写「获得物品 x0！」
+      if (actualAmount > 0) {
+        addCombatLog({
+          actorType: 'system',
+          actorId: 'system',
+          actorName: '系统',
+          eventType: 'combat_item',
+          isCrit: false,
+          isDodge: false,
+          message: `获得物品 ${itemName} x${actualAmount}！`
+        });
+
+        ctx.log.addLogEntry({
+          id: generateLogId(),
+          timestamp: Date.now(),
+          type: 'item',
+          message: `从 ${e.name} 获得 ${itemName} x${actualAmount}`,
+          icon: 'game-icons:backpack'
         });
       }
 
-      // BIZ-11：使用物品名称而非 itemId，与冒险日志保持一致
-      const itemName = itemInfo.name || itemId;
-      addCombatLog({
-        actorType: 'system',
-        actorId: 'system',
-        actorName: '系统',
-        eventType: 'combat_item',
-        isCrit: false,
-        isDodge: false,
-        message: `获得物品 ${itemName} x${actualAmount}！`
-      });
+      const lostAmount = amount - actualAmount;
+      if (lostAmount > 0) {
+        eventBus.emit(GameEvents.INVENTORY_FULL, {
+          itemName,
+          actualAmount,
+          expectedAmount: amount,
+        });
 
-      ctx.log.addLogEntry({
-        id: generateLogId(),
-        timestamp: Date.now(),
-        type: 'item',
-        message: `从 ${e.name} 获得 ${itemName} x${actualAmount}`,
-        icon: 'game-icons:backpack'
-      });
+        // P20-030：未入包部分按物品价值折现，避免掉落永久蒸发
+        const salvageGold = Math.max(0, (itemInfo.value || 0) * lostAmount);
+        if (salvageGold > 0) void ctx.character.gainGold(salvageGold);
+        const salvageText = salvageGold > 0 ? `，已折现为 ${salvageGold} 金币` : '';
+
+        addCombatLog({
+          actorType: 'system',
+          actorId: 'system',
+          actorName: '系统',
+          eventType: 'combat_item',
+          isCrit: false,
+          isDodge: false,
+          message: `背包已满，${itemName} x${lostAmount} 未能入包${salvageText}`
+        });
+
+        ctx.log.addLogEntry({
+          id: generateLogId(),
+          timestamp: Date.now(),
+          type: 'item',
+          message: `${e.name} 掉落的 ${itemName} x${lostAmount} 因背包已满未能入包${salvageText}`,
+          icon: 'game-icons:backpack'
+        });
+      }
     } else {
       // P8-104 修复：掉落物品模板缺失时记录告警，避免静默丢弃
       addCombatLog({
@@ -177,6 +220,11 @@ export function useLootHandler(
    *
    * Boss 敌人使用自身 drops（独立掉落池），普通怪物使用区域掉落池 roll。
    *
+   * P20-014：Boss 机制召唤物 / 分裂体一律不掉任何掉落。它们的 `dataId` 与区域野怪模板
+   * 同 id（如 `boss_undead_knight` 召的正是 `mob_skeleton`），若照常 roll 区域掉落池，
+   * "拖延打召唤物"就等价于反复刷区域掉落，与"召唤物是 Boss 战的额外难度而非额外内容"矛盾。
+   * 掉落守卫放在此处（而非胜利结算的调用循环），使所有 handleLoot 调用方共用同一口径。
+   *
    * @param e - 敌人数据
    * @param lootPool - 区域掉落池（普通怪物用），为 null 时非 Boss 不掉落
    * @param rng - 随机数生成器，默认使用 defaultRng（DB-4 修复：支持注入确定性 RNG 用于测试与回放）
@@ -186,6 +234,9 @@ export function useLootHandler(
     lootPool: AreaLootPool | null = null,
     rng: Rng = defaultRng,
   ): void {
+    // P20-014：机制召唤物 / 分裂体不掉掉落
+    if (isMechanicSummon(e)) return;
+
     if (e.isBoss) {
       // Boss: 使用敌人自身的 drops 掉落池
       handleEnemyDrops(e, rng);

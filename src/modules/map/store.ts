@@ -332,8 +332,9 @@ export const useMapStore = defineStore('map', () => {
       return null;
     }
 
-    // 通关 → 解锁下一等级段区域（内部含持久化与解锁日志）
-    const unlockedZoneIds = unlockNextTierZones(zoneId);
+    // 通关 → 解锁下一等级段区域（内部含"先落库再宣称解锁"与解锁日志）
+    // P20-029：unlockNextTierZones 改异步，需等待其落库结果
+    const unlockedZoneIds = await unlockNextTierZones(zoneId);
 
     // fire-and-forget 发放奖励（gainExp 内部处理升级），失败仅上报
     if (rewards.exp > 0) {
@@ -377,22 +378,40 @@ export const useMapStore = defineStore('map', () => {
    *
    * 被 markZoneCompleted（通关）与 quest store（任务板清空）共用。
    *
+   * P20-029 修复：改「先落库成功再宣称解锁」。原实现 `void safeSaveState()` 立即改内存 +
+   * 写解锁日志后就不管了，写库失败时重载会静默退回未解锁，但冒险日志已宣称解锁，
+   * 玩家被硬阻断在下一区域入口且无从判断原因。现在落库失败即回滚 `unlockedZones`、
+   * 不写解锁成功日志，改写一条中文「未能保存」提示，调用方可据此重试。
+   *
    * @param sourceZoneId - 已推进的区域 ID（任务板所在区域 / 已通关区域）
-   * @returns 本次新解锁的区域 ID 列表（全部已解锁时为空数组）
+   * @returns 本次新解锁的区域 ID 列表（全部已解锁、或落库失败回滚时为空数组）
    */
-  function unlockNextTierZones(sourceZoneId: string): string[] {
+  async function unlockNextTierZones(sourceZoneId: string): Promise<string[]> {
     const targets = getUnlockedZonesAfterCompletion(locations.value, sourceZoneId);
-    const unlocked = state.value.unlockedZones ?? [];
+    const prevUnlocked = state.value.unlockedZones;
+    const unlocked = prevUnlocked ?? [];
     const completed = state.value.completedZones ?? [];
     const fresh = targets.filter(id => !unlocked.includes(id) && !completed.includes(id));
     if (fresh.length === 0) return [];
 
-    state.value.unlockedZones = [...unlocked, ...fresh];
-    void safeSaveState();
-
     const names = fresh
       .map(id => getLocationById(locations.value, id)?.name ?? id)
       .join('、');
+
+    state.value.unlockedZones = [...unlocked, ...fresh];
+    // P20-029：落库失败 → 回滚解锁名单（原样还原，含"此前未设置"的 undefined），本次不宣称解锁
+    if (!(await safeSaveState())) {
+      state.value.unlockedZones = prevUnlocked;
+      useLogStore().addLogEntry({
+        id: generateLogId(),
+        timestamp: Date.now(),
+        type: 'zone',
+        message: `新区域解锁未能保存：${names}，请重新通关或完成任务后再试`,
+        icon: 'game-icons:warning'
+      });
+      return [];
+    }
+
     useLogStore().addLogEntry({
       id: generateLogId(),
       timestamp: Date.now(),

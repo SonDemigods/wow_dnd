@@ -15,6 +15,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { eventBus, GameEvents } from '@/modules/bus';
+import { createRngFromFn } from '@/utils/rng';
 import type {
   ExplorationCell,
   AreaConfig,
@@ -533,6 +534,117 @@ describe('exploration/events - 事件处理器注册表', () => {
         // inventory_full 原因不打印 warn
         expect(warnSpy).not.toHaveBeenCalled();
         expect(result).toEqual({ completed: true });
+      });
+
+      it('P20-031：隐藏房间双倍奖励部分入包（addItem 返回 1/2）差额折现并补发 INVENTORY_FULL', async () => {
+        // Arrange：背包仅剩 1 格，隐藏房间请求 2 件 → 旧口径既不折现也不提示
+        vi.mocked(generateItemForCell).mockReturnValue('rare_gem');
+        mocks.inventoryStore.getItemInfo.mockReturnValue({ id: 'rare_gem', name: '稀有宝石' });
+        mocks.inventoryStore.addItem.mockReturnValue(1);
+        const fullSpy = vi.fn();
+        eventBus.on(GameEvents.INVENTORY_FULL, fullSpy);
+        const itemSpy = vi.fn();
+        eventBus.on(GameEvents.EXPLORATION_ITEM_FOUND, itemSpy);
+        const onItemFound = vi.fn();
+        const ctx = makeCellContext({
+          cell: makeCell({ type: 'treasure', hiddenRoom: true }),
+          uiCallbacks: { onItemFound },
+          rng: createRngFromFn(() => 0),
+        });
+
+        // Act
+        const result = await cellEventHandlers.treasure!(ctx);
+
+        // Assert
+        expect(mocks.inventoryStore.addItem).toHaveBeenCalledWith('rare_gem', 2);
+        // 补发 INVENTORY_FULL：1/2
+        expect(fullSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ itemName: '稀有宝石', actualAmount: 1, expectedAmount: 2 })
+        );
+        // 已入包的 1 件仍记日志并通知 UI（玩家实得收益可见）
+        expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'item', message: expect.stringContaining('稀有宝石') })
+        );
+        expect(itemSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ itemId: 'rare_gem', count: 1, itemName: '稀有宝石' })
+        );
+        expect(onItemFound).toHaveBeenCalledWith(
+          expect.objectContaining({ itemId: 'rare_gem', count: 1 })
+        );
+        // 差额 1 件按单件折现：gold 5 / exp 3
+        expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(5);
+        expect(mocks.characterStore.gainExp).toHaveBeenCalledWith(3);
+        expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+          expect.objectContaining({ type: 'item', message: expect.stringContaining('背包已满') })
+        );
+        expect(result).toEqual({ completed: true });
+      });
+
+      it('P20-031：隐藏房间完全满包时兜底按 2 件等比折现（10 金 / 6 经验）', async () => {
+        // Arrange
+        vi.mocked(generateItemForCell).mockReturnValue('rare_gem');
+        mocks.inventoryStore.getItemInfo.mockReturnValue({ id: 'rare_gem', name: '稀有宝石' });
+        mocks.inventoryStore.addItem.mockReturnValue(0);
+        const fullSpy = vi.fn();
+        eventBus.on(GameEvents.INVENTORY_FULL, fullSpy);
+        const ctx = makeCellContext({
+          cell: makeCell({ type: 'treasure', hiddenRoom: true }),
+          rng: createRngFromFn(() => 0),
+        });
+
+        // Act
+        await cellEventHandlers.treasure!(ctx);
+
+        // Assert：双倍奖励全额折现
+        expect(fullSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ actualAmount: 0, expectedAmount: 2 })
+        );
+        expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(10);
+        expect(mocks.characterStore.gainExp).toHaveBeenCalledWith(6);
+        // 全额未入包 → 不出「发现物品」日志
+        expect(mocks.logStore.addLogEntry).toHaveBeenCalledTimes(1);
+        expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+          expect.objectContaining({ message: expect.stringContaining('背包已满') })
+        );
+      });
+
+      it('P20-031 回归：普通宝箱满包仍按 1 件折现（5 金 / 3 经验），口径不变', async () => {
+        // Arrange
+        vi.mocked(generateItemForCell).mockReturnValue('potion_1');
+        mocks.inventoryStore.getItemInfo.mockReturnValue({ id: 'potion_1', name: '生命药水' });
+        mocks.inventoryStore.addItem.mockReturnValue(0);
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const ctx = makeCellContext({
+          cell: makeCell({ type: 'treasure' }),
+          rng: createRngFromFn(() => 0),
+        });
+
+        // Act
+        await cellEventHandlers.treasure!(ctx);
+
+        // Assert
+        expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(5);
+        expect(mocks.characterStore.gainExp).toHaveBeenCalledWith(3);
+        expect(warnSpy).not.toHaveBeenCalled();
+      });
+
+      it('P20-031：隐藏房间模板缺失兜底同样按应有件数（2 件）折算', async () => {
+        // Arrange
+        vi.mocked(generateItemForCell).mockReturnValue('unknown_item');
+        mocks.inventoryStore.getItemInfo.mockReturnValue(null);
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const ctx = makeCellContext({
+          cell: makeCell({ type: 'treasure', hiddenRoom: true }),
+          rng: createRngFromFn(() => 0),
+        });
+
+        // Act
+        await cellEventHandlers.treasure!(ctx);
+
+        // Assert
+        expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(10);
+        expect(mocks.characterStore.gainExp).toHaveBeenCalledWith(6);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('物品模板'));
       });
     });
 

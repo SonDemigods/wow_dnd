@@ -154,6 +154,8 @@ function makeFixtures(opts: { enemies: EnemyInstance[]; target?: EnemyInstance |
     effectRegistry: registry,
     resourceSystems: ref<unknown[]>([]),
     aliveEnemies: { value: enemies },
+    // P20-020：胜负判定 resolveCombatOutcome 需要全量敌人列表
+    enemies: { value: enemies },
     currentTarget: { value: target },
     applyPositionRules: vi.fn((_id: string, _type: string, damage: number) => damage),
   } as never;

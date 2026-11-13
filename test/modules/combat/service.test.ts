@@ -10,6 +10,7 @@
  * 6. isBossCombat —— Boss 战判定
  * 7. computePositionDamageMultiplier —— 站位减伤倍率（P17-022）
  * 8. pickEnemySlot / countFreeEnemySlots —— 3×2 站位分配（P20-013）
+ * 9. resolveCombatOutcome —— 胜负判定单源（P20-020）
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
@@ -23,6 +24,7 @@ import {
   computePositionDamageMultiplier,
   pickEnemySlot,
   countFreeEnemySlots,
+  resolveCombatOutcome,
 } from '@/modules/combat/service';
 import type { EnemyInstance } from '@/modules/enemy/types';
 
@@ -210,5 +212,45 @@ describe('pickEnemySlot / countFreeEnemySlots 站位分配（P20-013）', () => 
     }
     expect(countFreeEnemySlots(allSlots)).toBe(0);
     expect(countFreeEnemySlots(allSlots.slice(0, 4))).toBe(2);
+  });
+});
+
+/**
+ * P20-020：胜负判定单源
+ *
+ * 缺陷回顾：同一语义在 7 处各写一遍且优先级相反 —— `startCombat` 起手是 victory 在前，
+ * 回合内各路径是 defeat 在前；玩家行动链更是完全没有自身 HP 判定。
+ * 收口为纯函数后，defeat 优先是唯一口径。
+ */
+describe('resolveCombatOutcome：胜负判定单源（P20-020）', () => {
+  /** 只关心 hp，构造最小敌人实例 */
+  const foe = (hp: number): EnemyInstance => ({ hp } as EnemyInstance);
+
+  it('玩家存活且全场敌人倒下 → victory', () => {
+    expect(resolveCombatOutcome([foe(0), foe(-3)], 50)).toBe('victory');
+  });
+
+  it('仍有存活敌人 → null（不判胜负）', () => {
+    expect(resolveCombatOutcome([foe(0), foe(12)], 50)).toBeNull();
+  });
+
+  it('玩家倒下但敌人未清空 → defeat', () => {
+    expect(resolveCombatOutcome([foe(30)], 0)).toBe('defeat');
+  });
+
+  it('同回合双灭 → defeat 优先（不发胜利奖励）', () => {
+    expect(resolveCombatOutcome([foe(0)], 0)).toBe('defeat');
+    expect(resolveCombatOutcome([foe(0), foe(0)], -5)).toBe('defeat');
+  });
+
+  it('空敌人集合不判 victory（every 恒真守卫）', () => {
+    expect(resolveCombatOutcome([], 50)).toBeNull();
+    // 空集合 + 玩家死亡仍判负
+    expect(resolveCombatOutcome([], 0)).toBe('defeat');
+  });
+
+  it('hp 恰为 0 视为倒下（边界：<= 0 而非 < 0）', () => {
+    expect(resolveCombatOutcome([foe(0)], 1)).toBe('victory');
+    expect(resolveCombatOutcome([foe(1)], 0)).toBe('defeat');
   });
 });

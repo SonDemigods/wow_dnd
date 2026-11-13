@@ -94,15 +94,20 @@ vi.mock('@/modules/bus', () => ({
 }));
 
 const rollCriticalMock = vi.fn(() => false);
-vi.mock('@/modules/combat/service', () => ({
-  rollCritical: (...args: unknown[]) => rollCriticalMock(...([] as never[])),
-  rollDodge: vi.fn(),
-  calculateFleeChance: vi.fn(),
-  rollFleeSuccess: vi.fn(),
-  generateCombatId: vi.fn(),
-  generateBattleLogId: vi.fn(),
-  isBossCombat: vi.fn(),
-}));
+// P20-020：改为「部分 mock」——保留 resolveCombatOutcome 等真实实现，只替换需要控制随机性的判定
+vi.mock('@/modules/combat/service', async () => {
+  const actual = await vi.importActual<typeof import('@/modules/combat/service')>('@/modules/combat/service');
+  return {
+    ...actual,
+    rollCritical: (...args: unknown[]) => rollCriticalMock(...([] as never[])),
+    rollDodge: vi.fn(),
+    calculateFleeChance: vi.fn(),
+    rollFleeSuccess: vi.fn(),
+    generateCombatId: vi.fn(),
+    generateBattleLogId: vi.fn(),
+    isBossCombat: vi.fn(),
+  };
+});
 
 // mock critCalc（QA-12 后 critCalc 直接使用 Rng 接口，不再依赖 rollCritical）
 // 通过控制 rollPlayerCrit 返回值来模拟暴击/非暴击场景
@@ -154,9 +159,22 @@ function makeBossEnemy(o: Partial<BossEnemyInstance> = {}): BossEnemyInstance {
   };
 }
 
+/** P20-020：取夹具的全量敌人集合，供 mock 的 takeDamage 表达"击杀即 hp 归零" */
+function allEnemiesOf(state: { enemies: { value: EnemyInstance[] } }): EnemyInstance[] {
+  return state.enemies.value;
+}
+
 function makeStateMock(opts: { target?: EnemyInstance | null; alive?: EnemyInstance[]; hasBoss?: boolean } = {}) {
   const target = opts.target !== undefined ? opts.target : makeEnemy();
   const alive = opts.alive !== undefined ? opts.alive : (target ? [target] : []);
+  /**
+   * P20-020：胜负判定改由 resolveCombatOutcome 按 hp 计算，夹具除 aliveEnemies 外
+   * 还需提供全量敌人集合 enemies（= 存活 ∪ 当前目标）。
+   * 击杀请用 `takeDamage.mockImplementation(() => { e.hp = 0; ... })` 表达，
+   * 不要只清空 aliveEnemies（那会让目标在校验阶段仍被视为存活）。
+   */
+  const allEnemies: EnemyInstance[] = [...alive];
+  if (target && !allEnemies.includes(target)) allEnemies.push(target);
   return {
     playerEffects: ref<EffectContainer>(createEmptyContainer()),
     enemyEffects: ref<Record<string, EffectContainer>>({}),
@@ -166,6 +184,7 @@ function makeStateMock(opts: { target?: EnemyInstance | null; alive?: EnemyInsta
     } as never,
     resourceSystems: ref<unknown[]>([]),
     aliveEnemies: { value: alive },
+    enemies: { value: allEnemies },
     currentTarget: { value: target },
     hasBossEnemy: { value: opts.hasBoss ?? false },
     bossInstances: new Map(),
@@ -447,8 +466,12 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
       inventoryStoreMock.getItemInfo.mockReturnValue({
         name: '炸弹', kind: 'consumable', capabilities: ['describable', 'usable', 'stackable', 'sellable'], effects: [{ type: 'physical_damage', value: 50 }],
       });
-      enemyStoreMock.takeDamage.mockReturnValue(true);
-      state.aliveEnemies.value = [];
+      // P20-020：击杀必须由 hp 归零表达（resolveCombatOutcome 读 hp），只清空存活名单不够
+      enemyStoreMock.takeDamage.mockImplementation(() => {
+        for (const e of allEnemiesOf(state)) e.hp = 0;
+        state.aliveEnemies.value = [];
+        return true;
+      });
 
       const endCombat = vi.fn();
       await usePlayerItem(
@@ -466,8 +489,12 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
       inventoryStoreMock.getItemInfo.mockReturnValue({
         name: '炸弹', kind: 'consumable', capabilities: ['describable', 'usable', 'stackable', 'sellable'], effects: [{ type: 'physical_damage', value: 50 }],
       });
-      enemyStoreMock.takeDamage.mockReturnValue(true);
-      state.aliveEnemies.value = [];
+      // P20-020：击杀必须由 hp 归零表达（resolveCombatOutcome 读 hp），只清空存活名单不够
+      enemyStoreMock.takeDamage.mockImplementation(() => {
+        for (const e of allEnemiesOf(state)) e.hp = 0;
+        state.aliveEnemies.value = [];
+        return true;
+      });
 
       // 使用真实 useBossMechanics 以验证复活逻辑（顶部已静态导入）
       const ctx = makeMockCtx();
@@ -807,8 +834,12 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
       const state = makeStateMock({ target: enemy, alive: [enemy] });
       inventoryStoreMock.getItemInfo.mockReturnValue(makeStaffItem());
       inventoryStoreMock.useItem.mockResolvedValue(false);
-      enemyStoreMock.takeDamage.mockReturnValue(true);
-      state.aliveEnemies.value = [];
+      // P20-020：击杀必须由 hp 归零表达（resolveCombatOutcome 读 hp），只清空存活名单不够
+      enemyStoreMock.takeDamage.mockImplementation(() => {
+        for (const e of allEnemiesOf(state)) e.hp = 0;
+        state.aliveEnemies.value = [];
+        return true;
+      });
 
       const endCombat = vi.fn();
       await usePlayerItem(

@@ -7,7 +7,7 @@
  * S3 解耦：通过 IBossContext 接口注入外部依赖，不再直接 import
  * useCharacterStore / useEnemyStore，使 Boss 机制可独立测试与复用。
  */
-import type { EnemyInstance } from '@/modules/enemy';
+import type { EnemyInstance, EnemyOrigin } from '@/modules/enemy';
 import type { BossIntro, BossPhase, BossMechanicType, BossInstance } from '@/modules/boss';
 import { wrapAsBossInstance, isBossEnemyInstance } from '@/modules/boss';
 import { BossPhaseManager } from '@/modules/boss';
@@ -143,6 +143,8 @@ export function useBossMechanics(
    * @param opts.minionId - 小怪模板 ID
    * @param opts.label - 失败日志中的机制名称（如"小怪"/"精英"/"分裂体"）
    * @param opts.message - 每个小怪的召唤成功日志文案
+   * @param opts.origin - 来源标记（P20-014：`summon_minions` / `summon_elite` 传 `'summon'`、
+   *   `split` 传 `'split'`）；胜利结算据此折算经验金币、跳过区域掉落、不上报击杀任务进度
    * @param opts.enhance - 小怪创建后的属性调整回调（精英强化 / 分裂体生命覆盖）
    */
   function spawnMinions(
@@ -152,11 +154,12 @@ export function useBossMechanics(
       minionId: string;
       label: string;
       message: (minionName: string) => string;
+      origin: EnemyOrigin;
       enhance?: (minion: EnemyInstance) => void;
     },
   ): void {
     const { base, runtime } = boss;
-    const { count, minionId, label, message, enhance } = opts;
+    const { count, minionId, label, message, origin, enhance } = opts;
     if (count <= 0) return;
 
     // P20-013①：先回收死者占格，再按「存活召唤物数」算剩余名额
@@ -197,6 +200,10 @@ export function useBossMechanics(
           // P3-173：战斗在 createMinion 期间可能已结束（玩家逃跑/死亡），guard 防止写入已清理的状态
           if (state.state.value !== 'fighting') return;
           if (minion) {
+            // P20-014：`createMinion` 走 enemy Store 的通用创建口，默认标 native；
+            // 此处改写为机制来源，胜利结算据此折算 exp/gold、跳过区域掉落、
+            // 不上报击杀任务进度（见 enemy/service.ts isMechanicSummon 的三处消费口径）
+            minion.origin = origin;
             enhance?.(minion);
             // P20-013②：与开战布阵共用 pickEnemySlot（小怪优先前排），名额已预先按空格数钳制
             const slot = pickEnemySlot(Object.values(state.enemyPositions.value), ['front', 'back']);
@@ -350,6 +357,7 @@ export function useBossMechanics(
             // P17-023 修复：召唤物种类走 params.minionId（与 summon_elite 同口径），
             // 原硬编码 'slime' 导致亡灵/恶魔/虚空 Boss 的召唤物永远是史莱姆
             minionId: String(params?.minionId ?? 'slime'),
+            origin: 'summon',
             label: '小怪',
             message: (minionName) => `${base.name} 召唤了 ${minionName}！`,
           });
@@ -366,6 +374,7 @@ export function useBossMechanics(
           spawnMinions(boss, {
             count,
             minionId: String(params?.minionId ?? 'slime'),
+            origin: 'summon',
             label: '精英',
             message: (minionName) => `${base.name} 召唤了精英 ${minionName}！`,
             enhance: (minion) => {
@@ -390,6 +399,7 @@ export function useBossMechanics(
         spawnMinions(boss, {
           count,
           minionId: String(params?.minionId ?? 'slime'),
+          origin: 'split',
           label: '分裂体',
           message: (minionName) => `${base.name} 分裂出了 ${minionName}！`,
           enhance: (minion) => {

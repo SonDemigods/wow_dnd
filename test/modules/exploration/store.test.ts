@@ -665,6 +665,62 @@ describe('useExplorationStore - 探索 Store', () => {
       expect(result).toBe(false);
       expect(dispatchCellEvent).not.toHaveBeenCalled();
     });
+
+    it('P20-028：落库失败时回滚 explored 与 visitedCells，不发奖也不上报探索进度', async () => {
+      // Arrange：有当前角色（才会真正写库），且本次写库失败
+      const store = useExplorationStore();
+      mocks.gameStore.currentCharacterId = 'char_1';
+      vi.mocked(explorationDbService.saveExplorationData).mockRejectedValueOnce(new Error('quota exceeded'));
+      const cell = makeCell({ x: 0, y: 0, type: 'treasure', accessible: true });
+      store.$patch({
+        grid: makeSingleCellGrid(cell),
+        currentAreaId: 'forest',
+        visitedCells: 5,
+      });
+
+      // Act
+      const result = await store.revealGrid(0, 0);
+
+      // Assert：整笔回滚，该格保持未探索、计数不回涨，奖励不结算
+      expect(result).toBe(false);
+      expect(store.getGridCell(0, 0)?.explored).toBe(false);
+      expect(store.visitedCells).toBe(5);
+      expect(dispatchCellEvent).not.toHaveBeenCalled();
+      expect(mocks.questStore.onCellExplored).not.toHaveBeenCalled();
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'exploration', message: expect.stringContaining('未能保存') })
+      );
+    });
+
+    it('P20-028：explored 先落库成功再分发格子事件（发奖在落库之后）', async () => {
+      // Arrange：记录落库与事件分发的实际先后顺序
+      const order: string[] = [];
+      vi.mocked(explorationDbService.saveExplorationData).mockImplementation(async () => {
+        order.push('save');
+      });
+      vi.mocked(dispatchCellEvent).mockImplementation(async () => {
+        order.push('dispatch');
+        return { completed: true };
+      });
+      const store = useExplorationStore();
+      mocks.gameStore.currentCharacterId = 'char_1';
+      const cell = makeCell({ x: 0, y: 0, type: 'treasure', accessible: true });
+      store.$patch({
+        grid: makeSingleCellGrid(cell),
+        currentAreaId: 'forest',
+        visitedCells: 5,
+      });
+
+      // Act
+      const result = await store.revealGrid(0, 0);
+
+      // Assert
+      expect(result).toBe(true);
+      expect(order.indexOf('save')).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf('save')).toBeLessThan(order.indexOf('dispatch'));
+      expect(store.visitedCells).toBe(6);
+      expect(mocks.questStore.onCellExplored).toHaveBeenCalled();
+    });
   });
 
   // -------------------- Actions：triggerBattle --------------------

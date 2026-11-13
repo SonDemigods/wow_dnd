@@ -150,6 +150,24 @@ export interface EnemyDrop {
 // ============================================================================
 
 /**
+ * 敌人的来源标记（P20-014）
+ *
+ * - `'native'`：区域遭遇/控制台等直接创建的敌人，是"探索内容"的本体
+ * - `'summon'`：Boss 机制 `summon_minions` / `summon_elite` 召唤出的小怪
+ * - `'split'`：Boss 机制 `split` 分裂出的复制体
+ *
+ * 存在的意义：召唤物与分裂体的 `dataId` 与区域野怪模板**同 id**（如
+ * `boss_undead_knight` 召的正是 `mob_skeleton`），任务与奖励侧仅凭 `dataId`
+ * 无从区分，导致"拖延打召唤物"可全额刷经验/金币/掉落并刷击杀类任务进度。
+ * 结算侧一律用 `isMechanicSummon()` 判定，不要在本字段上再加"缺省即原生"的推断
+ * （缺省会静默退回全额发奖，见 isMechanicSummon 的注释）。
+ *
+ * @see isMechanicSummon 结算侧的统一判定入口
+ * @see src/modules/combat/composables/useBossMechanics.ts spawnMinions 唯一写入 `'summon' | 'split'` 的位置
+ */
+export type EnemyOrigin = 'native' | 'summon' | 'split';
+
+/**
  * 敌人实例接口
  *
  * 运行时使用的敌人对象，继承 `EnemyData` 的所有静态配置属性，
@@ -169,6 +187,7 @@ export interface EnemyDrop {
  * @property {number} goldReward - 金币奖励（含等级缩放后的实际值）
  * @property {EnemyDrop[]} [drops] - 掉落配置（模板配置的 drops 由 createEnemyInstance/createBossInstance 透传；
  *   P15-712 判定：仅 Boss 实例的 drops 参与结算，普通怪物的 drops 透传但不生效）
+ * @property {EnemyOrigin} origin - 来源标记（P20-014：机制召唤物与原生怪的奖励/任务口径分流依据）
  *
  * @see EnemyData 父接口，包含所有静态配置属性
  */
@@ -180,6 +199,14 @@ export interface EnemyInstance extends EnemyData {
   expReward: number;
   goldReward: number;
   drops?: EnemyDrop[];
+  /**
+   * 敌人来源（P20-014）
+   *
+   * 由创建方显式赋值：`createEnemyInstance` / `createBossInstance` 写 `'native'`，
+   * Boss 机制召唤与分裂写 `'summon'` / `'split'`。声明为必填是为了让新增的
+   * 敌人创建路径**必须做一次来源决策**，避免"漏标即悄悄全额发奖"。
+   */
+  origin: EnemyOrigin;
   // 阶段三 3.5：Boss 运行时字段（shield/invulnerable/reflectDamage/counterStance/
   // canRevive/charging/aoeNextAttack/pendingSummons/pendingEliteSummons/
   // debuffAura/healingZone/enraged）已移除，收口到 BossInstance.runtime。

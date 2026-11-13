@@ -14,6 +14,7 @@ export type {
   EnemyData,
   EnemyDrop,
   EnemyInstance,
+  EnemyOrigin,
   EnemyStorage
 } from './types';
 
@@ -23,6 +24,8 @@ export {
   generateEnemyStats,
   calculateEnemyDamage,
   createEnemyInstance,
+  isMechanicSummon,
+  calculateVictoryRewards,
   BOSS_DROP_TABLE
 } from './service';
 

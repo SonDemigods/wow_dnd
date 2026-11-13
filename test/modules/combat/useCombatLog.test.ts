@@ -3,7 +3,8 @@
  *
  * 覆盖 useCombatLog 的：
  * 1. addCombatLog：自动填充 combatId/battleLogId/timestamp/turn 字段，并 push 到 state.combatLogs
- * 2. saveLogs：成功时调用 combatDbService.saveCombatLog；失败时捕获异常并 console.error
+ * 2. saveLogs：成功时调用 combatDbService.saveCombatLogs（批量）；失败时捕获异常并 console.error
+ *    P20-018 后 forceAll 为「补尾」语义，不再从 0 全量重放
  * 3. createPlayerEffectContext：从 ctx.character 读取属性构建 EffectContext
  * 4. createEnemyEffectContext：从 EnemyInstance 读取属性构建 EffectContext
  *
@@ -11,7 +12,7 @@
  *  - state 直接构造 minimal mock 对象（combatId/combatLogs/turnCount 为 ref），不依赖真实 useCombatState
  *  - ctx 通过 makeMockCtx 构造 ICombatContext mock（character 域字段供 createPlayerEffectContext 读取）
  *  - enemy 直接传入字面量对象（createEnemyEffectContext 接收参数而非内部调用 store）
- *  - combatDbService mock 模块，断言 saveCombatLog 调用与参数
+ *  - combatDbService mock 模块，断言 saveCombatLogs 调用与参数
  *  - generateBattleLogId 走真实路径（generateId 工具函数）
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -23,9 +24,11 @@ import type { Attributes, Stats } from '@/modules/character/types';
 import type { ICombatContext } from '@/modules/combat/combatContext';
 
 // mock 战斗 DB 服务，避免触碰真实 IndexedDB
+// P20-018：写入入口由逐条 saveCombatLog 收为批量 saveCombatLogs（单事务 + 一次保留策略裁剪）
 vi.mock('@/modules/combat/db', () => ({
   combatDbService: {
     saveCombatLog: vi.fn(),
+    saveCombatLogs: vi.fn().mockResolvedValue(undefined),
   },
 }));
 
@@ -220,17 +223,17 @@ describe('useCombatLog - 战斗日志 Composable', () => {
   // -------------------- saveLogs --------------------
 
   describe('saveLogs：批量持久化战斗日志', () => {
-    it('空日志列表不调用 saveCombatLog', async () => {
+    it('空日志列表不调用 saveCombatLogs', async () => {
       const state = makeStateMock({ combatLogs: [] });
       const ctx = makeMockCtx();
       const log = useCombatLog(state, ctx);
 
       await log.saveLogs();
 
-      expect(combatDbService.saveCombatLog).not.toHaveBeenCalled();
+      expect(combatDbService.saveCombatLogs).not.toHaveBeenCalled();
     });
 
-    it('多日志时对每条调用 saveCombatLog，参数为日志对象本身', async () => {
+    it('多日志时一次批量调用 saveCombatLogs，参数为日志对象本身（P20-018）', async () => {
       const logs: CombatLog[] = [
         { combatId: 'c1', battleLogId: 'b1', timestamp: 1, turn: 0, actorType: 'player', actorId: 'p', actorName: 'p', eventType: 'normal_attack', message: 'a' },
         { combatId: 'c1', battleLogId: 'b2', timestamp: 2, turn: 1, actorType: 'enemy', actorId: 'e', actorName: 'e', eventType: 'normal_attack', message: 'b' },
@@ -241,13 +244,15 @@ describe('useCombatLog - 战斗日志 Composable', () => {
 
       await log.saveLogs();
 
-      expect(combatDbService.saveCombatLog).toHaveBeenCalledTimes(2);
-      expect(combatDbService.saveCombatLog).toHaveBeenNthCalledWith(1, logs[0]);
-      expect(combatDbService.saveCombatLog).toHaveBeenNthCalledWith(2, logs[1]);
+      // P20-018 契约变更：原断言固化的是「逐条 saveCombatLog」入口，
+      // 现收为单事务批量写 + 一次保留策略裁剪，故断言改为一次批量调用
+      expect(combatDbService.saveCombatLogs).toHaveBeenCalledTimes(1);
+      expect(combatDbService.saveCombatLogs).toHaveBeenCalledWith([logs[0], logs[1]]);
+      expect(combatDbService.saveCombatLog).not.toHaveBeenCalled();
     });
 
-    it('saveCombatLog 抛错时被捕获，console.error 被调用，不向上抛出', async () => {
-      vi.mocked(combatDbService.saveCombatLog).mockRejectedValueOnce(new Error('db error'));
+    it('saveCombatLogs 抛错时被捕获，console.error 被调用，不向上抛出', async () => {
+      vi.mocked(combatDbService.saveCombatLogs).mockRejectedValueOnce(new Error('db error'));
       const state = makeStateMock({
         combatLogs: [
           { combatId: 'c1', battleLogId: 'b1', timestamp: 1, turn: 0, actorType: 'system', actorId: 's', actorName: 's', eventType: 'combat_event', message: 'a' } as CombatLog,
@@ -275,6 +280,181 @@ describe('useCombatLog - 战斗日志 Composable', () => {
 
       expect(state.combatLogs.value).toEqual(logs);
       expect(state.combatLogs.value).toHaveLength(1);
+    });
+
+    /**
+     * P20-018：forceAll 的语义是「补尾」而非「从 0 重放」
+     *
+     * 缺陷回顾：`const start = forceAll ? 0 : lastSavedIndex` 让 endCombat 的
+     * `saveLogs(true)` 把本场已增量落盘过的日志逐条重复写一遍。
+     */
+    describe('P20-018：forceAll 只补尾，不重放已保存日志', () => {
+      /** 造 n 条日志（battleLogId 递增，便于断言批量内容） */
+      function makeLogs(n: number): CombatLog[] {
+        return Array.from({ length: n }, (_, i) => ({
+          combatId: 'c1',
+          battleLogId: `b${i}`,
+          timestamp: i + 1,
+          turn: i,
+          actorType: 'system',
+          actorId: 's',
+          actorName: 's',
+          eventType: 'combat_event',
+          message: `m${i}`,
+        }) as CombatLog);
+      }
+
+      it('已增量保存 3 条后再 forceAll 补 2 条：只写第 4、5 条', async () => {
+        const state = makeStateMock({ combatLogs: [] });
+        const ctx = makeMockCtx();
+        const log = useCombatLog(state, ctx);
+        const logs = makeLogs(5);
+
+        // 回合内的增量落盘：前 3 条
+        state.combatLogs.value.push(...logs.slice(0, 3));
+        await log.saveLogs();
+        expect(combatDbService.saveCombatLogs).toHaveBeenCalledTimes(1);
+        vi.mocked(combatDbService.saveCombatLogs).mockClear();
+
+        // 战斗结束收尾：补后 2 条
+        state.combatLogs.value.push(...logs.slice(3));
+        await log.saveLogs(true);
+
+        expect(combatDbService.saveCombatLogs).toHaveBeenCalledTimes(1);
+        expect(combatDbService.saveCombatLogs).toHaveBeenCalledWith([logs[3], logs[4]]);
+      });
+
+      it('全部日志均已落盘时 forceAll 不发起任何写入', async () => {
+        const logs = makeLogs(3);
+        const state = makeStateMock({ combatLogs: logs });
+        const ctx = makeMockCtx();
+        const log = useCombatLog(state, ctx);
+
+        await log.saveLogs();
+        vi.mocked(combatDbService.saveCombatLogs).mockClear();
+        await log.saveLogs(true);
+
+        expect(combatDbService.saveCombatLogs).not.toHaveBeenCalled();
+      });
+
+      it('全新实例首次 forceAll 保存全部（未增量落盘过）', async () => {
+        const logs = makeLogs(4);
+        const state = makeStateMock({ combatLogs: logs });
+        const ctx = makeMockCtx();
+        const log = useCombatLog(state, ctx);
+
+        await log.saveLogs(true);
+
+        expect(combatDbService.saveCombatLogs).toHaveBeenCalledWith([logs[0], logs[1], logs[2], logs[3]]);
+      });
+
+      it('resetSaveIndex 后指针归零：同一条日志可被重新保存（新战斗语义）', async () => {
+        const logs = makeLogs(2);
+        const state = makeStateMock({ combatLogs: logs });
+        const ctx = makeMockCtx();
+        const log = useCombatLog(state, ctx);
+
+        await log.saveLogs();
+        vi.mocked(combatDbService.saveCombatLogs).mockClear();
+
+        log.resetSaveIndex();
+        await log.saveLogs();
+
+        expect(combatDbService.saveCombatLogs).toHaveBeenCalledWith([logs[0], logs[1]]);
+      });
+    });
+
+    /**
+     * P20-019：跨战斗竞态
+     *
+     * 缺陷回顾：`endCombat(result)` 不 await → 上一场收尾的 `saveLogs(true)` 还在 IndexedDB
+     * 队列排队时玩家已触发新战斗；`startCombat` 清空日志并 `resetSaveIndex()`，而旧任务
+     * 回填 `lastSavedIndex = 旧场条数`，使新场开场若干条日志被判定"已保存"而永久漏存。
+     */
+    describe('P20-019：上一场的落盘任务不得污染新场的保存指针', () => {
+      /** 造 n 条日志，combatId 用 tag 区分场次 */
+      function mk(tag: string, n: number): CombatLog[] {
+        return Array.from({ length: n }, (_, i) => ({
+          combatId: tag,
+          battleLogId: `${tag}-${i}`,
+          timestamp: i + 1,
+          turn: i,
+          actorType: 'system',
+          actorId: 's',
+          actorName: 's',
+          eventType: 'combat_event',
+          message: `${tag}-${i}`,
+        }) as CombatLog);
+      }
+
+      it('旧任务在 resetSaveIndex 之后才完成：其回填被丢弃，新场首条日志仍会落盘', async () => {
+        const spy = vi.mocked(combatDbService.saveCombatLogs);
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        // 第 1 次调用（旧场收尾）挂起，第 2 次（新场落盘）立即完成
+        spy.mockImplementationOnce(() => gate).mockImplementationOnce(() => Promise.resolve());
+
+        const state = makeStateMock({ combatLogs: mk('A', 3) });
+        const ctx = makeMockCtx();
+        const log = useCombatLog(state, ctx);
+        const oldTask = log.saveLogs(true);
+
+        // 旧任务未落库期间，新战斗已经开始（startCombat 清空日志 + resetSaveIndex）
+        log.resetSaveIndex();
+        const newLogs = mk('B', 2);
+        state.combatLogs.value = newLogs;
+
+        release();
+        await oldTask;
+
+        // 新场落盘：必须写满 2 条（缺陷版本指针被旧场回填成 3 → slice(3) 为空 → 一条都不写）
+        spy.mockClear();
+        await log.saveLogs();
+        expect(combatDbService.saveCombatLogs).toHaveBeenCalledWith([newLogs[0], newLogs[1]]);
+      });
+
+      it('旧任务仍在排队时，新场的 saveLogs 不复用旧锁，自己完成落盘', async () => {
+        const spy = vi.mocked(combatDbService.saveCombatLogs);
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        spy.mockImplementationOnce(() => gate).mockImplementationOnce(() => Promise.resolve());
+
+        const state = makeStateMock({ combatLogs: mk('A', 3) });
+        const ctx = makeMockCtx();
+        const log = useCombatLog(state, ctx);
+        const oldTask = log.saveLogs(true);
+
+        log.resetSaveIndex();
+        const newLogs = mk('B', 2);
+        state.combatLogs.value = newLogs;
+
+        await log.saveLogs();
+
+        // 第 1 次是旧场遗留，第 2 次必须是新场自己的批量写入
+        expect(spy).toHaveBeenCalledTimes(2);
+        expect(spy).toHaveBeenNthCalledWith(2, [newLogs[0], newLogs[1]]);
+
+        release();
+        await oldTask;
+      });
+
+      it('同场内连续 saveLogs 仍复用同一在途任务（P3 BIZ-5 防重入不受代次改造影响）', async () => {
+        const spy = vi.mocked(combatDbService.saveCombatLogs);
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        spy.mockImplementationOnce(() => gate);
+
+        const state = makeStateMock({ combatLogs: mk('A', 2) });
+        const ctx = makeMockCtx();
+        const log = useCombatLog(state, ctx);
+
+        const first = log.saveLogs();
+        const second = log.saveLogs();
+        release();
+        await Promise.all([first, second]);
+
+        expect(spy).toHaveBeenCalledTimes(1);
+      });
     });
   });
 

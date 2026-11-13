@@ -5,6 +5,7 @@
  * 所有状态管理和副作用（持久化、事件通知）由 Store 层负责。
  */
 import type { EnemyInstance } from '../enemy/types';
+import type { CombatResult } from './types';
 import type { DamageType } from './effects/types';
 import { generateId } from '@/utils/db-helpers';
 import { defaultRng, type Rng } from '@/utils/rng';
@@ -73,6 +74,47 @@ export function generateBattleLogId(): string {
  */
 export function isBossCombat(enemy: EnemyInstance): boolean {
   return Boolean(enemy.isBoss);
+}
+
+/**
+ * 战斗结局（P20-020）
+ *
+ * 从 `CombatResult` 中取出"可判定"的两态，排除人为写入的 `'fled'`。
+ */
+export type CombatOutcome = Extract<CombatResult, 'victory' | 'defeat'>;
+
+/**
+ * 统一胜负判定（P20-020：胜负条件单源，defeat 优先）
+ *
+ * 缺陷：同一语义此前在 7 处各自书写，且优先级相反 —— `startCombat` 起手检查是
+ * `victory` 在前、`defeat` 在后，而回合内各路径一律 `defeat` 优先；同回合双灭时
+ * 起手路径会判成"胜利"。玩家行动链（attack/skill/item）更是完全没有自身 HP 判定，
+ * 玩家在己方回合被 `reflect_damage` / `counter_stance` 打到 0 只能等敌方回合才判负。
+ *
+ * 口径：
+ * - **defeat 优先**：玩家与全场敌人同时倒下算失败。理由与回合内既有各路径一致，
+ *   且"同归于终"发胜利奖励会与"玩家已死必须复活"的结算侧事实矛盾；
+ * - **空敌人集合不算胜利**：`enemies.length === 0` 返回 null（开战时空敌人另有短路，
+ *   此处防止回合中出现空集合被 `every` 恒真误判为胜利）；
+ * - 本函数是**纯判定**，不做副作用：DOT/普攻击杀的 `onKill` 钩子、Boss 复活检查
+ *   等仍须由各路径在判定前后按既有顺序执行（复活会把敌人 HP 拉回正值，
+ *   因此"全场是否清空"的判定必须放在复活检查之后重新取值）。
+ *
+ * @param enemies - 本场敌人实例（读取实时 hp）
+ * @param playerHp - 玩家实时 HP
+ * @returns `'defeat'` / `'victory'`，均未满足返回 null
+ *
+ * @see src/modules/combat/store.ts startCombatInternal（起手检查）
+ * @see src/modules/combat/composables/useInitiative.ts（回合内三处）
+ * @see src/modules/combat/composables/usePlayerAction.ts 等玩家行动链三处
+ */
+export function resolveCombatOutcome(
+  enemies: readonly Pick<EnemyInstance, 'hp'>[],
+  playerHp: number,
+): CombatOutcome | null {
+  if (playerHp <= 0) return 'defeat';
+  if (enemies.length > 0 && enemies.every(e => e.hp <= 0)) return 'victory';
+  return null;
 }
 
 /**

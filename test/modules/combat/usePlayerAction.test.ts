@@ -138,12 +138,18 @@ const rollDodgeMock = vi.fn(() => false);
 const rollCriticalMock = vi.fn(() => false);
 const calculateFleeChanceMock = vi.fn(() => 0.5);
 const rollFleeSuccessMock = vi.fn(() => true);
-vi.mock('@/modules/combat/service', () => ({
-  rollDodge: (...args: unknown[]) => rollDodgeMock(...([] as never[])),
-  rollCritical: (...args: unknown[]) => rollCriticalMock(...([] as never[])),
-  calculateFleeChance: (dex: number) => calculateFleeChanceMock(dex),
-  rollFleeSuccess: (chance: number) => rollFleeSuccessMock(chance),
-}));
+// P20-020：改为「部分 mock」——保留 resolveCombatOutcome 真实实现，
+// 否则被 mock 成 undefined 会让胜负判定整段抛错
+vi.mock('@/modules/combat/service', async () => {
+  const actual = await vi.importActual<typeof import('@/modules/combat/service')>('@/modules/combat/service');
+  return {
+    ...actual,
+    rollDodge: (...args: unknown[]) => rollDodgeMock(...([] as never[])),
+    rollCritical: (...args: unknown[]) => rollCriticalMock(...([] as never[])),
+    calculateFleeChance: (dex: number) => calculateFleeChanceMock(dex),
+    rollFleeSuccess: (chance: number) => rollFleeSuccessMock(chance),
+  };
+});
 
 // mock critCalc（QA-12 后 critCalc 直接使用 Rng 接口，不再依赖 rollCritical）
 // 通过控制 rollPlayerCrit 返回值来模拟暴击/非暴击场景
@@ -184,9 +190,22 @@ function makeEnemy(o: Partial<EnemyInstance> = {}): EnemyInstance {
   } as EnemyInstance;
 }
 
+/** P20-020：取夹具的全量敌人集合，供 mock 的 takeDamage 表达"击杀即 hp 归零" */
+function allEnemiesOf(state: { enemies: { value: EnemyInstance[] } }): EnemyInstance[] {
+  return state.enemies.value;
+}
+
 function makeStateMock(opts: { target?: EnemyInstance | null; alive?: EnemyInstance[]; hasBoss?: boolean } = {}) {
   const target = opts.target !== undefined ? opts.target : makeEnemy();
   const alive = opts.alive !== undefined ? opts.alive : (target ? [target] : []);
+  /**
+   * P20-020：胜负判定改由 resolveCombatOutcome 按 hp 计算，夹具除 aliveEnemies 外
+   * 还需提供全量敌人集合 enemies（= 存活 ∪ 当前目标）。
+   * 击杀请用 `takeDamage.mockImplementation(() => { e.hp = 0; ... })` 表达，
+   * 不要只清空 aliveEnemies（那会让目标在校验阶段仍被视为存活）。
+   */
+  const allEnemies: EnemyInstance[] = [...alive];
+  if (target && !allEnemies.includes(target)) allEnemies.push(target);
   return {
     playerEffects: ref<EffectContainer>(createEmptyContainer()),
     enemyEffects: ref<Record<string, EffectContainer>>({}),
@@ -196,6 +215,7 @@ function makeStateMock(opts: { target?: EnemyInstance | null; alive?: EnemyInsta
     } as never,
     resourceSystems: ref<unknown[]>([]),
     aliveEnemies: { value: alive },
+    enemies: { value: allEnemies },
     currentTarget: { value: target },
     hasBossEnemy: { value: opts.hasBoss ?? false },
     bossInstances: new Map(),
@@ -550,10 +570,13 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       const enemy = makeEnemy({ id: 'e1' });
       // 攻击后敌人死亡，aliveEnemies 变空
       const state = makeStateMock({ target: enemy, alive: [enemy] });
-      enemyStoreMock.takeDamage.mockReturnValue(true);
       enemyStoreMock.getEnemyById.mockReturnValue(null);
-      // aliveEnemies 在攻击后被读取，模拟为空
-      state.aliveEnemies.value = [];
+      // P20-020：击杀由 hp 归零表达（resolveCombatOutcome 读 hp），不能只清空存活名单
+      enemyStoreMock.takeDamage.mockImplementation(() => {
+        for (const e of allEnemiesOf(state)) e.hp = 0;
+        state.aliveEnemies.value = [];
+        return true;
+      });
 
       const endCombat = vi.fn();
       const action = usePlayerAction(
@@ -1188,6 +1211,37 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       expect(characterMock.takeDamage).toHaveBeenCalledWith(4);
     });
 
+    /**
+     * P20-020：玩家行动链原本完全没有自身 HP 判定
+     *
+     * 玩家在己方回合被 reflect_damage / counter_stance 打到 0 时，只能等敌方回合才判负，
+     * 中间还能继续行动、吃药、施法。收口到 resolveCombatOutcome 后立刻判负。
+     */
+    it('反弹伤害致死时立刻 endCombat("defeat")，不再结束回合继续行动', () => {
+      const boss = makeEnemy({ id: 'boss1', name: 'Boss' });
+      const state = makeStateMock({ target: boss, alive: [boss] });
+      state.bossInstances.set(boss.id, wrapAsBossInstance(boss));
+      state.bossInstances.get(boss.id)!.runtime.reflectDamage = 0.2;
+      enemyStoreMock.getEnemyById.mockReturnValue(boss);
+      enemyStoreMock.takeDamage.mockReturnValue(false);
+      pipeResultMock.finalDamage = 20;
+
+      const ctx = makeMockCtx();
+      // 玩家只剩 3 点生命；反弹 4 点后倒下（takeDamage 为 mock，直接把 hp 归零）
+      Object.defineProperty(ctx.character, 'hp', { value: 3, writable: true, configurable: true });
+      ctx.character.takeDamage = vi.fn(() => { (ctx.character as unknown as { hp: number }).hp = 0; });
+
+      const initiative = makeInitiativeMock();
+      const endCombat = vi.fn();
+      const action = usePlayerAction(state, makeLogMock(), ctx, initiative, endCombat, makePassiveMock(), makeBossMock(state, makeLogMock(), ctx), makePetMock());
+
+      action.playerAttack();
+
+      expect(endCombat).toHaveBeenCalledWith('defeat');
+      expect(endCombat).not.toHaveBeenCalledWith('victory');
+      expect(initiative.endPlayerTurn).not.toHaveBeenCalled();
+    });
+
     it('counterStance 反击并清除标记', () => {
       const boss = makeEnemy({ id: 'boss1', name: 'Boss' });
       const state = makeStateMock({ target: boss, alive: [boss] });
@@ -1238,8 +1292,12 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       state.bossInstances.set(boss.id, wrapAsBossInstance(boss));
       state.bossInstances.get(boss.id)!.runtime.canRevive = true;
       enemyStoreMock.getEnemyById.mockReturnValue(boss);
-      enemyStoreMock.takeDamage.mockReturnValue(true);
-      state.aliveEnemies.value = [];
+      // P20-020：击杀必须由 hp 归零表达（resolveCombatOutcome 读 hp），只清空存活名单不够
+      enemyStoreMock.takeDamage.mockImplementation(() => {
+        for (const e of allEnemiesOf(state)) e.hp = 0;
+        state.aliveEnemies.value = [];
+        return true;
+      });
 
       const endCombat = vi.fn();
       const initiative = makeInitiativeMock();
@@ -1258,8 +1316,12 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       const enemy = makeEnemy({ id: 'e1', name: '史莱姆' });
       const state = makeStateMock({ target: enemy, alive: [enemy] });
       enemyStoreMock.getEnemyById.mockReturnValue(enemy);
-      enemyStoreMock.takeDamage.mockReturnValue(true);
-      state.aliveEnemies.value = [];
+      // P20-020：击杀必须由 hp 归零表达（resolveCombatOutcome 读 hp），只清空存活名单不够
+      enemyStoreMock.takeDamage.mockImplementation(() => {
+        for (const e of allEnemiesOf(state)) e.hp = 0;
+        state.aliveEnemies.value = [];
+        return true;
+      });
 
       const endCombat = vi.fn();
       const action = usePlayerAction(state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), endCombat, makePassiveMock(), makeBossMock(), makePetMock());
@@ -1332,6 +1394,8 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       pipeResultMock.finalDamage = 20;
       // takeDamage 后清空 aliveEnemies 模拟全员阵亡
       enemyStoreMock.takeDamage.mockImplementation(() => {
+        // P20-020：击杀由 hp 归零表达（resolveCombatOutcome 读 hp）
+        for (const e of allEnemiesOf(state)) e.hp = 0;
         state.aliveEnemies.value = [];
         return true;
       });
@@ -1409,8 +1473,12 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
         success: true, type: 'physical_damage', damage: 30,
       });
       enemyStoreMock.getEnemyById.mockReturnValue(enemy);
-      enemyStoreMock.takeDamage.mockReturnValue(true);
-      state.aliveEnemies.value = [];
+      // P20-020：击杀必须由 hp 归零表达（resolveCombatOutcome 读 hp），只清空存活名单不够
+      enemyStoreMock.takeDamage.mockImplementation(() => {
+        for (const e of allEnemiesOf(state)) e.hp = 0;
+        state.aliveEnemies.value = [];
+        return true;
+      });
 
       const endCombat = vi.fn();
       const action = usePlayerAction(state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), endCombat, makePassiveMock(), makeBossMock(), makePetMock());
@@ -1652,8 +1720,12 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       inventoryStoreMock.getItemInfo.mockReturnValue({
         name: '炸弹', kind: 'consumable', capabilities: ['describable', 'usable', 'stackable', 'sellable'], effects: [{ type: 'physical_damage', value: 50 }],
       });
-      enemyStoreMock.takeDamage.mockReturnValue(true);
-      state.aliveEnemies.value = [];
+      // P20-020：击杀必须由 hp 归零表达（resolveCombatOutcome 读 hp），只清空存活名单不够
+      enemyStoreMock.takeDamage.mockImplementation(() => {
+        for (const e of allEnemiesOf(state)) e.hp = 0;
+        state.aliveEnemies.value = [];
+        return true;
+      });
 
       const endCombat = vi.fn();
       const action = usePlayerAction(state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), endCombat, makePassiveMock(), makeBossMock(), makePetMock());
@@ -1671,8 +1743,12 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       inventoryStoreMock.getItemInfo.mockReturnValue({
         name: '炸弹', kind: 'consumable', capabilities: ['describable', 'usable', 'stackable', 'sellable'], effects: [{ type: 'physical_damage', value: 50 }],
       });
-      enemyStoreMock.takeDamage.mockReturnValue(true);
-      state.aliveEnemies.value = [];
+      // P20-020：击杀必须由 hp 归零表达（resolveCombatOutcome 读 hp），只清空存活名单不够
+      enemyStoreMock.takeDamage.mockImplementation(() => {
+        for (const e of allEnemiesOf(state)) e.hp = 0;
+        state.aliveEnemies.value = [];
+        return true;
+      });
 
       const endCombat = vi.fn();
       const initiative = makeInitiativeMock();
@@ -1829,8 +1905,12 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
         success: true, type: 'physical_damage', damage: 50,
       });
       enemyStoreMock.getEnemyById.mockReturnValue(boss);
-      enemyStoreMock.takeDamage.mockReturnValue(true);
-      state.aliveEnemies.value = [];
+      // P20-020：击杀必须由 hp 归零表达（resolveCombatOutcome 读 hp），只清空存活名单不够
+      enemyStoreMock.takeDamage.mockImplementation(() => {
+        for (const e of allEnemiesOf(state)) e.hp = 0;
+        state.aliveEnemies.value = [];
+        return true;
+      });
 
       const endCombat = vi.fn();
       const initiative = makeInitiativeMock();

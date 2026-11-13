@@ -11,7 +11,7 @@ import type { ICombatContext } from '../combatContext';
 import { eventBus, GameEvents } from '../../bus';
 import { processBossPhaseMechanics, applyPhaseStats } from '@/modules/boss';
 import { INITIATIVE_DEFAULT_SPEED } from '@/config/combat';
-import { pickEnemySlot, type EnemySlot } from '../service';
+import { pickEnemySlot, resolveCombatOutcome, type EnemySlot } from '../service';
 import { createEmptyContainer } from '../effects';
 import type { useCombatState } from './useCombatState';
 import type { useCombatLog } from './useCombatLog';
@@ -358,7 +358,9 @@ export function useInitiative(
     }
 
     // ===== 阶段 3：统一检查死亡 =====
-    if (ctx.character.hp <= 0) {
+    // P20-020：胜负条件收口到 resolveCombatOutcome。此处只消费 defeat 分支——
+    // DOT 击杀的 onKill 钩子与 Boss 复活检查必须继续执行，victory 分支留到复活检查之后重新取值
+    if (resolveCombatOutcome(state.enemies.value, ctx.character.hp) === 'defeat') {
       endCombat('defeat');
       // P2-37 修复：移除重复的 saveLogs 调用，endCombat 内部已调用 log.saveLogs()
       return;
@@ -382,8 +384,8 @@ export function useInitiative(
         }
       }
     }
-    const allEnemiesDead = state.enemies.value.every(e => e.hp <= 0);
-    if (allEnemiesDead && state.enemies.value.length > 0) {
+    // P20-020：在 Boss 复活检查之后重新取值判胜利（复活会把敌人 HP 拉回正值，过早判胜会吞掉复活）
+    if (resolveCombatOutcome(state.enemies.value, ctx.character.hp) === 'victory') {
       endCombat('victory');
       // P2-37 修复：移除重复的 saveLogs 调用，endCombat 内部已调用 log.saveLogs()
       return;
@@ -458,10 +460,10 @@ export function useInitiative(
       setBonusHooks?.onKill((p) => defaultRng.bool(p));
     }
 
-    // 检查敌人是否全部死亡（宠物击杀触发胜利判定）
-    const allEnemiesDead = state.enemies.value.length > 0 && state.enemies.value.every(e => e.hp <= 0);
-    if (allEnemiesDead) {
-      endCombat('victory');
+    // 检查战斗是否结束（P20-020：宠物击杀走统一判定，defeat 优先）
+    const petTurnOutcome = resolveCombatOutcome(state.enemies.value, ctx.character.hp);
+    if (petTurnOutcome) {
+      endCombat(petTurnOutcome);
       return;
     }
 
@@ -634,8 +636,8 @@ export function useInitiative(
     const aliveBefore = new Set(state.enemies.value.filter(en => en.hp > 0).map(en => en.id));
     enemyAction.enemyAction(e, { skillsDisabled });
 
-    // 检查玩家是否死亡
-    if (ctx.character.hp <= 0) {
+    // 检查玩家是否死亡（P20-020：条件收口，defeat 优先；victory 待复活检查后重新取值判定）
+    if (resolveCombatOutcome(state.enemies.value, ctx.character.hp) === 'defeat') {
       endCombat('defeat');
       // P2 BIZ-3 修复：移除重复的 saveLogs 调用，endCombat 内部已调用 log.saveLogs()
       return;
@@ -652,7 +654,7 @@ export function useInitiative(
       // P14-307：套装 on_kill 触发效果
       setBonusHooks?.onKill((p) => defaultRng.bool(p));
     }
-    if (state.enemies.value.length > 0 && state.enemies.value.every(en => en.hp <= 0)) {
+    if (resolveCombatOutcome(state.enemies.value, ctx.character.hp) === 'victory') {
       endCombat('victory');
       return;
     }

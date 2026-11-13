@@ -529,7 +529,8 @@ export const useQuestStore = defineStore('quest', () => {
     });
 
     // P17-015：任务板清空 → 解锁下一等级段区域（任务 → 解锁新区域联动）
-    _checkBoardClearedAndUnlock(definition);
+    // P20-029：解锁改「先落库成功再宣称」，需等待落库结果
+    await _checkBoardClearedAndUnlock(definition);
 
     return updatedInstance;
   }
@@ -541,14 +542,17 @@ export const useQuestStore = defineStore('quest', () => {
    * 调用 mapStore.unlockNextTierZones(boardId) 解锁同大陆下一等级段区域。
    * quest → map 无循环依赖（map 不依赖 quest）。
    *
+   * P20-029：`unlockNextTierZones` 改为「先落库成功再宣称解锁」的异步方法，
+   * 本函数随之改异步并由任务完成流程 await，避免解锁落库失败时内存与 DB 分叉。
+   *
    * @param definition - 刚完成的任务定义（取其 boardId 作为推进的区域）
    */
-  function _checkBoardClearedAndUnlock(definition: QuestDefinition): void {
+  async function _checkBoardClearedAndUnlock(definition: QuestDefinition): Promise<void> {
     const boardDefs = [...questDefinitions.value.values()].filter(
       d => d.boardId === definition.boardId
     );
     if (!isBoardCleared(boardDefs, questInstances.value)) return;
-    useMapStore().unlockNextTierZones(definition.boardId);
+    await useMapStore().unlockNextTierZones(definition.boardId);
   }
 
   /**

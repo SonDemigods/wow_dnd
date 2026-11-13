@@ -657,6 +657,24 @@ export const BOSS_SHIELD_MAX_HP_RATIO = 0.2;
  */
 export const MAX_ALIVE_BOSS_SUMMONS = 4;
 
+/**
+ * 机制召唤物的奖励折算比例（P20-014）
+ *
+ * 缺陷：`summon_minions` / `summon_elite` / `split` 产出的敌人 `dataId` 与区域野怪模板
+ * **同 id**（`boss_undead_knight` 召的正是 `mob_skeleton`），胜利结算按 `state.enemies`
+ * 全量发放 exp/gold 并逐个上报击杀任务进度，于是"拖延打召唤物"收益高于推进战斗：
+ * 亡者领主拖 15 回合即多约 15 只骷髅，等于把一场 Boss 战变成一轮区域刷取。
+ *
+ * 取值口径：召唤物是 Boss 战的**额外难度**而非**额外内容**，奖励只需补偿玩家为清场
+ * 多花的回合。以 Lv15 的 `mob_skeleton`（模板 xp 20 / gold 8，等级缩放后约 36 / 14）为例，
+ * 折算后约 9 经验 / 3 金币，约为同区域原生怪的 1/4，低于"推进战斗拿 Boss 全额奖励"；
+ * 同时机制召唤物不掉区域掉落（见 useLootHandler.handleLoot）、不计击杀类任务进度
+ * （见 combat/store.ts 胜利分支），三条一起构成"召唤物不是刷取对象"的口径。
+ *
+ * @see src/modules/enemy/service.ts calculateVictoryRewards
+ */
+export const BOSS_SUMMON_REWARD_RATIO = 0.25;
+
 // ==================== 数值不变量标定 ====================
 
 /**

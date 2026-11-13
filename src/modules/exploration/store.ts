@@ -196,25 +196,37 @@ export const useExplorationStore = defineStore('exploration', () => {
    * persist 失败时 UI 与 DB 状态可能不一致，需通过 errorReporter 记录便于监测。
    */
   async function persistState(): Promise<void> {
-    if (currentCharacterId.value) {
-      try {
-        await explorationDbService.saveExplorationData(
-          currentCharacterId.value,
-          state.value,
-          assignedShopId.value,
-          // P15-615：落库物品奖励池快照，恢复时复用避免重跑 buildItemPool 导致奖励池漂移
-          currentAreaConfig.value?.itemPool
-        );
-        // P15-1022：落库成功 → 内存与 DB 一致，清除失败标记
-        persistFailed.value = false;
-      } catch (err) {
-        // P15-1022：标记持久化失败，供重新 init 回滚时向玩家提示"进度可能未完全保存"
-        persistFailed.value = true;
-        errorReporter.report(err, 'manual', {
-          context: '探索数据持久化失败，UI 与 DB 状态可能不一致',
-          characterId: currentCharacterId.value,
-        });
-      }
+    await safePersistState();
+  }
+
+  /**
+   * 落库并回传"是否成功"
+   *
+   * P20-028：即时结算格（宝箱/陷阱/营地）需要"先落库成功再发奖"，故与 map 模块
+   * `safeSaveState` 同构地提供布尔返回版本：false 仅表示写库失败（调用方需回滚内存态、
+   * 拒绝发奖）；无当前角色时本就不落库，内存态即会话态，不存在重复发奖问题，视为可继续。
+   */
+  async function safePersistState(): Promise<boolean> {
+    if (!currentCharacterId.value) return true;
+    try {
+      await explorationDbService.saveExplorationData(
+        currentCharacterId.value,
+        state.value,
+        assignedShopId.value,
+        // P15-615：落库物品奖励池快照，恢复时复用避免重跑 buildItemPool 导致奖励池漂移
+        currentAreaConfig.value?.itemPool
+      );
+      // P15-1022：落库成功 → 内存与 DB 一致，清除失败标记
+      persistFailed.value = false;
+      return true;
+    } catch (err) {
+      // P15-1022：标记持久化失败，供重新 init 回滚时向玩家提示"进度可能未完全保存"
+      persistFailed.value = true;
+      errorReporter.report(err, 'manual', {
+        context: '探索数据持久化失败，UI 与 DB 状态可能不一致',
+        characterId: currentCharacterId.value,
+      });
+      return false;
     }
   }
 
@@ -681,11 +693,35 @@ export const useExplorationStore = defineStore('exploration', () => {
     }
 
     const isFirstVisit = !cell.explored;
+    const wasVisited = cell.visited;
     cell.explored = true;
     cell.visited = true;
+    if (isFirstVisit) visitedCells.value++;
+
+    // P20-028 修复：即时结算格改为「先落库成功再发奖」（与 P19-024 markZoneCompleted 同口径）。
+    // 原顺序是 dispatchCellEvent 先发奖（宝箱 addItem、祭坛 gainExp、营地回血…），落库推迟到
+    // 本方法末尾，写库失败 → 重载后该格 explored=false，同一格的奖励可以再领一次。
+    // 现在 explored 先落库：失败即回滚内存态（含 visitedCells 计数），本次不发奖、也不上报
+    // 探索任务进度，玩家可重新点击该格。
+    if (!(await safePersistState())) {
+      if (isFirstVisit) {
+        cell.explored = false;
+        visitedCells.value--;
+      }
+      cell.visited = wasVisited;
+      useLogStore().addLogEntry({
+        id: generateLogId(),
+        timestamp: Date.now(),
+        type: 'exploration',
+        message: '探索进度未能保存，该格奖励暂未发放，请稍后重试',
+        icon: 'game-icons:warning'
+      });
+      return false;
+    }
+
     if (isFirstVisit) {
-      visitedCells.value++;
       // P3-149：探索新格触发 explore 任务进度
+      // P20-028：挪到落库成功之后，避免回滚后同一格重复累加 explore 任务进度
       await useQuestStore().onCellExplored(currentAreaId.value ?? undefined);
     }
 

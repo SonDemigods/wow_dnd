@@ -18,6 +18,7 @@ import {
   type DamageType,
 } from '../effects';
 import { rollPlayerCrit } from './helpers/critCalc';
+import { resolveCombatOutcome } from '../service';
 import { hasCapability } from '@/modules/item/capabilityRegistry';
 // P20-017 修复：恢复量公式收口到 utils/calculations，与背包侧施加同函数（原 HEAL_BONUS_DIVISOR 随本地公式一并移除）
 import { computeItemHeal, computeItemManaRestore } from '@/utils/calculations';
@@ -43,7 +44,8 @@ export function usePlayerItem(
   setBonusHooks?: ReturnType<typeof useSetBonusHooks>,
 ) {
   const { addCombatLog, createPlayerEffectContext, createEnemyEffectContext } = log;
-  const { aliveEnemies, currentTarget, playerEffects, enemyEffects, effectRegistry } = state;
+  // P20-020：胜负判定改走 resolveCombatOutcome(state.enemies, hp)，不再单独取 aliveEnemies
+  const { currentTarget, playerEffects, enemyEffects, effectRegistry } = state;
 
   /**
    * 玩家使用物品
@@ -262,8 +264,10 @@ export function usePlayerItem(
         // P16-002：物品击杀同样触发套装 on_kill（原缺失，灵魂碎片类击杀回资源套装在此路径失效）
         setBonusHooks?.onKill((p) => defaultRng.bool(p));
       }
-      if (damageResult && aliveEnemies.value.length === 0) {
-        endCombat('victory');
+      // P20-020：胜负判定收口到 resolveCombatOutcome（defeat 优先），与 playerAttack 同口径
+      const outcome = resolveCombatOutcome(state.enemies.value, ctx.character.hp);
+      if (outcome) {
+        endCombat(outcome);
       } else {
         initiative.endPlayerTurn();
       }

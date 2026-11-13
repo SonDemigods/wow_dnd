@@ -1631,6 +1631,69 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
     });
   });
 
+  /**
+   * P20-014：召唤产出的 origin 来源标记
+   *
+   * 缺陷回顾：机制召唤物的 dataId 与区域野怪模板同 id（亡者领主召的正是 mob_skeleton），
+   * 胜利结算只凭 dataId 全额发经验金币、roll 区域掉落并上报击杀任务进度，
+   * 于是"拖延打召唤物"等价于刷区域内容。修复给 EnemyInstance 增加 origin 标记，
+   * 三条产出路径必须分别写 summon / split，结算侧才能分流。
+   */
+  describe('applyMechanicEffect：召唤产出的 origin 来源标记（P20-014）', () => {
+    it('summon_minions 产出的小怪由 native 改写为 summon', async () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const minion = { id: 'm1', name: '骷髅', origin: 'native' };
+      const bossCtx = makeBossCtxMock({ createMinion: vi.fn().mockResolvedValue(minion) });
+      const boss = useBossMechanics(state, log, bossCtx);
+      const bossInstance = wrapAsBossInstance(makeBossEnemy({ id: 'boss-origin-1', level: 3 }));
+      bossInstance.runtime.pendingSummons = 1;
+      const phase = makePhase({
+        mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 1, minionId: 'mob_skeleton' } }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+      await flushPromises();
+
+      expect(minion.origin).toBe('summon');
+    });
+
+    it('summon_elite 产出的精英同样标 summon（与 summon_minions 同口径）', async () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const elite = { id: 'e1', name: '精英骷髅', maxHp: 100, hp: 100, origin: 'native' };
+      const bossCtx = makeBossCtxMock({ createMinion: vi.fn().mockResolvedValue(elite) });
+      const boss = useBossMechanics(state, log, bossCtx);
+      const bossInstance = wrapAsBossInstance(makeBossEnemy({ id: 'boss-origin-2', level: 3 }));
+      bossInstance.runtime.pendingEliteSummons = true;
+      const phase = makePhase({
+        mechanics: [{ type: 'summon_elite', intervalTurns: 3, params: { count: 1, minionId: 'mob_skeleton' } }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, 'summon_elite', phase);
+      await flushPromises();
+
+      expect(elite.origin).toBe('summon');
+    });
+
+    it('split 产出的分裂体标 split（与召唤物区分，但同属机制来源）', async () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const clone = { id: 'c1', name: '史莱姆', maxHp: 50, hp: 50, origin: 'native' };
+      const bossCtx = makeBossCtxMock({ createMinion: vi.fn().mockResolvedValue(clone) });
+      const boss = useBossMechanics(state, log, bossCtx);
+      const bossInstance = wrapAsBossInstance(makeBossEnemy({ id: 'boss-origin-3', name: '母体', maxHp: 1000 }));
+      const phase = makePhase({
+        mechanics: [{ type: 'split', intervalTurns: 3, params: { count: 1 } }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, 'split', phase);
+      await flushPromises();
+
+      expect(clone.origin).toBe('split');
+    });
+  });
+
   describe('applyMechanicEffect：arena_hazard 场地危险', () => {
     it('默认基础伤害 8 按 Boss 等级缩放后对玩家生效', () => {
       const state = makeStateMock();

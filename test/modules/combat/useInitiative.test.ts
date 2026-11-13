@@ -838,6 +838,24 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       expect(endCombat).toHaveBeenCalledWith('victory');
     });
 
+    // P20-020：胜负判定收口到 resolveCombatOutcome，同回合双灭一律判负
+    it('玩家与全场敌人同回合倒下：判负不判胜（P20-020 defeat 优先）', () => {
+      const state = makeStateMock();
+      const deadEnemy = makeEnemy({ id: 'e1', hp: 0, maxHp: 50 });
+      state.enemies = computed(() => [deadEnemy]);
+      state.initiativeOrder.value = ['player', 'e1'];
+      state.currentInitiativeIndex.value = 1;
+      const ctx = makeMockCtx();
+      ctx.character.hp = 0;
+      const endCombat = vi.fn();
+      const init = useInitiative(state, makeLogMock(), ctx, makeEnemyActionMock(), makeBossMock(), endCombat, makePassiveMock());
+
+      init.advanceToNextUnit();
+
+      expect(endCombat).toHaveBeenCalledWith('defeat');
+      expect(endCombat).not.toHaveBeenCalledWith('victory');
+    });
+
     it('enemies 为空数组时不触发 victory（length>0 守卫）', () => {
       const state = makeStateMock();
       state.enemies = computed(() => []);
@@ -1518,6 +1536,27 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       expect(passive.onKill).toHaveBeenCalledTimes(1);
       expect(setBonusOnKill).toHaveBeenCalledTimes(1);
       expect(endCombat).toHaveBeenCalledWith('victory');
+    });
+
+    // P20-020：宠物回合原本只看"敌人是否清空"，玩家同时倒下时会误判胜利
+    it('宠物清空敌人但玩家已倒下：判负不判胜（P20-020 defeat 优先）', () => {
+      const state = makeStateMock();
+      const e1 = makeEnemy({ id: 'e1', hp: 50 });
+      state.enemies = computed(() => [e1]);
+      state.initiativeOrder.value = ['player', 'pet', 'e1'];
+      state.currentInitiativeIndex.value = 1;
+      const ctx = makeMockCtx();
+      ctx.character.hp = 0;
+      const endCombat = vi.fn();
+      const pet = makePetMock(() => { e1.hp = 0; });
+
+      const init = useInitiative(
+        state, makeLogMock(), ctx, makeEnemyActionMock(), makeBossMock(), endCombat, makePassiveMock(), pet,
+      );
+      init.singlePetTurn();
+
+      expect(endCombat).toHaveBeenCalledWith('defeat');
+      expect(endCombat).not.toHaveBeenCalledWith('victory');
     });
 
     it('宠物未击杀敌人时不触发 onKill 也不结束战斗', () => {

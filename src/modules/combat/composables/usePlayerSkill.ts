@@ -16,6 +16,7 @@ import type { CombatActionResult, AoeHitInfo, CombatResult } from '../types';
 import type { EnemyInstance } from '@/modules/enemy';
 import { talentDamageMultiplier, isSkillAllowedByForm, type ICombatContext } from '../combatContext';
 import { triggerTalentProcs } from './helpers/talentProc';
+import { resolveCombatOutcome } from '../service';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { PLAYER_AOE_DAMAGE_PENALTY, HEAL_BONUS_DIVISOR, PET_CHOMP_RATIO } from '@/config/combat';
 import {
@@ -412,9 +413,10 @@ export function usePlayerSkill(
           applySkillBuffs(skill, targetType);
         }
 
-        // 检查是否所有敌人死亡
-        if (aliveEnemies.value.length === 0) {
-          endCombat('victory');
+        // 检查战斗是否结束（P20-020：AOE 击杀同样走统一判定，defeat 优先）
+        const aoeOutcome = resolveCombatOutcome(state.enemies.value, ctx.character.hp);
+        if (aoeOutcome) {
+          endCombat(aoeOutcome);
         } else {
           initiative.endPlayerTurn();
         }
@@ -619,8 +621,10 @@ export function usePlayerSkill(
             // P14-307：套装 on_kill 触发效果
             setBonusHooks?.onKill((p) => defaultRng.bool(p));
           }
-          if (aliveEnemies.value.length === 0) {
-            endCombat('victory');
+          // P20-020：胜负判定收口到 resolveCombatOutcome（defeat 优先）
+          const singleOutcome = resolveCombatOutcome(state.enemies.value, ctx.character.hp);
+          if (singleOutcome) {
+            endCombat(singleOutcome);
           } else {
             initiative.endPlayerTurn();
           }

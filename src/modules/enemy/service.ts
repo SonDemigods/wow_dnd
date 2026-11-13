@@ -16,7 +16,8 @@ import {
   ENEMY_STAT_CON_COEFFICIENT,
   ENEMY_STAT_INT_COEFFICIENT,
   ENEMY_STAT_WIS_COEFFICIENT,
-  ENEMY_STAT_CHA_FIXED
+  ENEMY_STAT_CHA_FIXED,
+  BOSS_SUMMON_REWARD_RATIO
 } from '@/config/combat';
 
 /**
@@ -169,9 +170,50 @@ export function createEnemyInstance(template: EnemyData, level: number, rng: Rng
     // 此处保留透传是为了给后台预留扩展位（未来可支持"额外固定掉落"），
     // 删除它反而会破坏 config_mobs 中已有数据的读取一致性。
     drops: template.drops,
+    // P20-014：由模板直接创建的敌人即"探索内容本体"，来源固定为 native；
+    // Boss 机制召唤/分裂走 useBossMechanics.spawnMinions，另标 summon / split
+    origin: 'native',
   };
 
   return enemy;
+}
+
+/**
+ * 是否为 Boss 机制产出的敌人（P20-014：奖励与任务口径的统一判定入口）
+ *
+ * 覆盖 `summon_minions` / `summon_elite` 召唤物与 `split` 分裂体。判定用 allow-list
+ * （只认 `'summon' | 'split'`）而非"非 native 即召唤物"，这样历史数据/测试夹具里
+ * 未标 `origin` 的实例一律按原生怪处理，不会因缺字段而静默扣发奖励。
+ *
+ * 三处消费口径（缺一不可，改一处就要改齐）：
+ * 1. exp/gold 按 `BOSS_SUMMON_REWARD_RATIO` 折算 —— 见 `calculateVictoryRewards`
+ * 2. 不掉区域掉落 —— 见 `useLootHandler.handleLoot`
+ * 3. 不上报击杀类任务进度与猎人驯服候选 —— 见 `combat/store.ts` 胜利分支
+ *
+ * @see BOSS_SUMMON_REWARD_RATIO
+ */
+export function isMechanicSummon(enemy: EnemyInstance): boolean {
+  return enemy.origin === 'summon' || enemy.origin === 'split';
+}
+
+/**
+ * 汇总一场战斗胜利的经验/金币奖励（P20-014）
+ *
+ * 原生怪全额、机制召唤物按 `BOSS_SUMMON_REWARD_RATIO` 折算（各自向下取整，
+ * 避免"多只召唤物的小数累加"凭空多出 1 点奖励）。
+ *
+ * @param enemies - 本场战斗的敌人实例（胜利时全部已被击败）
+ * @returns 折算后的经验与金币总量
+ */
+export function calculateVictoryRewards(enemies: readonly EnemyInstance[]): { exp: number; gold: number } {
+  let exp = 0;
+  let gold = 0;
+  for (const e of enemies) {
+    const ratio = isMechanicSummon(e) ? BOSS_SUMMON_REWARD_RATIO : 1;
+    exp += Math.floor((e.expReward || 0) * ratio);
+    gold += Math.floor((e.goldReward || 0) * ratio);
+  }
+  return { exp, gold };
 }
 
 /**

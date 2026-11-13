@@ -27,6 +27,24 @@ export function useCombatLog(state: ReturnType<typeof useCombatState>, ctx: ICom
   let savingPromise: Promise<void> | null = null;
 
   /**
+   * 保存代次计数器（P20-019）
+   *
+   * 竞态成因：`tickAllEffects` / `singleEnemyTurn` 里的 `endCombat(result)` **不 await**，
+   * 于是本场收尾的 `saveLogs(true)` 还在 IndexedDB 队列里排队时，玩家就能关弹窗、走格子、
+   * 触发下一场战斗；`startCombat` 已把 `combatLogs` 清空并 `resetSaveIndex()`，
+   * 而旧任务 `finally` 之前仍会执行 `lastSavedIndex = …`（**旧场的条数**），
+   * 使新场开场若干条日志被判定"已保存"而永久不落库。
+   *
+   * 处置：`resetSaveIndex()`（即"新开一场"的唯一入口）递增代次；异步任务持有自己创建时的
+   * 代次，回填指针前先比对，代次已变即说明本任务属于旧场，指针归新场所有，直接丢弃回填。
+   * 同时 `savingPromise` 的可复用性也按代次判定，避免新场把旧场的在途任务当成自己的锁。
+   */
+  let saveGeneration = 0;
+
+  /** 在途任务所属的代次（与 saveGeneration 不等即视为跨场遗留，不可复用其锁） */
+  let savingGeneration = 0;
+
+  /**
    * 已保存的日志索引指针（P3-174：增量保存）
    *
    * 每次 saveLogs 仅保存 combatLogs.value.slice(lastSavedIndex)，
@@ -69,37 +87,58 @@ export function useCombatLog(state: ReturnType<typeof useCombatState>, ctx: ICom
    *
    * P3 BIZ-5 修复：防重入设计，避免 IndexedDB 事务队列堆积与重复 put。
    *
-   * @param forceAll - 是否全量保存剩余日志（endCombat/flush 时传 true）
+   * P20-018 修复：`forceAll` 的语义是**补尾**而非**从 0 重放**。
+   * 原实现 `const start = forceAll ? 0 : lastSavedIndex`，于是 `endCombat` 的
+   * `saveLogs(true)` 会把本场已由 `endPlayerTurn` / `singleEnemyTurn` 增量落盘过的日志
+   * 逐条重复 `put` 一遍（IndexedDB 覆盖写虽幂等，但每条一次事务 + 一次全表计数）。
+   * 现在两条路径共用同一指针起点，`forceAll` 只保留"快照 + 等待在途任务"这两层含义。
+   *
+   * @param forceAll - 是否对当前日志做独立快照并先等待在途保存任务（endCombat/flush 时传 true）
    */
   async function saveLogs(forceAll: boolean = false): Promise<void> {
-    if (savingPromise) {
+    // P20-019：只有"同代"的在途任务才复用；跨场遗留的任务对新场无意义
+    const inFlight = savingGeneration === saveGeneration ? savingPromise : null;
+    if (inFlight) {
       // P7-008 修复：forceAll 时不能直接复用 in-flight promise（其快照可能不含最新日志）
       if (forceAll) {
-        await savingPromise;
+        await inFlight;
         // P9-076 修复：in-flight 完成后用独立日志快照执行一次新的 forceAll 保存，
         // 确保最新日志不因竞态丢失。此时 savingPromise 已为 null，重新进入下方主逻辑。
       } else {
-        return savingPromise;
+        return inFlight;
       }
     }
     // P9-076 修复：forceAll 时记录独立日志快照（深拷贝 slice），避免异步执行期间 combatLogs 被修改
     const logsSnapshot = forceAll ? state.combatLogs.value.slice(0) : null;
+    // P20-019：任务持有创建时的代次，用于回填指针前判断"本场是否已被新场顶替"
+    const generation = saveGeneration;
+    savingGeneration = generation;
     savingPromise = (async () => {
       try {
         const logs = forceAll ? logsSnapshot! : state.combatLogs.value;
-        // 增量：仅保存 [lastSavedIndex, length) 新增日志；forceAll 保存全部
-        const start = forceAll ? 0 : lastSavedIndex;
+        // P3-174 / P20-018：增量保存，起点统一为已保存指针（forceAll 也只是补尾）
+        const start = lastSavedIndex;
         const logsToSave = logs.slice(start);
-        await Promise.all(logsToSave.map(log => combatDbService.saveCombatLog(log)));
-        // 保存成功后推进指针（forceAll 时同步全部指针到末尾）
+        // P20-018：无新增日志时短路。原实现逐条 `map(saveCombatLog)` 对空列表天然零调用，
+        // 改成批量入口后必须显式判空，否则每次收尾都会白跑一次 IndexedDB 事务与全表计数
+        if (logsToSave.length > 0) {
+          // P20-018：整批交给数据层（单事务 bulkPut + 一次保留策略裁剪），
+          // 不再逐条 saveCombatLog —— 后者每条写入后都会跑一次全表计数
+          await combatDbService.saveCombatLogs(logsToSave);
+        }
+        // P20-019：await 期间发生过 resetSaveIndex（新场已开始）时，本任务写的是旧场日志，
+        // 指针归新场所有，此处丢弃回填；这些旧日志已落库，不会因此丢失
+        if (generation !== saveGeneration) return;
+        // 保存成功后推进指针。
         // P16-R05 修复：必须用"本次实际保存的快照长度"而非 await 之后的实时 length。
         // await 期间若有新日志入列，用实时长度会把未保存的新日志一并算作已保存，
         // 后续增量保存从不再覆盖它们的位置起算 → 尾部日志永久漏存。
-        lastSavedIndex = forceAll ? logs.length : start + logsToSave.length;
+        lastSavedIndex = start + logsToSave.length;
       } catch (e) {
         console.error('[CombatStore] 保存战斗日志失败:', e);
       } finally {
-        savingPromise = null;
+        // P20-019：旧场任务不得清掉新场任务的锁；跨场遗留的锁由代次判定天然失效
+        if (generation === saveGeneration) savingPromise = null;
       }
     })();
     return savingPromise;
@@ -153,7 +192,14 @@ export function useCombatLog(state: ReturnType<typeof useCombatState>, ctx: ICom
     saveLogs,
     createPlayerEffectContext,
     createEnemyEffectContext,
-    /** P3-174：重置增量指针（startCombat 清空日志时调用） */
-    resetSaveIndex: () => { lastSavedIndex = 0; },
+    /**
+     * P3-174：重置增量指针（startCombat 清空日志时调用）
+     *
+     * P20-019：同时递增保存代次，使上一场仍在排队的落盘任务不再回填本场指针。
+     */
+    resetSaveIndex: () => {
+      saveGeneration++;
+      lastSavedIndex = 0;
+    },
   };
 }

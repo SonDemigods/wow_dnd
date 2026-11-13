@@ -349,6 +349,70 @@ describe('CombatDbService - 战斗数据层（fake-indexeddb 真实 CRUD）', ()
     });
   });
 
+  // -------------------- saveCombatLogs：批量写入（P20-018） --------------------
+
+  describe('saveCombatLogs：批量写入与单次裁剪（P20-018）', () => {
+    it('一次批量写入 3 条只触发一次保留策略裁剪', async () => {
+      const pruneSpy = vi.spyOn(combatDbService, 'pruneCombatLogs');
+      const logs = [1, 2, 3].map(i => makeLog({
+        combatId: `bulk-${i}`,
+        battleLogId: `bulk-${i}`,
+        timestamp: 100 * i,
+      }));
+
+      await combatDbService.saveCombatLogs(logs);
+
+      // 裁剪按「每批一次」触发，而不是每条一次（原实现逐条 saveCombatLog → 3 次全表计数）
+      expect(pruneSpy).toHaveBeenCalledTimes(1);
+      expect(await combatDbService.getAllCombatLogs()).toHaveLength(3);
+      pruneSpy.mockRestore();
+    });
+
+    it('空列表不写入、不开裁剪', async () => {
+      const pruneSpy = vi.spyOn(combatDbService, 'pruneCombatLogs');
+
+      await combatDbService.saveCombatLogs([]);
+
+      expect(pruneSpy).not.toHaveBeenCalled();
+      expect(await combatDbService.getAllCombatLogs()).toEqual([]);
+      pruneSpy.mockRestore();
+    });
+
+    it('批量写入与单条写入的字段口径一致（bulkPut 不丢字段、枚举字段可回读）', async () => {
+      const log = makeLog({
+        combatId: 'bulk-field',
+        battleLogId: 'bulk-field',
+        characterId: 'char-9',
+        actorType: 'pet',
+        eventType: 'combat_heal',
+        targetType: 'player',
+      });
+
+      await combatDbService.saveCombatLogs([log]);
+
+      const stored = await combatDbService.getCombatLogs('bulk-field');
+      expect(stored).toHaveLength(1);
+      expect(stored[0]).toMatchObject({
+        battleLogId: 'bulk-field',
+        characterId: 'char-9',
+        actorType: 'pet',
+        eventType: 'combat_heal',
+        targetType: 'player',
+        message: log.message,
+      });
+    });
+
+    it('saveCombatLog 等价于批量大小为 1 的 saveCombatLogs', async () => {
+      const pruneSpy = vi.spyOn(combatDbService, 'pruneCombatLogs');
+
+      await combatDbService.saveCombatLog(makeLog({ combatId: 'one', battleLogId: 'one' }));
+
+      expect(pruneSpy).toHaveBeenCalledTimes(1);
+      expect(await combatDbService.getCombatLogs('one')).toHaveLength(1);
+      pruneSpy.mockRestore();
+    });
+  });
+
   // -------------------- deleteCharacterCombatLogs：按角色删除（P15-114） --------------------
 
   describe('deleteCharacterCombatLogs：按 characterId 删除（P15-114）', () => {

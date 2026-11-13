@@ -6,14 +6,18 @@
  * 2. calculateEnemyDamage —— 伤害计算（含随机数与防御减免）
  * 3. createEnemyInstance —— 敌人实例创建
  * 4. BOSS_DROP_TABLE —— Boss 通用掉落表常量
+ * 5. P20-014 —— 敌人来源标记与机制召唤物奖励折算
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   generateEnemyStats,
   calculateEnemyDamage,
   createEnemyInstance,
+  isMechanicSummon,
+  calculateVictoryRewards,
   BOSS_DROP_TABLE,
 } from '@/modules/enemy/service';
+import { BOSS_SUMMON_REWARD_RATIO } from '@/config/combat';
 import { createRngFromFn } from '@/utils/rng';
 import type { EnemyData, EnemyInstance } from '@/modules/enemy/types';
 
@@ -290,6 +294,55 @@ describe('createEnemyInstance 敌人实例创建', () => {
       ids.add(createEnemyInstance(makeTemplate(), 1).id);
     }
     expect(ids.size).toBe(30);
+  });
+});
+
+describe('P20-014 敌人来源标记与机制召唤物奖励折算', () => {
+  /** 以真实创建口产出的实例为底，只覆写关心的字段 */
+  function makeInst(o: Partial<EnemyInstance> = {}): EnemyInstance {
+    return { ...createEnemyInstance(makeTemplate(), 1), ...o };
+  }
+
+  it('createEnemyInstance 的来源固定为 native', () => {
+    expect(createEnemyInstance(makeTemplate(), 1).origin).toBe('native');
+  });
+
+  it('isMechanicSummon 只认 summon / split', () => {
+    expect(isMechanicSummon(makeInst({ origin: 'native' }))).toBe(false);
+    expect(isMechanicSummon(makeInst({ origin: 'summon' }))).toBe(true);
+    expect(isMechanicSummon(makeInst({ origin: 'split' }))).toBe(true);
+  });
+
+  it('未标 origin 的实例按原生怪处理（allow-list：缺字段不静默扣发奖励）', () => {
+    expect(isMechanicSummon(makeInst({ origin: undefined }))).toBe(false);
+  });
+
+  it('calculateVictoryRewards：原生全额、机制召唤物按 BOSS_SUMMON_REWARD_RATIO 折算', () => {
+    const { exp, gold } = calculateVictoryRewards([
+      makeInst({ expReward: 100, goldReward: 40, origin: 'native' }),
+      makeInst({ expReward: 100, goldReward: 40, origin: 'summon' }),
+      makeInst({ expReward: 100, goldReward: 40, origin: 'split' }),
+    ]);
+    expect(exp).toBe(100 + 2 * Math.floor(100 * BOSS_SUMMON_REWARD_RATIO));
+    expect(gold).toBe(40 + 2 * Math.floor(40 * BOSS_SUMMON_REWARD_RATIO));
+  });
+
+  it('calculateVictoryRewards：逐只向下取整，不累加小数后再取整', () => {
+    // 4 只 expReward=1 的召唤物：逐只 floor(0.25)=0 合计 0；
+    // 若实现改成「先累加再取整」则会得到 floor(1)=1，凭空多出 1 点奖励
+    const summons = [1, 2, 3, 4].map(() =>
+      makeInst({ expReward: 1, goldReward: 1, origin: 'summon' })
+    );
+    expect(calculateVictoryRewards(summons)).toEqual({ exp: 0, gold: 0 });
+  });
+
+  it('calculateVictoryRewards：空列表返回 0', () => {
+    expect(calculateVictoryRewards([])).toEqual({ exp: 0, gold: 0 });
+  });
+
+  it('折算比例落在 (0, 0.5]：召唤物奖励不优于原生怪的一半', () => {
+    expect(BOSS_SUMMON_REWARD_RATIO).toBeGreaterThan(0);
+    expect(BOSS_SUMMON_REWARD_RATIO).toBeLessThanOrEqual(0.5);
   });
 });
 

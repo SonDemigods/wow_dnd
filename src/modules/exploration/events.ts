@@ -226,9 +226,38 @@ export const cellEventHandlers: Partial<Record<CellType, CellEventHandler>> = {
     if (item) {
       // BIZ-10：先入包再记录日志/发射事件，避免背包满时"日志显示发现物品但实际丢失"
       const actualAmount = ctx.inventoryStore.addItem(randomItemId, quantity);
-      if (actualAmount === 0) {
-        // 背包已满，走兜底奖励（转换为金币 + 经验），避免宝箱物品静默丢失
-        await grantFallbackReward(ctx, randomItemId, 'inventory_full');
+      // P20-031 修复：兜底触发条件从"完全未入包"改为"未全额入包"。
+      // 隐藏房间 quantity=2 而背包仅剩 1 格时，旧口径既不折现也不提示，双倍奖励静默缩水一半；
+      // 且探索侧原本不发 INVENTORY_FULL（该事件此前只有战斗掉落发），玩家连 toast 都收不到。
+      if (actualAmount < quantity) {
+        eventBus.emit(GameEvents.INVENTORY_FULL, {
+          itemName: item.name,
+          actualAmount,
+          expectedAmount: quantity,
+        });
+
+        // 已入包的部分照常记日志与事件，保住玩家实得收益的可见性
+        if (actualAmount > 0) {
+          useLogStore().addLogEntry({
+            id: generateLogId(),
+            timestamp: Date.now(),
+            type: 'item',
+            message: `发现物品: ${item.name}`,
+            icon: 'game-icons:chest'
+          });
+
+          eventBus.emit(GameEvents.EXPLORATION_ITEM_FOUND, {
+            characterId: ctx.characterId,
+            itemId: randomItemId,
+            count: actualAmount,
+            itemName: item.name
+          });
+
+          ctx.uiCallbacks?.onItemFound?.({ itemId: randomItemId, count: actualAmount, itemName: item.name });
+        }
+
+        // 差额按未入包数量折算为金币 + 经验，避免宝箱物品静默丢失
+        await grantFallbackReward(ctx, randomItemId, 'inventory_full', quantity - actualAmount);
         return { completed: true };
       }
 
@@ -250,8 +279,9 @@ export const cellEventHandlers: Partial<Record<CellType, CellEventHandler>> = {
 
       ctx.uiCallbacks?.onItemFound?.({ itemId: randomItemId, count: actualAmount, itemName: item.name });
     } else {
-      // 兜底路径：物品模板不存在，转换为金币 + 经验
-      await grantFallbackReward(ctx, randomItemId, 'template_missing');
+      // 兜底路径：物品模板不存在，按应有件数转换为金币 + 经验
+      // P20-031：隐藏房间应有 2 件，缺模板时同样按 2 件折算，避免双倍奖励静默减半
+      await grantFallbackReward(ctx, randomItemId, 'template_missing', quantity);
     }
     return { completed: true };
   },
@@ -427,19 +457,23 @@ export async function dispatchCellEvent(
  * @param ctx - 处理器上下文
  * @param itemId - 物品 ID（用于日志和事件载荷）
  * @param reason - 触发兜底的原因（`template_missing` | `inventory_full`）
+ * @param count - 折算的物品件数（P20-031：隐藏房间双倍奖励按未入包件数等比折算，默认 1）
  */
 async function grantFallbackReward(
   ctx: ExplorationContext,
   itemId: string,
-  reason: 'template_missing' | 'inventory_full' = 'template_missing'
+  reason: 'template_missing' | 'inventory_full' = 'template_missing',
+  count = 1
 ): Promise<void> {
   if (reason === 'template_missing') {
     console.warn(`[探索] 物品模板 "${itemId}" 不存在，发放兜底奖励`);
   }
 
   const rng = ctx.rng ?? defaultRng;
-  const gold = Math.floor(rng.next() * FALLBACK_GOLD_RANDOM_RANGE) + FALLBACK_GOLD_MIN;
-  const exp = Math.floor(rng.next() * FALLBACK_EXP_RANDOM_RANGE) + FALLBACK_EXP_MIN;
+  // P20-031：按件数等比折算，随机项仍只 roll 一次（保持 RNG 消费序列不变，避免回放漂移）
+  const units = Math.max(1, Math.floor(count));
+  const gold = (Math.floor(rng.next() * FALLBACK_GOLD_RANDOM_RANGE) + FALLBACK_GOLD_MIN) * units;
+  const exp = (Math.floor(rng.next() * FALLBACK_EXP_RANDOM_RANGE) + FALLBACK_EXP_MIN) * units;
 
   await ctx.characterStore.gainGold(gold);
   await ctx.characterStore.gainExp(exp);

@@ -11,6 +11,8 @@
  *   - 多个 drops 逐个处理
  *   - DB-4：注入确定性 RNG 可复现掉落结果
  *   - itemInfo.name 为空时回退到 itemId
+ *   - P20-014：Boss 机制召唤物 / 分裂体不参与任何掉落结算
+ *   - P20-030：满包差额按物品价值折现，且一件未入时不写「获得物品 x0！」
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useLootHandler } from '@/modules/combat/composables/useLootHandler';
@@ -253,6 +255,96 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
       );
     });
 
+    it('P20-030：部分入包时差额按物品价值折现，实收与折现分别记日志', () => {
+      const enemy = makeEnemy({
+        isBoss: true,
+        drops: [{ itemId: 'rune_carved_sword', dropRate: 1, minAmount: 5, maxAmount: 5 }],
+      } as Partial<EnemyInstance>);
+      inventoryStoreMock.getItemInfo.mockReturnValue({ name: '符文剑', value: 200 });
+      inventoryStoreMock.addItem.mockReturnValue(3);
+      const addCombatLog = vi.fn();
+      const logMock = {
+        addCombatLog,
+        saveLogs: vi.fn(), createPlayerEffectContext: vi.fn(), createEnemyEffectContext: vi.fn(),
+      } as never;
+
+      useLootHandler(logMock, makeMockCtx()).handleLoot(enemy);
+
+      // 差额 2 件 × 价值 200 = 400 金币入账
+      expect(characterMock.gainGold).toHaveBeenCalledWith(400);
+      // 实收部分照常记日志
+      expect(addCombatLog).toHaveBeenCalledWith(
+        expect.objectContaining({ message: '获得物品 符文剑 x3！' })
+      );
+      // 差额记「背包已满」并写明折现额
+      expect(addCombatLog).toHaveBeenCalledWith(
+        expect.objectContaining({ message: '背包已满，符文剑 x2 未能入包，已折现为 400 金币' })
+      );
+      expect(logStoreMock.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'item',
+          message: '史莱姆 掉落的 符文剑 x2 因背包已满未能入包，已折现为 400 金币',
+        })
+      );
+    });
+
+    it('P20-030：一件也放不下时不再写「获得物品 x0！」，全额折现并记遗失日志', () => {
+      const enemy = makeEnemy({
+        isBoss: true,
+        drops: [{ itemId: 'rune_carved_sword', dropRate: 1, minAmount: 1, maxAmount: 1 }],
+      } as Partial<EnemyInstance>);
+      inventoryStoreMock.getItemInfo.mockReturnValue({ name: '符文剑', value: 380 });
+      inventoryStoreMock.addItem.mockReturnValue(0);
+      const addCombatLog = vi.fn();
+      const logMock = {
+        addCombatLog,
+        saveLogs: vi.fn(), createPlayerEffectContext: vi.fn(), createEnemyEffectContext: vi.fn(),
+      } as never;
+
+      useLootHandler(logMock, makeMockCtx()).handleLoot(enemy);
+
+      expect(characterMock.gainGold).toHaveBeenCalledWith(380);
+      // 不再出现「获得物品 ... x0！」
+      const messages = addCombatLog.mock.calls.map(c => (c[0] as { message: string }).message);
+      expect(messages.some(m => m.includes('获得物品'))).toBe(false);
+      expect(logStoreMock.addLogEntry.mock.calls
+        .map(c => (c[0] as { message: string }).message)
+        .some(m => m.includes('获得 符文剑 x0'))).toBe(false);
+      // 改为明确告知未入包
+      expect(addCombatLog).toHaveBeenCalledWith(
+        expect.objectContaining({ message: '背包已满，符文剑 x1 未能入包，已折现为 380 金币' })
+      );
+      expect(logStoreMock.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'item',
+          message: '史莱姆 掉落的 符文剑 x1 因背包已满未能入包，已折现为 380 金币',
+        })
+      );
+    });
+
+    it('P20-030 回归：全额入包不折现、不发 INVENTORY_FULL、不记遗失日志', () => {
+      const enemy = makeEnemy({
+        isBoss: true,
+        drops: [{ itemId: 'item1', dropRate: 1, minAmount: 2, maxAmount: 2 }],
+      } as Partial<EnemyInstance>);
+      inventoryStoreMock.getItemInfo.mockReturnValue({ name: '药水', value: 50 });
+      inventoryStoreMock.addItem.mockReturnValue(2);
+      const addCombatLog = vi.fn();
+      const logMock = {
+        addCombatLog,
+        saveLogs: vi.fn(), createPlayerEffectContext: vi.fn(), createEnemyEffectContext: vi.fn(),
+      } as never;
+
+      useLootHandler(logMock, makeMockCtx()).handleLoot(enemy);
+
+      expect(characterMock.gainGold).not.toHaveBeenCalled();
+      expect(eventBusEmitMock).not.toHaveBeenCalled();
+      expect(addCombatLog).toHaveBeenCalledWith(
+        expect.objectContaining({ message: '获得物品 药水 x2！' })
+      );
+      expect(logStoreMock.addLogEntry).toHaveBeenCalledTimes(1);
+    });
+
     it('多个 drops 逐个处理', () => {
       const enemy = makeEnemy({
         isBoss: true,
@@ -486,6 +578,64 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
       // 应该掉落 Boss 的 drops，而不是 lootPool 中的物品
       expect(inventoryStoreMock.addItem).toHaveBeenCalledWith('boss_drop', 1);
       expect(inventoryStoreMock.addItem).not.toHaveBeenCalledWith('should_not_be_used', 1);
+    });
+  });
+
+  // ==================== P20-014：机制召唤物不掉掉落 ====================
+
+  describe('P20-014 机制召唤物 / 分裂体不参与掉落结算', () => {
+    /** 可稳定 roll 出 consumable 的最小区域掉落池 */
+    const POOL = {
+      areaLevel: 3,
+      consumables: ['small_health_potion'],
+      materials: [],
+      equipmentByRarity: {},
+    } as unknown as AreaLootPool;
+
+    /** 带 drops 的机制来源敌人（drops 用于验证"连 Boss 式 inline drops 也不掉"） */
+    function makeSummon(origin: 'summon' | 'split'): EnemyInstance {
+      return makeEnemy({
+        origin,
+        dataId: 'mob_skeleton',
+        isBoss: true,
+        drops: [{ itemId: 'item1', dropRate: 1, minAmount: 1, maxAmount: 1 }],
+      } as Partial<EnemyInstance>);
+    }
+
+    it('summon 来源即使配了 drops 也不掉落', () => {
+      inventoryStoreMock.getItemInfo.mockReturnValue({ name: '药水' });
+      inventoryStoreMock.addItem.mockReturnValue(1);
+
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(makeSummon('summon'));
+
+      expect(inventoryStoreMock.addItem).not.toHaveBeenCalled();
+      expect(logStoreMock.addLogEntry).not.toHaveBeenCalled();
+    });
+
+    it('split 来源即使面对可用 lootPool 也不 roll', () => {
+      inventoryStoreMock.getItemInfo.mockReturnValue({ name: '药水' });
+      inventoryStoreMock.addItem.mockReturnValue(1);
+      const rng = makeRngMock({ boolResult: true });
+
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(makeSummon('split'), POOL, rng);
+
+      // MONSTER_DROP_CHANCE 判定都没发生，说明守卫在 roll 之前
+      expect(rng.bool).not.toHaveBeenCalled();
+      expect(inventoryStoreMock.addItem).not.toHaveBeenCalled();
+    });
+
+    it('原生怪（origin native）掉落行为不变（对照组）', () => {
+      inventoryStoreMock.getItemInfo.mockReturnValue({ name: '药水' });
+      inventoryStoreMock.addItem.mockReturnValue(1);
+      const enemy = makeEnemy({
+        origin: 'native',
+        isBoss: true,
+        drops: [{ itemId: 'item1', dropRate: 1, minAmount: 1, maxAmount: 1 }],
+      } as Partial<EnemyInstance>);
+
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy);
+
+      expect(inventoryStoreMock.addItem).toHaveBeenCalledWith('item1', 1);
     });
   });
 });

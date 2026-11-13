@@ -59,6 +59,9 @@ export function createBossInstance(template: BossTemplate, level: number, rng: R
     magicDefense: derived.magicDefense,
     damage: derived.damage,
     drops,
+    // P20-014：Boss 本体是遭遇的内容本体，来源固定为 native
+    // （其机制召唤物另标 summon / split，见 useBossMechanics.spawnMinions）
+    origin: 'native',
   };
 
   // 组合式 runtime：初始为空对象，由 engine 执行器在战斗中注入

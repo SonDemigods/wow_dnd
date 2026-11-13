@@ -578,17 +578,17 @@ describe('useMapStore - 地图 Store', () => {
 
   // -------------------- Action: unlockNextTierZones（P17-015） --------------------
   describe('Action: unlockNextTierZones（P17-015）', () => {
-    it('解锁目标写入 unlockedZones 并返回本次新解锁列表', () => {
+    it('解锁目标写入 unlockedZones 并返回本次新解锁列表', async () => {
       vi.mocked(getUnlockedZonesAfterCompletion).mockReturnValue(['z2', 'z3']);
 
       const store = useMapStore();
-      const fresh = store.unlockNextTierZones('z1');
+      const fresh = await store.unlockNextTierZones('z1');
 
       expect(fresh).toEqual(['z2', 'z3']);
       expect(store.state.unlockedZones).toEqual(['z2', 'z3']);
     });
 
-    it('已解锁/已完成的区域不重复解锁', () => {
+    it('已解锁/已完成的区域不重复解锁', async () => {
       vi.mocked(getUnlockedZonesAfterCompletion).mockReturnValue(['z2', 'z3']);
       const store = useMapStore();
       store.$patch({
@@ -599,21 +599,67 @@ describe('useMapStore - 地图 Store', () => {
         },
       });
 
-      const fresh = store.unlockNextTierZones('z1');
+      const fresh = await store.unlockNextTierZones('z1');
 
       expect(fresh).toEqual([]);
       expect(store.state.unlockedZones).toEqual(['z2']);
     });
 
-    it('无新解锁目标时不动状态、不写日志', () => {
+    it('无新解锁目标时不动状态、不写日志', async () => {
       vi.mocked(getUnlockedZonesAfterCompletion).mockReturnValue([]);
       const store = useMapStore();
 
-      const fresh = store.unlockNextTierZones('z1');
+      const fresh = await store.unlockNextTierZones('z1');
 
       expect(fresh).toEqual([]);
       expect(store.state.unlockedZones).toBeUndefined();
       expect(mocks.logStore.addLogEntry).not.toHaveBeenCalled();
+    });
+
+    it('P20-029：落库失败时回滚 unlockedZones、不写解锁成功日志并给中文提示', async () => {
+      vi.mocked(getUnlockedZonesAfterCompletion).mockReturnValue(['z2']);
+      vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'z2', name: '新区域' }));
+      mocks.gameStore.currentCharacterId = 'c1';
+      vi.mocked(mapDbService.saveMapState).mockRejectedValueOnce(new Error('write fail'));
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+
+      const store = useMapStore();
+      const fresh = await store.unlockNextTierZones('z1');
+
+      // 解锁名单回滚到落库前，与 DB 一致（不会出现"日志宣称解锁、重载被阻断"）
+      expect(fresh).toEqual([]);
+      expect(store.state.unlockedZones).toBeUndefined();
+      expect(mocks.logStore.addLogEntry).not.toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('解锁新区域') })
+      );
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('解锁未能保存') })
+      );
+      expect(reportSpy).toHaveBeenCalled();
+      reportSpy.mockRestore();
+    });
+
+    it('P20-029：落库成功后才写解锁日志（先落库再宣称解锁）', async () => {
+      vi.mocked(getUnlockedZonesAfterCompletion).mockReturnValue(['z2']);
+      vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'z2', name: '新区域' }));
+      mocks.gameStore.currentCharacterId = 'c1';
+      // 落库时刻快照日志状态：解锁成功日志必须尚未产生
+      let loggedBeforeSave = true;
+      vi.mocked(mapDbService.saveMapState).mockImplementation(async () => {
+        loggedBeforeSave = mocks.logStore.addLogEntry.mock.calls.length > 0;
+      });
+
+      const store = useMapStore();
+      const fresh = await store.unlockNextTierZones('z1');
+
+      expect(fresh).toEqual(['z2']);
+      expect(store.state.unlockedZones).toEqual(['z2']);
+      expect(loggedBeforeSave).toBe(false);
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ message: '解锁新区域：新区域' })
+      );
+      // 还原默认落库实现，避免用例间串味
+      vi.mocked(mapDbService.saveMapState).mockResolvedValue(undefined);
     });
   });
 

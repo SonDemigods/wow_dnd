@@ -93,15 +93,20 @@ vi.mock('@/modules/combat/composables/useSetBonusHooks', () => ({
 }));
 
 // ==================== Mock：combat service / log service / effects / resources ====================
-vi.mock('@/modules/combat/service', () => ({
-  generateCombatId: vi.fn(() => 'combat_test_1'),
-  isBossCombat: vi.fn((e: { isBoss?: boolean }) => Boolean(e.isBoss)),
-  generateBattleLogId: vi.fn(() => 'blog_test_1'),
-  rollCritical: vi.fn(() => false),
-  rollDodge: vi.fn(() => false),
-  calculateFleeChance: vi.fn(() => 0.5),
-  rollFleeSuccess: vi.fn(() => true),
-}));
+// P20-020：改为「部分 mock」——保留 resolveCombatOutcome 真实实现，胜负判定必须走真值表
+vi.mock('@/modules/combat/service', async () => {
+  const actual = await vi.importActual<typeof import('@/modules/combat/service')>('@/modules/combat/service');
+  return {
+    ...actual,
+    generateCombatId: vi.fn(() => 'combat_test_1'),
+    isBossCombat: vi.fn((e: { isBoss?: boolean }) => Boolean(e.isBoss)),
+    generateBattleLogId: vi.fn(() => 'blog_test_1'),
+    rollCritical: vi.fn(() => false),
+    rollDodge: vi.fn(() => false),
+    calculateFleeChance: vi.fn(() => 0.5),
+    rollFleeSuccess: vi.fn(() => true),
+  };
+});
 
 vi.mock('@/modules/log/service', () => ({
   generateLogId: vi.fn(() => 'log_test_1'),
@@ -130,7 +135,11 @@ vi.mock('@/modules/combat/resources', async (importOriginal) => {
 
 // ==================== Mock：combat db（store 不直接使用，按规约隔离） ====================
 vi.mock('@/modules/combat/db', () => ({
-  combatDbService: { saveCombatLog: vi.fn().mockResolvedValue(undefined) },
+  // P20-018：useCombatLog 的写入入口收为批量 saveCombatLogs
+  combatDbService: {
+    saveCombatLog: vi.fn().mockResolvedValue(undefined),
+    saveCombatLogs: vi.fn().mockResolvedValue(undefined),
+  },
 }));
 
 // ==================== Mock：6 个跨 store 依赖 ====================
@@ -156,6 +165,7 @@ import { usePetStore } from '@/modules/combat/pets';
 // P20-002：形态动作接线回归测试——ctx.form 使用真实 forms store，经 setFormContext 注入可控依赖
 import { useFormStore, setFormContext, clearFormContext } from '@/modules/combat/forms/store';
 import type { Stats } from '@/modules/character/types';
+import { BOSS_SUMMON_REWARD_RATIO } from '@/config/combat';
 
 // ==================== 测试数据构造 helper ====================
 
@@ -981,6 +991,61 @@ describe('useCombatStore - 战斗 Store', () => {
       expect(questStub.onEnemyKilled).not.toHaveBeenCalled();
     });
 
+    // ==================== P20-014：机制召唤物的奖励与任务口径 ====================
+
+    it('P20-014：victory 时机制召唤物/分裂体的 exp、gold 按比例折算，原生怪全额', async () => {
+      const charStub = createCharStub();
+      vi.mocked(useCharacterStore).mockReturnValue(charStub as never);
+
+      const native = makeEnemy({ id: 'e1', expReward: 100, goldReward: 40, origin: 'native' });
+      const summon = makeEnemy({ id: 'e2', expReward: 100, goldReward: 40, origin: 'summon' });
+      const split = makeEnemy({ id: 'e3', expReward: 100, goldReward: 40, origin: 'split' });
+      const store = setupFightingStore([native, summon, split]);
+
+      await store.endCombat('victory');
+
+      const exp = 100 + 2 * Math.floor(100 * BOSS_SUMMON_REWARD_RATIO);
+      const gold = 40 + 2 * Math.floor(40 * BOSS_SUMMON_REWARD_RATIO);
+      expect(charStub.gainExp).toHaveBeenCalledWith(exp);
+      expect(charStub.gainGold).toHaveBeenCalledWith(gold);
+      // 弹窗展示值须与实际入账值一致（P15-013 口径）
+      expect(store.expGained).toBe(exp);
+      expect(store.goldGained).toBe(gold);
+    });
+
+    it('P20-014：机制召唤物不计击杀类任务进度（与原生怪同 dataId 也不上报）', async () => {
+      const charStub = createCharStub();
+      vi.mocked(useCharacterStore).mockReturnValue(charStub as never);
+      const questStub = createQuestStoreStub();
+      vi.mocked(useQuestStore).mockReturnValue(questStub as never);
+
+      // westfall_skeletons 场景：Boss 召的骷髅与区域野怪骷髅同 dataId
+      const nativeSkeleton = makeEnemy({ id: 'e1', dataId: 'mob_skeleton', origin: 'native' });
+      const summonSkeleton = makeEnemy({ id: 'e2', dataId: 'mob_skeleton', origin: 'summon' });
+      const store = setupFightingStore([nativeSkeleton, summonSkeleton]);
+
+      await store.endCombat('victory');
+
+      expect(questStub.onEnemyKilled).toHaveBeenCalledTimes(1);
+      expect(questStub.onEnemyKilled).toHaveBeenCalledWith('mob_skeleton');
+    });
+
+    it('P20-014：机制召唤物不进入猎人驯服候选', async () => {
+      const charStub = createCharStub();
+      vi.mocked(useCharacterStore).mockReturnValue(charStub as never);
+      const petStore = usePetStore();
+      const onCombatEndSpy = vi.spyOn(petStore, 'onCombatEnd');
+
+      const native = makeEnemy({ id: 'e1', dataId: 'mob_gray_wolf', origin: 'native' });
+      const summon = makeEnemy({ id: 'e2', dataId: 'mob_raptor', origin: 'summon' });
+      const store = setupFightingStore([native, summon]);
+
+      await store.endCombat('victory');
+
+      // 第三个参数（驯服候选 dataId 列表）只含原生怪
+      expect(onCombatEndSpy).toHaveBeenCalledWith(expect.any(Number), true, ['mob_gray_wolf']);
+    });
+
     it('victory 时不再触发资源系统 onKill 钩子（已移至各击杀路径）', async () => {
       const endSpy = vi.fn();
       eventBus.on(GameEvents.COMBAT_END, endSpy);
@@ -1660,6 +1725,30 @@ describe('useCombatStore - 战斗 Store', () => {
       expect(store.expGained).toBe(20);
       expect(store.goldGained).toBe(10);
       expect(startSpy).not.toHaveBeenCalled();
+      expect(store.state).toBe('idle');
+    });
+
+    // P20-020：起手检查原本是 victory 在前、defeat 在后，同回合双灭会误判胜利并发奖
+    it('初始化窗口内玩家与敌人同时倒下：判负不判胜（P20-020 defeat 优先）', async () => {
+      // Arrange：character hp=0 须在 store 创建前注入（ctx 在 store 初始化时捕获 stub）
+      const charStub = createCharStub();
+      charStub.hp = 0;
+      vi.mocked(useCharacterStore).mockReturnValue(charStub as never);
+      const endSpy = vi.fn();
+      eventBus.on(GameEvents.COMBAT_END, endSpy);
+      mocks.passive!.loadPassives.mockImplementationOnce(async () => {
+        // await 窗口内敌人在玩家倒下的同回合全部死亡
+        mocks.state!.enemies.value = [makeEnemy({ id: 'e1', hp: 0, expReward: 20, goldReward: 10 })];
+      });
+      const store = useCombatStore();
+
+      // Act
+      await store.startCombat([makeEnemy({ id: 'e1', hp: 0, expReward: 20, goldReward: 10 })]);
+
+      // Assert：defeat 优先，且不得发胜利奖励
+      expect(endSpy).toHaveBeenCalledWith({ result: 'defeat' });
+      expect(store.combatResult).toBe('defeat');
+      expect(store.expGained).toBe(0);
       expect(store.state).toBe('idle');
     });
 
