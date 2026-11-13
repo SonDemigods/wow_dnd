@@ -102,6 +102,13 @@ vi.mock('@/modules/skill/service', () => ({
   validateSkillBarSlot: vi.fn((slot: number) => slot >= 0 && slot <= 3),
   canCastSkill: vi.fn(() => ({ canCast: true, reason: '' })),
   isSkillEquipped: vi.fn((bar: SkillBar, skillId: string) => bar.slots.includes(skillId)),
+  // P20-035②：内置冷却规则本身在 service.test.ts 用真实现覆盖，
+  // 这里只保留同款形状，供 store 层断言"冷却写入是否发生 + 写入值"
+  getSkillCooldown: vi.fn((skill: { cooldown?: number; type?: string }) => {
+    const configured = skill.cooldown ?? 0;
+    if (configured > 0) return configured;
+    return skill.type === 'health_restore' ? 1 : 0;
+  }),
 }));
 
 // ==================== Mock：log service ====================
@@ -783,6 +790,50 @@ describe('useSkillStore - 技能 Store', () => {
       await store.castSkill('s1');
 
       expect(store.cooldowns.s1).toBeUndefined();
+    });
+
+    // P20-035②：cooldown=0 的生命恢复技能补内置冷却（P15-400 语义下写入 N+1）
+    it('P20-035②：cooldown=0 的 health_restore 写入内置冷却（1+1）并在施放后进入冷却', async () => {
+      const s1 = makeSkill({
+        id: 's1', type: 'health_restore',
+        effect: { type: 'health_restore', value: 30 }, cooldown: 0,
+      });
+      const store = useSkillStore();
+      store.$patch({ skills: [s1] });
+
+      const result = await store.castSkill('s1');
+
+      expect(result.success).toBe(true);
+      expect(store.cooldowns.s1).toBe(2);
+      expect(store.isOnCooldown('s1')).toBe(true);
+    });
+
+    // P20-035②：内置冷却只针对生命恢复，回蓝等零冷却技能保持原语义
+    it('P20-035②：cooldown=0 的 mana_restore 不写入内置冷却', async () => {
+      const s1 = makeSkill({
+        id: 's1', type: 'mana_restore',
+        effect: { type: 'mana_restore', value: 30 }, cooldown: 0,
+      });
+      const store = useSkillStore();
+      store.$patch({ skills: [s1] });
+
+      await store.castSkill('s1');
+
+      expect(store.cooldowns.s1).toBeUndefined();
+    });
+
+    // P20-035①：tier 取值等级改由施法者当前等级决定，施放路径必须把等级传到结算侧
+    it('P20-035①：castSkill 把角色当前等级作为 tier 取值等级传给 calculateSkillDamage', async () => {
+      const s1 = makeSkill({ id: 's1', unlockLevel: 1 });
+      mocks.characterStore.level = 17;
+      const store = useSkillStore();
+      store.$patch({ skills: [s1] });
+
+      await store.castSkill('s1');
+
+      expect(calculateSkillDamage).toHaveBeenCalledWith(
+        s1, mocks.characterStore.effectiveStats, undefined, 17
+      );
     });
   });
 

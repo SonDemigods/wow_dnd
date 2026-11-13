@@ -48,6 +48,7 @@ export { setSkillResourceChecker } from './composables/useSkillCasting';
 export {
   calculateSkillDamage,
   getSkillCoefficient,
+  getSkillCooldown,
   calculateBuffValue,
   canLearnSkill,
   validateSkillBarSlot,

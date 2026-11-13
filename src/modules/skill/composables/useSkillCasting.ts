@@ -9,7 +9,7 @@ import { useLogStore } from '@/modules/log';
 import { generateLogId } from '@/modules/log';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { canCastSkill } from '../service';
-import { calculateSkillDamage, calculateBuffValue } from '../service';
+import { calculateSkillDamage, calculateBuffValue, getSkillCooldown } from '../service';
 import type { SkillState } from './useSkillState';
 import type { SkillUseResult, AppliedEffectInfo, SkillResourceChecker } from '../types';
 
@@ -110,7 +110,8 @@ export function useSkillCasting(state: SkillState) {
       await characterStore.changeMp(-mpCost);
     }
 
-    const damageValue = calculateSkillDamage(skill, characterStore.effectiveStats, consumedAmount);
+    // P20-035①：传入施法者当前等级，让 tier 按等级取（原按 unlockLevel 冻结在解锁当回合）
+    const damageValue = calculateSkillDamage(skill, characterStore.effectiveStats, consumedAmount, characterStore.level);
 
     let damage: number | undefined;
     let heal: number | undefined;
@@ -167,9 +168,12 @@ export function useSkillCasting(state: SkillState) {
     // tickCooldowns 在玩家自身回合开始时（endPlayerTurn → advanceToNextUnit 到 player）递减，
     // 施法当回合的回合结束也会先递减一次，故写入 N+1 才能实际封锁 N 个完整自身回合。
     // 敌人侧（enemy recordCooldown）采用同一 +1 补偿，两侧冷却语义一致。
-    if (skill.cooldown && skill.cooldown > 0) {
+    // P20-035②：冷却回合数改走 getSkillCooldown —— 配置 cooldown 为 0 的生命恢复技能
+    // 补内置冷却，避免"每回合奶一次"把治疗当成无代价的回合替代（详见该函数注释）。
+    const cooldownTurns = getSkillCooldown(skill);
+    if (cooldownTurns > 0) {
       // T1-3：天赋冷却缩减折减封锁回合数（四舍五入取整，至少保留 1 个完整封锁回合）
-      const reducedCooldown = Math.max(1, Math.round(skill.cooldown * (1 - cooldownReduction)));
+      const reducedCooldown = Math.max(1, Math.round(cooldownTurns * (1 - cooldownReduction)));
       cooldowns.value[skillId] = reducedCooldown + 1;
     }
 

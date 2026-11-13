@@ -134,9 +134,19 @@ describe('calculateDodgeChance 闪避率', () => {
 });
 
 describe('calculateHealBonus 生命恢复加成', () => {
-  it('公式：floor(wis*0.2 + cha*0.1)', () => {
+  it('公式：round(wis*0.2 + cha*0.1)', () => {
     const stats = makeStats({ wis: 10, cha: 10 });
-    expect(calculateHealBonus(stats)).toBe(Math.floor(2 + 1));
+    expect(calculateHealBonus(stats)).toBe(3);
+  });
+
+  // P20-035③：取整口径由 floor 改为 round，低点数投入不再被整段截断为 0
+  it('P20-035③：wis 3 点即进位（0.6 → 1），不再需要 5 点', () => {
+    expect(calculateHealBonus(makeStats({ wis: 3, cha: 0 }))).toBe(1);
+    expect(calculateHealBonus(makeStats({ wis: 13, cha: 0 }))).toBe(3);
+  });
+
+  it('P20-035③：量级不变——整数点位的结果与 floor 口径一致', () => {
+    expect(calculateHealBonus(makeStats({ wis: 30, cha: 30 }))).toBe(9);
   });
 });
 

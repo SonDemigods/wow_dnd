@@ -2,18 +2,20 @@
  * @fileoverview 技能模块 service 纯函数单元测试
  *
  * 覆盖范围：
- * 1. calculateSkillDamage —— 各类型技能伤害计算
+ * 1. calculateSkillDamage —— 各类型技能伤害计算（含 P20-035① tier 按施法者等级取值）
  * 2. getSkillCoefficient —— 等级分层系数
- * 3. calculateBuffValue —— Buff/Debuff 效果值计算
- * 4. canLearnSkill —— 学习条件校验
- * 5. validateSkillBarSlot —— 技能栏槽位校验
- * 6. isSkillEquipped —— 装备状态检查
- * 7. canCastSkill —— 施放四维校验（BIZ-11）
+ * 3. getSkillCooldown —— 生效冷却（P20-035② 零冷却治疗的内置冷却）
+ * 4. calculateBuffValue —— Buff/Debuff 效果值计算
+ * 5. canLearnSkill —— 学习条件校验
+ * 6. validateSkillBarSlot —— 技能栏槽位校验
+ * 7. isSkillEquipped —— 装备状态检查
+ * 8. canCastSkill —— 施放四维校验（BIZ-11）
  */
 import { describe, it, expect } from 'vitest';
 import {
   calculateSkillDamage,
   getSkillCoefficient,
+  getSkillCooldown,
   calculateBuffValue,
   canLearnSkill,
   validateSkillBarSlot,
@@ -297,6 +299,105 @@ describe('calculateSkillDamage 技能伤害计算', () => {
       // base = 25，consumedAmount=0：不缩放，返回 25
       expect(calculateSkillDamage(skill, stats, 0)).toBe(25);
     });
+  });
+});
+
+// ============================================================================
+// P20-035①：tier 取值等级 = max(技能解锁等级, 施法者当前等级)
+// ============================================================================
+describe('calculateSkillDamage tier 按施法者等级取值（P20-035①）', () => {
+  /** 只保留属性项的技能（value=0），便于精确断言系数档位 */
+  const statOnly = (type: 'magic_damage' | 'health_restore', statKey: 'int' | 'cha', unlockLevel: number): Skill =>
+    makeSkill({ type, unlockLevel, effect: { type, value: 0, statKey } });
+
+  it('同一 Lv1 技能：角色 17 级的系数取 tier 5（0.98），1 级仍取 tier 0（0.50）', () => {
+    const skill = statOnly('magic_damage', 'int', 1);
+    const stats = makeStats({ int: 100 });
+
+    expect(calculateSkillDamage(skill, stats, undefined, 1)).toBe(50);
+    expect(calculateSkillDamage(skill, stats, undefined, 17)).toBe(98);
+  });
+
+  it('治疗技能同样按等级取 heal tier（Lv16 → 0.49）', () => {
+    const skill = statOnly('health_restore', 'cha', 1);
+    const stats = makeStats({ cha: 100 });
+
+    expect(calculateSkillDamage(skill, stats, undefined, 16)).toBe(49);
+    expect(calculateSkillDamage(skill, stats, undefined, 1)).toBe(30);
+  });
+
+  it('天赋提前解锁（解锁等级 > 当前等级）时以解锁等级为下限', () => {
+    // unlockLevel 10 → tier 3（0.72），即便角色只有 5 级
+    const skill = statOnly('magic_damage', 'int', 10);
+    const stats = makeStats({ int: 100 });
+
+    expect(calculateSkillDamage(skill, stats, undefined, 5)).toBe(72);
+  });
+
+  it('未传当前等级时保持旧口径（按 unlockLevel 取 tier）', () => {
+    const skill = statOnly('magic_damage', 'int', 1);
+    const stats = makeStats({ int: 100 });
+
+    expect(calculateSkillDamage(skill, stats)).toBe(50);
+    expect(calculateSkillDamage(skill, stats)).toBe(calculateSkillDamage(skill, stats, undefined, 1));
+  });
+
+  it('显式 effect.coefficient 优先于 tier，不受等级影响', () => {
+    const skill = makeSkill({
+      type: 'magic_damage', unlockLevel: 1,
+      effect: { type: 'magic_damage', value: 50, coefficient: 0.2 },
+    });
+    const stats = makeStats({ int: 100 });
+
+    expect(calculateSkillDamage(skill, stats, undefined, 20)).toBe(70);
+  });
+
+  it('buff / debuff 仍返回 0（等级不参与）', () => {
+    const stats = makeStats({ int: 100 });
+
+    expect(calculateSkillDamage(makeSkill({ type: 'buff' }), stats, undefined, 20)).toBe(0);
+    expect(calculateSkillDamage(makeSkill({ type: 'debuff' }), stats, undefined, 20)).toBe(0);
+  });
+});
+
+// ============================================================================
+// P20-035②：零冷却生命恢复技能的内置冷却
+// ============================================================================
+describe('getSkillCooldown 生效冷却（P20-035②）', () => {
+  it('cooldown=0 的 health_restore 取内置冷却 1', () => {
+    const skill = makeSkill({
+      type: 'health_restore', cooldown: 0,
+      effect: { type: 'health_restore', value: 30 },
+    });
+
+    expect(getSkillCooldown(skill)).toBe(1);
+  });
+
+  it('cooldown 缺省的 health_restore 同样取内置冷却', () => {
+    const skill = makeSkill({ type: 'health_restore', effect: { type: 'health_restore', value: 30 } });
+    delete skill.cooldown;
+
+    expect(getSkillCooldown(skill)).toBe(1);
+  });
+
+  it('配置 cooldown>0 时按配置走（内置值只是下限）', () => {
+    const skill = makeSkill({
+      type: 'health_restore', cooldown: 3,
+      effect: { type: 'health_restore', value: 30 },
+    });
+
+    expect(getSkillCooldown(skill)).toBe(3);
+  });
+
+  it('非治疗类零冷却技能保持无冷却', () => {
+    const damage = makeSkill({ type: 'magic_damage', cooldown: 0 });
+    const mana = makeSkill({
+      type: 'mana_restore', cooldown: 0,
+      effect: { type: 'mana_restore', value: 30 },
+    });
+
+    expect(getSkillCooldown(damage)).toBe(0);
+    expect(getSkillCooldown(mana)).toBe(0);
   });
 });
 

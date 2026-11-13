@@ -162,7 +162,11 @@ export const DODGE_DEX_COEFFICIENT = 0.3;
 
 /**
  * 生命恢复加成系数
- * 公式：floor(wis * HEAL_WIS_COEFFICIENT + cha * HEAL_CHA_COEFFICIENT)
+ * 公式：round(wis * HEAL_WIS_COEFFICIENT + cha * HEAL_CHA_COEFFICIENT)
+ *
+ * P20-035③：取整改 `floor` 为 `round`（低点数投入不再被整段截断为 0）。
+ * 系数本身保持原值——`healBonus` 是治疗量与消耗品恢复的共享乘区，
+ * 放大它会与「治疗吞吐过高」的修复方向相反，故只修取整口径不动量级。
  */
 export const HEAL_WIS_COEFFICIENT = 0.2;
 export const HEAL_CHA_COEFFICIENT = 0.1;

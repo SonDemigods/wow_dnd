@@ -168,12 +168,25 @@ export function calculateDodgeChance(stats: Stats): number {
 }
 
 /**
- * 计算生命恢复加成
+ * 计算生命恢复加成（治疗加成，百分点）
+ *
+ * P20-035③：取整口径由 `floor` 改为 `Math.round`。
+ * 原实现按整段截断，`wis` 需 5 点、`cha` 需 10 点才进位 1 百分点，
+ * 于是低点数投入被**整段吞掉**（`wis: 4, cha: 9` → 0%），玩家看不到属性点的任何收益。
+ * 改为四舍五入后累加仍只在最后取整一次（不引入小数百分点、面板展示保持整数），
+ * 单次差异至多 ±1 百分点，不改变治疗加成的量级。
+ *
+ * 刻意**不采纳**「把系数放大到可进位量级」：`healBonus` 是技能治疗量与消耗品恢复量的
+ * 共享乘区（`HEAL_BONUS_DIVISOR` 口径），而 P20-035 的病理恰是「治疗吞吐高于敌方输出」。
+ * 放大系数会在①（tier 按等级取）、②（零冷却治疗补内置冷却）之外再加一层治疗放大，
+ * 与本项修复方向相反。档案中「`cha`/`wis` 对多数职业无有效输出收益」的观察成立，
+ * 但那属于六维属性点预算的价值分配，需要独立的数值重标定，不在本项口径内。
+ *
  * @param {Stats} stats - 角色主属性对象
- * @returns {number} 生命恢复加成
+ * @returns {number} 生命恢复加成（百分点，整数）
  */
 export function calculateHealBonus(stats: Stats): number {
-  return Math.floor(stats.wis * HEAL_WIS_COEFFICIENT + stats.cha * HEAL_CHA_COEFFICIENT);
+  return Math.round(stats.wis * HEAL_WIS_COEFFICIENT + stats.cha * HEAL_CHA_COEFFICIENT);
 }
 
 /**

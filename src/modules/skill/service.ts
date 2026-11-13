@@ -9,6 +9,8 @@
 import type { Skill, SkillBar, SkillBuffEffect, SkillType, StatKey } from './types';
 import { skillRankMultiplier } from './types';
 import type { Stats } from '@/modules/character';
+// P20-035②：零冷却生命恢复技能的内置冷却（config/combat.ts 无依赖，不构成模块环）
+import { HEAL_RESTORE_MIN_COOLDOWN } from '@/config/combat';
 
 // ============================================================================
 // 类型守卫
@@ -60,10 +62,20 @@ export function isValidTargetType(value: string | undefined | null): value is No
  * | mana_restore     | INT(智力) | effect.coefficient 或等级系数  |
  * | buff / debuff    | —        | 固定返回 0（效果通过 buffs 字段计算） |
  *
- * 系数优先级：`skill.effect.coefficient`（手动指定）> `getSkillCoefficient(skill.unlockLevel, type)`（自动计算）
+ * 系数优先级：`skill.effect.coefficient`（手动指定）> `getSkillCoefficient(等级 tier, type)`（自动计算）
+ *
+ * P20-035①：tier 的取值等级由 `unlockLevel` 改为 **`max(unlockLevel, 施法者当前等级)`**。
+ * 原实现把「技能解锁等级」当作 tier 的唯一来源，而 tier 表表达的其实是
+ * 「施法者等级 → 属性转化为技能威力的比例」——解锁等级恒 ≤ 当前等级（`castSkill` 的
+ * unlockLevel 门禁），于是任何 Lv1 技能在其后的 19 级里系数**冻结在 tier 0**，
+ * 玩家等级成长只剩属性点一条腿，治疗/伤害曲线与敌人成长脱钩（P20-035 的空转局即由此而来）。
+ * 改为按当前等级取 tier 后，`max()` 的下限只对 T1-3 天赋提前解锁的技能生效
+ * （此时按解锁等级取，保留"提前解锁=提前拿到完整 tier"的天赋收益）。
  *
  * @param skill - 技能数据（需要 effect.value、effect.coefficient、unlockLevel、type 字段）
  * @param stats - 角色核心属性（STR/INT/WIS/DEX 四维）
+ * @param consumedAmount - 终结技消耗的副资源数量（缺省不缩放）
+ * @param characterLevel - P20-035①：施法者当前等级；缺省时回退 `unlockLevel`（保持旧口径）
  * @returns 计算后的最终效果值（已 `Math.floor` 向下取整）
  *
  * @see getSkillCoefficient 自动系数计算逻辑
@@ -73,7 +85,12 @@ export function isValidTargetType(value: string | undefined | null): value is No
  * // 物理伤害技能：基础 50 + 力量 15 × 系数 0.5 = 57
  * calculateSkillDamage({ type: 'physical_damage', effect: { value: 50 } }, { str: 15 })
  */
-export function calculateSkillDamage(skill: Skill, stats: Stats, consumedAmount?: number): number {
+export function calculateSkillDamage(
+  skill: Skill,
+  stats: Stats,
+  consumedAmount?: number,
+  characterLevel?: number
+): number {
   // buff/debuff：不通过此函数计算伤害，返回 0 占位
   if (skill.type === 'buff' || skill.type === 'debuff') return 0;
 
@@ -81,7 +98,9 @@ export function calculateSkillDamage(skill: Skill, stats: Stats, consumedAmount?
   // P15-412 修复：按设计口径 'damage' = 伤害 / 法力恢复，仅生命恢复走 heal 系数。
   // 原实现把 mana_restore 归入 isHeal，回蓝只取 heal 系数（0.30~0.56），约为设计值 60%。
   const isHeal = skill.type === 'health_restore';
-  const coef = skill.effect.coefficient ?? getSkillCoefficient(skill.unlockLevel, isHeal ? 'heal' : 'damage');
+  // P20-035①：tier 按 max(解锁等级, 当前等级) 取（未传当前等级时等价于旧口径）
+  const tierLevel = Math.max(skill.unlockLevel, characterLevel ?? skill.unlockLevel);
+  const coef = skill.effect.coefficient ?? getSkillCoefficient(tierLevel, isHeal ? 'heal' : 'damage');
   // P17-010：技能等级缩放（rank 1 = 1.0，每级 +10%），作用于属性加成后的基础值
   const base = (skill.effect.value + stats[statKey] * coef) * skillRankMultiplier(skill.rank ?? 1);
 
@@ -115,10 +134,10 @@ function defaultStatForType(type: SkillType): StatKey {
 }
 
 /**
- * 按解锁等级获取技能属性加成系数（分层缩放算法）
+ * 按等级获取技能属性加成系数（分层缩放算法）
  *
- * 系数随技能解锁等级阶梯式提升，模拟"高级技能受属性影响更大"的 RPG 设计。
- * 分层规则（按解锁等级 `unlockLevel`，覆盖 1-20 级）：
+ * 系数随等级阶梯式提升，模拟"等级越高，属性转化为技能威力的比例越高"的 RPG 设计。
+ * 分层规则（按 tier 取值等级，覆盖 1-20 级；P20-035① 后该等级 = 施法者当前等级）：
  *
  * | 等级区间  | Tier | damage 系数 | heal 系数 |
  * |-----------|------|-------------|-----------|
@@ -129,16 +148,21 @@ function defaultStatForType(type: SkillType): StatKey {
  * | 13-16     | 4    | 0.84        | 0.49      |
  * | 17-20     | 5    | 0.98        | 0.56      |
  *
- * 递增型曲线：高等级技能系数接近 1.0，保证 Lv20 大招伤害与主属性成长同步，
- * 避免高等级技能因系数停滞导致伤害不足。
+ * 递增型曲线：高等级系数接近 1.0，保证 Lv20 玩家的技能伤害与主属性成长同步，
+ * 避免系数停滞导致后期技能伤害不足。
  *
- * @param unlockLevel - 技能解锁等级（1-20）
+ * P20-035① 口径变更：本函数的**入参语义**由「技能解锁等级」改为「tier 取值等级」，
+ * 函数体的分层映射与曲线值不变（既有断言 `getSkillCoefficient(13, 'damage') = 0.84`
+ * 之类的用例继续成立）。变更只发生在调用方 `calculateSkillDamage` 传入的等级上，
+ * 详见该函数的 P20-035① 说明。
+ *
+ * @param level - tier 取值等级（1-20）：P20-035① 后为 `max(技能解锁等级, 施法者当前等级)`
  * @param type - 计算类型（'damage' = 伤害/法力恢复，'heal' = 生命恢复，'buff' = 固定 0）
  * @returns 属性加成系数
  *
  * @remarks 此函数为模块内部辅助函数，不应被外部直接调用。外部应通过 `calculateSkillDamage` 间接使用。
  */
-export function getSkillCoefficient(unlockLevel: number, type: 'damage' | 'heal' | 'buff'): number {
+export function getSkillCoefficient(level: number, type: 'damage' | 'heal' | 'buff'): number {
   // buff 类型不受属性影响，固定返回 0
   if (type === 'buff') return 0;
 
@@ -147,14 +171,42 @@ export function getSkillCoefficient(unlockLevel: number, type: 'damage' | 'heal'
   const healCoefficients = [0.30, 0.34, 0.38, 0.43, 0.49, 0.56];
 
   // 分层映射：Lv 1-2 / 3-5 / 6-8 / 9-12 / 13-16 / 17-20
-  const tier = unlockLevel <= 2 ? 0
-    : unlockLevel <= 5 ? 1
-    : unlockLevel <= 8 ? 2
-    : unlockLevel <= 12 ? 3
-    : unlockLevel <= 16 ? 4
+  const tier = level <= 2 ? 0
+    : level <= 5 ? 1
+    : level <= 8 ? 2
+    : level <= 12 ? 3
+    : level <= 16 ? 4
     : 5;
 
   return type === 'heal' ? healCoefficients[tier] : damageCoefficients[tier];
+}
+
+/**
+ * 取技能的生效冷却回合数（配置冷却 + 内置冷却）
+ *
+ * P20-035②：`cooldown: 0` 的**生命恢复**技能补 `HEAL_RESTORE_MIN_COOLDOWN` 内置冷却。
+ *
+ * 病理：`paladin_holy_light`（`cooldown: 0 / mpCost: 12`）配合 `cha` 同时抬高治疗量与
+ * `maxMana`（每点 +2），使玩家能在同一场战斗里连续把回合全部投给治疗，
+ * 治疗吞吐单调高于敌方输出 → 永不濒死、也打不死 Boss 的空转局。
+ * 内置 1 回合冷却让"回一回合血"必须让出一次输出回合，把治疗从"无代价的回合替代"
+ * 变成"有代价的回合取舍"，同时不改动任何技能的单次治疗量（保留治疗职业的手感）。
+ *
+ * 口径边界：
+ * - 只对 `health_restore` 生效。`mana_restore` 不吃 `healBonus` 且不回血，不是本项病理；
+ * - 配置了 `cooldown > 0` 的技能完全按配置走，内置值只是**下限**，不做上限钳制；
+ * - 敌方技能走 `enemy/store.ts` 的 `recordCooldown`，不经过本函数（本函数属玩家施放路径）。
+ *
+ * @param skill - 技能数据
+ * @returns 生效冷却回合数（0 = 无冷却）
+ *
+ * @see src/modules/skill/composables/useSkillCasting.ts castSkill 冷却写入处
+ * @see src/components/common/SkillTags.vue 冷却标签展示（与结算同口径）
+ */
+export function getSkillCooldown(skill: Skill): number {
+  const configured = skill.cooldown ?? 0;
+  if (configured > 0) return configured;
+  return skill.type === 'health_restore' ? HEAL_RESTORE_MIN_COOLDOWN : 0;
 }
 
 /**

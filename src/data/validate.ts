@@ -19,7 +19,10 @@ import { CLASS_ABILITIES, MONSTER_ABILITIES } from './config_skills';
 import { CLASS_TALENT_TREES } from './config_class_talents';
 import { CLASS_PASSIVES } from './config_class_passives';
 import { CLASSES } from './config_classes';
-import type { EffectType } from '@/modules/combat/effects/effect-type';
+// P20-036：buffs 合法性改走单一来源的类型守卫，不再在校验器里另立一份清单（深路径 import，
+// 该模块零依赖不构成模块环；不走 @/modules/combat 桶文件以免把战斗运行时拉进 data 层）
+import { isEffectType } from '@/modules/combat/effects/effect-type';
+import { COLLECT_TARGET_MAX_BOSS_BATTLES, ENEMY_SKILL_PHASE_MULTIPLIER_MAX } from '@/config/combat';
 
 /**
  * 校验所有地点的 enemies/bosses ID 是否存在于 MOBS/BOSSES 数据集
@@ -265,15 +268,14 @@ export function validateItemSetReferences(): number {
  *
  * 校验范围：CLASS_ABILITIES 中所有技能的 buffs 字段。
  *
+ * P20-036：合法集合改由 `isEffectType`（`effect-type.ts` 的 `EFFECT_TYPE_VALUES` 单一来源）
+ * 判定。原实现在本函数内**另立了一份 15 项硬编码清单**，而 `EffectType` 当时已含
+ * `taunt` / `defend_stance` 等 17 项 —— 配了这两个类型的技能会被误报"不在 EffectType 联合中"，
+ * 而新增效果类型时两处必然再次分叉（与 P20-023 的英文名表分叉同族：同一份枚举被抄了两遍）。
+ *
  * @returns 校验通过的技能数量；若存在无效 type，会在控制台输出错误日志
  */
 export function validateSkillBuffs(): number {
-  const validEffectTypes: ReadonlySet<EffectType> = new Set<EffectType>([
-    'poison', 'burn', 'stun', 'freeze', 'silence', 'shield',
-    'attack_up', 'attack_down', 'defense_up', 'defense_down',
-    'speed_up', 'speed_down', 'regen', 'vulnerable', 'thorn',
-  ]);
-
   const errors: string[] = [];
   let validCount = 0;
 
@@ -283,7 +285,7 @@ export function validateSkillBuffs(): number {
       if (skill.buffs && skill.buffs.length > 0) {
         for (let i = 0; i < skill.buffs.length; i++) {
           const buff = skill.buffs[i];
-          if (!validEffectTypes.has(buff.type)) {
+          if (!isEffectType(buff.type)) {
             errors.push(`技能 ${skill.id} (${skill.name}) 的 buffs[${i}].type="${buff.type}" 不在 EffectType 联合中`);
             skillValid = false;
           }
@@ -764,6 +766,248 @@ export function validateBossMechanicCombos(): number {
   return cleanCount;
 }
 
+/**
+ * 校验敌方治疗技能的配置与治疗口径一致（P20-033①）
+ *
+ * 口径（与 `src/modules/enemy/store.ts` 的治疗分支一一对应）：
+ * 敌方 `type:'health_restore'` 技能的治疗量 = 配置的 `effect.value`（> 0 时），
+ * 缺省或为 0 才回落到 `maxHp × ENEMY_HEAL_HP_RATIO`；`effect.coefficient` 不参与治疗量。
+ *
+ * 原实现完全忽略 `effect.value`、无条件按 15% maxHp 计算，使 `soul_drain` 配的
+ * `value: 25` 成了"配了不生效、后台改了也没反馈"的死配置。本校验把口径固定下来：
+ * 一旦有人给治疗技能配了 `coefficient`（读起来像"按攻击力回血"但实际不生效），即报错。
+ *
+ * @returns 配置与治疗口径一致的敌方治疗技能数量；不一致时输出 console.error
+ */
+export function validateEnemyHealSkills(): number {
+  const errors: string[] = [];
+  let validCount = 0;
+
+  for (const skill of MONSTER_ABILITIES) {
+    if (skill.type !== 'health_restore') continue;
+    const coefficient = skill.effect.coefficient ?? 0;
+    if (coefficient !== 0) {
+      errors.push(
+        `敌方治疗技能 ${skill.id} (${skill.name}) 配置了 effect.coefficient=${coefficient}，但治疗量不与攻击力挂钩（口径：effect.value 优先，缺省回落 maxHp × ENEMY_HEAL_HP_RATIO），该配置不会生效`
+      );
+      continue;
+    }
+    validCount++;
+  }
+
+  if (errors.length > 0) {
+    console.error(`[数据校验] 敌方治疗技能配置有 ${errors.length} 处与治疗口径不一致:`);
+    errors.forEach(e => console.error(`  - ${e}`));
+  } else {
+    console.log(`[数据校验] 敌方治疗技能口径校验通过：${validCount} 个 health_restore 技能的 effect 配置均与治疗口径一致`);
+  }
+  return validCount;
+}
+
+/**
+ * 危险度排序（数值越大越危险），与 `EnemyData.dangerLevel` 的联合类型逐值对应。
+ *
+ * 校验器需要"≥ 危险"这样的序比较，而 `DangerLevel` 是字符串字面量联合（运行时不消费，
+ * 仅 UI 标签），没有序，故在此显式登记一档表。新增危险度等级时必须同步本表，
+ * 否则未知等级按 0 处理（不触发 `skillPool` 要求），属可见的保守降级。
+ */
+const DANGER_LEVEL_RANK: Record<string, number> = {
+  '普通': 0,
+  '困难': 1,
+  '危险': 2,
+  '极危险': 3,
+  '致命': 4,
+};
+
+/** 要求"必须配 skillPool"的最低危险度档（P20-036 判据⑤：危险及以上） */
+const SKILL_POOL_REQUIRED_DANGER_RANK = DANGER_LEVEL_RANK['危险'];
+
+/**
+ * 数值区间不变量校验（P20-036）
+ *
+ * 此前 12 个 DEV 校验全是**引用与顺序**类（ID 是否存在、阈值是否降序），对"数值配错"
+ * 零覆盖——P20-003 / 013 / 015 / 033 / 034 全靠人工发现，第十七、十八轮又各修过一批调平问题。
+ * 本函数补齐可静态判定的三条数值判据，与既有校验的分工如下（避免重复实现）：
+ *
+ * - 判据①「区域 levelRange vs 敌人基准 HP/伤害的 TTK 区间」**不在本函数实现**：
+ *   TTK 需要玩家侧战斗模型（同档装备、属性分配、防御减免、随机项派生），约 200 行且依赖
+ *   玩家数值，属于**测试侧资产**。它已由 `test/data/balance-invariants.test.ts` 的
+ *   不变量 A/B/C 全量覆盖，把该模型复制进 `src` 只会让校验器长出玩家依赖并产生双份口径。
+ * - 判据②「Boss 基准等级不得越出所在区域 levelRange」已由 `validateBossLevelRanges` 承担。
+ * - 判据③④⑤ 由本函数实现，逐条如下。
+ *
+ * ### 判据③ collect 任务目标量的可完成性
+ * `config_quests.ts` 只写 `target`（要几个），`config_bosses.ts` 只写 `dropRate/min/max`
+ * （每场给几个），两列互不引用，配错任一列都不会报错、只会让玩家永远交不齐。断言：
+ * - collect 目标必须声明 `itemId`（`validateQuestData` 只校验"引用是否存在"，
+ *   对"引用缺失"是 `obj.itemId && ...` 直接跳过 → 该目标永不推进）；
+ * - `target` 必须 ≥ 1；
+ * - 目标物必须有**可获取来源**：区域掉落池可达（与 `exploration/service.ts`
+ *   `isItemInAreaWindow` 同口径——非装备只受 `maxLevel + 2` 上限约束），
+ *   或任一 Boss `drops` 掉落它；
+ * - 若唯一来源是 Boss 掉落（区域池不可达），按 `avg(minAmount, maxAmount) × dropRate`
+ *   取单场期望上限，凑满 `target` 所需场次不得超过 `COLLECT_TARGET_MAX_BOSS_BATTLES`；
+ * - 若目标物在**任务板面所在区域**内既不可掉落也无本地 Boss 产出（必须跨区域刷）→ 告警。
+ *
+ * 「任务奖励」刻意不计入来源集合：奖励是"完成后的产出"，当成"完成所需输入"会构成自举循环。
+ *
+ * ### 判据④ 阶段倍率 × 技能 coefficient 总上限
+ * 敌方技能伤害 = `round(攻击属性 × coefficient + value)`，而 Boss 阶段 `statMultipliers`
+ * 先整体放大同一攻击属性再喂进该公式，两者叠乘无上限（P20-034 的成因）。P20-034 已把
+ * coefficient 收口到 0.35~0.55，本判据则**锁住这个收口不回潮**：任一新配置让
+ * 「阶段倍率 × coefficient」超过 `ENEMY_SKILL_PHASE_MULTIPLIER_MAX` 即报错。
+ * 上限刻意只在配置层生效（不在运行时钳制），理由见该常量的取值推导。
+ * 只统计真正消费 coefficient 的伤害类技能（`magic_damage` / `physical_damage`），
+ * buff / debuff / 治疗类走各自的口径（治疗见 `validateEnemyHealSkills`）。
+ *
+ * ### 判据⑤ 危险及以上的小怪必须配 skillPool
+ * `config_mobs.ts` 46 只小怪**一律没有** `skillPool` 与 `aiStrategy`，全部落到 `balanced`
+ * 回退——敌方技能系统与策略差异在 100% 小怪战斗中空转。危险度标签（危险/极危险/致命）
+ * 是对玩家的**承诺**（UI 徽章写着"危险"），承诺却无机制支撑，故要求该档及以上的小怪
+ * 至少配一个技能；低于该档的小怪保持纯普攻是合法设计，不参与本判据也不计入通过数。
+ *
+ * @returns 通过的断言条目数（③ 的 collect 目标 + ④ 的「阶段 × 技能」配对 + ⑤ 的高危小怪）；
+ *          违例输出 console.error，跨区域收集输出 console.warn
+ */
+export function validateNumericBands(): number {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  let validCount = 0;
+
+  // ==================== 判据③：collect 任务目标量 vs 可获取来源 ====================
+
+  /** 掉落池可达性只需"是否存在某个区域的上限容得下该物品"（非装备无下限约束） */
+  const maxAreaLevel = LOCATIONS.reduce((max, loc) => Math.max(max, loc.levelRange[1]), 0);
+  /** 区域 id → 该区域内 Boss 能掉落的 itemId 集合（用于"板面区域内是否拿得到"判定） */
+  const dropsByLocation = new Map<string, Set<string>>();
+  /** itemId → 单场期望掉落量上限（跨所有 Boss 取最大） */
+  const bossDropExpectedByItem = new Map<string, number>();
+  for (const loc of LOCATIONS) {
+    const items = new Set<string>();
+    for (const bossId of loc.bosses ?? []) {
+      const boss = BOSSES.find(b => b.id === bossId);
+      for (const drop of boss?.drops ?? []) {
+        items.add(drop.itemId);
+        const expected = ((drop.minAmount + drop.maxAmount) / 2) * drop.dropRate;
+        bossDropExpectedByItem.set(drop.itemId, Math.max(bossDropExpectedByItem.get(drop.itemId) ?? 0, expected));
+      }
+    }
+    dropsByLocation.set(loc.id, items);
+  }
+  const lootItemById = new Map(LOOT_ITEMS.map(item => [item.id, item]));
+  const boardLevelById = new Map(LOCATIONS.map(loc => [loc.id, loc.levelRange]));
+
+  for (const quest of QUESTS) {
+    for (const obj of quest.objectives) {
+      if (obj.type !== 'collect') continue;
+
+      if (!obj.itemId) {
+        errors.push(`任务 ${quest.id} (${quest.title}) 的 collect 目标 "${obj.key}" 未声明 itemId，进度永不推进`);
+        continue;
+      }
+      if (obj.target < 1) {
+        errors.push(`任务 ${quest.id} (${quest.title}) 的 collect 目标 "${obj.key}" target=${obj.target} 小于 1，永远无法完成`);
+        continue;
+      }
+
+      const item = lootItemById.get(obj.itemId);
+      const itemLevel = item?.level ?? 0;
+      const reachableByLootPool = itemLevel <= maxAreaLevel + 2;
+      const bossExpected = bossDropExpectedByItem.get(obj.itemId) ?? 0;
+
+      if (!reachableByLootPool && bossExpected <= 0) {
+        errors.push(
+          `任务 ${quest.id} (${quest.title}) 的收集目标物 "${obj.itemId}"（等级 ${itemLevel}）无任何获取来源：` +
+          `无区域掉落池可达（最高区域上限 ${maxAreaLevel} + 2）且无 Boss 掉落，target=${obj.target} 不可能完成`
+        );
+        continue;
+      }
+
+      if (!reachableByLootPool) {
+        const battles = Math.ceil(obj.target / bossExpected);
+        if (battles > COLLECT_TARGET_MAX_BOSS_BATTLES) {
+          errors.push(
+            `任务 ${quest.id} (${quest.title}) 的收集目标物 "${obj.itemId}" 唯一来源是 Boss 掉落` +
+            `（单场期望上限 ${bossExpected.toFixed(2)}），凑满 target=${obj.target} 需 ${battles} 场，` +
+            `超过上限 ${COLLECT_TARGET_MAX_BOSS_BATTLES} 场`
+          );
+          continue;
+        }
+      }
+
+      // 板面区域内是否拿得到：区域掉落池命中 或 该区域任一 Boss 掉落
+      const boardRange = boardLevelById.get(quest.boardId);
+      if (boardRange) {
+        const inBoardArea = itemLevel <= boardRange[1] + 2;
+        const boardBossDrop = dropsByLocation.get(quest.boardId)?.has(obj.itemId) ?? false;
+        if (!inBoardArea && !boardBossDrop) {
+          warnings.push(
+            `任务 ${quest.id} (${quest.title}) 的板面区域 ${quest.boardId}（levelRange [${boardRange[0]}, ${boardRange[1]}]）` +
+            `内拿不到收集目标物 "${obj.itemId}"（等级 ${itemLevel}），玩家必须跨区域刷取`
+          );
+        }
+      }
+      validCount++;
+    }
+  }
+
+  // ==================== 判据④：阶段倍率 × 技能 coefficient 总上限 ====================
+
+  const abilityById = new Map(MONSTER_ABILITIES.map(ability => [ability.id, ability]));
+  for (const boss of BOSSES) {
+    const phases = boss.phases ?? [];
+    if (phases.length === 0) continue;
+    for (const skillId of boss.skillPool ?? []) {
+      const skill = abilityById.get(skillId);
+      // 引用有效性由 validateBossSkillPool 负责，此处只关心已被消费的 coefficient
+      if (!skill) continue;
+      if (skill.type !== 'magic_damage' && skill.type !== 'physical_damage') continue;
+      const coefficient = skill.effect.coefficient ?? 1;
+      // 与 `enemy/store.ts` 的 `skill.type === 'magic_damage' ? magicAttack : physicalAttack` 同口径
+      const statKey = skill.type === 'magic_damage' ? 'magicAttack' : 'physicalAttack';
+      for (let i = 0; i < phases.length; i++) {
+        const multiplier = phases[i].statMultipliers?.[statKey] ?? 1;
+        const total = multiplier * coefficient;
+        if (total > ENEMY_SKILL_PHASE_MULTIPLIER_MAX) {
+          errors.push(
+            `Boss ${boss.id} (${boss.name}) 的 phases[${i}] "${phases[i].name}" ${statKey}×${multiplier} ` +
+            `与技能 ${skill.id} coefficient=${coefficient} 叠乘为 ${total.toFixed(2)}，` +
+            `超过总倍率上限 ${ENEMY_SKILL_PHASE_MULTIPLIER_MAX}（P20-034 的"阶段倍率 × 技能系数"无上限缺陷，需调平）`
+          );
+        } else {
+          validCount++;
+        }
+      }
+    }
+  }
+
+  // ==================== 判据⑤：危险及以上的小怪必须配 skillPool ====================
+
+  for (const mob of MOBS) {
+    if ((DANGER_LEVEL_RANK[mob.dangerLevel] ?? 0) < SKILL_POOL_REQUIRED_DANGER_RANK) continue;
+    if (!mob.skillPool || mob.skillPool.length === 0) {
+      errors.push(
+        `小怪 ${mob.id} (${mob.name}) 的 dangerLevel="${mob.dangerLevel}" 属高危档` +
+        `（≥ "危险"），但未配置 skillPool，敌方技能系统对其完全空转，危险度标签无机制支撑`
+      );
+      continue;
+    }
+    validCount++;
+  }
+
+  if (warnings.length > 0) {
+    console.warn(`[数据校验] 收集任务存在 ${warnings.length} 处「板面区域内拿不到目标物」:`);
+    warnings.forEach(w => console.warn(`  - ${w}`));
+  }
+  if (errors.length > 0) {
+    console.error(`[数据校验] 数值区间存在 ${errors.length} 处违例:`);
+    errors.forEach(e => console.error(`  - ${e}`));
+  } else {
+    console.log(`[数据校验] 数值区间校验通过：${validCount} 项断言成立（collect 可完成性 / 阶段×技能总倍率 / 高危小怪技能池）`);
+  }
+  return validCount;
+}
+
 // 开发环境自动执行校验（生产环境构建时 import.meta.env.DEV 为 false，整段会被 tree-shaking）
 if (import.meta.env.DEV) {
   validateLocationData();
@@ -782,4 +1026,6 @@ if (import.meta.env.DEV) {
   // P20-003：Boss 越级配置（硬校验）与「眩晕 + 回盾」高危组合（仅告警）
   validateBossLevelRanges();
   validateBossMechanicCombos();
+  // P20-033①：敌方治疗技能的配置与治疗口径一致性
+  validateEnemyHealSkills();
 }

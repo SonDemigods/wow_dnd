@@ -199,6 +199,22 @@ export const DEFENSE_REDUCTION_MAX_RATIO = 0.7;
  */
 export const HEAL_BONUS_DIVISOR = 100;
 
+/**
+ * 零冷却生命恢复技能的内置冷却回合数（P20-035②）
+ *
+ * 缺陷：`cooldown: 0` 的治疗技能（如 `paladin_holy_light`）可以每个自身回合连续施放，
+ * 而 `cha` 同时抬高治疗量与 `maxMana`（`MP_CHA_COEFFICIENT` 每点 +2），使法力池不是约束。
+ * Lv16 圣骑士 `cha≈55` 时治疗吞吐持续高于同区敌人减伤后的普攻（11~16/回合），
+ * 结果是「玩家永不濒死、又打不死 Boss」的空转局。
+ *
+ * 口径：本值是**下限**而非替换——配置 `cooldown > 0` 的治疗技能仍按配置走；
+ * 天赋冷却缩减按 `Math.max(1, ...)` 折减，故无法把内置冷却折到 0（治疗必须让出输出回合）。
+ * 语义与 P15-400 一致：`N` 表示施法后完整封锁 `N` 个自身回合，即最快每 `N+1` 回合奶一次。
+ *
+ * @see src/modules/skill/service.ts getSkillCooldown
+ */
+export const HEAL_RESTORE_MIN_COOLDOWN = 1;
+
 // ==================== 暴击参数 ====================
 
 /**
@@ -516,6 +532,17 @@ export const DEFEND_DURATION_TURNS = 2;
  */
 export const BACK_ROW_DAMAGE_REDUCTION_PERCENT = 20;
 
+/**
+ * 敌人站位网格每排的格数（P20-013）
+ *
+ * UI 布阵为「前排 3 格 + 后排 3 格」共 6 格，站位分配器与 UI 必须共用该常量，
+ * 否则任一侧改动格子数都会让另一侧出现「分配得到但渲染不出」的单位。
+ *
+ * @see src/modules/combat/service.ts pickEnemySlot
+ * @see src/components/popup/CombatPopup.vue 敌人网格
+ */
+export const ENEMY_GRID_COLS = 3;
+
 // ==================== Boss 机制参数 ====================
 
 /**
@@ -614,6 +641,22 @@ export const BOSS_STEALABLE_BUFF_TYPES = [
  */
 export const BOSS_SHIELD_MAX_HP_RATIO = 0.2;
 
+/**
+ * Boss 机制召唤物同时存活上限（P20-013）
+ *
+ * 缺陷：`summon_minions` 只校验 `count > 0`，既无存活计数也无上限，按 `intervalTurns`
+ * 无限重复（`boss_undead_knight` 每 3 回合 +2、`boss_death_lord` 每 3 回合 +3），拖延战术下
+ * 敌方单位数无界增长，先攻序被无限稀释、玩家回合占比骤降。
+ *
+ * 取值口径：站位网格共 `ENEMY_GRID_COLS × 2 = 6` 格，Boss 本体固定占 1 格，
+ * 再为遭遇原生小怪留 1 格余量 → 机制召唤物同时存活上限取 4。
+ * 满位时后续召唤直接放弃并写战斗日志（见 useBossMechanics.spawnMinions），
+ * 计数在召唤物死亡后自动回退，故玩家清场即可让 Boss 重新召唤。
+ *
+ * @see src/modules/combat/composables/useBossMechanics.ts spawnMinions
+ */
+export const MAX_ALIVE_BOSS_SUMMONS = 4;
+
 // ==================== 数值不变量标定 ====================
 
 /**
@@ -638,6 +681,53 @@ export const ENEMY_TTK_MAX_TURNS = 30;
  */
 export const PLAYER_SURVIVAL_MIN_TURNS = 3;
 
+/**
+ * 「阶段属性倍率 × 敌方技能 coefficient」的总倍率上限（P20-034）
+ *
+ * 缺陷：敌方技能伤害 = `round(攻击属性 × coefficient + value)`（`src/modules/enemy/store.ts`），
+ * 而 Boss 阶段 `statMultipliers` 在 `applyPhaseStats` 里把 `magicAttack` /
+ * `physicalAttack` 整体放大后再喂给同一条公式 —— 两者**叠乘且无上限**。
+ * 玩家同档技能只吃 0.50~0.98 的 tier 系数，于是首领单发技能达到其普攻的 6 倍量级
+ * （`boss_lich` / `boss_void_lord` 的 `shadow_bolt`：coefficient 1.3 + 阶段 magicAttack×1.4
+ * → Lv17 单发减伤后约 147 = 玩家 HP 的 73%），阶段切换后没有反制窗口。
+ *
+ * 取值口径 2.0：
+ * - 下界不能低于 1.0，否则阶段倍率本身就被削平，`statMultipliers` 失去表达「阶段变强」的能力；
+ * - 上界取 2.0 是把「阶段增益」与「技能倍率」两段收益之和限制在"一次技能不超过普攻 2 倍"，
+ *   与 `BOSS_CHARGE_ATTACK_MULTIPLIER`=2.0（蓄力机制）同一量级，保持"最重的一击"彼此可比；
+ * - 调平后的数据（coefficient 收口到 0.35~0.55、阶段倍率实测最高 1.5）总倍率最高约 0.83，
+ *   远低于上限 —— 本常量是**防止后续调参回潮的闸门**，不是当前数值的实际约束。
+ *
+ * 实现形态是**纯配置校验闸**（`validateNumericBands` 判据④），刻意**不在运行时钳制**：
+ * 钳制点在 `enemy/store.ts` 的技能伤害处，而那里只能看到"已经被阶段倍率放大过的攻击属性"
+ * —— 阶段倍率本身写在 `BossInstance.base` 上，而 `enemy/store.ts` 的 `createEnemy` 用
+ * `{ ...boss }` 缓存副本（P9-035），把倍率透传过去要么改缓存语义、要么新增跨 Store 字段，
+ * 两条路都为"当前数据根本触发不了的场景"服务。配置层拦住的代价远低于运行时改链路的代价。
+ *
+ * @see src/data/validate.ts validateNumericBands 判据④
+ * @see src/modules/boss/engine.ts applyPhaseStats
+ * @see src/modules/enemy/store.ts useSkill 技能伤害分支
+ */
+export const ENEMY_SKILL_PHASE_MULTIPLIER_MAX = 2.0;
+
+/**
+ * 仅靠 Boss 掉落获取的收集任务目标物，凑满目标量所需的最大 Boss 场次数（P20-036 判据③）
+ *
+ * 判据来源：collect 任务的 `target` 与目标物的可获取速率是**两个互不引用的配置列**
+ * （`config_quests.ts` 只写数量，`config_bosses.ts` 只写 `dropRate`/`minAmount`/`maxAmount`），
+ * 配错任一列都不会报错，只会让玩家"永远交不齐"。区域掉落池的速率是运行时按稀有度权重
+ * 随机决定的，配置层无法静态量化，故本判据只覆盖**唯一来源是 Boss 掉落**的情形 ——
+ * 那一列的期望是可直接算的：`每场期望 = avg(minAmount, maxAmount) × dropRate`。
+ *
+ * 取 8 场：一场 Boss 战约 1~3 分钟，8 场已是"专程反复刷同一 Boss"的下限体验；
+ * 再高就等于把收集任务变成刷本任务，应当回头调 target 或补掉落来源。
+ * 现网 10 条 collect 任务的目标物全部落在区域掉落池内（P20-N29 已核对），
+ * 故本判据当前不参与真实数据，只作为"后续新增任务"的回归闸。
+ *
+ * @see src/data/validate.ts validateNumericBands
+ */
+export const COLLECT_TARGET_MAX_BOSS_BATTLES = 8;
+
 // ==================== 被动技能参数 ====================
 
 /**
@@ -652,12 +742,18 @@ export const LOW_HP_PASSIVE_THRESHOLD = 0.3;
 // ==================== 敌人治疗参数 ====================
 
 /**
- * 敌人治疗技能恢复量占最大生命值的比例
+ * 敌人治疗技能恢复量占最大生命值的比例（**兜底口径**）
  *
- * P9-088 修复：敌人 useSkill 治疗量原基于物理攻击力，改为基于最大生命值比例，
+ * P9-088 修复：敌人 useSkill 治疗量原基于物理攻击力，改为与生命池相关，
  * 使治疗量与敌人生命池匹配，避免低攻击力敌人治疗效果微乎其微。
  *
+ * P20-033① 固化口径：敌方 `health_restore` 技能的治疗量**以技能配置的
+ * `effect.value` 为权威**，仅在其缺省或为 0 时才回落到本比例。
+ * 原实现无条件按本比例计算，导致 `soul_drain` 配置的 `value: 25` 被完全忽略
+ * （配了不生效、改了没反馈的死配置）。
+ *
  * @see src/modules/enemy/store.ts useSkill 治疗分支
+ * @see src/data/validate.ts validateEnemyHealSkills（配置自检）
  */
 export const ENEMY_HEAL_HP_RATIO = 0.15;
 

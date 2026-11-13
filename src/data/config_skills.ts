@@ -2850,6 +2850,26 @@ export const CLASS_ABILITIES: { class_id: string; skills: Skill[] }[] = [
  * 怪物/首领技能数据集
  * 这些技能仅供敌人 AI 使用，不会被玩家学习
  * @type {Skill[]}
+ *
+ * P20-034 数值标定：**敌方伤害技能的 `effect.coefficient` 收口到 0.35~0.55**。
+ *
+ * 缺陷（P20-034）：敌方技能伤害 = `round(攻击属性 × coefficient + value)`，而玩家同档
+ * 技能只吃 0.50~0.98 的 tier 系数；更糟的是 Boss 阶段 `statMultipliers` 会先把攻击属性
+ * 整体放大再喂进同一条公式，等于"阶段倍率 × 技能系数"叠乘无上限。原数据里
+ * `shadow_bolt` / `void_blast` 的 coefficient 高达 1.3，配合虚空领主「空间裂变」阶段的
+ * `magicAttack × 1.4`，Lv17 单发减伤后约 147 = 玩家 HP 的 73%，阶段切换后玩家没有任何反制窗口。
+ *
+ * 收口口径：敌方技能的"攻击属性系数"与普攻的 `DAMAGE_BASE_COEFFICIENT`（0.4）同量级取
+ * 0.35~0.55，让"技能 ≈ 普攻 + 固定值"，技能的价值体现在 `value` 的固定附加与冷却节奏上，
+ * 而不是一个数倍于普攻的乘区。`value` **刻意不再按等级缩放**：攻击属性本身已随
+ * `ENEMY_LEVEL_SCALE_COEFFICIENT` 全额缩放，再给加项同一份等级收益就是 P20-003② 修过的
+ * "同一份等级收益重复计费"（等级越高，加项本就退化为次要项）。
+ *
+ * 配套约束：`ENEMY_SKILL_PHASE_MULTIPLIER_MAX`（阶段倍率 × coefficient 的总倍率上限）与
+ * `validateNumericBands` 判据④（DEV 期拦住超上限的新配置，锁住本次收口不回潮）。
+ *
+ * @see src/config/combat.ts ENEMY_SKILL_PHASE_MULTIPLIER_MAX 的取值推导
+ * @see src/data/validate.ts validateNumericBands
  */
 export const MONSTER_ABILITIES: Skill[] = [
   // ========== 幼龙 ==========
@@ -2860,7 +2880,7 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '喷吐灼热的龙息，熔化前方的一切',
     mpCost: 0,
     type: 'magic_damage',
-    effect: { type: 'magic_damage', value: 25, coefficient: 1.2 },
+    effect: { type: 'magic_damage', value: 25, coefficient: 0.5 },
     unlockLevel: 1,
     cooldown: 3,
     targetType: 'all_enemies',
@@ -2873,7 +2893,7 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '挥动巨大的尾巴横扫对手',
     mpCost: 0,
     type: 'physical_damage',
-    effect: { type: 'physical_damage', value: 22 },
+    effect: { type: 'physical_damage', value: 22, coefficient: 0.45 },
     unlockLevel: 1,
     cooldown: 1,
     targetType: 'single',
@@ -2888,7 +2908,7 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '从深渊召唤不灭的魔焰',
     mpCost: 0,
     type: 'magic_damage',
-    effect: { type: 'magic_damage', value: 30, coefficient: 1.1 },
+    effect: { type: 'magic_damage', value: 30, coefficient: 0.45 },
     unlockLevel: 1,
     cooldown: 3,
     targetType: 'single',
@@ -2901,7 +2921,7 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '猛力挥砍，伤害面前的所有敌人',
     mpCost: 0,
     type: 'physical_damage',
-    effect: { type: 'physical_damage', value: 20 },
+    effect: { type: 'physical_damage', value: 20, coefficient: 0.45 },
     unlockLevel: 1,
     cooldown: 2,
     targetType: 'all_enemies',
@@ -2916,7 +2936,7 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '喷吐刺骨的寒冰气息，冻结一切生机',
     mpCost: 0,
     type: 'magic_damage',
-    effect: { type: 'magic_damage', value: 28, coefficient: 1.2 },
+    effect: { type: 'magic_damage', value: 28, coefficient: 0.5 },
     unlockLevel: 1,
     cooldown: 3,
     targetType: 'all_enemies',
@@ -2929,7 +2949,7 @@ export const MONSTER_ABILITIES: Skill[] = [
       description: '召唤毁灭性的暴风雪覆盖战场',
     mpCost: 0,
     type: 'magic_damage',
-    effect: { type: 'magic_damage', value: 24, coefficient: 1.1 },
+    effect: { type: 'magic_damage', value: 24, coefficient: 0.45 },
     unlockLevel: 1,
     cooldown: 3,
     targetType: 'all_enemies',
@@ -2986,7 +3006,7 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '发射高密度的暗影能量弹',
     mpCost: 0,
     type: 'magic_damage',
-    effect: { type: 'magic_damage', value: 30, coefficient: 1.3 },
+    effect: { type: 'magic_damage', value: 30, coefficient: 0.55 },
     unlockLevel: 1,
     cooldown: 2,
     targetType: 'single',
@@ -3015,7 +3035,7 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '猛踏地面引发冲击波，震击全场',
     mpCost: 0,
     type: 'physical_damage',
-    effect: { type: 'physical_damage', value: 35 },
+    effect: { type: 'physical_damage', value: 35, coefficient: 0.40 },
     unlockLevel: 1,
     cooldown: 4,
     targetType: 'all_enemies',
@@ -3030,7 +3050,7 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '猛踏地面引发冲击波，震伤所有敌人',
     mpCost: 0,
     type: 'physical_damage',
-    effect: { type: 'physical_damage', value: 25 },
+    effect: { type: 'physical_damage', value: 25, coefficient: 0.40 },
     unlockLevel: 1,
     cooldown: 3,
     targetType: 'all_enemies',
@@ -3045,7 +3065,7 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '掀起滔天巨浪席卷全场',
     mpCost: 0,
     type: 'magic_damage',
-    effect: { type: 'magic_damage', value: 20, coefficient: 1.1 },
+    effect: { type: 'magic_damage', value: 20, coefficient: 0.45 },
     unlockLevel: 1,
     cooldown: 3,
     targetType: 'all_enemies',
@@ -3091,7 +3111,7 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '从暗影中突袭目标要害，造成巨大物理伤害',
     mpCost: 0,
     type: 'physical_damage',
-    effect: { type: 'physical_damage', value: 35 },
+    effect: { type: 'physical_damage', value: 35, coefficient: 0.55 },
     unlockLevel: 1,
     cooldown: 2,
     targetType: 'single',
@@ -3106,7 +3126,7 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '召唤地狱烈焰焚烧全场敌人',
     mpCost: 0,
     type: 'magic_damage',
-    effect: { type: 'magic_damage', value: 30, coefficient: 1.2 },
+    effect: { type: 'magic_damage', value: 30, coefficient: 0.5 },
     unlockLevel: 1,
     cooldown: 4,
     targetType: 'all_enemies',
@@ -3121,7 +3141,7 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '发射密集的岩石碎片轰炸全场',
     mpCost: 0,
     type: 'physical_damage',
-    effect: { type: 'physical_damage', value: 28 },
+    effect: { type: 'physical_damage', value: 28, coefficient: 0.40 },
     unlockLevel: 1,
     cooldown: 3,
     targetType: 'all_enemies',
@@ -3136,7 +3156,7 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '释放毒雾笼罩战场，腐蚀所有敌人',
     mpCost: 0,
     type: 'magic_damage',
-    effect: { type: 'magic_damage', value: 22, coefficient: 1.0 },
+    effect: { type: 'magic_damage', value: 22, coefficient: 0.4 },
     unlockLevel: 1,
     cooldown: 3,
     targetType: 'all_enemies',
@@ -3151,7 +3171,7 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '释放浓缩的虚空能量轰击目标',
     mpCost: 0,
     type: 'magic_damage',
-    effect: { type: 'magic_damage', value: 40, coefficient: 1.3 },
+    effect: { type: 'magic_damage', value: 40, coefficient: 0.55 },
     unlockLevel: 1,
     cooldown: 2,
     targetType: 'single',

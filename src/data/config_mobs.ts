@@ -11,6 +11,19 @@ import type { EnemyData } from '../modules/enemy/types';
 /**
  * 普通怪物数据集
  * @type {EnemyData[]}
+ *
+ * P20-036 判据⑤标定：**23 只 `dangerLevel: '危险'` 的小怪补上 `skillPool` 与 `aiStrategy`**。
+ *
+ * 缺陷：本表 46 只小怪原本**一律没有** `skillPool` 与 `aiStrategy`，敌方技能系统与
+ * 策略差异（`aggressive` / `defensive` / `balanced`）在 100% 的小怪战斗中空转，
+ * 而 `dangerLevel` 徽章却向玩家承诺着"危险"。标签是承诺、机制是兑现，两者不能长期背离。
+ *
+ * 分配口径（只给危险档，`普通` / `困难` 保持纯普攻是合法设计）：
+ * - 技能取 `MONSTER_ABILITIES` 中已有条目，不新增技能；物攻型给物理技、法系给魔法技；
+ * - 高物理爆发（猛虎/虫群/地狱火）给 `aggressive`，靠反击与保命的（铁人/恐熊/暗夜牧师/
+ *   远古守护者）给 `defensive`，其余混合给 `balanced`；
+ * - 技能系数已随 P20-034 收口到 0.35~0.55，与普攻的 `DAMAGE_BASE_COEFFICIENT`（0.4）
+ *   同量级，因此"配了技能"不会让小怪伤害跳档，只是让危险档多出控制/减益/AOE 的层次。
  */
 export const MOBS: EnemyData[] = [
   {
@@ -140,6 +153,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 8,
     critChance: 8,
     dodgeChance: 5,
+    skillPool: ['cleave', 'hex'],
+    aiStrategy: 'aggressive',
   },
   {
     id: 'mob_gray_wolf',
@@ -188,6 +203,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 8,
     critChance: 7,
     dodgeChance: 3,
+    skillPool: ['war_stomp', 'stone_skin'],
+    aiStrategy: 'defensive',
   },
   {
     id: 'mob_elemental',
@@ -205,6 +222,8 @@ export const MOBS: EnemyData[] = [
     critChance: 10,
     dodgeChance: 5,
     attackType: 'magical',
+    skillPool: ['blizzard'],
+    aiStrategy: 'balanced',
   },
   {
     id: 'mob_nerubian',
@@ -221,6 +240,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 8,
     critChance: 12,
     dodgeChance: 8,
+    skillPool: ['tail_swipe', 'weaken'],
+    aiStrategy: 'balanced',
   },
   {
     id: 'mob_vrykul',
@@ -237,6 +258,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 10,
     critChance: 9,
     dodgeChance: 4,
+    skillPool: ['cleave', 'war_cry'],
+    aiStrategy: 'aggressive',
   },
   {
     id: 'mob_undead',
@@ -333,6 +356,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 14,
     critChance: 10,
     dodgeChance: 8,
+    skillPool: ['tidal_wave', 'hex'],
+    aiStrategy: 'balanced',
   },
   {
     id: 'mob_ogre',
@@ -349,6 +374,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 6,
     critChance: 7,
     dodgeChance: 3,
+    skillPool: ['giant_stomp'],
+    aiStrategy: 'aggressive',
   },
   {
     id: 'mob_quilboar',
@@ -397,6 +424,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 8,
     critChance: 15,
     dodgeChance: 10,
+    skillPool: ['shadow_strike'],
+    aiStrategy: 'aggressive',
   },
   {
     id: 'mob_tiger',
@@ -413,6 +442,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 4,
     critChance: 15,
     dodgeChance: 12,
+    skillPool: ['shadow_strike'],
+    aiStrategy: 'aggressive',
   },
   {
     id: 'mob_dark_iron_dwarf',
@@ -578,6 +609,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 14,
     critChance: 10,
     dodgeChance: 6,
+    skillPool: ['void_blast', 'weaken'],
+    aiStrategy: 'balanced',
   },
   {
     id: 'mob_dire_bear',
@@ -594,6 +627,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 6,
     critChance: 8,
     dodgeChance: 4,
+    skillPool: ['tail_swipe', 'regenerate'],
+    aiStrategy: 'defensive',
   },
   {
     id: 'mob_satyr',
@@ -610,6 +645,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 12,
     critChance: 12,
     dodgeChance: 8,
+    skillPool: ['demon_fire', 'hex'],
+    aiStrategy: 'balanced',
   },
   {
     id: 'mob_wyrmkin',
@@ -626,6 +663,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 12,
     critChance: 8,
     dodgeChance: 5,
+    skillPool: ['dragon_breath'],
+    aiStrategy: 'aggressive',
   },
   {
     id: 'mob_basilisk',
@@ -642,6 +681,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 8,
     critChance: 6,
     dodgeChance: 4,
+    skillPool: ['tail_swipe', 'weaken'],
+    aiStrategy: 'balanced',
   },
   {
     id: 'mob_void_walker',
@@ -659,6 +700,8 @@ export const MOBS: EnemyData[] = [
     critChance: 8,
     dodgeChance: 8,
     attackType: 'magical',
+    skillPool: ['void_blast', 'curse'],
+    aiStrategy: 'aggressive',
   },
   // ========== P3-167 新增：Lv16-20 区间（危险·高阶） ==========
   {
@@ -676,6 +719,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 10,
     critChance: 8,
     dodgeChance: 4,
+    skillPool: ['cleave', 'demon_fire'],
+    aiStrategy: 'aggressive',
   },
   {
     id: 'mob_ice_troll',
@@ -692,6 +737,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 12,
     critChance: 7,
     dodgeChance: 5,
+    skillPool: ['frost_breath'],
+    aiStrategy: 'balanced',
   },
   {
     id: 'mob_plaguebearer',
@@ -709,6 +756,8 @@ export const MOBS: EnemyData[] = [
     critChance: 8,
     dodgeChance: 6,
     attackType: 'magical',
+    skillPool: ['plague_cloud', 'curse'],
+    aiStrategy: 'balanced',
   },
   {
     id: 'mob_dark_caster',
@@ -726,6 +775,8 @@ export const MOBS: EnemyData[] = [
     critChance: 12,
     dodgeChance: 8,
     attackType: 'magical',
+    skillPool: ['shadow_bolt', 'soul_drain'],
+    aiStrategy: 'defensive',
   },
   {
     id: 'mob_frost_serpent',
@@ -743,6 +794,8 @@ export const MOBS: EnemyData[] = [
     critChance: 10,
     dodgeChance: 7,
     attackType: 'magical',
+    skillPool: ['frost_breath', 'tidal_wave'],
+    aiStrategy: 'balanced',
   },
   {
     id: 'mob_infernal',
@@ -759,6 +812,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 14,
     critChance: 6,
     dodgeChance: 3,
+    skillPool: ['inferno', 'demon_fire'],
+    aiStrategy: 'aggressive',
   },
   {
     id: 'mob_death_knight_mob',
@@ -775,6 +830,8 @@ export const MOBS: EnemyData[] = [
     magicDefense: 12,
     critChance: 10,
     dodgeChance: 5,
+    skillPool: ['cleave', 'death_grip'],
+    aiStrategy: 'aggressive',
   },
   {
     id: 'mob_ancient_protector',
@@ -791,5 +848,7 @@ export const MOBS: EnemyData[] = [
     magicDefense: 18,
     critChance: 6,
     dodgeChance: 4,
+    skillPool: ['rock_barrage', 'stone_skin'],
+    aiStrategy: 'defensive',
   }
 ];
