@@ -223,6 +223,8 @@ function createCombatStateMock() {
   const combatResult = ref<CombatResult | null>(null);
   const expGained = ref(0);
   const goldGained = ref(0);
+  // P20-027：本局战利品明细（真实 state 已有该字段，mock 必须同步，否则 startCombat 复位会炸）
+  const combatLoot = ref<any[]>([]);
   const initiativeOrder = ref<string[]>([]);
   const currentInitiativeIndex = ref(0);
   const combatSpeed = ref<1 | 2>(1);
@@ -261,6 +263,7 @@ function createCombatStateMock() {
     combatResult.value = null;
     expGained.value = 0;
     goldGained.value = 0;
+    combatLoot.value = [];
     playerEffects.value = { effects: [] };
     enemyEffects.value = {};
     enemyPositions.value = {};
@@ -280,7 +283,7 @@ function createCombatStateMock() {
 
   return {
     state, enemyIds, targetEnemyId, turn, turnCount, combatId,
-    combatLogs, combatResult, expGained, goldGained,
+    combatLogs, combatResult, expGained, goldGained, combatLoot,
     initiativeOrder, currentInitiativeIndex, combatSpeed,
     playerEffects, enemyEffects, enemyPositions, bossIntros,
     resourceSystems, lootPool, turnTimerId, bossIntroTimerId, bossPhaseManagers, bossInstances, effectRegistry,
@@ -1621,6 +1624,30 @@ describe('useCombatStore - 战斗 Store', () => {
       // 未传减免时仍按原价判定（回归保护：默认值 0 语义不变）
       expect(store.canCastSkill(skill)).toBe(false);
       expect(sys.hasEnough).toHaveBeenLastCalledWith(20);
+    });
+  });
+
+  // -------------------- P20-025：玩家行动禁用位（沉默门禁与施放链同源） --------------------
+  describe('getPlayerDisabledActions（P20-025）', () => {
+    it('委托效果注册表并透传玩家效果容器（UI 不再自建「哪些效果算沉默」的清单）', () => {
+      const store = setupFightingStore([makeEnemy()]);
+      store.addEffectToPlayer({ id: 'e1', type: 'silence', remainingTurns: 2 } as never);
+      mocks.state!.effectRegistry.getDisabledActions.mockReturnValue({
+        skipTurn: false,
+        types: ['skill'],
+      });
+
+      expect(store.getPlayerDisabledActions()).toEqual({ skipTurn: false, types: ['skill'] });
+      // 必须读同一个玩家效果容器：与 playerAction 的拒绝分支同源，UI 置灰与施放门禁才不会漂移
+      expect(mocks.state!.effectRegistry.getDisabledActions).toHaveBeenCalledWith(
+        mocks.state!.playerEffects.value,
+      );
+    });
+
+    it('无控制效果时返回空禁用位（技能按钮照常可点）', () => {
+      const store = setupFightingStore([makeEnemy()]);
+
+      expect(store.getPlayerDisabledActions()).toEqual({ skipTurn: false, types: [] });
     });
   });
 

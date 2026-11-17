@@ -13,13 +13,16 @@
  *   - itemInfo.name 为空时回退到 itemId
  *   - P20-014：Boss 机制召唤物 / 分裂体不参与任何掉落结算
  *   - P20-030：满包差额按物品价值折现，且一件未入时不写「获得物品 x0！」
+ *   - P20-027：入袋结果记入 combatLoot 明细（全额/部分/一件未入/模板缺失不记）
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useLootHandler } from '@/modules/combat/composables/useLootHandler';
 import type { ICombatContext } from '@/modules/combat/combatContext';
+import type { CombatLootEntry } from '@/modules/combat/types';
 import type { EnemyInstance } from '@/modules/enemy/types';
 import type { Rng } from '@/utils/rng';
 import type { AreaLootPool } from '@/modules/exploration/types';
+import { generateLogId } from '@/modules/log/service';
 import { MONSTER_DROP_CHANCE } from '@/config/loot';
 
 // ==================== Mock 模块 ====================
@@ -636,6 +639,102 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
       useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy);
 
       expect(inventoryStoreMock.addItem).toHaveBeenCalledWith('item1', 1);
+    });
+  });
+
+  // -------------------- P20-027：本局战利品明细（结算面板数据源） --------------------
+  describe('P20-027 combatLoot 明细收集', () => {
+    /** 最小 combatLoot 收集器（与 useCombatState 的 ref 同形） */
+    interface LootCollector {
+      combatLoot: { value: CombatLootEntry[] };
+    }
+    function makeLootState(): LootCollector {
+      return { combatLoot: { value: [] } };
+    }
+
+    function dropOnce(state: LootCollector, amountInBag: number, itemValue = 20) {
+      inventoryStoreMock.getItemInfo.mockReturnValue({ name: '药水', value: itemValue } as never);
+      inventoryStoreMock.addItem.mockReturnValue(amountInBag);
+      const enemy = makeEnemy({
+        isBoss: true,
+        drops: [{ itemId: 'item1', dropRate: 1, minAmount: 2, maxAmount: 2 }],
+      } as Partial<EnemyInstance>);
+      useLootHandler(makeLogMock(), makeMockCtx(), state as never).handleLoot(enemy);
+    }
+
+    it('全额入包：记 amount=2 / lostAmount=0 / salvageGold=0', () => {
+      const state = makeLootState();
+      dropOnce(state, 2);
+
+      expect(state.combatLoot.value).toHaveLength(1);
+      expect(state.combatLoot.value[0]).toMatchObject({
+        itemId: 'item1',
+        itemName: '药水',
+        sourceName: '史莱姆',
+        amount: 2,
+        lostAmount: 0,
+        salvageGold: 0,
+      });
+    });
+
+    it('部分入包：差额与折现一并记账（面板据此标红并说明去向）', () => {
+      const state = makeLootState();
+      dropOnce(state, 1);
+
+      expect(state.combatLoot.value[0]).toMatchObject({ amount: 1, lostAmount: 1, salvageGold: 20 });
+    });
+
+    it('一件未入：仍记录 amount=0 的条目，不再是面板上凭空消失', () => {
+      const state = makeLootState();
+      dropOnce(state, 0);
+
+      expect(state.combatLoot.value).toHaveLength(1);
+      expect(state.combatLoot.value[0]).toMatchObject({ amount: 0, lostAmount: 2, salvageGold: 40 });
+    });
+
+    it('模板缺失不记条目（配置缺陷只进战斗日志，不列给玩家）', () => {
+      const state = makeLootState();
+      inventoryStoreMock.getItemInfo.mockReturnValue(null);
+
+      useLootHandler(makeLogMock(), makeMockCtx(), state as never).handleLoot(
+        makeEnemy({ isBoss: true, drops: [{ itemId: 'nope', dropRate: 1, minAmount: 1, maxAmount: 1 }] } as Partial<EnemyInstance>),
+      );
+
+      expect(state.combatLoot.value).toHaveLength(0);
+    });
+
+    it('未注入收集器时不抛错（战斗外掉落结算口径）', () => {
+      inventoryStoreMock.getItemInfo.mockReturnValue({ name: '药水', value: 20 } as never);
+      inventoryStoreMock.addItem.mockReturnValue(1);
+
+      expect(() =>
+        useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(
+          makeEnemy({ isBoss: true, drops: [{ itemId: 'item1', dropRate: 1, minAmount: 1, maxAmount: 1 }] } as Partial<EnemyInstance>),
+        ),
+      ).not.toThrow();
+    });
+
+    it('每条带独立 id 供 v-for key 使用（不掺数组下标）', () => {
+      const state = makeLootState();
+      inventoryStoreMock.getItemInfo.mockReturnValue({ name: '药水', value: 20 } as never);
+      inventoryStoreMock.addItem.mockReturnValue(1);
+      // 默认 mock 恒返回同一 id，这里换成自增序列才能真正验证"条目间不撞 key"
+      let seq = 0;
+      vi.mocked(generateLogId).mockImplementation(() => `id-${++seq}`);
+
+      const enemy = makeEnemy({
+        isBoss: true,
+        drops: [
+          { itemId: 'item1', dropRate: 1, minAmount: 1, maxAmount: 1 },
+          { itemId: 'item2', dropRate: 1, minAmount: 1, maxAmount: 1 },
+        ],
+      } as Partial<EnemyInstance>);
+      useLootHandler(makeLogMock(), makeMockCtx(), state as never).handleLoot(enemy);
+
+      const ids = state.combatLoot.value.map(l => l.id);
+      expect(ids).toHaveLength(2);
+      expect(ids[0]).toBeTruthy();
+      expect(new Set(ids).size).toBe(2);
     });
   });
 });

@@ -71,6 +71,9 @@ export enum GameEvents {
   COMBAT_CAST_HEAL = 'combat_cast_heal',
   COMBAT_CRITICAL_HIT = 'combat_critical_hit',
   COMBAT_DODGE = 'combat_dodge',
+  // P20-024：伤害被无敌/护盾完全归零（或护盾吃掉一部分）的信号，供特效层出「免疫 / 吸收 N」飘字。
+  // 单一发射点是 useBossMechanics.applyBossDefenseMechanics，天然覆盖普攻/技能/AOE/物品/宠物五条路径。
+  COMBAT_DAMAGE_BLOCKED = 'combat_damage_blocked',
 
   // ==================== 宠物（P3-3 演出反馈） ====================
   PET_SUMMONED = 'pet_summoned',
@@ -179,7 +182,9 @@ export interface GameEventPayloadMap {
   [GameEvents.COMBAT_END]: { result: string };
   [GameEvents.COMBAT_PLAYER_TURN]: null;
   [GameEvents.COMBAT_ENEMY_TURN]: null;
-  [GameEvents.COMBAT_DEAL_DAMAGE]: { amount: number; damageType: 'physical' | 'magic'; targetName: string; actorType?: 'player' | 'enemy' };
+  // P20-021：actorType 增补 'pet' 并加 enemyId / isCrit —— 宠物造成的伤害需要与玩家/敌人同口径
+  // 把震动、飘字、粒子定位到具体敌人卡（此前宠物非暴击不发任何事件，暴击事件又缺 enemyId）
+  [GameEvents.COMBAT_DEAL_DAMAGE]: { amount: number; damageType: 'physical' | 'magic'; targetName: string; actorType?: 'player' | 'enemy' | 'pet'; enemyId?: string; isCrit?: boolean };
   [GameEvents.COMBAT_CAST_HEAL]: { amount: number; healType: 'health' | 'mana' | 'buff' | 'debuff'; targetName: string };
   [GameEvents.COMBAT_CRITICAL_HIT]: { amount: number; damageType: 'physical' | 'magic'; targetName: string; actorType: 'player' | 'enemy' | 'pet' };
   // P3-3：宠物演出反馈信号（召唤/阵亡/可重新召唤）
@@ -187,6 +192,9 @@ export interface GameEventPayloadMap {
   [GameEvents.PET_DIED]: { name: string };
   [GameEvents.PET_RESUMMON_READY]: null;
   [GameEvents.COMBAT_DODGE]: { attackerName: string; dodgerName: string; dodgerType: 'player' | 'enemy' };
+  // P20-024：reason='immune' 表示无敌完全免疫（amount 为被免疫的原伤害），
+  // reason='absorb' 表示护盾吸收（amount 为被吸收的量，可能只是原伤害的一部分）。
+  [GameEvents.COMBAT_DAMAGE_BLOCKED]: { enemyId: string; enemyName: string; reason: 'immune' | 'absorb'; amount: number };
   [GameEvents.EXPLORATION_START]: { characterId: string | null; areaId?: string };
   [GameEvents.EXPLORATION_END]: { characterId: string | null };
   [GameEvents.EXPLORATION_CELL_EXPLORED]: { characterId: string | null; x: number; y: number; cellType?: string; interactionId?: string };

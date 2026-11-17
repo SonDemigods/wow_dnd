@@ -24,7 +24,7 @@ import type { Skill } from '@/modules/skill';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { generateLogId } from '@/modules/log';
 import { generateCombatId, resolveCombatOutcome } from './service';
-import { createEmptyContainer } from './effects';
+import { createEmptyContainer, type ActionType } from './effects';
 import { ResourceSystemFactory, hasEnoughSkillResource } from './resources';
 
 import { createCombatContext, isSkillAllowedByForm, type ICombatContext } from './combatContext';
@@ -427,6 +427,8 @@ export const useCombatStore = defineStore('combat', () => {
     state.combatResult.value = null;
     state.expGained.value = 0;
     state.goldGained.value = 0;
+    // P20-027：新一场战斗不得继承上一场的战利品明细（结算面板会列出已消失的掉落）
+    state.combatLoot.value = [];
     state.playerEffects.value = createEmptyContainer();
     state.enemyEffects.value = {};
     state.lootPool.value = options?.lootPool ?? null;
@@ -846,6 +848,48 @@ export const useCombatStore = defineStore('combat', () => {
     return hasEnoughSkillResource(state.resourceSystems.value, skill, costReduction);
   }
 
+  /**
+   * P20-024：读取敌人当前的 Boss 防御状态（无敌 / 剩余护盾），供敌人卡只读徽章渲染。
+   *
+   * Boss 的 `runtime.invulnerable` / `runtime.shield` 是引擎运行时字段，不进效果容器，
+   * 因此不会出现在 `getEnemyEffects` 的增益/减益徽章里。玩家打到无敌阶段或厚盾 Boss 时，
+   * 卡面上没有任何"为什么打不动"的线索。此方法把这两个只读事实暴露给 UI；
+   * 非 Boss 或无运行时的敌人返回 false / 0（不渲染徽章）。
+   *
+   * `bossInstances` 是普通 Map（非响应式）：任何防御机制生效都会同批写一条系统日志，
+   * 弹窗必然因此重渲染，而渲染函数是即时读取该 Map 的，徽章与实际运行时状态之间
+   * 没有可感知滞后。
+   */
+  function getEnemyDefenseState(enemyId: string): { invulnerable: boolean; shield: number } {
+    const runtime = state.bossInstances.get(enemyId)?.runtime;
+    if (!runtime) return { invulnerable: false, shield: 0 };
+    return {
+      invulnerable: runtime.invulnerable === true,
+      shield: typeof runtime.shield === 'number' && runtime.shield > 0 ? runtime.shield : 0,
+    };
+  }
+
+  /**
+   * P20-024：敌人站位标签（前排 / 后排），供敌人卡标注站位减伤来源。
+   * 无站位数据时返回 null（不渲染标签）。
+   */
+  function getEnemyRowLabel(enemyId: string): 'front' | 'back' | null {
+    const row = state.enemyPositions.value[enemyId]?.row;
+    return row === 'front' || row === 'back' ? row : null;
+  }
+
+  /**
+   * P20-025：玩家当前被效果禁用的行动类型，供 UI 与施放门禁共用同一判定。
+   *
+   * 「沉默禁用技能」的判定权一直在效果注册表（`handlers/control.ts` 的 `getDisabledActions`），
+   * `playerAction` 也正是用这个方法拒绝施放。原 UI 拿不到该结果，只能自己猜哪些按钮该置灰，
+   * 结果是玩家被沉默后 4 个技能按钮全亮、点击零反馈。此方法把同一份事实暴露给 UI，
+   * UI 不再另立「哪些效果算沉默」的清单，避免与施放链漂移。
+   */
+  function getPlayerDisabledActions(): { skipTurn: boolean; types: ActionType[] } {
+    return state.effectRegistry.getDisabledActions(state.playerEffects.value);
+  }
+
   // P18-026：原 consumeSkillResource（专属资源扣除）已删除。扣除的唯一入口是施放链
   // usePlayerSkill 直调 consumeSkillResourceBySystems 并传入天赋减免，本 Store 不再提供
   // 第二个「按原价扣费」的公共 API（与 enemy/store 的「从未被调用的入口不保留」口径一致）。
@@ -896,6 +940,8 @@ export const useCombatStore = defineStore('combat', () => {
     combatResult: state.combatResult,
     expGained: state.expGained,
     goldGained: state.goldGained,
+    // P20-027：本局战利品明细（结算面板列条目，含背包已满未入包的部分）
+    combatLoot: state.combatLoot,
     initiativeOrder: state.initiativeOrder,
     currentInitiativeIndex: state.currentInitiativeIndex,
     combatSpeed: state.combatSpeed,
@@ -939,6 +985,11 @@ export const useCombatStore = defineStore('combat', () => {
     addEffectToPlayer: state.addEffectToPlayer,
     // 资源系统辅助方法
     canCastSkill,
+    // P20-024：敌人卡只读状态徽章（Boss 无敌/护盾 + 站位前后排）
+    getEnemyDefenseState,
+    getEnemyRowLabel,
+    // P20-025：玩家行动禁用位（沉默 → 技能按钮置灰），与 playerAction 的施放门禁同源
+    getPlayerDisabledActions,
     // P20-002：形态技能池门禁（施放链与技能面板共用同一口径）
     isSkillAllowedInForm,
     // P18-026：consumeSkillResource 已删除（第二个按原价扣费的入口）

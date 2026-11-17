@@ -5,7 +5,7 @@
  * 作为战斗模块的单一状态持有者，供其他 composable 和 store 使用。
  */
 import { ref, computed, shallowRef, watch } from 'vue';
-import type { CombatState, CombatResult, CombatLog } from '../types';
+import type { CombatState, CombatResult, CombatLog, CombatLootEntry } from '../types';
 import type { EnemyInstance } from '@/modules/enemy';
 import type { BossIntro, BossInstance } from '@/modules/boss';
 import type { Effect, EffectContainer, DamageType } from '../effects';
@@ -69,6 +69,14 @@ export function useCombatState(ctx: ICombatContext) {
 
   /** 获得金币（供 UI 结果弹窗展示） */
   const goldGained = ref(0);
+
+  /**
+   * 本局战利品明细（P20-027，供结算面板展示）
+   *
+   * 由 `useLootHandler.addItemToInventory` 在入袋当下写入，`resetCombatState` 随其他
+   * 结算字段一并清空。只用于展示，不参与发奖判定。
+   */
+  const combatLoot = ref<CombatLootEntry[]>([]);
 
   /** 行动顺序（按速度排序的单位ID列表） */
   const initiativeOrder = ref<string[]>([]);
@@ -191,6 +199,7 @@ export function useCombatState(ctx: ICombatContext) {
     combatResult.value = null;
     expGained.value = 0;
     goldGained.value = 0;
+    combatLoot.value = [];
     // 重置先攻顺序与索引（修复：原 resetState 漏重置，导致 cleanup 后残留旧行动顺序）
     initiativeOrder.value = [];
     currentInitiativeIndex.value = 0;
@@ -308,6 +317,7 @@ export function useCombatState(ctx: ICombatContext) {
     combatResult,
     expGained,
     goldGained,
+    combatLoot,
     initiativeOrder,
     currentInitiativeIndex,
     combatSpeed,

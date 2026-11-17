@@ -219,6 +219,8 @@ function makeStateMock(opts: { target?: EnemyInstance | null; alive?: EnemyInsta
     currentTarget: { value: target },
     hasBossEnemy: { value: opts.hasBoss ?? false },
     bossInstances: new Map(),
+    // P20-027：掉落同步写入本局战利品明细，夹具需提供该容器（真实 state 同名字段）
+    combatLoot: ref<unknown[]>([]),
     // P17-022：站位减伤（mock 默认透传，规则本体在 useCombatState.test.ts 覆盖）
     applyPositionRules: vi.fn((_id: string, _type: string, damage: number) => damage),
   } as never;

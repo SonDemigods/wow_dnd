@@ -8,18 +8,21 @@
  * 4. summon：成功、资源不足、未解锁、已有激活、灵魂碎片系统未初始化
  * 5. dismiss：成功、无宠物
  * 6. selectPetTarget：优先 currentTarget、回退 aliveEnemies[0]
+ * 7. P20-021：宠物命中的 COMBAT_DEAL_DAMAGE 事件（actorType=pet + enemyId + isCrit）
  *
  * Mock 策略：
  *  - usePetStore mock 模块（控制 hasActivePet/activePet/petTakeAction 等）
  *  - processDamagePipeline mock 模块（控制伤害管线结果）
  *  - rollDodge mock 模块（控制闪避判定）
  *  - calculatePetSkillDamage / getPetByType 用实际实现（importActual）
+ *  - eventBus 用实际实现 + vi.spyOn(emit)（P20-021 需断言事件载荷）
  *  - state / log / ctx 构造 minimal mock
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { ref } from 'vue';
 import { createEmptyContainer, type EffectContainer } from '@/modules/combat/effects';
 import { rollDodge, rollCritical } from '@/modules/combat/service';
+import { eventBus, GameEvents } from '@/modules/bus';
 import type { PetInstance, PetSkill, WarlockPetType } from '@/modules/combat/pets';
 import type { EnemyInstance } from '@/modules/enemy/types';
 import type { ICombatContext } from '@/modules/combat/combatContext';
@@ -376,6 +379,64 @@ describe('usePetAction - 宠物行动 Composable（P3-156）', () => {
       action.petTakeTurn();
 
       expect(ctx.enemy.takeDamage).not.toHaveBeenCalled();
+    });
+
+    it('P20-021：宠物命中发 COMBAT_DEAL_DAMAGE（actorType=pet + enemyId）供特效层归因', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const emitSpy = vi.spyOn(eventBus, 'emit');
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      usePetAction(state, makeLogMock(), makeMockCtx(), makeBossMock(), petStoreMock).petTakeTurn();
+
+      expect(emitSpy).toHaveBeenCalledWith(
+        GameEvents.COMBAT_DEAL_DAMAGE,
+        expect.objectContaining({
+          amount: 15,
+          damageType: 'magic',
+          targetName: '史莱姆',
+          actorType: 'pet',
+          enemyId: 'e1',
+          isCrit: false,
+        })
+      );
+    });
+
+    it('P20-021：宠物暴击时 isCrit 随 COMBAT_DEAL_DAMAGE 下发（飘字走暴击口径）', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      vi.mocked(rollCritical).mockReturnValue(true);
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const emitSpy = vi.spyOn(eventBus, 'emit');
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      usePetAction(state, makeLogMock(), makeMockCtx(), makeBossMock(), petStoreMock).petTakeTurn();
+
+      expect(emitSpy).toHaveBeenCalledWith(
+        GameEvents.COMBAT_DEAL_DAMAGE,
+        expect.objectContaining({ actorType: 'pet', enemyId: 'e1', isCrit: true })
+      );
+    });
+
+    it('P20-021 回归：宠物伤害被完全吸收时不发 COMBAT_DEAL_DAMAGE（不飘「-0」）', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      pipeResultMock.finalDamage = 0;
+      const enemy = makeEnemy();
+      const state = makeStateMock([enemy], enemy);
+      const emitSpy = vi.spyOn(eventBus, 'emit');
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      usePetAction(state, makeLogMock(), makeMockCtx(), makeBossMock(), petStoreMock).petTakeTurn();
+
+      const dealDamageCalls = emitSpy.mock.calls.filter(c => c[0] === GameEvents.COMBAT_DEAL_DAMAGE);
+      expect(dealDamageCalls).toHaveLength(0);
     });
   });
 

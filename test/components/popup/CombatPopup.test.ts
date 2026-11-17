@@ -11,6 +11,9 @@
  * 7. P14-902：物品恢复飘字改用 playerAction 返回值的 heal + healType
  *    （'mana' → MP+n / heal-mp，否则 +n / heal-hp，无 heal → 无恢复飘字）
  * 8. P18-009：「解散当前宠物」被 store 拒绝时透出 message 并关闭召唤窗（成功时静默关窗）
+ * 9. P20-025：普攻/技能/物品被 store 拒绝时透出原因 toast；被沉默时出原因提示并置灰技能按钮
+ * 10. P20-026：日志渲染裁剪到最近 300 条 + 折叠占位（Store 仍保留全量）
+ * 11. P20-027：胜利面板列本局战利品，背包已满未入包的条目标红并说明折现
  *
  * 遵循 code_rule：
  *  - 不断言计算后 CSS 样式值（红线），仅断言 class、文本、emit 与 stub 调用。
@@ -652,6 +655,290 @@ describe('CombatPopup 战斗弹窗组件', () => {
 
       expect(wrapper.findComponent(PetSummonPopup).exists()).toBe(false);
       expect(toast.visible.value).toBe(false);
+    });
+  });
+
+  // -------------------- P20-025：行动被拒原因透出 + 沉默置灰 --------------------
+  describe('P20-025 玩家行动被拒反馈与沉默门禁', () => {
+    /** 技能栏放一个可施放的测试技能（.skill-btn 才渲染） */
+    function setupEquippedSkill() {
+      // 技能卡渲染会读 effectiveStats，四层属性缺任一层都会在 computeEffectiveStats 抛错
+      const ZERO = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
+      useCharacterStore().$patch((state) => {
+        if (!state.character) return;
+        state.character.potionStats = { ...ZERO };
+        state.character.allocatedStats = { ...ZERO };
+      });
+      const skillsStore = useSkillStore();
+      skillsStore.$patch((state) => {
+        state.skills = [
+          {
+            id: 't_smash',
+            name: '测试打击',
+            icon: 'fist',
+            type: 'physical_damage',
+            unlockLevel: 1,
+            mpCost: 0,
+            targetType: 'single_enemy',
+            description: '',
+            effects: [],
+          } as never,
+        ];
+        state.skillBar = { slots: ['t_smash', null, null, null] };
+      });
+      // 置灰判定由 combat Store 供数（施放链同源），测试里放行才能点得到按钮
+      vi.mocked(useCombatStore().canCastSkill).mockReturnValue(true);
+      vi.mocked(useCombatStore().isSkillAllowedInForm).mockReturnValue(true);
+      return skillsStore;
+    }
+
+    it('普攻被拒绝时透出原因 toast 并恢复按钮（原实现静默丢弃 message）', async () => {
+      const pinia = createStubPinia();
+      const { combatStore } = setupFightState();
+      vi.mocked(combatStore.playerAction).mockResolvedValue({
+        success: false,
+        type: 'attack',
+        message: '没有可攻击的目标！',
+      });
+      const toast = useToast();
+      toast.close();
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await wrapper.find('.attack-btn').trigger('click');
+      await flushPromises();
+
+      expect(toast.message.value).toBe('没有可攻击的目标！');
+      expect(toast.type.value).toBe('warning');
+      // isAnimating 必须复位：仍为玩家回合时按钮不能锁死
+      expect(wrapper.find('.attack-btn').attributes('disabled')).toBeUndefined();
+    });
+
+    it('Store 未给 message 时兜底提示「行动失败」', async () => {
+      const pinia = createStubPinia();
+      const { combatStore } = setupFightState();
+      vi.mocked(combatStore.playerAction).mockResolvedValue({ success: false, type: 'attack', message: '' });
+      const toast = useToast();
+      toast.close();
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await wrapper.find('.attack-btn').trigger('click');
+      await flushPromises();
+
+      expect(toast.message.value).toBe('行动失败');
+      expect(toast.type.value).toBe('warning');
+    });
+
+    it('技能被拒绝时透出原因（被沉默不再「点了没反应」）', async () => {
+      const pinia = createStubPinia();
+      const { combatStore } = setupFightState();
+      setupEquippedSkill();
+      vi.mocked(combatStore.playerAction).mockResolvedValue({
+        success: false,
+        type: 'skill',
+        message: '你被沉默了，无法使用技能！',
+      });
+      const toast = useToast();
+      toast.close();
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await flushPromises();
+      await wrapper.find('.skill-btn').trigger('click');
+      await flushPromises();
+
+      expect(combatStore.playerAction).toHaveBeenCalledWith({ type: 'skill', skillId: 't_smash' });
+      expect(toast.message.value).toBe('你被沉默了，无法使用技能！');
+      expect(toast.type.value).toBe('warning');
+    });
+
+    it('物品被拒绝时透出原因', async () => {
+      const pinia = createStubPinia();
+      const { combatStore } = setupFightState();
+      setupConsumablePotion();
+      vi.mocked(combatStore.playerAction).mockResolvedValue({
+        success: false,
+        type: 'item',
+        message: '没有可攻击的目标！',
+      });
+      const toast = useToast();
+      toast.close();
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await wrapper.find('.item-btn').trigger('click');
+      await flushPromises();
+      await wrapper.find('.item-option').trigger('click');
+      await flushPromises();
+
+      expect(toast.message.value).toBe('没有可攻击的目标！');
+      expect(toast.type.value).toBe('warning');
+    });
+
+    it('被沉默时出原因提示并置灰全部技能按钮，点击不再打到 Store', async () => {
+      const pinia = createStubPinia();
+      const { combatStore } = setupFightState();
+      setupEquippedSkill();
+      vi.mocked(combatStore.getPlayerDisabledActions).mockReturnValue({
+        skipTurn: false,
+        types: ['skill'],
+      });
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await flushPromises();
+
+      expect(wrapper.find('.skill-blocked-tip').text()).toBe('沉默中，无法施放技能');
+      const skillBtn = wrapper.find('.skill-btn');
+      expect(skillBtn.classes()).toContain('silenced');
+      expect(skillBtn.attributes('disabled')).toBeDefined();
+
+      await skillBtn.trigger('click');
+      await flushPromises();
+      expect(combatStore.playerAction).not.toHaveBeenCalled();
+    });
+
+    it('未被沉默时不出提示、技能按钮照常可点', async () => {
+      const pinia = createStubPinia();
+      const { combatStore } = setupFightState();
+      setupEquippedSkill();
+      vi.mocked(combatStore.getPlayerDisabledActions).mockReturnValue({ skipTurn: false, types: [] });
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await flushPromises();
+
+      expect(wrapper.find('.skill-blocked-tip').exists()).toBe(false);
+      expect(wrapper.find('.skill-btn').attributes('disabled')).toBeUndefined();
+    });
+  });
+
+  // -------------------- P20-026：日志渲染上限与稳定 key --------------------
+  describe('P20-026 战斗日志渲染裁剪', () => {
+    /** 造 n 条可区分的日志（battleLogId 唯一，便于验证倒序与 key） */
+    function makeLogs(n: number) {
+      return Array.from({ length: n }, (_, i) => ({
+        battleLogId: `log_${i}`,
+        timestamp: 1_700_000_000_000 + i,
+        turn: i + 1,
+        actorType: 'player',
+        actorName: '冒险者',
+        message: `第 ${i} 条日志`,
+        targetName: '哥布林',
+        damage: 1,
+        damageType: 'physical',
+      })) as never[];
+    }
+
+    function fillLogs(count: number) {
+      const combatStore = useCombatStore();
+      combatStore.$patch((state) => {
+        state.combatLogs.length = 0;
+        state.combatLogs.push(...makeLogs(count));
+      });
+    }
+
+    it('超出上限只渲染最近 300 条，并给出折叠条数（长战斗不再堆满 DOM）', async () => {
+      const pinia = createStubPinia();
+      setupFightState();
+      fillLogs(401);
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await flushPromises();
+
+      expect(wrapper.findAll('.log-entry')).toHaveLength(300);
+      expect(wrapper.find('.log-collapsed').text()).toBe('更早日志已折叠（101 条）');
+      // 倒序渲染：顶部仍是最新一条
+      expect(wrapper.find('.log-entry .log-msg').text()).toBe('第 400 条日志');
+    });
+
+    it('未超上限时不出折叠占位，日志全量可见', async () => {
+      const pinia = createStubPinia();
+      setupFightState();
+      fillLogs(12);
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await flushPromises();
+
+      expect(wrapper.findAll('.log-entry')).toHaveLength(12);
+      expect(wrapper.find('.log-collapsed').exists()).toBe(false);
+    });
+
+    it('裁剪只作用于展示：Store 仍保留全量日志（P20-018 增量落库指针依赖数组不缩）', async () => {
+      const pinia = createStubPinia();
+      const { combatStore } = setupFightState();
+      fillLogs(401);
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await flushPromises();
+
+      expect(wrapper.findAll('.log-entry')).toHaveLength(300);
+      expect(combatStore.combatLogs).toHaveLength(401);
+      expect(combatStore.combatLogs[0].message).toBe('第 0 条日志');
+    });
+  });
+
+  // -------------------- P20-027：结算面板战利品明细 --------------------
+  describe('P20-027 结算面板战利品列表', () => {
+    function setupVictoryWithLoot() {
+      const { combatStore } = setupFightState();
+      combatStore.$patch((state) => {
+        state.combatResult = 'victory';
+        state.expGained = 50;
+        state.goldGained = 30;
+        state.combatLoot.push(
+          { id: 'loot-1', itemId: 'potion', itemName: '治疗药水', sourceName: '哥布林', amount: 2, lostAmount: 0, salvageGold: 0 },
+          { id: 'loot-2', itemId: 'sword', itemName: '符纹剑', sourceName: '黑龙', amount: 0, lostAmount: 1, salvageGold: 120 },
+        );
+      });
+      return combatStore;
+    }
+
+    it('胜利面板列出本局战利品（不再只有经验与金币）', async () => {
+      const pinia = createStubPinia();
+      setupVictoryWithLoot();
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await flushPromises();
+
+      const rows = wrapper.findAll('.loot-item');
+      expect(rows).toHaveLength(2);
+      expect(rows[0].text()).toContain('治疗药水 x2');
+      expect(rows[1].text()).toContain('符纹剑 x0');
+    });
+
+    it('背包已满未入包的条目标红并说明去向', async () => {
+      const pinia = createStubPinia();
+      setupVictoryWithLoot();
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await flushPromises();
+
+      const rows = wrapper.findAll('.loot-item');
+      expect(rows[0].classes()).not.toContain('loot-lost');
+      expect(rows[0].find('.loot-lost-note').exists()).toBe(false);
+
+      expect(rows[1].classes()).toContain('loot-lost');
+      expect(rows[1].find('.loot-lost-note').text()).toContain('1 件背包已满未入包');
+      expect(rows[1].find('.loot-lost-note').text()).toContain('已折现 120 金币');
+    });
+
+    it('战败面板不列战利品', async () => {
+      const pinia = createStubPinia();
+      const { combatStore } = setupFightState();
+      combatStore.$patch((state) => {
+        state.combatResult = 'defeat';
+        state.combatLoot.push({
+          id: 'loot-1',
+          itemId: 'potion',
+          itemName: '治疗药水',
+          sourceName: '哥布林',
+          amount: 1,
+          lostAmount: 0,
+          salvageGold: 0,
+        });
+      });
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await flushPromises();
+
+      expect(wrapper.find('.result-rewards').exists()).toBe(false);
+      expect(wrapper.findAll('.loot-item')).toHaveLength(0);
     });
   });
 });

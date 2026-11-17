@@ -8,7 +8,7 @@
  *   - 11 个 trigger* 触发函数（封装 anime.js 调用与 DOM 查询）
  *   - 5 种粒子配置常量（物理/法术/治疗/法力/暴击）
  *   - applyCombatDamageEffects：多目标/单体伤害视觉特效编排
- *   - 4 个事件处理函数：onCritHit / onEnemyDealDamage / onDodge / onBossPhase
+ *   - 6 个事件处理函数：onCritHit / onEnemyDealDamage / onPetDealDamage / onDamageBlocked / onDodge / onBossPhase
  *
  *   设计原则：
  *   - composable 不持有 onMounted/onUnmounted，由组件统一注册
@@ -325,6 +325,11 @@ export function useCombatAnimations(options: UseCombatAnimationsOptions) {
   ): void {
     if (result.aoeHits && result.aoeHits.length > 0) {
       for (const hit of result.aoeHits) {
+        // P20-022 修复：零伤害命中不出飘字/特效，与下方单发分支的 `damage > 0` 守卫同口径。
+        // 原实现里 AOE 的 aoeHits 含被无敌/护盾完全吸收、或站位减伤 floor 到 0 的目标，
+        // 特效层又无守卫 → 全体敌人飘「-0」并放粒子，玩家读作"打中了但没伤害"。
+        // （归零时的「免疫 / 吸收 N」正向提示属 P20-024，本项只止损谎报。）
+        if (hit.damage <= 0) continue;
         // P9-069 修复：AOE 命中暴击时也触发暴击视觉特效（暴击震动 + 金色边框 + 暴击粒子）
         if (result.isCrit) {
           triggerCritShake('enemy', hit.enemyId);
@@ -389,13 +394,75 @@ export function useCombatAnimations(options: UseCombatAnimationsOptions) {
     amount: number;
     damageType: string;
     targetName: string;
-    actorType?: 'player' | 'enemy';
+    // P20-021：同一事件的 actorType 多了 'pet'，本处理器仍只认 'enemy'，
+    // 宠物输出由 onPetDealDamage 负责，签名必须能收下该值
+    actorType?: 'player' | 'enemy' | 'pet';
   }): void {
     if (options.isUnmounted.value) return;
     if (data.actorType !== 'enemy') return;
     triggerShake('player');
     // P10-010 修复：根据伤害类型选择浮动文字样式（魔法/物理），而非固定 'physical'
     showFloating('player', `-${data.amount}`, data.damageType === 'magic' ? 'magic' : 'physical');
+  }
+
+  /**
+   * 宠物造成伤害事件处理（P20-021 修复：宠物输出的视觉反馈与归因）
+   *
+   * 与 `applyCombatDamageEffects` 为玩家路径建立的飘字口径对齐：震动 + 浮动数字 + 粒子，
+   * 且一律按载荷里的 `enemyId` 定位到具体敌人卡（宠物可打任意敌人，不能按"当前目标"定位）。
+   * 暴击时改走暴击震动 / 金色边框 / 暴击粒子，文案与玩家暴击飘字同为「暴击! -N」；
+   * 屏幕闪白仍由 COMBAT_CRITICAL_HIT → onCritHit 负责，两处不重复出飘字。
+   *
+   * 无 enemyId 时整段跳过（与 P14-205 对玩家暴击的守卫同理：无目标元素会误定位/误震玩家方）。
+   */
+  function onPetDealDamage(data: {
+    amount: number;
+    damageType: string;
+    targetName: string;
+    actorType?: 'player' | 'enemy' | 'pet';
+    enemyId?: string;
+    isCrit?: boolean;
+  }): void {
+    if (options.isUnmounted.value) return;
+    if (data.actorType !== 'pet' || !data.enemyId) return;
+    const enemyId = data.enemyId;
+    const damageType: FloatingType = data.damageType === 'magic' ? 'magic' : 'physical';
+    if (data.isCrit) {
+      triggerCritShake('enemy', enemyId);
+      triggerCritBorderFlash('enemy', enemyId);
+      showFloating('enemy', `暴击! -${data.amount}`, 'crit', enemyId);
+      triggerParticles('enemy', CRIT_PARTICLES, enemyId);
+    } else {
+      triggerShake('enemy', enemyId);
+      if (damageType === 'magic') triggerMagicPulse('enemy', enemyId);
+      showFloating('enemy', `-${data.amount}`, damageType, enemyId);
+      triggerParticles('enemy', damageType === 'magic' ? MAGIC_PARTICLES : PHYSICAL_PARTICLES, enemyId);
+    }
+  }
+
+  /**
+   * 伤害被无敌/护盾格挡的事件处理（P20-024）
+   *
+   * 归零原本是"画面零反馈"的最坏情形：玩家点了攻击，血条不动、无飘字、无震动，
+   * 只剩一行系统日志。这里把格挡事实直接画到敌人卡上——无敌出「免疫」、
+   * 护盾出「吸收 N」，并给一次轻震动确认"打中了但被挡下"。
+   * 与 P20-022 的零伤害静默守卫配套：特效层不再谎报「-0」，改由本处理器给正向解释。
+   */
+  function onDamageBlocked(data: {
+    enemyId: string;
+    enemyName: string;
+    reason: 'immune' | 'absorb';
+    amount: number;
+  }): void {
+    if (options.isUnmounted.value) return;
+    if (!data.enemyId) return;
+    showFloating(
+      'enemy',
+      data.reason === 'immune' ? '免疫' : `吸收 ${data.amount}`,
+      'dodge',
+      data.enemyId,
+    );
+    triggerShake('enemy', data.enemyId);
   }
 
   /** 闪避事件处理 */
@@ -503,6 +570,8 @@ export function useCombatAnimations(options: UseCombatAnimationsOptions) {
     // 事件处理
     onCritHit,
     onEnemyDealDamage,
+    onPetDealDamage,
+    onDamageBlocked,
     onDodge,
     onBossPhase,
     // 资源清理

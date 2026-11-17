@@ -12,6 +12,7 @@ export type {
   AoeHitInfo,
   CombatActionResult,
   CombatLog,
+  CombatLootEntry,
   CombatLogStorage
 } from './types';
 

@@ -45,6 +45,7 @@ import {
 import { createEmptyContainer, type EffectContainer } from '@/modules/combat/effects';
 import { MAX_ALIVE_BOSS_SUMMONS } from '@/config/combat';
 import { wrapAsBossInstance } from '@/modules/boss/service';
+import { eventBus, GameEvents } from '@/modules/bus';
 import type { EnemyInstance } from '@/modules/enemy/types';
 import type { BossPhase, BossIntro, BossEnemyInstance } from '@/modules/boss/types';
 
@@ -1190,6 +1191,69 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
       expect(result.damage).toBe(50);
       expect(result.blocked).toBe(false);
       expect(log.addCombatLog).not.toHaveBeenCalled();
+    });
+
+    // P20-024：三种格挡结果都要广播 COMBAT_DAMAGE_BLOCKED，供特效层出「免疫 / 吸收 N」飘字
+    it('P20-024：无敌格挡广播 COMBAT_DAMAGE_BLOCKED（reason=immune，amount 为被免疫的原伤害）', () => {
+      const state = makeStateMock();
+      const emitSpy = vi.spyOn(eventBus, 'emit');
+      const boss = useBossMechanics(state, makeLogMock(), makeBossCtxMock());
+      const enemy = makeBossEnemy({ id: 'boss-1', name: '无敌Boss' });
+      const bossInstance = wrapAsBossInstance(enemy);
+      bossInstance.runtime.invulnerable = true;
+      state.bossInstances.set(enemy.id, bossInstance);
+
+      boss.applyBossDefenseMechanics(enemy, 100);
+
+      expect(emitSpy).toHaveBeenCalledWith(GameEvents.COMBAT_DAMAGE_BLOCKED, {
+        enemyId: 'boss-1', enemyName: '无敌Boss', reason: 'immune', amount: 100,
+      });
+    });
+
+    it('P20-024：护盾全额吸收广播 reason=absorb 且 amount 为吸收量', () => {
+      const state = makeStateMock();
+      const emitSpy = vi.spyOn(eventBus, 'emit');
+      const boss = useBossMechanics(state, makeLogMock(), makeBossCtxMock());
+      const enemy = makeBossEnemy({ id: 'boss-1', name: '护盾Boss' });
+      const bossInstance = wrapAsBossInstance(enemy);
+      bossInstance.runtime.shield = 50;
+      state.bossInstances.set(enemy.id, bossInstance);
+
+      boss.applyBossDefenseMechanics(enemy, 30);
+
+      expect(emitSpy).toHaveBeenCalledWith(GameEvents.COMBAT_DAMAGE_BLOCKED, {
+        enemyId: 'boss-1', enemyName: '护盾Boss', reason: 'absorb', amount: 30,
+      });
+    });
+
+    it('P20-024：护盾被击破时 amount 只报被吸收部分（不是溢出后的伤害）', () => {
+      const state = makeStateMock();
+      const emitSpy = vi.spyOn(eventBus, 'emit');
+      const boss = useBossMechanics(state, makeLogMock(), makeBossCtxMock());
+      const enemy = makeBossEnemy({ id: 'boss-1' });
+      const bossInstance = wrapAsBossInstance(enemy);
+      bossInstance.runtime.shield = 10;
+      state.bossInstances.set(enemy.id, bossInstance);
+
+      const result = boss.applyBossDefenseMechanics(enemy, 30);
+
+      expect(result.damage).toBe(20);
+      expect(emitSpy).toHaveBeenCalledWith(GameEvents.COMBAT_DAMAGE_BLOCKED, {
+        enemyId: 'boss-1', enemyName: '黑龙', reason: 'absorb', amount: 10,
+      });
+    });
+
+    it('P20-024 回归：未格挡时不广播 COMBAT_DAMAGE_BLOCKED', () => {
+      const state = makeStateMock();
+      const emitSpy = vi.spyOn(eventBus, 'emit');
+      const boss = useBossMechanics(state, makeLogMock(), makeBossCtxMock());
+      const enemy = makeBossEnemy({ id: 'boss-1' });
+      state.bossInstances.set(enemy.id, wrapAsBossInstance(enemy));
+
+      boss.applyBossDefenseMechanics(enemy, 50);
+
+      const blockedEvents = emitSpy.mock.calls.filter(c => c[0] === GameEvents.COMBAT_DAMAGE_BLOCKED);
+      expect(blockedEvents).toHaveLength(0);
     });
   });
 

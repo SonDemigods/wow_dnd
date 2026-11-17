@@ -424,6 +424,39 @@ describe('useCombatAnimations 战斗视觉特效', () => {
       await flushPromises();
       expect(animationMocks.animateShake).not.toHaveBeenCalled();
     });
+    it('P20-022：AOE 中零伤害目标不飘「-0」也不放特效，正常目标照常', async () => {
+      const a = makeAnimations();
+      a.applyCombatDamageEffects({
+        aoeHits: [
+          { enemyId: 'e1', damage: 30 },
+          { enemyId: 'e2', damage: 0 },   // 被无敌/护盾完全吸收
+          { enemyId: 'e3', damage: 0 },   // 站位减伤 floor 到 0
+        ],
+      });
+      await flushPromises();
+
+      expect(animationMocks.animateShake).toHaveBeenCalledTimes(1);
+      expect(animationMocks.animateFloating).toHaveBeenCalledTimes(1);
+      expect(animationMocks.createParticleBurst).toHaveBeenCalledTimes(1);
+      // 只有 e1 有飘字，e2/e3 不得出现「-0」
+      expect(a.enemyFloatings.value['e1']).toEqual({ text: '-30', type: 'physical' });
+      expect(a.enemyFloatings.value['e2'] ?? null).toBeNull();
+      expect(a.enemyFloatings.value['e3'] ?? null).toBeNull();
+    });
+
+    it('P20-022 回归：AOE 全零伤害时整段跳过', async () => {
+      const a = makeAnimations();
+      a.applyCombatDamageEffects({
+        aoeHits: [{ enemyId: 'e1', damage: 0 }],
+        isCrit: true,
+      });
+      await flushPromises();
+
+      expect(animationMocks.animateCritShake).not.toHaveBeenCalled();
+      expect(animationMocks.animateCritBorderFlash).not.toHaveBeenCalled();
+      expect(animationMocks.animateFloating).not.toHaveBeenCalled();
+      expect(a.enemyFloatings.value).toEqual({});
+    });
   });
 
   // -------------------- 事件处理 --------------------
@@ -483,6 +516,105 @@ describe('useCombatAnimations 战斗视觉特效', () => {
       const { onEnemyDealDamage } = makeAnimations();
       onEnemyDealDamage({ amount: 30, damageType: 'physical', targetName: '', actorType: 'enemy' });
       expect(animationMocks.animateShake).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('P20-021 onPetDealDamage 宠物伤害事件', () => {
+    it('宠物物理命中：震动被击中的敌人 + 飘字「-15」+ 粒子', async () => {
+      const a = makeAnimations();
+      a.onPetDealDamage({
+        amount: 15, damageType: 'physical', targetName: '史莱姆',
+        actorType: 'pet', enemyId: 'e1', isCrit: false,
+      });
+      await flushPromises();
+      expect(animationMocks.animateShake).toHaveBeenCalledTimes(1);
+      expect(animationMocks.animateFloating).toHaveBeenCalledTimes(1);
+      expect(a.enemyFloatings.value['e1']).toEqual({ text: '-15', type: 'physical' });
+      expect(animationMocks.createParticleBurst).toHaveBeenCalledTimes(1);
+    });
+
+    it('宠物法术命中：飘字按魔法样式并追加法术脉冲', async () => {
+      const a = makeAnimations();
+      a.onPetDealDamage({
+        amount: 22, damageType: 'magic', targetName: '史莱姆',
+        actorType: 'pet', enemyId: 'e2', isCrit: false,
+      });
+      await flushPromises();
+      expect(a.enemyFloatings.value['e2']).toEqual({ text: '-22', type: 'magic' });
+      expect(animationMocks.animateMagicPulse).toHaveBeenCalledTimes(1);
+    });
+
+    it('宠物暴击：飘字「暴击! -30」+ 暴击震动 + 金色边框', async () => {
+      const a = makeAnimations();
+      a.onPetDealDamage({
+        amount: 30, damageType: 'physical', targetName: '史莱姆',
+        actorType: 'pet', enemyId: 'e1', isCrit: true,
+      });
+      await flushPromises();
+      expect(a.enemyFloatings.value['e1']).toEqual({ text: '暴击! -30', type: 'crit' });
+      expect(animationMocks.animateCritShake).toHaveBeenCalledTimes(1);
+      expect(animationMocks.animateCritBorderFlash).toHaveBeenCalledTimes(1);
+      // 暴击路径不再叠加普通震动（避免同元素双重震动）
+      expect(animationMocks.animateShake).not.toHaveBeenCalled();
+    });
+
+    it('actorType 非 pet 时不处理（玩家/敌人路径各走自己的编排）', async () => {
+      const a = makeAnimations();
+      a.onPetDealDamage({ amount: 15, damageType: 'physical', targetName: 'x', actorType: 'player', enemyId: 'e1' });
+      a.onPetDealDamage({ amount: 15, damageType: 'physical', targetName: 'x', actorType: 'enemy', enemyId: 'e1' });
+      await flushPromises();
+      expect(animationMocks.animateShake).not.toHaveBeenCalled();
+      expect(animationMocks.animateFloating).not.toHaveBeenCalled();
+    });
+
+    it('缺 enemyId 时整段跳过（无目标元素不得误定位到玩家方）', async () => {
+      const a = makeAnimations('target-1');
+      a.onPetDealDamage({ amount: 15, damageType: 'physical', targetName: 'x', actorType: 'pet' });
+      await flushPromises();
+      expect(animationMocks.animateShake).not.toHaveBeenCalled();
+      expect(animationMocks.animateFloating).not.toHaveBeenCalled();
+      expect(a.enemyFloatings.value).toEqual({});
+    });
+
+    it('isUnmounted 时不处理', () => {
+      isUnmounted.value = true;
+      const a = makeAnimations();
+      a.onPetDealDamage({ amount: 15, damageType: 'physical', targetName: 'x', actorType: 'pet', enemyId: 'e1' });
+      expect(animationMocks.animateShake).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('P20-024 onDamageBlocked 无敌/护盾格挡事件', () => {
+    it('无敌免疫：敌人卡飘「免疫」并轻震', async () => {
+      const a = makeAnimations();
+      a.onDamageBlocked({ enemyId: 'boss-1', enemyName: '黑龙', reason: 'immune', amount: 100 });
+      await flushPromises();
+      expect(a.enemyFloatings.value['boss-1']).toEqual({ text: '免疫', type: 'dodge' });
+      expect(animationMocks.animateShake).toHaveBeenCalledTimes(1);
+      // 格挡不产生伤害数字，也不放粒子
+      expect(animationMocks.createParticleBurst).not.toHaveBeenCalled();
+    });
+
+    it('护盾吸收：飘字写明被吸收的量', async () => {
+      const a = makeAnimations();
+      a.onDamageBlocked({ enemyId: 'boss-1', enemyName: '黑龙', reason: 'absorb', amount: 30 });
+      await flushPromises();
+      expect(a.enemyFloatings.value['boss-1']).toEqual({ text: '吸收 30', type: 'dodge' });
+    });
+
+    it('缺 enemyId 时不处理（不得误定位到玩家方）', async () => {
+      const a = makeAnimations();
+      a.onDamageBlocked({ enemyId: '', enemyName: '黑龙', reason: 'immune', amount: 100 });
+      await flushPromises();
+      expect(animationMocks.animateShake).not.toHaveBeenCalled();
+      expect(animationMocks.animateFloating).not.toHaveBeenCalled();
+    });
+
+    it('isUnmounted 时不处理', () => {
+      isUnmounted.value = true;
+      const a = makeAnimations();
+      a.onDamageBlocked({ enemyId: 'boss-1', enemyName: '黑龙', reason: 'absorb', amount: 30 });
+      expect(animationMocks.animateFloating).not.toHaveBeenCalled();
     });
   });
 

@@ -551,9 +551,12 @@ export function usePlayerSkill(
           damage: actualSkillDamage,
           isCrit,
           isDodge: false,
-          message: isCrit
-            ? `${skill?.name || '技能'} 暴击！对 ${updatedTarget?.name} 造成 ${actualSkillDamage} 点${result.type === 'magic_damage' ? '魔法' : '物理'}伤害！`
-            : `${skill?.name || '技能'} 对 ${updatedTarget?.name} 造成 ${actualSkillDamage} 点${result.type === 'magic_damage' ? '魔法' : '物理'}伤害！`
+          // P20-024：归零时改「未造成伤害」，与同行动的系统格挡日志不再互相矛盾（同 usePlayerAction 口径）
+          message: actualSkillDamage <= 0
+            ? `${skill?.name || '技能'} 对 ${updatedTarget?.name} 未造成伤害！`
+            : isCrit
+              ? `${skill?.name || '技能'} 暴击！对 ${updatedTarget?.name} 造成 ${actualSkillDamage} 点${result.type === 'magic_damage' ? '魔法' : '物理'}伤害！`
+              : `${skill?.name || '技能'} 对 ${updatedTarget?.name} 造成 ${actualSkillDamage} 点${result.type === 'magic_damage' ? '魔法' : '物理'}伤害！`
         });
 
         // 附带 buff/debuff 效果（在 endCombat/endPlayerTurn 之前施加，防止效果添加到已清空的容器）

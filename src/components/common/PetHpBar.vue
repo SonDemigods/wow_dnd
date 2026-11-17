@@ -22,6 +22,14 @@
         <div class="pet-hp-fill" :style="{ width: hpPercent + '%' }"></div>
         <div class="pet-hp-text">{{ petHp }}/{{ petMaxHp }}</div>
       </div>
+      <!-- P20-021：宠物受击/回复飘字。此前宠物血量变化只有血条宽度动画，
+           敌人打宠物、宠物被打反击都无数字反馈，玩家无法判断宠物为何掉血。
+           :key 递增用于同数值连续变化时重启动画（CSS 动画只在元素重建时重新播放）。 -->
+      <span
+        v-if="floating"
+        :key="floatingKey"
+        :class="['pet-floating', floating.type]"
+      >{{ floating.text }}</span>
       <!-- P3-2：效果与技能冷却状态 -->
       <div v-if="effectChips.length || cooldownChips.length" class="pet-chips">
         <span
@@ -44,7 +52,8 @@
 /**
  * @fileoverview 宠物 HP 条组件（P3-156 + P3-2 增强）
  * @description 战斗 UI 中展示召唤物的紧凑型血条，包含头像、名称、等级、亲密度、
- *              HP 进度条、持续时间、身上效果与技能冷却。受伤时闪红动画，死亡时灰化。
+ *              HP 进度条、持续时间、身上效果与技能冷却。受伤时闪红动画并飘出伤害数字，
+ *              回复时飘绿色数字（P20-021：宠物承伤侧的可见反馈），死亡时灰化。
  */
 import { computed, ref, watch, onUnmounted } from 'vue';
 import BaseIcon from '@/components/common/BaseIcon.vue';
@@ -125,16 +134,35 @@ const flashRed = ref(false);
 let prevHp = props.pet.hp;
 // P8-510 修复：存储 timer 以便卸载时清理
 let flashTimer: ReturnType<typeof setTimeout> | null = null;
+
+// P20-021：宠物血量变化的飘字（伤害红 / 回复绿）
+const floating = ref<{ text: string; type: 'damage' | 'heal' } | null>(null);
+const floatingKey = ref(0);
+let floatingTimer: ReturnType<typeof setTimeout> | null = null;
+
+function showPetFloating(delta: number): void {
+  floating.value = delta < 0
+    ? { text: `${delta}`, type: 'damage' }
+    : { text: `+${delta}`, type: 'heal' };
+  floatingKey.value++;
+  if (floatingTimer) clearTimeout(floatingTimer);
+  floatingTimer = setTimeout(() => { floating.value = null; }, 900);
+}
+
 watch(() => props.pet.hp, (newHp) => {
   if (newHp < prevHp) {
     flashRed.value = true;
     if (flashTimer) clearTimeout(flashTimer);
     flashTimer = setTimeout(() => { flashRed.value = false; }, 400);
+    showPetFloating(newHp - prevHp);
+  } else if (newHp > prevHp) {
+    showPetFloating(newHp - prevHp);
   }
   prevHp = newHp;
 });
 onUnmounted(() => {
   if (flashTimer) clearTimeout(flashTimer);
+  if (floatingTimer) clearTimeout(floatingTimer);
 });
 </script>
 
@@ -164,6 +192,43 @@ onUnmounted(() => {
 .pet-info {
   flex: 1;
   min-width: 0;
+  /* P20-021：飘字的定位父级 */
+  position: relative;
+}
+
+/* P20-021：宠物受击/回复飘字（与玩家侧浮动数字同一交互语义，尺寸随紧凑血条收窄） */
+.pet-floating {
+  position: absolute;
+  right: 6px;
+  top: -12px;
+  z-index: 2;
+  font-size: 11px;
+  font-weight: @font-weight-semibold;
+  pointer-events: none;
+  text-shadow: @text-shadow-label;
+  animation: pet-floating-anim 0.9s ease-out forwards;
+
+  &.damage {
+    color: #ff6b6b;
+  }
+
+  &.heal {
+    color: #4ade80;
+  }
+}
+
+@keyframes pet-floating-anim {
+  0% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-12px);
+  }
 }
 
 .pet-header {

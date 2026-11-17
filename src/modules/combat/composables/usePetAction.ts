@@ -394,6 +394,24 @@ export function usePetAction(
       // P9-010 修复：宠物攻击时反击伤害施加给宠物而非玩家
       boss.applyBossCounterMechanics(target, actualPetDamage, (amount) => petTakeDamage(amount), pet.name);
 
+      // P20-021 修复：宠物命中统一发 COMBAT_DEAL_DAMAGE（补 enemyId + isCrit），
+      // 特效层按 actorType === 'pet' 把震动/飘字/粒子定位到该敌人卡。
+      // 原口径只有暴击才发 COMBAT_CRITICAL_HIT，且载荷缺 enemyId → onCritHit 遇
+      // `shakeTarget === 'enemy' && !enemyId` 只闪屏即 return，宠物整条输出链零视觉反馈，
+      // 敌人血条"自己下降"，玩家无从判断伤害来自谁。与 P17-025/P18-025 为玩家普攻
+      // 建立的飘字口径拉平。
+      // 完全被无敌/护盾吸收（actualPetDamage = 0）时不发，避免飘「-0」（与 P20-022 同口径）。
+      if (actualPetDamage > 0) {
+        eventBus.emit(GameEvents.COMBAT_DEAL_DAMAGE, {
+          amount: actualPetDamage,
+          damageType: damageType === 'magical' ? 'magic' : 'physical',
+          targetName: target.name || '敌人',
+          actorType: 'pet',
+          enemyId: target.id,
+          isCrit,
+        });
+      }
+
       // P1-1：宠物暴击广播暴击事件（与玩家/敌人侧同一事件），驱动 UI 暴击特效与音效
       if (isCrit && actualPetDamage > 0) {
         eventBus.emit(GameEvents.COMBAT_CRITICAL_HIT, {
@@ -416,7 +434,10 @@ export function usePetAction(
         // P1-1：暴击标记随日志上报（原硬编码 isCrit: false），文案与玩家/敌人侧一致标注"暴击！"
         isCrit,
         isDodge: false,
-        message: `${pet.name} 使用 ${skill.name} 对 ${target.name} 造成 ${actualPetDamage} 点伤害！${isCrit ? ' 暴击！' : ''}`,
+        // P20-024：归零时改「未造成伤害」（同 usePlayerAction 口径），不再写「造成 0 点伤害！」
+        message: actualPetDamage <= 0
+          ? `${pet.name} 的 ${skill.name} 对 ${target.name} 未造成伤害！`
+          : `${pet.name} 使用 ${skill.name} 对 ${target.name} 造成 ${actualPetDamage} 点伤害！${isCrit ? ' 暴击！' : ''}`,
       }, pet);
     } else {
       // 伤害被完全吸收（护盾）

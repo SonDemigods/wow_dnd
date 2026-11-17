@@ -21,6 +21,7 @@ import {
 } from '../effects';
 import type { useCombatState } from './useCombatState';
 import type { useCombatLog } from './useCombatLog';
+import { eventBus, GameEvents } from '@/modules/bus';
 import { pickEnemySlot, countFreeEnemySlots } from '../service';
 import {
   BOSS_COUNTER_DAMAGE_RATIO,
@@ -491,6 +492,11 @@ export function useBossMechanics(
    * @param target - 受击的敌人实例（须为 Boss）
    * @param rawDamage - 原始伤害值
    * @returns 调整后的伤害与是否被完全格挡
+   *
+   * P20-024：三种格挡结果都会广播 `COMBAT_DAMAGE_BLOCKED`，让特效层在敌人卡上出
+   * 「免疫 / 吸收 N」飘字。此前归零只在日志里留一行系统消息，画面零反馈——
+   * 玩家点了攻击却看不到任何反应，只能靠翻日志猜"是不是打到无敌阶段了"。
+   * 发射点收在此处（而非各攻击路径），普攻 / 技能 / AOE / 物品 / 宠物五条路径共用同一口径。
    */
   function applyBossDefenseMechanics(target: EnemyInstance, rawDamage: number): { damage: number; blocked: boolean } {
     const boss = state.bossInstances.get(target.id);
@@ -505,6 +511,9 @@ export function useBossMechanics(
         targetName: target.name, isCrit: false, isDodge: false,
         message: `${target.name} 处于无敌状态，免疫伤害！`
       });
+      eventBus.emit(GameEvents.COMBAT_DAMAGE_BLOCKED, {
+        enemyId: target.id, enemyName: target.name, reason: 'immune', amount: rawDamage,
+      });
       return { damage: 0, blocked: true };
     }
     if (runtime.shield && runtime.shield > 0) {
@@ -516,14 +525,21 @@ export function useBossMechanics(
           targetName: target.name, isCrit: false, isDodge: false,
           message: `${target.name} 的护盾吸收了 ${rawDamage} 点伤害！`
         });
+        eventBus.emit(GameEvents.COMBAT_DAMAGE_BLOCKED, {
+          enemyId: target.id, enemyName: target.name, reason: 'absorb', amount: rawDamage,
+        });
         return { damage: 0, blocked: true };
       } else {
         const remaining = rawDamage - runtime.shield;
+        const absorbed = runtime.shield;
         log.addCombatLog({
           actorType: 'system', actorId: 'system', actorName: '系统',
           eventType: 'combat_event', targetType: 'enemy', targetId: target.id,
           targetName: target.name, isCrit: false, isDodge: false,
-          message: `${target.name} 的护盾被击破！吸收了 ${runtime.shield} 点伤害。`
+          message: `${target.name} 的护盾被击破！吸收了 ${absorbed} 点伤害。`
+        });
+        eventBus.emit(GameEvents.COMBAT_DAMAGE_BLOCKED, {
+          enemyId: target.id, enemyName: target.name, reason: 'absorb', amount: absorbed,
         });
         runtime.shield = 0;
         return { damage: remaining, blocked: false };

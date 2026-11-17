@@ -10,8 +10,10 @@
  *   - BIZ-11：使用物品名称而非 itemId，与冒险日志保持一致
  *   - P20-014：Boss 机制召唤物 / 分裂体不参与任何掉落结算
  *   - P20-030：满包差额按物品价值折现为金币，且不再对玩家谎报「获得物品 x0！」
+ *   - P20-027：入袋结果同步记入 `state.combatLoot`（结算面板列战利品明细）
  *
- * 仅依赖 log（战斗日志）与 ctx（背包/冒险日志），无需 state/initiative/endCombat。
+ * 依赖 log（战斗日志）、ctx（背包/冒险日志）与可选的 `combatLoot` 收集器，
+ * 无需 initiative/endCombat。
  */
 import type { EnemyInstance } from '@/modules/enemy';
 import { isMechanicSummon } from '@/modules/enemy';
@@ -22,6 +24,7 @@ import { eventBus, GameEvents } from '@/modules/bus';
 import { generateLogId } from '@/modules/log';
 import { defaultRng, type Rng } from '@/utils/rng';
 import type { useCombatLog } from './useCombatLog';
+import type { useCombatState } from './useCombatState';
 import {
   MONSTER_DROP_CHANCE,
   DROP_CATEGORY_WEIGHTS,
@@ -107,6 +110,12 @@ export function useLootHandler(
   log: ReturnType<typeof useCombatLog>,
   // ARCH-6：需完整上下文（读 inventory.getItemInfo；写 inventory.addItem、log.addLogEntry）
   ctx: ICombatContext,
+  /**
+   * P20-027：本局战利品明细收集器（结算面板用）。
+   * 只取 `combatLoot` 一个字段，避免把整个战斗状态灌进本 composable；
+   * 省略时不记录（战斗外的掉落结算与既有单测口径）。
+   */
+  state?: Pick<ReturnType<typeof useCombatState>, 'combatLoot'>,
 ) {
   const { addCombatLog } = log;
 
@@ -155,6 +164,8 @@ export function useLootHandler(
       }
 
       const lostAmount = amount - actualAmount;
+      // P20-030：未入包部分按物品价值折现，避免掉落永久蒸发
+      const salvageGold = lostAmount > 0 ? Math.max(0, (itemInfo.value || 0) * lostAmount) : 0;
       if (lostAmount > 0) {
         eventBus.emit(GameEvents.INVENTORY_FULL, {
           itemName,
@@ -162,8 +173,6 @@ export function useLootHandler(
           expectedAmount: amount,
         });
 
-        // P20-030：未入包部分按物品价值折现，避免掉落永久蒸发
-        const salvageGold = Math.max(0, (itemInfo.value || 0) * lostAmount);
         if (salvageGold > 0) void ctx.character.gainGold(salvageGold);
         const salvageText = salvageGold > 0 ? `，已折现为 ${salvageGold} 金币` : '';
 
@@ -185,6 +194,18 @@ export function useLootHandler(
           icon: 'game-icons:backpack'
         });
       }
+
+      // P20-027：入袋结果同步记入本局战利品明细，供结算面板列条目
+      // （模板缺失分支不记录：那是配置缺陷，已在战斗日志告警，列给玩家只会是「未知物品」）
+      state?.combatLoot.value.push({
+        id: generateLogId(),
+        itemId,
+        itemName,
+        sourceName: e.name,
+        amount: actualAmount,
+        lostAmount,
+        salvageGold,
+      });
     } else {
       // P8-104 修复：掉落物品模板缺失时记录告警，避免静默丢弃
       addCombatLog({

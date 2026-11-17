@@ -383,9 +383,14 @@ export function usePlayerAction(
       damage: actualDamage,
       isCrit,
       isDodge: false,
-      message: isCrit
-        ? `${ctx.character.name} 暴击！对 ${updatedTarget?.name} 造成 ${actualDamage} 点${damageTypeLabel}伤害！`
-        : `${ctx.character.name} 对 ${updatedTarget?.name} 造成 ${actualDamage} 点${damageTypeLabel}伤害！`
+      // P20-024：归零时不再写「造成 0 点伤害！」。被无敌/护盾挡下时同一行动里已有一条
+      // 系统日志写明原因（`applyBossDefenseMechanics`），本条再写"造成 0 点伤害"等于
+      // 一边说免疫伤害、一边说打掉了 0 点，两条互相矛盾且都无信息量。
+      message: actualDamage <= 0
+        ? `${ctx.character.name} 对 ${updatedTarget?.name} 的攻击未造成伤害！`
+        : isCrit
+          ? `${ctx.character.name} 暴击！对 ${updatedTarget?.name} 造成 ${actualDamage} 点${damageTypeLabel}伤害！`
+          : `${ctx.character.name} 对 ${updatedTarget?.name} 造成 ${actualDamage} 点${damageTypeLabel}伤害！`
     });
 
     // 检查战斗是否结束
@@ -548,7 +553,8 @@ export function usePlayerAction(
     setBonusHooks,
   );
 
-  const lootComposable = useLootHandler(log, ctx);
+  // P20-027：掉落同步写入 state.combatLoot，结算面板据此列「战利品」明细
+  const lootComposable = useLootHandler(log, ctx, state);
 
   return {
     playerAttack,
