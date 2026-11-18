@@ -562,9 +562,9 @@ describe('useCombatState - 战斗状态 Composable', () => {
     });
   });
 
-  // -------------------- applyPositionRules 站位减伤（P17-022） --------------------
+  // -------------------- getPositionDamageMultiplier 站位减伤（P17-022 / P21-004） --------------------
 
-  describe('applyPositionRules：站位减伤规则', () => {
+  describe('getPositionDamageMultiplier：站位减伤倍率', () => {
     /** 构造前排 e1 存活 + 后排 e2 的战斗格局 */
     function setupFrontBack(e1Hp = 50) {
       const s = useCombatState(createCombatContext());
@@ -580,24 +580,24 @@ describe('useCombatState - 战斗状态 Composable', () => {
       return s;
     }
 
-    it('后排目标被前排阻挡时物理伤害衰减 20%', () => {
+    it('后排目标被前排阻挡时物理伤害倍率为 0.8（-20%）', () => {
       const s = setupFrontBack();
-      expect(s.applyPositionRules('e2', 'physical', 100)).toBe(80);
+      expect(s.getPositionDamageMultiplier('e2', 'physical')).toBeCloseTo(0.8);
     });
 
     it('魔法伤害越过前排不衰减', () => {
       const s = setupFrontBack();
-      expect(s.applyPositionRules('e2', 'magical', 100)).toBe(100);
+      expect(s.getPositionDamageMultiplier('e2', 'magical')).toBe(1);
     });
 
     it('前排目标不受阻挡衰减', () => {
       const s = setupFrontBack();
-      expect(s.applyPositionRules('e1', 'physical', 100)).toBe(100);
+      expect(s.getPositionDamageMultiplier('e1', 'physical')).toBe(1);
     });
 
     it('前排全灭后后排直接暴露，不衰减', () => {
       const s = setupFrontBack(0);
-      expect(s.applyPositionRules('e2', 'physical', 100)).toBe(100);
+      expect(s.getPositionDamageMultiplier('e2', 'physical')).toBe(1);
     });
 
     it('无站位数据的敌人不衰减', () => {
@@ -605,7 +605,7 @@ describe('useCombatState - 战斗状态 Composable', () => {
       const store = useEnemyStore();
       store.$patch({ enemiesCache: { e9: makeEnemy({ id: 'e9' }) } });
       s.enemyIds.value = ['e9'];
-      expect(s.applyPositionRules('e9', 'physical', 100)).toBe(100);
+      expect(s.getPositionDamageMultiplier('e9', 'physical')).toBe(1);
     });
   });
 

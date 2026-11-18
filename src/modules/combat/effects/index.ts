@@ -49,9 +49,13 @@ export {
   computeThornReflect,
   // P20-003 修复①：玩家伤害随机范围随攻击力派生（导出供数值标定/回归测试消费）
   playerDamageRandomRange,
+  // P21-004：防御方「护盾前」减伤（形态 / 被动 / 站位）统一结算点
+  applyDefenderPreShieldModifiers,
 } from './pipeline';
 // P3-146：stat_modifier 接入管线所需的类型
 export type { StatModifierEntry } from './pipeline';
+// P21-004：护盾前减伤入参类型
+export type { DefenderPreShieldModifiers } from './pipeline';
 
 // 处理器注册
 export { createDefaultRegistry } from './handlers/index';

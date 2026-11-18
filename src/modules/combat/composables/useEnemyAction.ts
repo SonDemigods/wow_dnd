@@ -308,6 +308,11 @@ export function useEnemyAction(
     const attackerCtx = createEnemyEffectContext(e);
     const defenderCtx = createPlayerEffectContext();
 
+    // P21-004：形态 defenseMultiplier（德鲁伊变形）与被动 damage_reduction（如战士钢铁意志）
+    // 迁入管线阶段 2.5，与容器内 defense_up 同区、同在护盾之前结算。
+    // 迁移前二者在管线外、护盾之后应用 → 护盾按未减伤伤害被消耗，
+    // 日志「护盾吸收 N」+「造成 M」之和大于原始伤害。
+    // 天赋 damage_reduction 仍由 combatContext.takeDamage 应用（见本批遗留说明）
     const pipeResult = processDamagePipeline(
       effectRegistry,
       enemyEffects.value[e.id] || createEmptyContainer(),
@@ -315,27 +320,21 @@ export function useEnemyAction(
       attackerCtx,
       defenderCtx,
       damageType,
-      rawDamage
+      rawDamage,
+      undefined,
+      undefined,
+      {
+        formDefenseMultiplier: ctx.form.defenseMultiplier,
+        damageReduction: passive?.getDamageReduction() || 0,
+      },
     );
 
     // P15-701 修复：暴击倍率在攻防/护盾结算之后、扣血结算之前应用，
     // 与玩家侧（rollPlayerCrit → floor(结算伤害 × CRIT_DAMAGE_MULTIPLIER)）同一倍率与取整口径
-    const actualDamage = isCrit
+    const finalDamage = isCrit
       ? Math.floor(pipeResult.finalDamage * CRIT_DAMAGE_MULTIPLIER)
       : pipeResult.finalDamage;
     const shieldAbsorbed = pipeResult.absorbed;
-
-    // BIZ-5：应用被动减伤效果（如战士钢铁意志：低血减伤 20%）
-    // 天赋 damage_reduction 由 combatContext.takeDamage 统一应用，此处仅处理被动
-    // P12-006 修复：形态 defenseMultiplier 减伤（德鲁伊变形）
-    const formDefMult = ctx.form.defenseMultiplier;
-    const formReducedDamage = formDefMult !== 1
-      ? Math.max(0, Math.floor(actualDamage / formDefMult))
-      : actualDamage;
-    const damageReduction = passive?.getDamageReduction() || 0;
-    const finalDamage = damageReduction > 0
-      ? Math.max(0, Math.floor(formReducedDamage * (1 - damageReduction)))
-      : formReducedDamage;
 
     // 扣血
     ctx.character.takeDamage(finalDamage);
@@ -345,7 +344,8 @@ export function useEnemyAction(
     if (procs.length > 0 && finalDamage > 0) {
       const procContainers = {
         self: { container: playerEffects.value, ctx: defenderCtx },
-        enemy: { container: enemyEffects.value[e.id] || createEmptyContainer(), ctx: attackerCtx },
+        // P21-003：受击反击类 proc 写入需落回 Map 条目，游离容器会随对象丢弃
+        enemy: { container: enemyEffects.value[e.id] ??= createEmptyContainer(), ctx: attackerCtx },
       };
       triggerTalentProcs(effectRegistry, procs, 'on_damaged', procContainers);
     }
@@ -360,15 +360,18 @@ export function useEnemyAction(
 
     // 伤害事件
     // P3-178：amount 统一为防御后实际伤害 finalDamage
+    // P21-022：一并下发 absorbed，让特效层在 amount 归零时给出原因而非飘「-0」
     eventBus.emit(GameEvents.COMBAT_DEAL_DAMAGE, {
       amount: finalDamage,
       damageType: damageType === 'magical' ? 'magic' : 'physical',
       targetName: ctx.character.name,
-      actorType: 'enemy'
+      actorType: 'enemy',
+      absorbed: shieldAbsorbed,
     });
 
     // P15-701 修复：敌人暴击同样广播暴击事件，驱动 UI 暴击特效与音效
     // （onCritHit 已支持 actorType='enemy'：震动玩家方 + "暴击! -N" 浮动文字）
+    // P21-022：归零的暴击仍广播（暴击确实发生，日志已记录），由 onCritHit 侧决定不谎报冲击感
     if (isCrit) {
       eventBus.emit(GameEvents.COMBAT_CRITICAL_HIT, {
         amount: finalDamage,

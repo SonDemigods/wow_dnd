@@ -358,7 +358,8 @@ import { useInventoryStore } from '@/modules/inventory';
 import { useEquipmentStore } from '@/modules/equipment';
 import { useCombatUiHelpers } from '@/composables/useCombatUiHelpers';
 import { eventBus, GameEvents } from '@/modules/bus';
-import type { CombatResult, CombatActionType, CombatActionResult } from '@/modules/combat';
+// P21-023：notifyRejectedAction 入参放宽为 { message?: string }，本组件不再直接引用 CombatActionResult
+import type { CombatResult, CombatActionType } from '@/modules/combat';
 import type { Skill } from '@/modules/skill';
 import type { ItemRarity } from '@/modules/inventory';
 import { describeEffect } from '@/modules/item/descriptors';
@@ -895,7 +896,8 @@ function selectTarget(enemyId: string) {
  * 玩家表现为「点了没反应」，只能反复点。口径对齐召唤/解散宠物（P15-991 / P18-009）：
  * 失败必弹 toast。
  */
-function notifyRejectedAction(result: CombatActionResult, fallback: string): void {
+// P21-023：入参放宽为「带 message 的任意行动结果」，使 skipTurn 的 SkipTurnResult 也能复用同一收口
+function notifyRejectedAction(result: { message?: string }, fallback: string): void {
   useToast().show({ message: result.message || fallback, type: 'warning' });
 }
 
@@ -1040,8 +1042,16 @@ function doSkip() {
   isAnimating.value = true;
   // skipTurn 内部调用 endPlayerTurn → 自动调度敌人回合
   // P13-013 修复：try/catch 包裹，失败时复位 isAnimating，避免永久锁定
+  // P21-023 修复：跳过回合是第五个行动入口，此前 skipTurn 返 void 且四条拒绝路径静默，
+  // turn 未变化 → watch(turn) 不复位 isAnimating，全部行动按钮永久禁用。
+  // 现按显式契约处理：拒绝即提示原因并复位门禁（口径同 playerAction / 形态 / 技能 / 物品）
   try {
-    combatStore.skipTurn();
+    const result = combatStore.skipTurn();
+    if (!result.success) {
+      notifyRejectedAction(result, '跳过回合失败');
+      isAnimating.value = false;
+      return;
+    }
   } catch (e) {
     console.error('[CombatPopup] 跳过回合失败:', e);
     isAnimating.value = false;
@@ -1121,8 +1131,14 @@ async function useItem(itemId: string, index: number) {
 
 // 监听 turn 切换：玩家回合恢复后可操作
 watch(() => combatStore.turn, (newTurn, oldTurn) => {
-  // 仅在战斗中、结果未出、且回合从 enemy 切回 player 时，恢复操作
-  if (newTurn === 'player' && oldTurn === 'enemy' && !combatStore.combatResult) {
+  // 仅在战斗中、结果未出、且刚进入玩家回合时恢复操作。
+  // P21-001 修复：守卫不能枚举 oldTurn。`turn` 是三态（player / enemy / pet），
+  // 原条件 `oldTurn === 'enemy'` 漏掉了「宠物 → 玩家」这条转场：宠物先攻恒为 baseSpeed 6，
+  // 玩家带装备 dex 通常更高，宠物落在先攻末位时回绕后必然直接接玩家，
+  // 于是 isAnimating 永不复位（四处 resolve 期兜底读的是行动 resolve 当时的 turn，那时早已切走），
+  // canAct 被一票否决，普攻/技能/物品/防御/跳过/逃跑全灰且 turn 此后不再变化，只能刷新页面。
+  // 语义要的只是「刚进入玩家回合」，与从哪个态过来无关，故只判 newTurn 并排除自身重入。
+  if (newTurn === 'player' && oldTurn !== 'player' && !combatStore.combatResult) {
     isAnimating.value = false;
   }
 });

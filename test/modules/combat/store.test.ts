@@ -782,6 +782,66 @@ describe('useCombatStore - 战斗 Store', () => {
       expect(logged).toBe(true);
     });
 
+    /**
+     * P21-023：跳过回合是第五个行动入口，四条拒绝路径必须返回可展示的原因。
+     * 原实现返回 void 且静默 return，组件侧 isAnimating 只在 watch(turn) 复位，
+     * 拒绝时 turn 未变化 → 全部行动按钮永久禁用，只能刷新页面。
+     */
+    describe('P21-023：skipTurn 返回显式契约（success + message）', () => {
+      it('成功跳过：success 为真且消息说明跳过回合', () => {
+        const store = setupFightingStore([makeEnemy()]);
+        const result = store.skipTurn();
+        expect(result.success).toBe(true);
+        expect(result.message).toContain('跳过了回合');
+      });
+
+      it('非战斗状态：拒绝并给出非空原因，不推进回合', () => {
+        const store = useCombatStore(); // state=idle
+        const result = store.skipTurn();
+        expect(result.success).toBe(false);
+        expect(result.message).toContain('不在战斗中');
+        expect(mocks.initiative!.endPlayerTurn).not.toHaveBeenCalled();
+      });
+
+      it('非玩家回合：拒绝原因点名回合归属，不推进回合', () => {
+        const store = useCombatStore();
+        mocks.state!.state.value = 'fighting';
+        mocks.state!.turn.value = 'enemy';
+        const result = store.skipTurn();
+        expect(result.success).toBe(false);
+        expect(result.message).toContain('不是你的回合');
+        expect(mocks.initiative!.endPlayerTurn).not.toHaveBeenCalled();
+      });
+
+      it('重入锁：拒绝原因点名「正在执行行动中」', async () => {
+        const store = setupFightingStore([makeEnemy()]);
+        let finishSkill: (() => void) | undefined;
+        mocks.player!.playerSkill.mockImplementationOnce(
+          () => new Promise(resolve => {
+            finishSkill = () => resolve({ success: true, type: 'skill', damage: 10, message: '命中' });
+          }),
+        );
+        const action = store.playerAction({ type: 'skill', skillId: 'fireball' });
+
+        const result = store.skipTurn();
+        expect(result.success).toBe(false);
+        expect(result.message).toContain('正在执行行动中');
+
+        finishSkill!();
+        await action;
+      });
+
+      it('被控：拒绝但标记 isControlled，且回合已强制推进', () => {
+        const store = setupFightingStore([makeEnemy()]);
+        mocks.state!.effectRegistry.getDisabledActions.mockReturnValueOnce({ skipTurn: true, types: [] });
+        const result = store.skipTurn();
+        expect(result.success).toBe(false);
+        expect(result.isControlled).toBe(true);
+        expect(result.message).toContain('无法行动');
+        expect(mocks.initiative!.endPlayerTurn).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('P15-003：被眩晕时无法解散宠物', () => {
       // Arrange
       const store = setupFightingStore([makeEnemy()]);
@@ -1495,6 +1555,70 @@ describe('useCombatStore - 战斗 Store', () => {
       expect(mocks.passive!.onAttack).toHaveBeenCalledWith(25, 'enemy_1');
     });
 
+    /**
+     * P21-049：item 分支此前 `return await playerUseItem(...)`，绕开了 attack / skill 各写一遍的
+     * 命中后结算块，于是伤害型物品（卷轴 / 投掷物 / 装备主动特效）命中后
+     * 资源 onAttack、on_attack 被动、套装 on_hit 三类钩子全不触发，
+     * 玩家表现为「同一件装备，用技能触发、用卷轴不触发」。
+     */
+    describe('P21-049：伤害型物品接入命中后钩子', () => {
+      it('造成伤害的物品：资源 onAttack、被动 onAttack、套装 on_hit 三类钩子同触发', async () => {
+        const store = setupFightingStore([makeEnemy()]);
+        const sys = makeResourceSystem({ type: 'rage' });
+        mocks.state!.resourceSystems.value = [sys];
+        mocks.player!.playerUseItem.mockResolvedValueOnce({
+          success: true, type: 'item', isDodge: false, damage: 30, message: '卷轴造成 30 点伤害',
+        } as never);
+
+        await store.playerAction({ type: 'item', itemId: 'scroll_flame' });
+
+        expect(sys.onAttack).toHaveBeenCalledTimes(1);
+        expect(mocks.passive!.onAttack).toHaveBeenCalledWith(30, 'enemy_1');
+        expect(setBonusHooksMock.onHit).toHaveBeenCalledTimes(1);
+      });
+
+      it('物品实际伤害为 0（无敌 / 全额护盾）：不吸血也不触发套装 on_hit，与技能同门槛', async () => {
+        const store = setupFightingStore([makeEnemy()]);
+        mocks.player!.playerUseItem.mockResolvedValueOnce({
+          success: true, type: 'item', isDodge: false, damage: 0, message: '被完全吸收',
+        } as never);
+
+        await store.playerAction({ type: 'item', itemId: 'scroll_flame' });
+
+        expect(mocks.passive!.onAttack).not.toHaveBeenCalled();
+        expect(setBonusHooksMock.onHit).not.toHaveBeenCalled();
+      });
+
+      it('纯恢复物品（damage 缺省）不构成命中：三类钩子均不触发，不得喝药白拿怒气', async () => {
+        const store = setupFightingStore([makeEnemy()]);
+        const sys = makeResourceSystem({ type: 'rage' });
+        mocks.state!.resourceSystems.value = [sys];
+        mocks.player!.playerUseItem.mockResolvedValueOnce({
+          success: true, type: 'item', heal: 40, healType: 'health', message: '恢复 40 点生命',
+        } as never);
+
+        await store.playerAction({ type: 'item', itemId: 'potion' });
+
+        expect(sys.onAttack).not.toHaveBeenCalled();
+        expect(mocks.passive!.onAttack).not.toHaveBeenCalled();
+        expect(setBonusHooksMock.onHit).not.toHaveBeenCalled();
+      });
+
+      it('物品不获得技能专属的副资源「+1/击」积攒', async () => {
+        const store = setupFightingStore([makeEnemy()]);
+        const sys = makeResourceSystem({ type: 'combo', isSecondary: true });
+        mocks.state!.resourceSystems.value = [sys];
+        mocks.player!.playerUseItem.mockResolvedValueOnce({
+          success: true, type: 'item', isDodge: false, damage: 12, message: '投掷命中',
+        } as never);
+
+        await store.playerAction({ type: 'item', itemId: 'throwing_axe' });
+
+        expect(sys.generate).not.toHaveBeenCalled();
+        expect(sys.onAttack).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('item：委托 player.playerUseItem 并返回结果', async () => {
       const store = setupFightingStore([makeEnemy()]);
       mocks.player!.playerUseItem.mockResolvedValueOnce({
@@ -1713,7 +1837,10 @@ describe('useCombatStore - 战斗 Store', () => {
       const attackResult = await store.playerAction({ type: 'attack' });
       expect(attackResult.success).toBe(false);
       expect(attackResult.message).toBe('战斗初始化中，请稍候...');
-      store.skipTurn();
+      // P21-023：skipTurn 同样返回显式契约（此前返回 void，UI 无从得知被拒原因）
+      const skipResult = store.skipTurn();
+      expect(skipResult.success).toBe(false);
+      expect(skipResult.message).toBe('战斗初始化中，请稍候...');
       expect(mocks.initiative!.endPlayerTurn).not.toHaveBeenCalled();
       const summonResult = store.summonPet('imp' as never);
       expect(summonResult.success).toBe(false);

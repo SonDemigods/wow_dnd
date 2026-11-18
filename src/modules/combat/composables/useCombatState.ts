@@ -261,25 +261,27 @@ export function useCombatState(ctx: ICombatContext) {
   }
 
   /**
-   * 站位减伤规则（P17-022）
+   * 站位伤害倍率（P17-022 / P21-004）
    *
    * 后排目标在前排仍有存活敌人时，受到的物理伤害按
    * `BACK_ROW_DAMAGE_REDUCTION_PERCENT` 衰减（前排阻挡）；
-   * 魔法伤害/前排目标/无站位数据原样返回。
-   * 由各指向性攻击路径（普攻/技能/物品/宠物攻击）在伤害结算前调用。
+   * 魔法伤害 / 前排目标 / 无站位数据返回 1。
+   *
+   * P21-004 改造：原先是 `applyPositionRules(targetId, type, damage)` 直接改伤害，
+   * 且各攻击路径在**管线之外、护盾之后**调用，使敌方护盾按未减伤伤害被消耗。
+   * 现改为只**返回倍率**，由各指向性攻击路径（普攻/技能/物品/宠物攻击）作为
+   * 防御方「护盾前」修正传入 `processDamagePipeline`，与形态 / 被动减伤同区结算。
    *
    * @param targetId - 目标敌人 ID
    * @param damageType - 伤害类型
-   * @param damage - 站位规则前的伤害值
-   * @returns 站位规则后的伤害值
+   * @returns 站位倍率（1 表示无衰减）
    */
-  function applyPositionRules(targetId: string, damageType: DamageType, damage: number): number {
+  function getPositionDamageMultiplier(targetId: string, damageType: DamageType): number {
     const targetRow = enemyPositions.value[targetId]?.row;
     const hasFrontRowBlocker = enemies.value.some(
       e => e.hp > 0 && enemyPositions.value[e.id]?.row === 'front'
     );
-    const multiplier = computePositionDamageMultiplier(targetRow, hasFrontRowBlocker, damageType);
-    return Math.floor(damage * multiplier);
+    return computePositionDamageMultiplier(targetRow, hasFrontRowBlocker, damageType);
   }
 
   /**
@@ -288,7 +290,7 @@ export function useCombatState(ctx: ICombatContext) {
    * `enemyPositions` 原先只增不删：死怪长期占格，使 3×2 网格提前占满，
    * Boss 召唤物只能回落到与 Boss 同格的 `{back, col:0}`（详见 `pickEnemySlot` 注释）。
    * 站位记录的唯一职责是「渲染 + 站位减伤」，二者都只针对存活单位
-   * （`applyPositionRules` 的前排阻挡已按 `hp > 0` 过滤），故死亡即释放不影响任何结算。
+   * （`getPositionDamageMultiplier` 的前排阻挡已按 `hp > 0` 过滤），故死亡即释放不影响任何结算。
    *
    * @returns 被释放的记录数（供调用方按需判断/断言）
    */
@@ -344,7 +346,7 @@ export function useCombatState(ctx: ICombatContext) {
     cleanup,
     reset,
     addEffectToPlayer,
-    applyPositionRules,
+    getPositionDamageMultiplier,
     pruneEnemyPositions,
   };
 }

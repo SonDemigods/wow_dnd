@@ -123,17 +123,74 @@ function extractAttackerModifiers(
 }
 
 /**
+ * 防御方「护盾前」减伤修正（P21-004）
+ *
+ * 缺陷原貌：德鲁伊形态 `defenseMultiplier`、被动 `damage_reduction`、站位减伤三类
+ * 防御方修正原先在管线**之外**应用，而护盾在管线阶段 3 内结算——于是护盾按
+ * **未减伤**的伤害被消耗，日志「护盾吸收 N」+「造成 M 点伤害」之和大于原始伤害，
+ * 数值不守恒，玩家无法核对；形态/被动越硬，护盾被多吞得越多（5%~23%）。
+ *
+ * 修复后三者与容器内 `defense_up`（阶段 2）同区，统一在护盾之前结算。
+ * 各来源保持**逐步取整**（与迁移前各自的 `Math.floor` 口径一致），避免合并取整引入偏差。
+ */
+export interface DefenderPreShieldModifiers {
+  /** 形态护甲倍率（除法口径：熊形态 1.3 表示伤害 ÷1.3；≤0 或非法值视为 1） */
+  formDefenseMultiplier?: number;
+  /** 被动百分比减伤合计（0~1，如 0.2 = 受伤 -20%；上限钳制 0.95） */
+  damageReduction?: number;
+  /** 站位伤害倍率（1 = 无衰减，0.8 = 后排被前排阻挡 -20%；钳制 [0,1]） */
+  positionMultiplier?: number;
+}
+
+/**
+ * 应用防御方「护盾前」减伤（管线阶段 2.5）
+ *
+ * 顺序固定为「形态 → 被动 → 站位」，与迁移前各调用点的外层顺序一致；
+ * 无修正项时原样返回，保证未接入该参数的调用点行为完全不变。
+ *
+ * @param damage - 阶段 2（容器 `defense_up`/`vulnerable`）之后的伤害
+ * @param mods - 防御方护盾前修正，可缺省
+ * @returns 减伤后、进入护盾结算的伤害
+ */
+export function applyDefenderPreShieldModifiers(
+  damage: number,
+  mods?: DefenderPreShieldModifiers,
+): number {
+  if (!mods || damage <= 0) return damage;
+  let result = damage;
+
+  const formMult = mods.formDefenseMultiplier;
+  if (formMult !== undefined && Number.isFinite(formMult) && formMult > 0 && formMult !== 1) {
+    result = Math.floor(result / formMult);
+  }
+
+  const reduction = mods.damageReduction;
+  if (reduction !== undefined && Number.isFinite(reduction) && reduction > 0) {
+    result = Math.floor(result * (1 - Math.min(0.95, reduction)));
+  }
+
+  const positionMult = mods.positionMultiplier;
+  if (positionMult !== undefined && Number.isFinite(positionMult) && positionMult < 1) {
+    result = Math.floor(result * Math.max(0, positionMult));
+  }
+
+  return Math.max(0, result);
+}
+
+/**
  * 执行完整伤害计算管线
  *
  * 阶段 0: 计算原始伤害（技能传 baseDamageOverride 跳过，普攻打 calcAttackDamage）
  * 阶段 0.5: 攻击方攻击力倍率（passive attack_multiplier + effect attack_up/attack_down 合并，减伤前应用）
  * 阶段 1: 减伤公式（始终应用，无论来源是技能还是普攻）
  * 阶段 1.5: 攻击方最终伤害加成 → 预期伤害（stat_modifier 的 bonus_damage_percent，减伤后应用）
- * 阶段 2: 防御方修正 → 实际伤害
- * 阶段 3: 护盾吸收 → 最终伤害
+ * 阶段 2: 防御方容器修正（defense_up / vulnerable 等）
+ * 阶段 2.5: 防御方管线外减伤（形态 / 被动 / 站位）→ P21-004 由管线外迁入，保持在护盾之前
+ * 阶段 3: 护盾吸收 → 最终伤害（恒满足 吸收 + 最终 = 阶段 2.5 输出）
  *
  * @param rng - 随机数生成器，默认 `defaultRng`。仅在未传 baseDamageOverride 时用于阶段 0 基础伤害浮动
  * @param attackerStatModifiers - 攻击方 stat_modifier 列表（来自被动技能），可选
+ * @param defenderPreModifiers - 防御方「护盾前」减伤（形态 / 被动 / 站位），可选，见 P21-004
  */
 export function processDamagePipeline(
   registry: EffectHandlerRegistry,
@@ -145,6 +202,7 @@ export function processDamagePipeline(
   baseDamageOverride?: number,
   rng: Rng = defaultRng,
   attackerStatModifiers?: ReadonlyArray<StatModifierEntry>,
+  defenderPreModifiers?: DefenderPreShieldModifiers,
 ): DamagePipelineResult {
   // 阶段 0: 原始伤害（技能传 override，普攻打 calcAttackDamage）
   // P14-022 修复：负的 baseDamageOverride 静默变为 1 点伤害，难定位。改为显式记录并钳制为 0
@@ -174,10 +232,15 @@ export function processDamagePipeline(
   const baseDamage = defendedDamage;
   const expectedDamage = Math.floor(baseDamage * (1 + bonusPercent));
 
-  // 阶段 2: 防御方修正 → 实际伤害
+  // 阶段 2: 防御方容器修正（defense_up / vulnerable 等效果）
   const defenderMod = registry.reduceMultiplier(defenderEffects, 'getDefenderDamageMod', defenderCtx);
   const safeDefenderMod = Number.isFinite(defenderMod) ? defenderMod : 1;
-  const actualDamage = Math.floor(expectedDamage * safeDefenderMod);
+  const containerAdjusted = Math.floor(expectedDamage * safeDefenderMod);
+
+  // 阶段 2.5: 防御方「护盾前」减伤（形态 / 被动 / 站位）→ actualDamage
+  // P21-004：这三类减伤原先散落在管线之外、护盾之后，导致护盾按未减伤伤害被消耗。
+  // 迁入后 actualDamage 即「进入护盾结算的伤害」，恒满足 absorbed + finalDamage === actualDamage
+  const actualDamage = applyDefenderPreShieldModifiers(containerAdjusted, defenderPreModifiers);
 
   // 阶段 3: 护盾吸收 → 最终伤害
   const absorbed = registry.reduceSum(defenderEffects, 'getDamageAbsorb', defenderCtx, actualDamage);

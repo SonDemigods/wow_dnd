@@ -184,7 +184,9 @@ export interface GameEventPayloadMap {
   [GameEvents.COMBAT_ENEMY_TURN]: null;
   // P20-021：actorType 增补 'pet' 并加 enemyId / isCrit —— 宠物造成的伤害需要与玩家/敌人同口径
   // 把震动、飘字、粒子定位到具体敌人卡（此前宠物非暴击不发任何事件，暴击事件又缺 enemyId）
-  [GameEvents.COMBAT_DEAL_DAMAGE]: { amount: number; damageType: 'physical' | 'magic'; targetName: string; actorType?: 'player' | 'enemy' | 'pet'; enemyId?: string; isCrit?: boolean };
+  // P21-022：absorbed 为本次被护盾吸收的量（仅敌人→玩家路径下发），
+  // 供特效层在 amount 归零时给出「吸收 N / 免疫」原因，而不是飘「-0」
+  [GameEvents.COMBAT_DEAL_DAMAGE]: { amount: number; damageType: 'physical' | 'magic'; targetName: string; actorType?: 'player' | 'enemy' | 'pet'; enemyId?: string; isCrit?: boolean; absorbed?: number };
   [GameEvents.COMBAT_CAST_HEAL]: { amount: number; healType: 'health' | 'mana' | 'buff' | 'debuff'; targetName: string };
   [GameEvents.COMBAT_CRITICAL_HIT]: { amount: number; damageType: 'physical' | 'magic'; targetName: string; actorType: 'player' | 'enemy' | 'pet' };
   // P3-3：宠物演出反馈信号（召唤/阵亡/可重新召唤）

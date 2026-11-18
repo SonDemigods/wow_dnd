@@ -221,8 +221,8 @@ function makeStateMock(opts: { target?: EnemyInstance | null; alive?: EnemyInsta
     bossInstances: new Map(),
     // P20-027：掉落同步写入本局战利品明细，夹具需提供该容器（真实 state 同名字段）
     combatLoot: ref<unknown[]>([]),
-    // P17-022：站位减伤（mock 默认透传，规则本体在 useCombatState.test.ts 覆盖）
-    applyPositionRules: vi.fn((_id: string, _type: string, damage: number) => damage),
+    // P17-022 / P21-004：站位倍率（mock 默认返回 1 = 无衰减，规则本体在 useCombatState.test.ts 覆盖）
+    getPositionDamageMultiplier: vi.fn(() => 1),
   } as never;
 }
 
@@ -704,14 +704,14 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
     });
   });
 
-  // -------------------- playerAttack 站位减伤接线（P17-022） --------------------
+  // -------------------- playerAttack 站位减伤接线（P17-022 / P21-004） --------------------
 
-  describe('playerAttack 站位减伤（P17-022）', () => {
-    it('普攻伤害经 applyPositionRules 结算后进入 Boss 防御与扣血', () => {
+  describe('playerAttack 站位减伤（P17-022 / P21-004）', () => {
+    it('站位倍率按目标 + 伤害类型取用，并作为管线「护盾前」入参下发，行动层不再二次衰减', () => {
       const enemy = makeEnemy({ id: 'e1', name: '史莱姆' });
       const state = makeStateMock({ target: enemy, alive: [enemy] });
-      const posMock = (state as { applyPositionRules: ReturnType<typeof vi.fn> }).applyPositionRules;
-      posMock.mockReturnValueOnce(12);
+      const posMock = (state as { getPositionDamageMultiplier: ReturnType<typeof vi.fn> }).getPositionDamageMultiplier;
+      posMock.mockReturnValue(0.6);
       enemyStoreMock.takeDamage.mockReturnValue(false);
       enemyStoreMock.getEnemyById.mockReturnValue(enemy);
 
@@ -720,9 +720,16 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       );
       const result = action.playerAttack();
 
-      // 站位规则以目标 id + 伤害类型接入，衰减后伤害进入结算
-      expect(posMock).toHaveBeenCalledWith('e1', 'physical', 20);
-      expect(result.damage).toBe(12);
+      // ① 倍率按「目标 id + 本次伤害类型」取用
+      expect(posMock).toHaveBeenCalledWith('e1', 'physical');
+      // ② 倍率作为第 10 个入参交给管线，在护盾结算之前应用（P21-004）
+      expect(processDamagePipeline).toHaveBeenCalledWith(
+        expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+        expect.anything(), 'physical', undefined, undefined, expect.anything(),
+        { positionMultiplier: 0.6 },
+      );
+      // ③ 管线输出即结算基数：行动层不得再乘一次站位倍率（否则衰减被双重计入）
+      expect(result.damage).toBe(20);
     });
   });
 

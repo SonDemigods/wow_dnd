@@ -16,7 +16,7 @@
 import { defineStore } from 'pinia';
 // P20-002：形态只读视图的计算属性
 import { computed } from 'vue';
-import type { CombatAction, CombatActionResult, CombatResult } from './types';
+import type { CombatAction, CombatActionResult, CombatResult, SkipTurnResult } from './types';
 import type { EnemyInstance } from '@/modules/enemy';
 // P20-014：胜利结算的来源分流（机制召唤物折算奖励 / 不计任务进度）
 import { calculateVictoryRewards, isMechanicSummon } from '@/modules/enemy';
@@ -576,6 +576,34 @@ export const useCombatStore = defineStore('combat', () => {
     initiative.endPlayerTurn();
   }
 
+  /**
+   * 命中后钩子的统一结算块（P21-049）
+   *
+   * 「命中 = 有伤害结算」这一门禁（P20-012）此前在 attack / skill 两个分支各写一遍，
+   * 而 `case 'item'` 直接 `return await playerUseItem(...)`，于是伤害型物品
+   * （火焰卷轴、投掷物、装备主动特效等）命中后：
+   *  - 资源系统的 `onAttack`（如战士攻击生成怒气）不触发；
+   *  - `on_attack` 被动（吸血、标记、挂 DOT）不触发；
+   *  - 套装 `on_hit`（如战士 T2「攻击时产生怒气」）不触发。
+   * 玩家表现为「同一件装备，用技能触发、用卷轴不触发」。
+   *
+   * 抽成单一函数后三条伤害路径共用同一门禁与同一顺序，新增伤害入口不会再次漏接。
+   * 技能专属的副资源「+1/击」积攒不在此处（那是技能侧节流通道，见 skill 分支说明）。
+   *
+   * @param result - 行动结果，用 success / isDodge / damage 三项判定是否构成一次有效命中
+   */
+  function applyPostHitHooks(result: CombatActionResult): void {
+    if (!result.success || result.isDodge || state.combatResult.value) return;
+    state.resourceSystems.value.forEach(sys => sys.onAttack?.());
+    // P20-011 / P20-012：damage 已是「防御结算后的实际伤害」，全额吸收/无敌时为 0，
+    // 吸血被动与套装 on_hit 同门槛，零伤害命中不得白拿资源或回血
+    const dealt = result.damage ?? 0;
+    if (dealt <= 0) return;
+    passive.onAttack(dealt, state.currentTarget.value?.id);
+    // P14-307：套装 on_hit 触发效果（概率判定 chance_grant）
+    setBonusHooks.onHit((p) => defaultRng.bool(p));
+  }
+
   async function playerAction(action: CombatAction): Promise<CombatActionResult> {
     if (state.state.value !== 'fighting' || state.turn.value !== 'player') {
       return { success: false, type: action.type, message: '不是你的回合！' };
@@ -609,56 +637,44 @@ export const useCombatStore = defineStore('combat', () => {
       switch (action.type) {
         case 'attack':
           result = player.playerAttack();
-          if (result.success && !result.isDodge && !state.combatResult.value) {
-            state.resourceSystems.value.forEach(sys => sys.onAttack?.());
-            // P20-012：命中门禁「命中 = 有伤害结算」——普攻的 damage 已是 P18-025 收口的
-            // actualDamage，全额吸收/无敌时同为 0，套装 on_hit 与吸血被动同门槛。
-            const dealt = result.damage ?? 0;
-            if (dealt > 0) {
-              passive.onAttack(dealt, state.currentTarget.value?.id);
-              // P14-307：套装 on_hit 触发效果（如战士 T2 攻击额外产生怒气）
-              setBonusHooks.onHit((p) => defaultRng.bool(p));
-            }
-          }
+          // P21-049：命中后钩子收口到 applyPostHitHooks（门禁与顺序原样保留，见该函数说明）
+          applyPostHitHooks(result);
           return result;
-        case 'skill':
+        case 'skill': {
           if (!action.skillId) return { success: false, type: 'skill', message: '未指定技能！' };
           result = await player.playerSkill(action.skillId);
+          // P15-014 修复：副资源"+1/击"仅保留给普通技能。
+          // 生成器技能（generatesResource）已由 usePlayerSkill 按配置数额生成，此处再生成会双重产出；
+          // 终结技（scalingResource）已 consume 清零，此处补 1 会导致副资源永远无法全清。
+          // P21-049：该 +1 属技能专属的「技能积攒」语义，不并入命中后共享块，
+          // 避免普攻 / 物品也按次白攒副资源。
+          // P20-004 归位说明：这处 +1 保持 generate(1,'skill')。
+          // 它由「施放一次普通技能」这一动作驱动、按次累积，与 usePlayerSkill 的
+          // 生成器技能同属技能侧节流通道（副资源 generate 只认 'skill'、
+          // 主资源受 *_CAPS.skill 截断）；若误改为 grant()，会绕过这套节流，
+          // 让副资源在任意来源下无节制累加。外部授予（被动/套装）才走 grant()。
           if (result.success && !result.isDodge && !state.combatResult.value) {
-            // P15-014 修复：副资源"+1/击"仅保留给普通技能。
-            // 生成器技能（generatesResource）已由 usePlayerSkill 按配置数额生成，此处再生成会双重产出；
-            // 终结技（scalingResource）已 consume 清零，此处补 1 会导致副资源永远无法全清。
             const skillDef = ctx.skill.getSkill(action.skillId);
             const allowFlatGenerate = !skillDef?.generatesResource && !skillDef?.scalingResource;
-            state.resourceSystems.value.forEach(sys => {
-              sys.onAttack?.();
-              if (sys.isSecondary && allowFlatGenerate) {
-                // P20-004 归位说明：这处 +1 属「技能积攒」语义，保持 generate(1,'skill')。
-                // 它由「施放一次普通技能」这一动作驱动、按次累积，与 usePlayerSkill 的
-                // 生成器技能同属技能侧节流通道（副资源 generate 只认 'skill'、
-                // 主资源受 *_CAPS.skill 截断）；若误改为 grant()，会绕过这套节流，
-                // 让副资源在任意来源下无节制累加。外部授予（被动/套装）才走 grant()。
-                sys.generate(1, 'skill');
-              }
-            });
-            // P15-002 修复：仅伤害类技能触发 on_attack 被动（playerSkill 只在伤害分支回填 result.damage），
-            // 治疗/增益/减益技能不得触发，否则会给敌人挂 on_attack 减益并经 resource_gen 额外产资源
-            // P20-011 修复：result.damage 自本批起是「防御结算后的实际伤害」（技能路径原为面板裸值），
-            // 故该门禁与吸血基数在 attack/skill 四条路径上真正同源。
-            // P20-012 修复：套装 on_hit 原先无门禁（紧邻两行口径不同），零伤害的纯增益/治疗技能
-            // （如 warrior_battle_shout 耗 6 怒）照样经 rage_gen_on_hit_* 白拿资源，与套装文案
-            // 「攻击时产生怒气」不符。统一纳入同一门禁——命中 = 有伤害结算。
-            const dealt = result.damage ?? 0;
-            if (dealt > 0) {
-              passive.onAttack(dealt, state.currentTarget.value?.id);
-              // P14-307：套装 on_hit 触发效果
-              setBonusHooks.onHit((p) => defaultRng.bool(p));
+            if (allowFlatGenerate) {
+              state.resourceSystems.value.forEach(sys => {
+                if (sys.isSecondary) sys.generate(1, 'skill');
+              });
             }
           }
+          applyPostHitHooks(result);
           return result;
-        case 'item':
+        }
+        case 'item': {
           if (!action.itemId) return { success: false, type: 'item', message: '未指定物品！' };
-          return await player.playerUseItem(action.itemId, action.index);
+          result = await player.playerUseItem(action.itemId, action.index);
+          // P21-049 修复：伤害型物品此前直接 return，命中后三类钩子（资源 onAttack、
+          // on_attack 被动、套装 on_hit）全部不触发。现与普攻 / 技能共用同一结算块。
+          // 只对伤害型物品接入：纯恢复 / 增益物品的 damage 缺省（见 CombatActionResult 契约），
+          // 它们不构成"命中"，若一并接入会让「攻击时产生怒气」这类资源被喝药动作白拿
+          if (result.damage !== undefined) applyPostHitHooks(result);
+          return result;
+        }
         case 'defend':
           // P17-024：玩家防御姿态（挂 defend_stance 减伤 + 结束回合）
           return player.playerDefend();
@@ -684,20 +700,24 @@ export const useCombatStore = defineStore('combat', () => {
 
   // ==================== Action：跳过回合 ====================
 
-  function skipTurn(): void {
-    if (state.state.value !== 'fighting' || state.turn.value !== 'player') return;
+  function skipTurn(): SkipTurnResult {
+    // P21-023 修复：四条拒绝路径由静默 return 改为显式契约（含原因），
+    // 组件侧据此提示并复位 isAnimating（此前 turn 未变化 → 门禁永不复位 → 全按钮锁死）
+    if (state.state.value !== 'fighting') return { success: false, message: '当前不在战斗中' };
+    if (state.turn.value !== 'player') return { success: false, message: '不是你的回合，无法跳过' };
     // P15-010 修复：初始化未完成时先攻数组为空，跳过回合不推进，统一拒绝
-    if (combatInitializing) return;
+    if (combatInitializing) return { success: false, message: '战斗初始化中，请稍候...' };
 
     // P15-003 修复：纳入与 playerAction 相同的重入锁——异步行动 await 期间跳过回合
     // 会与本行动各自调用一次 endPlayerTurn，导致同一回合二次推进先攻、跳过其他单位回合
-    if (playerActing) return;
+    if (playerActing) return { success: false, message: '正在执行行动中...' };
     playerActing = true;
     try {
       // P15-003 修复：补齐控制效果检查，被眩晕/冻结时按"无法行动"处理（与 playerAction 一致）
       if (state.effectRegistry.getDisabledActions(state.playerEffects.value).skipTurn) {
         endTurnWhenControlled();
-        return;
+        // 回合确实被强制推进（endTurnWhenControlled 内结束玩家回合），故 turn 会变化、门禁照常复位
+        return { success: false, isControlled: true, message: '你被控制了，无法行动！' };
       }
 
       log.addCombatLog({
@@ -707,6 +727,7 @@ export const useCombatStore = defineStore('combat', () => {
       });
       eventBus.emit(GameEvents.COMBAT_SKIP_TURN, null);
       initiative.endPlayerTurn();
+      return { success: true, message: `${ctx.character.name} 跳过了回合` };
     } finally {
       playerActing = false;
     }

@@ -424,6 +424,28 @@ describe('useCombatAnimations 战斗视觉特效', () => {
       await flushPromises();
       expect(animationMocks.animateShake).not.toHaveBeenCalled();
     });
+
+    it('P21-002：单体伤害无目标 ID 时整段跳过，不得画到玩家卡上', async () => {
+      const { applyCombatDamageEffects, playerFloating, playerShake } = makeAnimations(undefined);
+      applyCombatDamageEffects({ damage: 40 });
+      await flushPromises();
+      expect(animationMocks.animateShake).not.toHaveBeenCalled();
+      expect(animationMocks.animateFloating).not.toHaveBeenCalled();
+      expect(animationMocks.createParticleBurst).not.toHaveBeenCalled();
+      expect(playerFloating.value).toBeNull();
+      expect(playerShake.value).toBe(false);
+    });
+
+    it('P21-002：暴击单体伤害无目标 ID 时同样整段跳过', async () => {
+      const { applyCombatDamageEffects, playerFloating, playerCritShake } = makeAnimations(undefined);
+      applyCombatDamageEffects({ damage: 80, isCrit: true });
+      await flushPromises();
+      expect(animationMocks.animateCritShake).not.toHaveBeenCalled();
+      expect(animationMocks.animateCritBorderFlash).not.toHaveBeenCalled();
+      expect(animationMocks.animateFloating).not.toHaveBeenCalled();
+      expect(playerFloating.value).toBeNull();
+      expect(playerCritShake.value).toBe(false);
+    });
     it('P20-022：AOE 中零伤害目标不飘「-0」也不放特效，正常目标照常', async () => {
       const a = makeAnimations();
       a.applyCombatDamageEffects({
@@ -494,6 +516,24 @@ describe('useCombatAnimations 战斗视觉特效', () => {
       onCritHit({ amount: 50, damageType: 'physical', targetName: '', actorType: 'player' });
       expect(animationMocks.animateCritShake).not.toHaveBeenCalled();
     });
+
+    // P21-022：归零的暴击不谎报冲击感（不震玩家卡、不飘「暴击! -0」），但暴击确实发生，闪光保留
+    it('敌人暴击但承伤归零：不震玩家卡、不飘「暴击! -0」，仅保留屏幕闪光', () => {
+      const a = makeAnimations();
+      a.onCritHit({ amount: 0, damageType: 'physical', targetName: 'player', actorType: 'enemy' });
+      expect(a.playerCritShake.value).toBe(false);
+      expect(a.playerShake.value).toBe(false);
+      expect(a.playerFloating.value).toBeNull();
+      expect(animationMocks.animateCritShake).not.toHaveBeenCalled();
+      expect(a.screenFlash.value).toBe(true);
+    });
+
+    it('敌人正常暴击仍震玩家卡并飘「暴击! -N」（守卫未误伤主路径）', () => {
+      const a = makeAnimations();
+      a.onCritHit({ amount: 50, damageType: 'physical', targetName: 'player', actorType: 'enemy' });
+      expect(a.playerCritShake.value).toBe(true);
+      expect(a.playerFloating.value).toEqual({ text: '暴击! -50', type: 'crit' });
+    });
   });
 
   describe('onEnemyDealDamage 敌人伤害事件', () => {
@@ -516,6 +556,35 @@ describe('useCombatAnimations 战斗视觉特效', () => {
       const { onEnemyDealDamage } = makeAnimations();
       onEnemyDealDamage({ amount: 30, damageType: 'physical', targetName: '', actorType: 'enemy' });
       expect(animationMocks.animateShake).not.toHaveBeenCalled();
+    });
+
+    // P21-022：承伤归零不谎报（不飘「-0」、不震玩家卡），同时给出原因
+    it('承伤归零且护盾全额吸收：不震动、不飘「-0」，改飘「吸收 N」', () => {
+      const { onEnemyDealDamage, playerFloating, playerShake } = makeAnimations();
+      onEnemyDealDamage({ amount: 0, damageType: 'physical', targetName: 'player', actorType: 'enemy', absorbed: 42 });
+      expect(playerShake.value).toBe(false);
+      expect(animationMocks.animateShake).not.toHaveBeenCalled();
+      expect(playerFloating.value).toEqual({ text: '吸收 42', type: 'dodge' });
+    });
+
+    it('承伤归零且无护盾吸收（形态/被动/天赋减伤）：飘「免疫」而非「-0」', () => {
+      const { onEnemyDealDamage, playerFloating, playerShake } = makeAnimations();
+      onEnemyDealDamage({ amount: 0, damageType: 'physical', targetName: 'player', actorType: 'enemy', absorbed: 0 });
+      expect(playerShake.value).toBe(false);
+      expect(playerFloating.value).toEqual({ text: '免疫', type: 'dodge' });
+    });
+
+    it('归零时缺 absorbed 字段（其它发射方）同样走原因分支且不抛错', () => {
+      const { onEnemyDealDamage, playerFloating } = makeAnimations();
+      onEnemyDealDamage({ amount: 0, damageType: 'magic', targetName: 'player', actorType: 'enemy' });
+      expect(playerFloating.value).toEqual({ text: '免疫', type: 'dodge' });
+    });
+
+    it('正常承伤仍飘负数并震动（守卫未误伤主路径）', () => {
+      const { onEnemyDealDamage, playerFloating, playerShake } = makeAnimations();
+      onEnemyDealDamage({ amount: 30, damageType: 'physical', targetName: 'player', actorType: 'enemy', absorbed: 5 });
+      expect(playerShake.value).toBe(true);
+      expect(playerFloating.value).toEqual({ text: '-30', type: 'physical' });
     });
   });
 

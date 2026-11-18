@@ -332,7 +332,7 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
       expect(passive.onDamaged).not.toHaveBeenCalled();
     });
 
-    it('被动减伤生效时 actualDamage 被按比例削减', () => {
+    it('被动减伤以 damageReduction 入参交给管线，在护盾之前结算（P21-004）', () => {
       pipeResultMock.finalDamage = 100;
       const state = makeStateMock();
       const log = makeLogMock();
@@ -344,9 +344,14 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
       const enemy = makeEnemy({ id: 'e1' });
       const result = action.applyEnemyDamageToPlayer(enemy, 100);
 
-      // 100 × (1 - 0.2) = 80
-      expect(result.actualDamage).toBe(80);
-      expect(ctx.character.takeDamage).toHaveBeenCalledWith(80);
+      // 减伤改由管线阶段 2.5 结算（护盾之前）：行动层只负责把比例下发，
+      // 不得再在管线之外二次削减（否则护盾按未减伤伤害被消耗，见 P21-004）
+      expect(vi.mocked(processDamagePipeline).mock.calls[0]?.[9]).toEqual({
+        formDefenseMultiplier: 1,
+        damageReduction: 0.2,
+      });
+      expect(result.actualDamage).toBe(100);
+      expect(ctx.character.takeDamage).toHaveBeenCalledWith(100);
     });
 
     it('护盾吸收时日志包含"护盾吸收"字样', () => {

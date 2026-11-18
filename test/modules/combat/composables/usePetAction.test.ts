@@ -201,8 +201,8 @@ function makeStateMock(enemies: EnemyInstance[] = [], target: EnemyInstance | nu
       { type: 'soul_shard', currentValue: 3, hasEnough: vi.fn(() => true), consume: vi.fn(() => true) },
     ]),
     bossInstances: new Map(),
-    // P17-022：站位减伤（mock 默认透传，规则本体在 useCombatState.test.ts 覆盖）
-    applyPositionRules: vi.fn((_id: string, _type: string, damage: number) => damage),
+    // P17-022 / P21-004：站位倍率（mock 默认返回 1 = 无衰减，规则本体在 useCombatState.test.ts 覆盖）
+    getPositionDamageMultiplier: vi.fn(() => 1),
   } as never;
 }
 
@@ -510,6 +510,8 @@ describe('usePetAction - 宠物行动 Composable（P3-156）', () => {
         expect.any(Number),
         undefined,
         undefined,
+        // P21-004：站位倍率作为第 10 个入参交给管线，在护盾之前结算
+        { positionMultiplier: 1 },
       );
     });
 
@@ -689,6 +691,8 @@ describe('usePetAction - 宠物行动 Composable（P3-156）', () => {
         expect.any(Number),
         undefined,
         undefined,
+        // P21-004：站位倍率作为第 10 个入参交给管线，在护盾之前结算
+        { positionMultiplier: 1 },
       );
     });
 
@@ -715,6 +719,8 @@ describe('usePetAction - 宠物行动 Composable（P3-156）', () => {
         Math.floor((pet.damage + 3) * 1.0),
         undefined,
         undefined,
+        // P21-004：站位倍率作为第 10 个入参交给管线，在护盾之前结算
+        { positionMultiplier: 1 },
       );
     });
 
@@ -741,6 +747,8 @@ describe('usePetAction - 宠物行动 Composable（P3-156）', () => {
         Math.floor((15 + 4) * 1.0),
         undefined,
         undefined,
+        // P21-004：站位倍率作为第 10 个入参交给管线，在护盾之前结算
+        { positionMultiplier: 1 },
       );
     });
 

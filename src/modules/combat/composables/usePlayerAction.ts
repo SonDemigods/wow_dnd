@@ -287,6 +287,7 @@ export function usePlayerAction(
     const eventDamageType = attackType === 'magical' ? 'magic' : 'physical';
 
     // 使用新管线计算伤害
+    // P21-004：站位衰减作为防御方「护盾前」修正进管线，与护盾结算同区（原先在管线外、护盾之后）
     const pipeResult = processDamagePipeline(
       effectRegistry,
       playerEffects.value,
@@ -297,6 +298,7 @@ export function usePlayerAction(
       undefined,
       undefined,
       statModifiers,
+      { positionMultiplier: state.getPositionDamageMultiplier(target.id, attackType) },
     );
 
     // 暴击判定（在管线之后应用）
@@ -314,7 +316,8 @@ export function usePlayerAction(
     if (procs.length > 0) {
       const procContainers = {
         self: { container: playerEffects.value, ctx: attackerCtx },
-        enemy: { container: enemyEffects.value[target.id] || createEmptyContainer(), ctx: defenderCtx },
+        // P21-003：写入方必须落回 Map 条目，`||` 生成的游离容器会被丢弃（首次挂效果的敌人 DOT 静默丢失）
+        enemy: { container: enemyEffects.value[target.id] ??= createEmptyContainer(), ctx: defenderCtx },
       };
       const triggeredProcs = triggerTalentProcs(effectRegistry, procs, 'on_hit', procContainers);
       if (isCrit) {
@@ -333,10 +336,9 @@ export function usePlayerAction(
     }
 
     // 造成伤害
-    // P17-022：站位规则——后排目标被前排阻挡时物理伤害衰减
-    const positionedDamage = state.applyPositionRules(target.id, attackType, finalDamage);
+    // P17-022 站位衰减已由 P21-004 迁入管线阶段 2.5，此处不再重复衰减
     // BIZ-6：应用 BOSS 防御机制（无敌/护盾）
-    const { damage: actualDamage } = boss.applyBossDefenseMechanics(target, positionedDamage);
+    const { damage: actualDamage } = boss.applyBossDefenseMechanics(target, finalDamage);
     let isDead = false;
     if (actualDamage > 0) {
       isDead = ctx.enemy.takeDamage(target.id, actualDamage);

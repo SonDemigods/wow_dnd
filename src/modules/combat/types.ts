@@ -58,6 +58,25 @@ export type CombatResult = 'victory' | 'defeat' | 'fled';
 export type CombatActionType = 'attack' | 'item' | 'flee' | 'skill' | 'defend' | 'form';
 
 /**
+ * 跳过回合的结果契约（P21-023）
+ *
+ * 跳过回合是第五个玩家行动入口，此前 `skipTurn()` 返回 `void`，四条拒绝路径
+ * （非战斗 / 非玩家回合 / 先攻初始化未完成 / 行动重入锁）全部静默无消息；
+ * UI 侧先置 `isAnimating = true` 再调用，而该门禁只在 `watch(turn)` 里复位——
+ * 拒绝时 turn 未变，普攻 / 技能 / 物品 / 防御 / 跳过 / 逃跑将永久禁用，只能刷新页面。
+ *
+ * 改为显式契约后，拒绝路径与 playerAction / 形态切换 / 技能 / 物品四处同走
+ * `notifyRejectedAction` 收口，并由组件显式复位 `isAnimating`。
+ */
+export interface SkipTurnResult {
+  success: boolean;
+  /** 拒绝原因或被控提示，供 UI 直接展示 */
+  message: string;
+  /** 因眩晕 / 冻结等控制效果被强制结束回合（回合确实推进） */
+  isControlled?: boolean;
+}
+
+/**
  * 战斗事件类型枚举
  *
  * 所有战斗日志条目的事件分类标签。用于 UI 层按类型过滤/统计战斗日志。
@@ -171,7 +190,7 @@ export interface CombatActionResult {
    *
    * 即「本次行动真正从目标身上扣掉的血量合计」，必须已经过攻防修正减伤
    * （processDamagePipeline）、暴击倍率、AOE 惩罚（PLAYER_AOE_DAMAGE_PENALTY）、
-   * 站位减伤（applyPositionRules）、Boss 无敌/护盾（applyBossDefenseMechanics）。
+   * 站位减伤（管线阶段 2.5 的 positionMultiplier，P21-004）、Boss 无敌/护盾（applyBossDefenseMechanics）。
    * AOE 技能返回 aoeHits 各目标实际伤害之和（与 aoeHits 逐条严格同源）。
    *
    * 之所以固化成契约而非各路径各自约定：本字段是吸血被动（passive.onAttack，

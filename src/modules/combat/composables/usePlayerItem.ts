@@ -151,6 +151,8 @@ export function usePlayerItem(
           value,  // baseDamageOverride：物品基础伤害直接传入
           undefined,
           statModifiers,
+          // P21-004：站位衰减作为防御方「护盾前」修正进管线，与护盾结算同区
+          { positionMultiplier: state.getPositionDamageMultiplier(target.id, damageType) },
         );
 
         // 暴击判定
@@ -163,10 +165,9 @@ export function usePlayerItem(
         const preCritDmg = Math.floor(pipeResult.finalDamage * combinedMult);
         const finalDamage = Math.floor(preCritDmg * critMultiplier);
 
-        // P17-022：站位规则——后排目标被前排阻挡时物理伤害衰减
-        const positionedItem = state.applyPositionRules(target.id, damageType, finalDamage);
+        // P17-022 站位衰减已由 P21-004 迁入管线阶段 2.5，此处不再重复衰减
         // BIZ-2：应用 BOSS 防御机制（无敌/护盾）
-        const { damage: actualItemDamage } = boss.applyBossDefenseMechanics(target, positionedItem);
+        const { damage: actualItemDamage } = boss.applyBossDefenseMechanics(target, finalDamage);
         let isDead = false;
         if (actualItemDamage > 0) {
           isDead = ctx.enemy.takeDamage(target.id, actualItemDamage);

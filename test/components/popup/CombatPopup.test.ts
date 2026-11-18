@@ -126,6 +126,9 @@ describe('CombatPopup 战斗弹窗组件', () => {
       state.turnCount = 1;
       state.combatResult = null;
     });
+    // P21-023：真实 store 的 skipTurn 恒返回显式契约（SkipTurnResult），
+    // 而 stub pinia 把 setup store 方法替成返回 undefined 的 spy，需给出成功结果对齐契约
+    vi.mocked(combatStore.skipTurn).mockReturnValue({ success: true, message: '跳过了回合' });
     return { characterStore, combatStore };
   }
 
@@ -149,6 +152,58 @@ describe('CombatPopup 战斗弹窗组件', () => {
       global: { plugins: [pinia] },
     });
     expect(wrapper.find('.combat-turn').text()).toContain('第 1 回合');
+  });
+
+  it('P21-001：宠物回合接回玩家回合时解除行动锁（原仅 enemy→player 复位会永久锁死战斗）', async () => {
+    const pinia = createStubPinia();
+    const { combatStore } = setupFightState();
+    let resolveAction: (() => void) | undefined;
+    vi.mocked(combatStore.playerAction).mockImplementation(() => {
+      // 行动进行中就切到宠物回合：resolve 时的四处兜底（读 resolve 当时的 turn === 'player'）必然兜不住
+      combatStore.$patch((state) => { state.turn = 'pet'; });
+      return new Promise<Record<string, unknown>>((resolve) => {
+        resolveAction = () => resolve({ success: true, type: 'attack', damage: 0 });
+      });
+    });
+
+    const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+    await flushPromises();
+    await wrapper.find('.attack-btn').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('.attack-btn').attributes('disabled')).toBeDefined();
+
+    resolveAction?.();
+    await flushPromises();
+    // 仍在宠物回合，不应提前解锁
+    expect(wrapper.find('.attack-btn').attributes('disabled')).toBeDefined();
+
+    combatStore.$patch((state) => { state.turn = 'player'; });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('.attack-btn').attributes('disabled')).toBeUndefined();
+  });
+
+  it('P21-001：未改动的 enemy→player 转场照常解锁（守卫放宽后不得回归）', async () => {
+    const pinia = createStubPinia();
+    const { combatStore } = setupFightState();
+    let resolveAction: (() => void) | undefined;
+    vi.mocked(combatStore.playerAction).mockImplementation(() => {
+      combatStore.$patch((state) => { state.turn = 'enemy'; });
+      return new Promise<Record<string, unknown>>((resolve) => {
+        resolveAction = () => resolve({ success: true, type: 'attack', damage: 0 });
+      });
+    });
+
+    const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+    await flushPromises();
+    await wrapper.find('.attack-btn').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('.attack-btn').attributes('disabled')).toBeDefined();
+
+    resolveAction?.();
+    await flushPromises();
+    combatStore.$patch((state) => { state.turn = 'player'; });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('.attack-btn').attributes('disabled')).toBeUndefined();
   });
 
   it('点击 .attack-btn 触发 combatStore.playerAction({type:"attack"})', async () => {
@@ -726,6 +781,38 @@ describe('CombatPopup 战斗弹窗组件', () => {
 
       expect(toast.message.value).toBe('行动失败');
       expect(toast.type.value).toBe('warning');
+    });
+
+    it('P21-023：跳过回合被拒绝时透出原因并复位门禁（原 skipTurn 返 void，拒绝即永久锁死按钮）', async () => {
+      const pinia = createStubPinia();
+      const { combatStore } = setupFightState();
+      vi.mocked(combatStore.skipTurn).mockReturnValue({ success: false, message: '正在执行行动中...' });
+      const toast = useToast();
+      toast.close();
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await wrapper.find('.skip-btn').trigger('click');
+      await flushPromises();
+
+      expect(combatStore.skipTurn).toHaveBeenCalled();
+      expect(toast.message.value).toBe('正在执行行动中...');
+      expect(toast.type.value).toBe('warning');
+      // turn 全程未变化，isAnimating 只能由拒绝路径显式复位，否则全部行动按钮永久禁用
+      expect(wrapper.find('.attack-btn').attributes('disabled')).toBeUndefined();
+      expect(wrapper.find('.skip-btn').attributes('disabled')).toBeUndefined();
+    });
+
+    it('P21-023：跳过成功后门禁保持到回合交接（不得提前解锁让玩家在敌人回合抢动作）', async () => {
+      const pinia = createStubPinia();
+      const { combatStore } = setupFightState();
+      vi.mocked(combatStore.skipTurn).mockReturnValue({ success: true, message: '跳过了回合' });
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await wrapper.find('.skip-btn').trigger('click');
+      await flushPromises();
+
+      // 成功分支不显式复位，交由 watch(turn) 在敌人回合结束后统一复位
+      expect(wrapper.find('.attack-btn').attributes('disabled')).toBeDefined();
     });
 
     it('技能被拒绝时透出原因（被沉默不再「点了没反应」）', async () => {

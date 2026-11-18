@@ -324,6 +324,8 @@ export function usePlayerSkill(
             aoeBaseDamage,
             undefined,
             statModifiers,
+            // P21-004：站位衰减作为防御方「护盾前」修正进管线，与护盾结算同区
+            { positionMultiplier: state.getPositionDamageMultiplier(e.id, damageType) },
           );
           // BIZ-4：暴击判定（每个敌人独立判定，与 playerAttack 保持一致）
           // P3-146：传入 statModifiers 让 crit_chance / crit_damage_multiplier 生效
@@ -339,17 +341,17 @@ export function usePlayerSkill(
           if (procs.length > 0) {
             const procContainers = {
               self: { container: playerEffects.value, ctx: createPlayerEffectContext() },
-              enemy: { container: enemyEffects.value[e.id] || createEmptyContainer(), ctx: createEnemyEffectContext(e) },
+              // P21-003：AOE 逐目标写入需落回 Map 条目，游离容器会随对象丢弃
+              enemy: { container: enemyEffects.value[e.id] ??= createEmptyContainer(), ctx: createEnemyEffectContext(e) },
             };
             triggerTalentProcs(effectRegistry, procs, 'on_hit', procContainers);
             if (isCrit) {
               triggerTalentProcs(effectRegistry, procs, 'on_crit', procContainers);
             }
           }
-          // P17-022：站位规则——后排目标被前排阻挡时物理伤害衰减
-          const positionedAoe = state.applyPositionRules(e.id, damageType, aoeDamage);
+          // P17-022 站位衰减已由 P21-004 迁入管线阶段 2.5，此处不再重复衰减
           // BIZ-6：应用 BOSS 防御机制（无敌/护盾）
-          const { damage: actualAoeDamage } = boss.applyBossDefenseMechanics(e, positionedAoe);
+          const { damage: actualAoeDamage } = boss.applyBossDefenseMechanics(e, aoeDamage);
           if (actualAoeDamage > 0) {
             const aoeKill = ctx.enemy.takeDamage(e.id, actualAoeDamage);
             // P9-002 修复：AOE 击杀 Boss 时检查复活机制
@@ -471,6 +473,8 @@ export function usePlayerSkill(
           result.damage,  // baseDamageOverride：技能基础伤害直接传入
           undefined,
           statModifiers,
+          // P21-004：站位衰减作为防御方「护盾前」修正进管线，与护盾结算同区
+          { positionMultiplier: state.getPositionDamageMultiplier(target.id, damageType) },
         );
 
         // BIZ-4：暴击判定（与 playerAttack 保持一致）
@@ -488,7 +492,8 @@ export function usePlayerSkill(
         if (procs.length > 0) {
           const procContainers = {
             self: { container: playerEffects.value, ctx: createPlayerEffectContext() },
-            enemy: { container: enemyEffects.value[target.id] || createEmptyContainer(), ctx: createEnemyEffectContext(target) },
+            // P21-003：单体技能写入需落回 Map 条目，游离容器会随对象丢弃
+            enemy: { container: enemyEffects.value[target.id] ??= createEmptyContainer(), ctx: createEnemyEffectContext(target) },
           };
           const triggeredProcs = triggerTalentProcs(effectRegistry, procs, 'on_hit', procContainers);
           if (isCrit) {
@@ -505,10 +510,9 @@ export function usePlayerSkill(
             });
           }
         }
-        // P17-022：站位规则——后排目标被前排阻挡时物理伤害衰减
-        const positionedSkill = state.applyPositionRules(target.id, damageType, skillDamage);
+        // P17-022 站位衰减已由 P21-004 迁入管线阶段 2.5，此处不再重复衰减
         // BIZ-6：应用 BOSS 防御机制（无敌/护盾）
-        const { damage: actualSkillDamage } = boss.applyBossDefenseMechanics(target, positionedSkill);
+        const { damage: actualSkillDamage } = boss.applyBossDefenseMechanics(target, skillDamage);
         let isDead = false;
         if (actualSkillDamage > 0) {
           isDead = ctx.enemy.takeDamage(target.id, actualSkillDamage);
@@ -581,13 +585,14 @@ export function usePlayerSkill(
               petBaseDamage,
               undefined,
               undefined,
+              // P21-004：站位衰减作为防御方「护盾前」修正进管线，与护盾结算同区
+              { positionMultiplier: state.getPositionDamageMultiplier(updatedTarget.id, 'physical') },
             );
             const petDamage = petPipeResult.finalDamage;
             if (petDamage > 0) {
               // P9-004 修复：宠物伤害也需经过 Boss 防御/反击机制
-              // P17-022：站位规则——后排目标被前排阻挡时宠物撕咬（物理）伤害衰减
-              const positionedPetDmg = state.applyPositionRules(updatedTarget.id, 'physical', petDamage);
-              const { damage: actualPetDamage } = boss.applyBossDefenseMechanics(updatedTarget, positionedPetDmg);
+              // P17-022 站位衰减已由 P21-004 迁入管线阶段 2.5，此处不再重复衰减
+              const { damage: actualPetDamage } = boss.applyBossDefenseMechanics(updatedTarget, petDamage);
               if (actualPetDamage > 0) {
                 const petKill = ctx.enemy.takeDamage(updatedTarget.id, actualPetDamage);
                 boss.applyBossCounterMechanics(updatedTarget, actualPetDamage);

@@ -344,6 +344,13 @@ export function useCombatAnimations(options: UseCombatAnimationsOptions) {
       }
     } else if (result.damage && result.damage > 0) {
       const targetId = options.getCurrentTargetId();
+      // P21-002 修复：拿不到目标 ID 时必须整段跳过。showFloating / triggerShake / triggerCritShake
+      // 在 `target === 'enemy' && enemyId` 不成立时会落到 else 分支——而那个 else 分支就是**玩家侧**。
+      // 击杀场上最后一名敌人时存活集合已空，`currentTarget` 随之为 null（P20-001 口径），
+      // 调用点又在判 combatResult 之前，于是这记致命伤害的飘字、震动、粒子全画在玩家卡上，
+      // 与同时弹出的胜利遮罩自相矛盾，玩家读作「我把自己打死了」。
+      // 同一形态在 onCritHit 早有 P14-205 守卫，此处补齐单发分支。
+      if (!targetId) return;
       const type: FloatingType = result.isCrit ? 'crit' : damageType;
       if (result.isCrit) {
         triggerCritShake('enemy', targetId);
@@ -374,6 +381,12 @@ export function useCombatAnimations(options: UseCombatAnimationsOptions) {
     enemyId?: string;
   }): void {
     if (options.isUnmounted.value) return;
+    // P21-022 修复：敌人暴击但承伤归零时不震动玩家卡、不飘「暴击! -0」。
+    // 暴击确实发生（日志已记录），故保留屏幕闪光；零承伤的原因由 onEnemyDealDamage 给出
+    if (data.actorType === 'enemy' && data.amount <= 0) {
+      triggerScreenFlash('crit');
+      return;
+    }
     // 震动目标：玩家/宠物暴击震敌人，敌人暴击震玩家
     const shakeTarget = data.actorType === 'enemy' ? 'player' : 'enemy';
     // P14-205 修复：玩家暴击时 enemyId 为 undefined 不应 shake（无目标元素，会误震玩家方）
@@ -397,9 +410,20 @@ export function useCombatAnimations(options: UseCombatAnimationsOptions) {
     // P20-021：同一事件的 actorType 多了 'pet'，本处理器仍只认 'enemy'，
     // 宠物输出由 onPetDealDamage 负责，签名必须能收下该值
     actorType?: 'player' | 'enemy' | 'pet';
+    // P21-022：本次被护盾吸收的量，供归零时给出原因
+    absorbed?: number;
   }): void {
     if (options.isUnmounted.value) return;
     if (data.actorType !== 'enemy') return;
+    // P21-022 修复：承伤归零（护盾全额吸收 / 形态倍率 / 被动减伤 / 天赋减伤）时
+    // 既不飘「-0」也不震动玩家卡——那会被读作"我被打中了"，与零承伤自相矛盾。
+    // 收口在此处（而非各攻击路径），普攻 / 技能 / 蓄力 / 多段 AOE 四条入口共用同一口径；
+    // 与敌人侧 COMBAT_DAMAGE_BLOCKED（P20-024）同族：给原因，不谎报
+    if (data.amount <= 0) {
+      const absorbed = Number.isFinite(data.absorbed) ? (data.absorbed as number) : 0;
+      showFloating('player', absorbed > 0 ? `吸收 ${absorbed}` : '免疫', 'dodge');
+      return;
+    }
     triggerShake('player');
     // P10-010 修复：根据伤害类型选择浮动文字样式（魔法/物理），而非固定 'physical'
     showFloating('player', `-${data.amount}`, data.damageType === 'magic' ? 'magic' : 'physical');

@@ -91,9 +91,9 @@ export interface TickResult {
 export interface DamagePipelineResult {
   /** 攻击方预期伤害 */
   expectedDamage: number;
-  /** 防御方修正后的实际伤害 */
+  /** 进入护盾结算的伤害（防御方容器修正 + 形态 / 被动 / 站位减伤之后，P21-004） */
   actualDamage: number;
-  /** 护盾吸收量 */
+  /** 护盾吸收量（恒满足 absorbed + finalDamage === actualDamage） */
   absorbed: number;
   /** 最终扣血量 */
   finalDamage: number;

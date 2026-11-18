@@ -354,6 +354,8 @@ export function usePetAction(
       baseDamage,
       undefined,
       undefined,
+      // P21-004：站位衰减作为防御方「护盾前」修正进管线，与护盾结算同区
+      { positionMultiplier: state.getPositionDamageMultiplier(target.id, damageType) },
     );
 
     // P1-1：宠物分支天赋（hunter_beast/warlock_demon）伤害倍率 + P12-006 形态 damageMultiplier
@@ -379,10 +381,9 @@ export function usePetAction(
     const finalDamage = Math.floor(preCritDamage * critMultiplier);
 
     if (finalDamage > 0) {
-      // P17-022：站位规则——后排目标被前排阻挡时物理伤害衰减
-      const positionedPetDamage = state.applyPositionRules(target.id, damageType, finalDamage);
+      // P17-022 站位衰减已由 P21-004 迁入管线阶段 2.5，此处不再重复衰减
       // P3-182：接入 Boss 防御机制（无敌/护盾）
-      const { damage: actualPetDamage } = boss.applyBossDefenseMechanics(target, positionedPetDamage);
+      const { damage: actualPetDamage } = boss.applyBossDefenseMechanics(target, finalDamage);
       if (actualPetDamage > 0) {
         const petKill = ctx.enemy.takeDamage(target.id, actualPetDamage);
         // P9-003 修复：宠物击杀 Boss 时检查复活机制
