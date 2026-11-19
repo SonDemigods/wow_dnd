@@ -6,13 +6,13 @@
  * 拼写错误可在编译期发现，避免运行时静默 fallback。
  */
 
-import type { Skill, SkillType } from '@/modules/skill';
+import type { Skill, SkillType, SkillBuffEffect } from '@/modules/skill';
 import type { EffectType } from '@/modules/combat/effects/effect-type';
 // P20-023 修复：效果中文名全库唯一来源。本文件原有私有 `effectTypeNames` 表，
 // 与 `CombatPopup.vue` 的组件私有表措辞不同，导致同一效果在战斗徽章与宠物状态条上显示不一致。
 import { getEffectTypeName, isEffectType } from '@/modules/combat/effects/effect-type';
 import type { Stats } from '@/modules/character';
-import { calculateSkillDamage } from '@/modules/skill';
+import { calculateSkillDamage, calculateBuffValue } from '@/modules/skill';
 import { useCombatStore } from '@/modules/combat/store';
 import { getActivePinia } from 'pinia';
 import { useCharacterStore } from '@/modules/character';
@@ -88,6 +88,30 @@ const targetTypeNames: Record<TargetType, string> = {
   ally: '友方'
 };
 
+/**
+ * P21-011：buff / debuff 数值的展示口径与结算口径同源
+ *
+ * 施放侧（`useSkillCasting`）对每条 buff/debuff 走
+ * `calculateBuffValue(b, 有效属性, skill.rank)` —— 含属性加成（WIS/AGI 按效果类型取不同系数）
+ * 与技能等级缩放 `skillRankMultiplier(rank)`（每级 +10%，上限 1.4）。展示侧此前直接输出配置原值 `b.value`，
+ * P15-987 只把 damage / heal / mana 三个分支改成传实测值，增益 / 减益分支漏改，
+ * 于是面板永远显示「攻击 +12」而实际施放出去的是缩放后的更大值。
+ *
+ * 两个例外保持配置口径：
+ * - 标记型效果（配置 `value` 为 0，如 defend_stance / taunt / stun）：0 是「开关」语义，
+ *   缩放后凭空冒出数值等于编造收益，故直接返回 0；
+ * - 战斗外无属性来源（`stats` 缺省）：退回配置原值，与 damage/heal 分支的既有兜底一致。
+ */
+function displayBuffValue(
+  buff: SkillBuffEffect,
+  stats: Stats | undefined,
+  rank: number | undefined,
+): number {
+  if (!buff.value) return 0;
+  if (!stats) return buff.value;
+  return calculateBuffValue(buff, stats, rank ?? 1);
+}
+
 export function useSkillDisplay() {
   /** 获取技能类型中文名 */
   function getSkillTypeName(type: SkillType): string {
@@ -125,15 +149,22 @@ export function useSkillDisplay() {
     }
     if (type === 'buff' && skill.buffs) {
       return skill.buffs.map(b => {
+        // P21-011：数值必须走结算侧同一个 `calculateBuffValue`（属性加成 + 技能等级缩放）。
+        // 修复前这里直接输出配置原值，而 useSkillCasting 按
+        // `calculateBuffValue(b, 有效属性, skill.rank)` 施放 —— 面板永远显示「攻击 +12」，
+        // 实际是 `floor((12 + WIS×0.30) × (1 + 0.03×(rank-1)))`，玩家按面板比较收益会系统性低估。
+        // 标记型效果（配置 value 为 0，如 defend_stance / taunt）保持无后缀，
+        // 且不做属性缩放——0 是「开关」语义，缩放后凭空冒出数值会编造收益。
+        const shown = displayBuffValue(b, stats, skill.rank);
         const names: Partial<Record<EffectType, string>> = {
-          shield: `护盾 +${b.value}`, attack_up: `攻击 +${b.value}`,
-          defense_up: `防御 +${b.value}`, speed_up: `速度 +${b.value}`,
-          regen: `每回合回复 ${b.value}`
+          shield: `护盾 +${shown}`, attack_up: `攻击 +${shown}`,
+          defense_up: `防御 +${shown}`, speed_up: `速度 +${shown}`,
+          regen: `每回合回复 ${shown}`
         };
         // P20-023 修复：表未登记的**合法**效果类型（thorn / defend_stance 等）回落到全库中文名表，
         // 原 `?? b.type` 会把英文枚举直接渲染给玩家；非 EffectType 的脏数据仍原样透出，便于定位配置错误
         // 标记型效果（value 为 0）不带数值后缀，避免出现「防御姿态 +0」
-        const buffValue = b.value === 0 ? '' : ` +${b.value}`;
+        const buffValue = shown === 0 ? '' : ` +${shown}`;
         const label = names[b.type]
           ?? (isEffectType(b.type) ? `${getEffectTypeName(b.type)}${buffValue}` : b.type);
         return `${label} (${b.turns}回合)`;
@@ -141,15 +172,17 @@ export function useSkillDisplay() {
     }
     if (type === 'debuff' && skill.buffs) {
       return skill.buffs.map(b => {
+        // P21-011：同上，减益数值也走结算侧口径（中毒 / 灼烧 / 降攻等都吃属性与等级缩放）
+        const shown = displayBuffValue(b, stats, skill.rank);
         const names: Partial<Record<EffectType, string>> = {
-          poison: `每回合中毒伤害 ${b.value}`, burn: `每回合灼烧伤害 ${b.value}`,
-          stun: `眩晕`, attack_down: `攻击 -${b.value}`,
-          defense_down: `防御 -${b.value}`, speed_down: `速度 -${b.value}`,
+          poison: `每回合中毒伤害 ${shown}`, burn: `每回合灼烧伤害 ${shown}`,
+          stun: `眩晕`, attack_down: `攻击 -${shown}`,
+          defense_down: `防御 -${shown}`, speed_down: `速度 -${shown}`,
           silence: `沉默`
         };
         // P20-023 修复：同上，未登记的**合法**减益类型（vulnerable / taunt）回落中文名；
         // 标记型效果（value 为 0）不带数值后缀，避免出现「嘲讽 -0」
-        const fallbackValue = b.value === 0 ? '' : ` -${b.value}`;
+        const fallbackValue = shown === 0 ? '' : ` -${shown}`;
         const label = names[b.type]
           ?? (isEffectType(b.type) ? `${getEffectTypeName(b.type)}${fallbackValue}` : b.type);
         return `${label} (${b.turns}回合)`;

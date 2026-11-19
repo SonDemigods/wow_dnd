@@ -1051,7 +1051,7 @@ export class ResourceSystemFactory {
 | `rogue` | `[new EnergySystem(50), new ComboPointSystem(0)]` | 替代 MP |
 | `warlock` | `[new SoulShardSystem(1)]` | 保留 MP（碎片为辅助资源） |
 | `monk` | `[new EnergySystem(50), new ChiSystem(1)]` | 替代 MP（能量双资源） |
-| `hunter` | `[new FocusSystem(100)]` | 替代 MP |
+| `hunter` | `[new FocusSystem(FOCUS_INITIAL_VALUE=70)]` | 替代 MP（P21-050：起手留 30 缺口给「集中值掌控」被动） |
 | `paladin` | `[new HolyPowerSystem(0)]` | 保留 MP（P3-148 双资源结构） |
 | `death_knight` | `[new RunicPowerSystem(0), new RuneSystem(6)]` | 替代 MP |
 | `demon_hunter` | `[new FurySystem(0), new SoulSystem(0)]` | 替代 MP |

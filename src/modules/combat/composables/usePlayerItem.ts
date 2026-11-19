@@ -17,6 +17,7 @@ import {
   createEmptyContainer,
   type DamageType,
 } from '../effects';
+import { extractHealBonusPoints } from '../effects'; // P21-005：被动治疗加成词条
 import { rollPlayerCrit } from './helpers/critCalc';
 import { resolveCombatOutcome } from '../service';
 import { hasCapability } from '@/modules/item/capabilityRegistry';
@@ -107,7 +108,11 @@ export function usePlayerItem(
     // 使「实际入血量」与本地事件量/返回值同源；否则背包侧算不出同一套公式。
     const healBonus = ctx.character.attributes.healBonus ?? 0;
     const setHealBonus = (setBonusHooks?.setBonusModifiers.value.healBonus ?? 0) * 100;
-    const healBonusPercent = healBonus + setHealBonus;
+    // P21-005：被动治疗加成词条（heal_bonus_multiplier）同区并入，
+    // 与 usePlayerSkill 治疗分支同一口径；不传 targetId——恢复型物品不构成指向性命中，
+    // 含 target_hp 条件的词条本就不该在此生效
+    const passiveHealBonus = extractHealBonusPoints(passive.getStatModifiers());
+    const healBonusPercent = healBonus + setHealBonus + passiveHealBonus;
     let consumed: boolean;
     if (index !== undefined && index >= 0) {
       consumed = await ctx.inventory.useItemByIndex(index, healBonusPercent);

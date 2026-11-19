@@ -4,11 +4,14 @@
  *
  * P3-146：阶段 1 接入 stat_modifier 类被动（physical/magic_attack_multiplier、
  * bonus_physical/magic_damage_percent），让法师奥术精通、猎手精准等被动生效。
+ * P21-005：这些 key 以及其余通道的 key 收口到 `statModifierKeys.ts` 单源登记表，
+ * 本文件不再自行硬编码词条字符串（原硬编码是「半数词条无人消费」的成因之一）。
  */
 
 import type { EffectContainer, EffectContext, DamageType, DamagePipelineResult, Effect, EffectApplyResult } from './types';
 import { EffectHandlerRegistry } from './handler';
 import { addEffectToContainer } from './container';
+import { STAT_MOD_KEY } from './statModifierKeys';
 import { defaultRng, type Rng } from '@/utils/rng';
 import { DAMAGE_BASE_COEFFICIENT, DAMAGE_RANDOM_RANGE, PLAYER_RANDOM_RANGE_ATTACK_COEFFICIENT, PHYSICAL_DEFENSE_REDUCTION_COEFFICIENT, MAGICAL_DEFENSE_REDUCTION_COEFFICIENT, DEFENSE_REDUCTION_MAX_RATIO } from '@/config/combat';
 
@@ -18,6 +21,9 @@ import { DAMAGE_BASE_COEFFICIENT, DAMAGE_RANDOM_RANGE, PLAYER_RANDOM_RANGE_ATTAC
  * 由 usePassiveSkills.getStatModifiers() 返回，pipeline 在阶段 1 合并到攻击方修正。
  * - `physical_attack_multiplier` / `magic_attack_multiplier`：面板攻击力倍率（如 0.1 = +10%）
  * - `bonus_physical_damage_percent` / `bonus_magic_damage_percent`：额外伤害百分比（如 0.05 = +5% 最终伤害）
+ *
+ * 完整 key 清单与各 key 的消费方见 `statModifierKeys.ts`（P21-005 单源登记表），
+ * 本模块只负责其中攻击方两个乘区 + 防御方护盾前减伤的读取。
  */
 export interface StatModifierEntry {
   stat: string;
@@ -108,8 +114,8 @@ function extractAttackerModifiers(
   }
   let attackBonus = 0;
   let bonusPercent = 0;
-  const attackKey = damageType === 'physical' ? 'physical_attack_multiplier' : 'magic_attack_multiplier';
-  const bonusKey = damageType === 'physical' ? 'bonus_physical_damage_percent' : 'bonus_magic_damage_percent';
+  const attackKey = damageType === 'physical' ? STAT_MOD_KEY.PHYSICAL_ATTACK_MULTIPLIER : STAT_MOD_KEY.MAGIC_ATTACK_MULTIPLIER;
+  const bonusKey = damageType === 'physical' ? STAT_MOD_KEY.BONUS_PHYSICAL_DAMAGE_PERCENT : STAT_MOD_KEY.BONUS_MAGIC_DAMAGE_PERCENT;
   for (const m of modifiers) {
     if (m.stat === attackKey && Number.isFinite(m.value)) {
       // P14-021 修复：attack_multiplier 改为加法叠加（与 bonus_percent 语义一致），
@@ -132,10 +138,20 @@ function extractAttackerModifiers(
  *
  * 修复后三者与容器内 `defense_up`（阶段 2）同区，统一在护盾之前结算。
  * 各来源保持**逐步取整**（与迁移前各自的 `Math.floor` 口径一致），避免合并取整引入偏差。
+ *
+ * P21-005 把被动「物理 / 魔法防御力 +N%」词条（`*_defense_multiplier`）也接进本阶段：
+ * 原先该词条全库零消费方，被动栏挂着、日志照播，受伤数值分毫未变。
  */
 export interface DefenderPreShieldModifiers {
   /** 形态护甲倍率（除法口径：熊形态 1.3 表示伤害 ÷1.3；≤0 或非法值视为 1） */
   formDefenseMultiplier?: number;
+  /**
+   * 防御类词条倍率（除法口径：`physical/magic_defense_multiplier` 0.15 → 1.15 表示伤害 ÷1.15）
+   *
+   * P21-005 新接线。倍率由调用方按本次伤害类型经 `extractDefenseStatMultiplier` 取对应 key，
+   * 与形态同用除法通道的理由见该函数注释。
+   */
+  statDefenseMultiplier?: number;
   /** 被动百分比减伤合计（0~1，如 0.2 = 受伤 -20%；上限钳制 0.95） */
   damageReduction?: number;
   /** 站位伤害倍率（1 = 无衰减，0.8 = 后排被前排阻挡 -20%；钳制 [0,1]） */
@@ -145,7 +161,7 @@ export interface DefenderPreShieldModifiers {
 /**
  * 应用防御方「护盾前」减伤（管线阶段 2.5）
  *
- * 顺序固定为「形态 → 被动 → 站位」，与迁移前各调用点的外层顺序一致；
+ * 顺序固定为「形态 → 防御词条 → 被动减伤 → 站位」，与迁移前各调用点的外层顺序一致；
  * 无修正项时原样返回，保证未接入该参数的调用点行为完全不变。
  *
  * @param damage - 阶段 2（容器 `defense_up`/`vulnerable`）之后的伤害
@@ -162,6 +178,12 @@ export function applyDefenderPreShieldModifiers(
   const formMult = mods.formDefenseMultiplier;
   if (formMult !== undefined && Number.isFinite(formMult) && formMult > 0 && formMult !== 1) {
     result = Math.floor(result / formMult);
+  }
+
+  // P21-005：防御类词条（物理 / 魔法防御倍率）与形态同区同口径，同在护盾之前
+  const statMult = mods.statDefenseMultiplier;
+  if (statMult !== undefined && Number.isFinite(statMult) && statMult > 0 && statMult !== 1) {
+    result = Math.floor(result / statMult);
   }
 
   const reduction = mods.damageReduction;

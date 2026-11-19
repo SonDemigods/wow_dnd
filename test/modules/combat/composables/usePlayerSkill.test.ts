@@ -767,6 +767,32 @@ describe('usePlayerSkill - 玩家技能 Composable（QA-9）', () => {
       ]);
     });
 
+    // 治疗乘区的三项来源（面板 healBonus、套装 healBonus、被动治疗加成词条）必须先相加
+    // 再统一除 HEAL_BONUS_DIVISOR，任何一项另走一套算式都会让面板与实战分叉。
+    // P21-005：被动「治疗加成 +15%」（牧师信仰 heal_bonus_multiplier）此前在全库零消费方，
+    // 治疗乘区只吃面板 healBonus 与套装 healBonus 两项。
+    it('被动治疗加成词条并入治疗乘区（与面板 / 套装同区）', async () => {
+      // 1. Arrange：治疗 30，词条 +15 百分点（HEAL_BONUS_DIVISOR=100），不暴击、无形态倍率
+      rollPlayerCritMock.mockReturnValue({ isCrit: false, multiplier: 1 });
+      const passive = makePassiveMock();
+      passive.getStatModifiers.mockReturnValue([{ stat: 'heal_bonus_multiplier', value: 0.15 }]);
+      const ctx = makeMockCtx();
+      const state = makeStateMock();
+      skillStoreMock.getSkill.mockReturnValue({ id: 'sk1', name: '治疗术', targetType: 'self' });
+      skillStoreMock.castSkill.mockResolvedValue({
+        success: true, type: 'health_restore', heal: 30,
+      });
+
+      // 2. Act
+      const result = await usePlayerSkill(
+        state, makeLogMock(), ctx, makeInitiativeMock(), vi.fn(), makeBossMock(), makeHelpersMock(), passive, makePetMock(),
+      ).playerSkill('sk1');
+
+      // 3. Assert：floor(30 × 1.15) = 34（修复前恒为 30）
+      expect(ctx.character.receiveHeal).toHaveBeenCalledWith(34);
+      expect(result.heal).toBe(34);
+    });
+
     // P19-002：返回值曾是 castSkill 的裸治疗量，未含形态倍率 / healBonus / 套装治疗加成 /
     // 治疗暴击倍率，而 receiveHeal、日志与事件都用 finalHeal —— UI 飘字与战斗日志互相矛盾。
     it('返回值 heal 与实际入血量同源并携带 healType', async () => {
@@ -1142,6 +1168,7 @@ describe('usePlayerSkill - 玩家技能 Composable（QA-9）', () => {
       } as never);
 
       const petMock = makePetMock({ hasActivePet: false });
+      // P21-010：施放前即拒绝，下面的 castSkill 成功桩保留是为了证明「没走到施放」
       petMock.petStore.getSummonable.mockReturnValue([]);
 
       const result = await usePlayerSkill(
@@ -1151,6 +1178,65 @@ describe('usePlayerSkill - 玩家技能 Composable（QA-9）', () => {
 
       expect(result.success).toBe(false);
       expect(result.message).toContain('没有可召唤');
+    });
+
+    // P21-010：召唤的花费单源来自宠物表 cost（usePetAction.summon 内扣），
+    // 技能层既不得再判定一遍、也不得再扣一遍（修复前 hunter_summon_pet 写着 resourceCost:10，
+    // 召狼实扣 40 而日志只写 30）。夹具故意保留旧存档的历史 resourceCost 证明引擎侧兜住。
+    it('summon_pet 不承担技能层资源判定与扣除', async () => {
+      skillStoreMock.getSkill.mockReturnValue({
+        id: 'hunter_summon_pet', name: '召唤宠物',
+        specialAction: 'summon_pet', type: 'buff', effect: { type: 'buff', value: 0 },
+        resourceType: 'focus', resourceCost: 10,
+      } as never);
+      skillStoreMock.castSkill.mockResolvedValue({
+        success: true, type: 'buff', message: '使用了 召唤宠物',
+      } as never);
+
+      const petMock = makePetMock({ hasActivePet: false });
+      petMock.petStore.getSummonable.mockReturnValue([{ id: 'wolf', name: '荒野之狼' }]);
+      petMock.summon.mockReturnValue({ success: true, message: '召唤了 荒野之狼' });
+
+      // 集中值只有 5：按旧的 10 点门槛会被判「资源不足」，而宠物表口径下 wolf 的 cost 才作数
+      const focus = { type: 'focus', currentValue: 5, hasEnough: vi.fn(() => false), consume: vi.fn() };
+      const state = makeStateMock();
+      state.resourceSystems.value = [focus as never];
+
+      const result = await usePlayerSkill(
+        state, makeLogMock(), makeMockCtx(), makeInitiativeMock(), vi.fn(),
+        makeBossMock(), makeHelpersMock(), makePassiveMock(), petMock,
+      ).playerSkill('hunter_summon_pet');
+
+      expect(result.success).toBe(true);
+      expect(focus.hasEnough).not.toHaveBeenCalled();
+      expect(focus.consume).not.toHaveBeenCalled();
+      // 可召唤判定按宠物表 cost 过滤，读取的是当前集中值
+      expect(petMock.petStore.getSummonable).toHaveBeenCalledWith(5);
+    });
+
+    // P3-179 的「资源已消耗，结束回合作为惩罚」前提是技能层已扣过资源；
+    // P21-010 把特殊动作技能的价格归到宠物表后该前提不再成立，故拒绝必须发生在扣冷却与耗回合之前。
+    it('summon_pet 无宠物可召唤时不施放、不消耗回合', async () => {
+      const initiative = makeInitiativeMock();
+      skillStoreMock.getSkill.mockReturnValue({
+        id: 'hunter_summon_pet', name: '召唤宠物',
+        specialAction: 'summon_pet', type: 'buff', effect: { type: 'buff', value: 0 },
+      } as never);
+      skillStoreMock.castSkill.mockResolvedValue({
+        success: true, type: 'buff', message: '使用了 召唤宠物',
+      } as never);
+
+      const petMock = makePetMock({ hasActivePet: false });
+      petMock.petStore.getSummonable.mockReturnValue([]);
+
+      const result = await usePlayerSkill(
+        makeStateMock(), makeLogMock(), makeMockCtx(), initiative, vi.fn(),
+        makeBossMock(), makeHelpersMock(), makePassiveMock(), petMock,
+      ).playerSkill('hunter_summon_pet');
+
+      expect(result.success).toBe(false);
+      expect(skillStoreMock.castSkill).not.toHaveBeenCalled();
+      expect(initiative.endPlayerTurn).not.toHaveBeenCalled();
     });
 
     it('summon_pet 成功召唤时重建先攻并结束回合', async () => {

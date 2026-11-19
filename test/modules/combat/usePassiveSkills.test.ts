@@ -745,7 +745,7 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
 
     it('返回所有满足条件的 stat_modifier 被动', async () => {
       getPassivesByClassIdMock.mockReturnValue([
-        makePassive({ id: 's1', effect: { type: 'stat_modifier', target: 'self', stat: 'crit_damage', value: 0.5 } }),
+        makePassive({ id: 's1', effect: { type: 'stat_modifier', target: 'self', stat: 'crit_damage_multiplier', value: 0.5 } }),
         makePassive({ id: 's2', effect: { type: 'stat_modifier', target: 'self', stat: 'crit_chance', value: 0.1 } }),
       ]);
       const p = usePassiveSkills(makeStateMock(), makeLogMock(), makeMockCtx());
@@ -753,7 +753,7 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
 
       const mods = p.getStatModifiers();
       expect(mods).toHaveLength(2);
-      expect(mods).toContainEqual({ stat: 'crit_damage', value: 0.5 });
+      expect(mods).toContainEqual({ stat: 'crit_damage_multiplier', value: 0.5 });
       expect(mods).toContainEqual({ stat: 'crit_chance', value: 0.1 });
     });
 
@@ -761,7 +761,7 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
       getPassivesByClassIdMock.mockReturnValue([
         makePassive({
           id: 's1',
-          effect: { type: 'stat_modifier', target: 'self', stat: 'crit_damage', value: 0.5, condition: 'hp < 0.3' },
+          effect: { type: 'stat_modifier', target: 'self', stat: 'crit_damage_multiplier', value: 0.5, condition: 'hp < 0.3' },
         }),
         makePassive({
           id: 's2',
@@ -820,9 +820,11 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
       await p.loadPassives();
 
       // 目标 hp=10/100=0.1 < 0.2，条件满足
+      // P21-005：夹具沿用存档里的历史别名 `physical_attack`，断言列表下发的是**规范 key**
+      // （即别名归一确实发生），约束力强于原先「原样回显」的断言
       const mods = p.getStatModifiers('e1');
       expect(mods).toHaveLength(1);
-      expect(mods[0]).toEqual({ stat: 'physical_attack', value: 0.15 });
+      expect(mods[0]).toEqual({ stat: 'physical_attack_multiplier', value: 0.15 });
     });
 
     it('target_hp 条件：目标高血时不满足', async () => {
@@ -1170,6 +1172,240 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
         call => call[0] && typeof call[0] === 'object' && 'eventType' in call[0] && (call[0] as { eventType: string }).eventType === 'passive_effect' && typeof (call[0] as { message: string }).message === 'string' && (call[0] as { message: string }).message.startsWith('属性修正')
       );
       expect(statModCalls.length).toBe(0);
+    });
+  });
+
+  // -------------------- P21-006：状态型被动日志降噪 --------------------
+
+  describe('P21-006：低血状态型被动只在状态翻转时播报', () => {
+    /** 低血型减伤被动（战士钢铁意志同款配置） */
+    function ironWill(): PassiveSkill {
+      return makePassive({
+        id: 'warrior_iron_will',
+        name: '钢铁意志',
+        trigger: 'on_low_hp',
+        effect: { type: 'damage_reduction', target: 'self', value: 0.3, condition: 'hp < 0.3' },
+      });
+    }
+
+    /** 取全部日志文案 */
+    function messagesOf(log: { addCombatLog: ReturnType<typeof vi.fn> }): string[] {
+      return log.addCombatLog.mock.calls.map(c => String(c[0]?.message ?? ''));
+    }
+
+    it('低血期间反复触发只播一次，数值仍照常生效', async () => {
+      getPassivesByClassIdMock.mockReturnValue([ironWill()]);
+      const log = makeLogMock();
+      const p = usePassiveSkills(makeStateMock(), log, makeMockCtx());
+      await p.loadPassives();
+
+      characterMock.hp = 20; // 20/100 < 0.3
+      p.onDamaged(5);        // 第一次进入低血 → 播报
+      // 持久战：后续每次受击与每个玩家回合都会再检查一次（修复前每轮各产 2 条同文案日志）
+      p.onDamaged(3);
+      p.onDamaged(2);
+      p.onTurnStart();
+      p.onTurnStart();
+
+      const msgs = messagesOf(log);
+      expect(msgs.filter(m => m === '触发被动：钢铁意志')).toHaveLength(1);
+      expect(msgs.filter(m => m === '减伤生效：受到伤害 -30%')).toHaveLength(1);
+      // 降噪不等于降数值：减伤仍按条件实时可取
+      expect(p.getDamageReduction()).toBe(0.3);
+    });
+
+    it('脱离低血补一条结束日志，再次掉进低血时重新播报', async () => {
+      getPassivesByClassIdMock.mockReturnValue([ironWill()]);
+      const log = makeLogMock();
+      const p = usePassiveSkills(makeStateMock(), log, makeMockCtx());
+      await p.loadPassives();
+
+      characterMock.hp = 20;
+      p.onTurnStart();                       // 进入低血：播 1 次
+      characterMock.hp = 80;
+      p.onTurnStart();                       // 脱离低血：结束日志
+      expect(messagesOf(log).filter(m => m.includes('脱离低血状态：钢铁意志'))).toHaveLength(1);
+
+      characterMock.hp = 10;
+      p.onTurnStart();                       // 再进低血：重新播报
+      p.onTurnStart();
+      expect(messagesOf(log).filter(m => m === '触发被动：钢铁意志')).toHaveLength(2);
+    });
+
+    it('低血型 stat_modifier 词条同样只播一次', async () => {
+      getPassivesByClassIdMock.mockReturnValue([
+        makePassive({
+          id: 'hunter_survival_instinct',
+          name: '生存本能',
+          trigger: 'on_low_hp',
+          effect: { type: 'stat_modifier', target: 'self', stat: 'dodge_chance', value: 0.15, condition: 'hp < 0.3' },
+        }),
+      ]);
+      const log = makeLogMock();
+      const p = usePassiveSkills(makeStateMock(), log, makeMockCtx());
+      await p.loadPassives();
+
+      characterMock.hp = 20;
+      p.onDamaged(4);
+      p.onDamaged(4);
+      p.onTurnStart();
+
+      expect(messagesOf(log).filter(m => m === '触发被动：生存本能')).toHaveLength(1);
+      expect(messagesOf(log).filter(m => m.startsWith('属性修正：'))).toHaveLength(1);
+      // 词条本身照常下发给消费方
+      expect(p.getStatModifiers()).toEqual([{ stat: 'dodge_chance', value: 0.15 }]);
+    });
+
+    it('瞬时型效果不受降噪影响：每次触发都结算并播报', async () => {
+      getPassivesByClassIdMock.mockReturnValue([
+        makePassive({
+          id: 'death_knight_vampiric_blood',
+          name: '吸血之血',
+          trigger: 'on_low_hp',
+          effect: { type: 'heal', target: 'self', value: 0.08, condition: 'hp < 0.3' },
+        }),
+        makePassive({
+          id: 'mage_mana_surge',
+          name: '法力涌动',
+          trigger: 'on_turn_start',
+          effect: { type: 'stat_modifier', target: 'self', stat: 'mana_regen_percent', value: 0.05 },
+        }),
+      ]);
+      const log = makeLogMock();
+      const manaGrant = { grantFlat: vi.fn(), grantPercent: vi.fn() };
+      const p = usePassiveSkills(makeStateMock(), log, makeMockCtx(), manaGrant as never);
+      await p.loadPassives();
+
+      characterMock.hp = 20;
+      p.onDamaged(5);
+      p.onDamaged(5);
+      p.onTurnStart();
+
+      // 治疗型低血被动每次都真回血（本批只降噪日志，未改其结算口径），故日志也必须每次都播
+      expect(characterMock.receiveHeal).toHaveBeenCalledTimes(3);
+      expect(messagesOf(log).filter(m => m === '触发被动：吸血之血')).toHaveLength(3);
+      // 回蓝词条每回合一次结算 + 一次播报
+      expect(manaGrant.grantPercent).toHaveBeenCalledTimes(1);
+      expect(messagesOf(log).filter(m => m === '触发被动：法力涌动')).toHaveLength(1);
+    });
+
+    it('条件不成立时不再谎报「触发被动 / 减伤生效」（数值侧本就被条件过滤）', async () => {
+      getPassivesByClassIdMock.mockReturnValue([
+        makePassive({
+          id: 'warrior_iron_will',
+          name: '钢铁意志',
+          trigger: 'on_damaged',
+          effect: { type: 'damage_reduction', target: 'self', value: 0.3, condition: 'hp < 0.3' },
+        }),
+      ]);
+      const log = makeLogMock();
+      const p = usePassiveSkills(makeStateMock(), log, makeMockCtx());
+      await p.loadPassives();
+
+      characterMock.hp = 90; // 条件不成立
+      p.onDamaged(5);
+
+      expect(messagesOf(log)).toEqual([]);
+      expect(p.getDamageReduction()).toBe(0);
+    });
+
+    it('换场重新 loadPassives 后播报状态重置', async () => {
+      getPassivesByClassIdMock.mockReturnValue([ironWill()]);
+      const log = makeLogMock();
+      const p = usePassiveSkills(makeStateMock(), log, makeMockCtx());
+      await p.loadPassives();
+
+      characterMock.hp = 20;
+      p.onTurnStart();
+      await p.loadPassives(); // 新一场战斗
+      p.onTurnStart();
+
+      expect(messagesOf(log).filter(m => m === '触发被动：钢铁意志')).toHaveLength(2);
+    });
+  });
+
+  // -------------------- P21-005：词条通道接线 --------------------
+
+  describe('P21-005：mana_regen_percent 词条触发即入账', () => {
+    it('on_turn_start 经法力授予通道按最大法力百分比回蓝（法师法力涌动 / 牧师神圣冥想）', async () => {
+      getPassivesByClassIdMock.mockReturnValue([
+        makePassive({
+          id: 'mage_mana_surge',
+          trigger: 'on_turn_start',
+          effect: { type: 'stat_modifier', target: 'self', stat: 'mana_regen_percent', value: 0.05 },
+        }),
+      ]);
+      const manaGrant = { grantFlat: vi.fn(), grantPercent: vi.fn() };
+
+      const p = usePassiveSkills(makeStateMock(), makeLogMock(), makeMockCtx(), manaGrant as never);
+      await p.loadPassives();
+      p.onTurnStart();
+
+      // 修复前：stat_modifier 分支只写日志，5% 回蓝从未入账
+      expect(manaGrant.grantPercent).toHaveBeenCalledTimes(1);
+      expect(manaGrant.grantPercent).toHaveBeenCalledWith(0.05);
+      expect(manaGrant.grantFlat).not.toHaveBeenCalled();
+    });
+
+    it('未注入法力授予通道时经 errorReporter 上报，不静默丢弃', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      getPassivesByClassIdMock.mockReturnValue([
+        makePassive({
+          trigger: 'on_turn_start',
+          effect: { type: 'stat_modifier', target: 'self', stat: 'mana_regen_percent', value: 0.05 },
+        }),
+      ]);
+
+      const p = usePassiveSkills(makeStateMock(), makeLogMock(), makeMockCtx());
+      await p.loadPassives();
+      p.onTurnStart();
+
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+      expect(String(reportSpy.mock.calls[0][0])).toContain('mana_regen_percent');
+      reportSpy.mockRestore();
+    });
+
+    it('非法回蓝比例（0 / 负数 / NaN）不入账也不上报', async () => {
+      const manaGrant = { grantFlat: vi.fn(), grantPercent: vi.fn() };
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      getPassivesByClassIdMock.mockReturnValue([
+        makePassive({
+          trigger: 'on_turn_start',
+          effect: { type: 'stat_modifier', target: 'self', stat: 'mana_regen_percent', value: 0 },
+        }),
+      ]);
+
+      const p = usePassiveSkills(makeStateMock(), makeLogMock(), makeMockCtx(), manaGrant as never);
+      await p.loadPassives();
+      p.onTurnStart();
+
+      expect(manaGrant.grantPercent).not.toHaveBeenCalled();
+      expect(reportSpy).not.toHaveBeenCalled();
+      reportSpy.mockRestore();
+    });
+  });
+
+  describe('P21-005：getStatModifiers 按登记表过滤并归一 key', () => {
+    it('已登记词条以规范 key 下发，历史别名归一，未登记 / 瞬时型词条不进列表', async () => {
+      getPassivesByClassIdMock.mockReturnValue([
+        // 存档里的旧写法 → 应归一为规范 key 后下发（否则老存档词条依旧无效）
+        makePassive({ id: 'legacy', effect: { type: 'stat_modifier', target: 'self', stat: 'physical_defense', value: 0.1 } }),
+        makePassive({ id: 'dodge', effect: { type: 'stat_modifier', target: 'self', stat: 'dodge_chance', value: 0.1 } }),
+        makePassive({ id: 'heal', effect: { type: 'stat_modifier', target: 'self', stat: 'heal_bonus_multiplier', value: 0.15 } }),
+        // 瞬时型：触发时已结算，不应出现在修正列表里
+        makePassive({ id: 'regen', effect: { type: 'stat_modifier', target: 'self', stat: 'mana_regen_percent', value: 0.05 } }),
+        // 未登记 key：无消费方，不进列表（由 DEV 校验点名，而非静默混入）
+        makePassive({ id: 'dead', effect: { type: 'stat_modifier', target: 'self', stat: 'max_mana_multiplier', value: 0.1 } }),
+      ]);
+
+      const p = usePassiveSkills(makeStateMock(), makeLogMock(), makeMockCtx());
+      await p.loadPassives();
+
+      expect(p.getStatModifiers()).toEqual([
+        { stat: 'physical_defense_multiplier', value: 0.1 },
+        { stat: 'dodge_chance', value: 0.1 },
+        { stat: 'heal_bonus_multiplier', value: 0.15 },
+      ]);
     });
   });
 

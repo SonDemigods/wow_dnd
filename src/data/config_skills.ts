@@ -706,7 +706,9 @@ export const CLASS_ABILITIES: { class_id: string; skills: Skill[] }[] = [
       icon: 'game-icons:paw-front',
       description: '召唤一只已驯服的野兽宠物协助战斗（集中值消耗依宠物类型而定）',
       resourceType: 'focus',
-      resourceCost: 10,
+      // P21-010：特殊动作技能自身不定价，召唤的花费由宠物表 cost 单源决定
+      //（原 10 与宠物 cost 叠加，召狼实扣 40 而日志只写 30）
+      resourceCost: 0,
       type: 'buff',
       effect: { type: 'buff', value: 0 },
       unlockLevel: 1,
@@ -720,7 +722,8 @@ export const CLASS_ABILITIES: { class_id: string; skills: Skill[] }[] = [
       icon: 'game-icons:hole',
       description: '解散当前激活的野兽宠物，使其返回野兽之地',
       resourceType: 'focus',
-      resourceCost: 8,
+      // P21-010：解散分文不取（召唤时已按宠物表 cost 付过一次），特殊动作技能自身不定价
+      resourceCost: 0,
       type: 'buff',
       effect: { type: 'buff', value: 0 },
       unlockLevel: 1,

@@ -277,7 +277,8 @@ describe('rogue 被动数据完整性', () => {
     expect(masterAssassin).toBeDefined();
     expect(masterAssassin!.effect.condition).toBe('target_hp < 0.2');
     expect(masterAssassin!.effect.value).toBe(0.15);
-    expect(masterAssassin!.effect.stat).toBe('physical_attack');
+    // P21-005：词条 key 统一为引擎登记的规范写法（旧名 physical_attack 仅作存档别名）
+    expect(masterAssassin!.effect.stat).toBe('physical_attack_multiplier');
     expect(masterAssassin!.effect.type).toBe('stat_modifier');
   });
 

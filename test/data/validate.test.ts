@@ -9,13 +9,25 @@
  * 2. validateItemSets —— 套装 ID 唯一性 + parts 槽位不重复 + bonusTiers 门槛严格递增（P15-219）
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { validateLocationData, validateQuestData, validateItemSets, validateItemRefs, validateTalentAndClassRefs, validateQuestLocationRefs } from '@/data/validate';
+import { validateLocationData, validateQuestData, validateItemSets, validateItemRefs, validateTalentAndClassRefs, validateQuestLocationRefs, validateSpecialActionSkillCost } from '@/data/validate';
 import { LOCATIONS } from '@/data/config_locations';
 import { MOBS } from '@/data/config_mobs';
 import { BOSSES } from '@/data/config_bosses';
 import { QUESTS } from '@/data/config_quests';
 import { LOOT_ITEMS } from '@/data/config_items';
 import { SET_DEFINITIONS } from '@/data/config_set_definitions';
+
+// P21-010：召唤 / 解散这类特殊动作技能自身不定价（价格由宠物表 cost 单源决定），
+// 配置里再写 resourceCost 就是双重计费，且旧存档不会吃到配置改动，只能靠这道闸拦回写。
+describe('validateSpecialActionSkillCost 特殊动作技能不承担技能层价格', () => {
+  it('现存特殊动作技能全部不定价且无错误上报', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const count = validateSpecialActionSkillCost();
+    expect(errSpy).not.toHaveBeenCalled();
+    expect(count).toBe(2); // hunter_summon_pet + hunter_dismiss_pet
+    errSpy.mockRestore();
+  });
+});
 
 describe('validateLocationData 地点数据引用完整性校验', () => {
   it('返回值在合理范围内（0 ~ LOCATIONS.length）', () => {

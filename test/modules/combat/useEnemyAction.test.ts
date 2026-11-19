@@ -346,12 +346,34 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
 
       // 减伤改由管线阶段 2.5 结算（护盾之前）：行动层只负责把比例下发，
       // 不得再在管线之外二次削减（否则护盾按未减伤伤害被消耗，见 P21-004）
+      // P21-005：同一入参对象新增 statDefenseMultiplier（防御词条倍率），
+      // 本用例无防御词条被动，故断言为中性值 1（断言项数不减，仅新增一项）
       expect(vi.mocked(processDamagePipeline).mock.calls[0]?.[9]).toEqual({
         formDefenseMultiplier: 1,
+        statDefenseMultiplier: 1,
         damageReduction: 0.2,
       });
       expect(result.actualDamage).toBe(100);
       expect(ctx.character.takeDamage).toHaveBeenCalledWith(100);
+    });
+
+    it('防御词条按伤害类型合成 statDefenseMultiplier 交给管线（P21-005）', () => {
+      pipeResultMock.finalDamage = 20;
+      pipeResultMock.absorbed = 0;
+      const passive = makePassiveMock();
+      passive.getStatModifiers.mockReturnValue([
+        { stat: 'physical_defense_multiplier', value: 0.15 },
+        { stat: 'magic_defense_multiplier', value: 0.2 },
+      ]);
+      const action = useEnemyAction(makeStateMock(), makeLogMock(), makeMockCtx(), passive);
+      vi.mocked(processDamagePipeline).mockClear();
+
+      action.applyEnemyDamageToPlayer(makeEnemy({ id: 'e1' }), 30);
+      action.applyEnemyDamageToPlayer(makeEnemy({ id: 'e1' }), 30, undefined, 'magic');
+
+      // 物理伤害只读物防词条（德鲁伊厚皮 +15%），魔法伤害只读魔防词条（牧师暗影防护 +15%→此处 0.2）
+      expect(vi.mocked(processDamagePipeline).mock.calls[0]?.[9]?.statDefenseMultiplier).toBeCloseTo(1.15, 10);
+      expect(vi.mocked(processDamagePipeline).mock.calls[1]?.[9]?.statDefenseMultiplier).toBeCloseTo(1.2, 10);
     });
 
     it('护盾吸收时日志包含"护盾吸收"字样', () => {
@@ -434,6 +456,20 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
       const logCall = log.addCombatLog.mock.calls[0][0];
       expect(logCall.eventType).toBe('combat_miss');
       expect(logCall.isDodge).toBe(true);
+    });
+
+    it('闪避概率 = 面板 dodgeChance + 被动 dodge_chance 词条（P21-005）', () => {
+      vi.mocked(rollDodge).mockReturnValue(false);
+      const passive = makePassiveMock();
+      passive.getStatModifiers.mockReturnValue([{ stat: 'dodge_chance', value: 0.15 }]);
+      const ctx = makeMockCtx();
+      ctx.character.attributes = { dodgeChance: 6 } as never;
+      const action = useEnemyAction(makeStateMock(), makeLogMock(), ctx, passive);
+
+      action.enemyBasicAttack(makeEnemy({ id: 'e1' }));
+
+      // 修复前此处恒为 6/100，盗贼闪避大师 / 武僧醉拳大师 / 猎人生存本能三条被动零消费方
+      expect(vi.mocked(rollDodge)).toHaveBeenCalledWith(0.21);
     });
 
     it('闪避时不调用 character.takeDamage', () => {

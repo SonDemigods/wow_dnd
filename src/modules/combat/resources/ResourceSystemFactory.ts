@@ -11,7 +11,7 @@ import { EnergySystem } from './EnergySystem';
 import { ComboPointSystem } from './ComboPointSystem';
 import { SoulShardSystem } from './SoulShardSystem';
 import { ChiSystem } from './ChiSystem';
-import { FocusSystem } from './FocusSystem';
+import { FocusSystem, FOCUS_INITIAL_VALUE } from './FocusSystem';
 import { HolyPowerSystem } from './HolyPowerSystem';
 import { RunicPowerSystem } from './RunicPowerSystem';
 import { RuneSystem } from './RuneSystem';
@@ -74,8 +74,8 @@ export class ResourceSystemFactory {
         return [new EnergySystem(100), new ChiSystem(0)];
 
       case 'hunter':
-        // 猎人：集中值
-        return [new FocusSystem(100)];
+        // 猎人：集中值（P21-050：起手 70 而非满值，给「集中值掌控」被动留出 30 点缺口）
+        return [new FocusSystem(FOCUS_INITIAL_VALUE)];
 
       case 'paladin':
         // 圣骑士：神圣（辅助资源）+ MP（主资源，生成器技能积攒 holy_power）

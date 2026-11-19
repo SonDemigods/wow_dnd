@@ -100,9 +100,15 @@ describe('hunter 技能数据完整性', () => {
       });
     });
 
-    it('所有技能 resourceCost ∈ [8, 25]', () => {
+    // P21-010：特殊动作技能（召唤 / 解散宠物）自身不定价，价格由宠物表 cost 单源决定，
+    // 故把它们从 [8,25] 价格带里单独拆出来钉成 0；其余技能的价格带原样保留（约束未放宽）。
+    it('定价技能 resourceCost ∈ [8, 25]，特殊动作技能必须为 0', () => {
       hunterSkills.forEach(s => {
         expect(s.resourceCost, `技能 ${s.id} 应有 resourceCost`).toBeDefined();
+        if (s.specialAction) {
+          expect(s.resourceCost, `特殊动作技能 ${s.id} 不得承担技能层价格`).toBe(0);
+          return;
+        }
         expect(s.resourceCost!).toBeGreaterThanOrEqual(8);
         expect(s.resourceCost!).toBeLessThanOrEqual(25);
       });
@@ -192,6 +198,8 @@ describe('hunter 技能数据完整性', () => {
       expect(summon).toBeDefined();
       expect(summon!.specialAction).toBe('summon_pet');
       expect(summon!.type).toBe('buff');
+      // P21-010：特殊动作技能自身不定价，召唤花费由宠物表 cost 单源决定
+      expect(summon!.resourceCost).toBe(0);
     });
 
     it('hunter_dismiss_pet 配置 specialAction=dismiss_pet', () => {
@@ -296,7 +304,7 @@ describe('hunter 被动数据完整性', () => {
     expect(killInstinct).toBeDefined();
     expect(killInstinct!.effect.condition).toBe('target_hp < 0.2');
     expect(killInstinct!.effect.value).toBe(0.15);
-    expect(killInstinct!.effect.stat).toBe('physical_attack');
+    expect(killInstinct!.effect.stat).toBe('physical_attack_multiplier');
     expect(killInstinct!.effect.type).toBe('stat_modifier');
   });
 });

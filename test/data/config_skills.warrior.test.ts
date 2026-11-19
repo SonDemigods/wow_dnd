@@ -213,7 +213,8 @@ describe('warrior 被动数据完整性', () => {
     expect(executeInstinct).toBeDefined();
     expect(executeInstinct!.effect.condition).toBe('target_hp < 0.2');
     expect(executeInstinct!.effect.value).toBe(0.15);
-    expect(executeInstinct!.effect.stat).toBe('physical_attack');
+    // P21-005：词条 key 统一为引擎登记的规范写法（旧名 physical_attack 仅作存档别名）
+    expect(executeInstinct!.effect.stat).toBe('physical_attack_multiplier');
     expect(executeInstinct!.effect.type).toBe('stat_modifier');
   });
 });

@@ -15,6 +15,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { ResourceSystemFactory } from '@/modules/combat/resources/ResourceSystemFactory';
+import { CLASS_PASSIVES } from '@/data/config_class_passives'; // P21-050：起手缺口需容得下起手型资源被动
 
 describe('ResourceSystemFactory 全职业映射', () => {
   it('warrior 返回 [RageSystem]，replacesMana 为 true', () => {
@@ -49,9 +50,27 @@ describe('ResourceSystemFactory 全职业映射', () => {
     const systems = ResourceSystemFactory.create('hunter');
     expect(systems).toHaveLength(1);
     expect(systems[0].type).toBe('focus');
-    expect(systems[0].currentValue).toBe(100);
+    // P21-050：起手 70（原 100 会把起手型集中值被动钳成 0）
+    expect(systems[0].currentValue).toBe(70);
     expect(systems[0].maxValue).toBe(100);
     expect(ResourceSystemFactory.replacesMana('hunter')).toBe(true);
+  });
+
+  // P21-050：起手型资源被动（on_combat_start + resource_gen）必须落在系统的起手缺口之内，
+  // 否则授予被 maxValue 静默吞掉（原缺陷：满值起手 + 集中值掌控 30 = 永远不生效）。
+  it('hunter 起手缺口容得下「集中值掌控」的授予量（P21-050 防回归）', () => {
+    const systems = ResourceSystemFactory.create('hunter');
+    const focus = systems[0]!;
+    const mastery = CLASS_PASSIVES.find(p => p.id === 'hunter_focus_mastery');
+    expect(mastery).toBeDefined();
+    expect(mastery!.trigger).toBe('on_combat_start');
+    expect(mastery!.effect.type).toBe('resource_gen');
+    expect(mastery!.effect.stat).toBe('focus');
+    expect(focus.maxValue - focus.currentValue).toBeGreaterThanOrEqual(mastery!.effect.value);
+
+    // 授予必须真的落地（不再被上限钳成 0）
+    focus.grant(mastery!.effect.value);
+    expect(focus.currentValue).toBe(100);
   });
 
   it('paladin 返回 [HolyPowerSystem]，replacesMana 为 false', () => {

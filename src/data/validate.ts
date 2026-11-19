@@ -22,6 +22,12 @@ import { CLASSES } from './config_classes';
 // P20-036：buffs 合法性改走单一来源的类型守卫，不再在校验器里另立一份清单（深路径 import，
 // 该模块零依赖不构成模块环；不走 @/modules/combat 桶文件以免把战斗运行时拉进 data 层）
 import { isEffectType } from '@/modules/combat/effects/effect-type';
+// P21-005：被动 stat_modifier 词条 key 必须落在引擎消费表内（单源判据同 P20-036）
+import {
+  STAT_MOD_CONSUMER,
+  STAT_MOD_UNWIRED,
+  normalizeStatModKey,
+} from '@/modules/combat/effects/statModifierKeys';
 import { COLLECT_TARGET_MAX_BOSS_BATTLES, ENEMY_SKILL_PHASE_MULTIPLIER_MAX } from '@/config/combat';
 
 /**
@@ -1008,6 +1014,103 @@ export function validateNumericBands(): number {
   return validCount;
 }
 
+/**
+ * 校验被动 `stat_modifier` 的词条 key 是否被引擎消费（P21-005）
+ *
+ * 病理：被动效果 `stat` 是自由字符串，而消费方（伤害管线 / 暴击 / 闪避 / 治疗 / 法力）
+ * 各自只认自己硬编码的几个 key。写了没人认识的 key **不会报错、不会告警**，
+ * 玩家侧表现为「被动栏挂着、日志播『触发被动』，数值分毫未动」——
+ * 本轮排查时 32 条 `stat_modifier` 里有 15 条属此类。
+ *
+ * 判据（与 P20-036「配置 key 必须落在引擎白名单内」同族）：
+ * - key 归一（`normalizeStatModKey`，兼容 IndexedDB 里的历史别名）后落在
+ *   `STAT_MOD_CONSUMER` 键集内 → 计为有效；
+ * - 落在 `STAT_MOD_UNWIRED`（已登记但缺层未接线）→ **告警**并单列，不混进错误数，
+ *   由测试钉住该集合不得长大；
+ * - 其余（拼错 / 新增无人消费的词条）→ **错误**。
+ *
+ * @returns 已接线的词条条数
+ */
+export function validatePassiveStatKeys(): number {
+  const errors: string[] = [];
+  const pending: string[] = [];
+  let validCount = 0;
+
+  for (const passive of CLASS_PASSIVES) {
+    if (passive.effect.type !== 'stat_modifier') continue;
+    const stat = passive.effect.stat;
+    const canonical = normalizeStatModKey(stat);
+    if (canonical !== undefined && Object.prototype.hasOwnProperty.call(STAT_MOD_CONSUMER, canonical)) {
+      validCount++;
+      continue;
+    }
+    const label = `被动 ${passive.id} (${passive.name}) 的词条 stat="${stat ?? '<未声明>'}"`;
+    if (canonical !== undefined && Object.prototype.hasOwnProperty.call(STAT_MOD_UNWIRED, canonical)) {
+      pending.push(`${label} 已登记为「未接线」：${STAT_MOD_UNWIRED[canonical]}`);
+    } else {
+      errors.push(`${label} 无任何消费方（已接线 key：${Object.keys(STAT_MOD_CONSUMER).join(' / ')}）`);
+    }
+  }
+
+  if (errors.length > 0) {
+    console.error(`[数据校验] 被动词条存在 ${errors.length} 处无人消费:`);
+    errors.forEach(e => console.error(`  - ${e}`));
+  }
+  if (pending.length > 0) {
+    console.warn(`[数据校验] 被动词条存在 ${pending.length} 处「已登记未接线」:`);
+    pending.forEach(e => console.warn(`  - ${e}`));
+  }
+  if (errors.length === 0 && pending.length === 0) {
+    console.log(`[数据校验] 被动词条校验通过：${validCount} 条 stat_modifier 均有消费方`);
+  }
+
+  return validCount;
+}
+
+/**
+ * 校验特殊动作技能不承担技能层价格（P21-010）
+ *
+ * 判据：带 `specialAction`（召唤 / 解散宠物）的技能，其 `resourceCost` 必须为 0。
+ * 这类技能的实际花费由它所操作的对象单源决定（宠物表 `cost`，在 `usePetAction.summon`
+ * 成功后扣除），技能层再写一份就是双重计费：修复前 `hunter_summon_pet` 写着 10，
+ * 召狼实扣 40（10 + 30）而日志只写 30，与技能描述「集中值消耗依宠物类型而定」矛盾。
+ *
+ * 引擎侧（`usePlayerSkill.playerSkill`）对这类技能一律不作技能层资源判定、不作扣除，
+ * 因此本校验拦的是「配置又悄悄写回一个价格」——那种写法在旧存档上不会生效，
+ * 只会让面板显示的价格与实付不一致。
+ *
+ * @returns 合规的特殊动作技能条数
+ */
+export function validateSpecialActionSkillCost(): number {
+  const errors: string[] = [];
+  let validCount = 0;
+
+  for (const group of CLASS_ABILITIES) {
+    for (const skill of group.skills) {
+      const action = (skill as { specialAction?: string }).specialAction;
+      if (!action) continue;
+      const cost = (skill as { resourceCost?: number }).resourceCost ?? 0;
+      if (cost > 0) {
+        errors.push(
+          `技能 ${skill.id} (${skill.name}) 是特殊动作技能（${action}）却写着 resourceCost=${cost}，`
+          + `会与宠物表 cost 双重计费，须归 0`,
+        );
+      } else {
+        validCount++;
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    console.error(`[数据校验] 特殊动作技能存在 ${errors.length} 处技能层价格:`);
+    errors.forEach(e => console.error(`  - ${e}`));
+  } else {
+    console.log(`[数据校验] 特殊动作技能校验通过：${validCount} 条自身均不定价（价格由宠物表 cost 单源决定）`);
+  }
+
+  return validCount;
+}
+
 // 开发环境自动执行校验（生产环境构建时 import.meta.env.DEV 为 false，整段会被 tree-shaking）
 if (import.meta.env.DEV) {
   validateLocationData();
@@ -1028,4 +1131,8 @@ if (import.meta.env.DEV) {
   validateBossMechanicCombos();
   // P20-033①：敌方治疗技能的配置与治疗口径一致性
   validateEnemyHealSkills();
+  // P21-005：被动词条 key 必须被引擎消费（曾有 15 条词条静默无效）
+  validatePassiveStatKeys();
+  // P21-010：特殊动作技能自身不定价（价格由宠物表 cost 单源决定）
+  validateSpecialActionSkillCost();
 }

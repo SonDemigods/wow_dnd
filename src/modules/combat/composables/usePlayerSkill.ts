@@ -31,6 +31,8 @@ import {
   getEffectTypeName,
 } from '../effects';
 import { rollPlayerCrit } from './helpers/critCalc';
+// P21-005：被动治疗加成词条（heal_bonus_multiplier）并入治疗乘区
+import { extractHealBonusPoints } from '../effects';
 // P14-010 修复：使用共享资源检查/消耗辅助函数，消除与 combat/store.ts 的重复实现
 import { hasEnoughSkillResource, consumeSkillResourceBySystems } from '../resources';
 // P15-411 修复：施放前向 skill 层注入资源判定，使 canCastSkill 的资源校验不再是生产死分支
@@ -95,6 +97,21 @@ export function usePlayerSkill(
   const { applySkillBuffs, applyDebuffToEnemy, applySkillDispel } = helpers;
 
   /**
+   * 当前资源下可召唤的宠物清单（P21-010）
+   *
+   * P9-011：宠物系统 owner 决定资源类型（术士灵魂碎片 / 猎人集中值），不硬编码 focus。
+   * 可召唤与否只看宠物表 `cost`（`petStore.getSummonable` 按 cost ≤ 当前资源筛），
+   * 施放前的可行性判定与施放后的取用必须同一个口径，否则会出现
+   * 「判定放行、取用落空」或「判定拦人、实际付得起」。
+   */
+  function getSummonableByPetCost() {
+    const owner = pet.petStore.currentOwner;
+    const resourceType = owner === 'warlock' ? 'soul_shard' : 'focus';
+    const currentAmount = resourceSystems.value.find(sys => sys.type === resourceType)?.currentValue ?? 0;
+    return pet.petStore.getSummonable(currentAmount);
+  }
+
+  /**
    * 玩家使用技能
    * @param skillId - 技能 ID
    */
@@ -102,6 +119,19 @@ export function usePlayerSkill(
     const skill = ctx.skill.getSkill(skillId);
     // P18-004：天赋资源消耗减免的唯一起点，前置校验与实际扣除共用同一取值
     const costReduction = ctx.talent.resourceCostReduction ?? 0;
+
+    /**
+     * P21-010：特殊动作技能（召唤 / 解散）不承担技能层价格
+     *
+     * 召唤的实际花费由宠物表 `cost` 单源决定（`usePetAction.summon` 成功后按 `petDef.cost` 扣），
+     * 解散则分文不取（价格已在召唤时付掉）。修复前 `hunter_summon_pet` 还额外写着
+     * `resourceCost: 10`，于是召狼实扣 40 集中值（10 + 30）而日志只写 30，
+     * 与技能描述「集中值消耗依宠物类型而定」直接矛盾。
+     *
+     * 数据表已把这两条 `resourceCost` 归 0，但技能模板整行 seed 进 IndexedDB、
+     * 补种是「存在即跳过」的幂等语义，改配置不回灌既有存档 —— 规则必须由引擎自己守住。
+     */
+    const isSpecialAction = skill?.specialAction !== undefined;
 
     // P3-156 M4-4：需要激活宠物才能施放的技能（如 hunter_kill_command）
     // 无激活宠物时直接拒绝，不消耗资源与回合
@@ -121,6 +151,13 @@ export function usePlayerSkill(
     }
     if (skill?.specialAction === 'dismiss_pet' && !pet.petStore.hasActivePet) {
       return { success: false, type: 'skill', message: '当前没有激活的召唤物！' };
+    }
+
+    // P21-010：召唤的花费既然全部来自宠物表，「资源够不够召唤」就只能按宠物表的 cost 判，
+    // 且必须在 castSkill 之前判 —— 否则冷却白扣、回合白废
+    //（P3-179「资源已消耗，结束回合作为惩罚」的前提在技能层归 0 后不再成立）。
+    if (skill?.specialAction === 'summon_pet' && getSummonableByPetCost().length === 0) {
+      return { success: false, type: 'skill', message: '没有可召唤的宠物（资源不足或未解锁）！' };
     }
 
     // P20-001 修复：指向敌人的单体伤害技能，施放前（未扣资源/冷却、未消耗回合）先校验目标存活，
@@ -153,7 +190,7 @@ export function usePlayerSkill(
     // P14-010 修复：委托共享辅助函数，消除与 combat/store.ts 的重复实现
     // P18-004 修复：必须与下方扣除、castSkill 内部校验同按天赋减免后的折后消耗判定；
     // 此前省略第 3 参等价按原价判定，导致「折后刚好够用」的临界资源被误判资源不足而拦截。
-    if (skill && !hasEnoughSkillResource(resourceSystems.value, skill, costReduction)) {
+    if (skill && !isSpecialAction && !hasEnoughSkillResource(resourceSystems.value, skill, costReduction)) {
       return {
         success: false,
         type: 'skill',
@@ -180,6 +217,8 @@ export function usePlayerSkill(
     // resourceCost / scalingResource 校验真正生效（原为生产死分支）；施放结束后立即清除，
     // 避免战斗外的施放路径沿用到已销毁的资源系统。
     setSkillResourceChecker((resourceType, cost) => {
+      // P21-010：特殊动作技能不承担技能层价格（旧存档模板可能仍写着 resourceCost）
+      if (isSpecialAction) return true;
       const sys = resourceSystems.value.find(s => s.type === resourceType);
       return sys ? sys.hasEnough(cost) : true;
     });
@@ -201,7 +240,9 @@ export function usePlayerSkill(
     // BIZ-10：消耗专属资源（MP 已由 castSkill 内部消耗）
     // P14-010 修复：委托共享辅助函数
     // T1-3：按天赋资源消耗减免折减
-    if (skill) {
+    // P21-010：特殊动作技能不在此扣资源（召唤的花费由宠物表 cost 在 usePetAction.summon 内扣，
+    // 在此再扣一次就是双重计费）
+    if (skill && !isSpecialAction) {
       consumeSkillResourceBySystems(resourceSystems.value, skill, costReduction);
     }
 
@@ -228,12 +269,8 @@ export function usePlayerSkill(
     // P3-156 M4-4：特殊动作技能（召唤/解散宠物）
     // 此类技能不走伤害/buff/heal 分支，独立处理后直接结束回合
     if (skill?.specialAction === 'summon_pet') {
-      // P9-011 修复：根据宠物系统 owner 查找对应资源类型，不再硬编码 focus
-      const owner = pet.petStore.currentOwner;
-      const resourceType = owner === 'warlock' ? 'soul_shard' : 'focus';
-      const resourceSys = resourceSystems.value.find(sys => sys.type === resourceType);
-      const currentAmount = resourceSys?.currentValue ?? 0;
-      const summonable = pet.petStore.getSummonable(currentAmount);
+      // P21-010：清单与施放前的可召唤判定同一个口径（价格单源＝宠物表 cost）
+      const summonable = getSummonableByPetCost();
       if (summonable.length === 0) {
         // P3-179：MP 已消耗，结束回合作为惩罚
         initiative.endPlayerTurn();
@@ -738,13 +775,16 @@ export function usePlayerSkill(
       const healBonus = ctx.character.attributes.healBonus ?? 0;
       // P14-307：套装治疗加成（加性小数 0.10 = +10%，转换为百分点与 healBonus 同口径）
       const setHealBonus = (setBonusHooks?.setBonusModifiers.value.healBonus ?? 0) * 100;
+      // P21-005：被动治疗加成词条（heal_bonus_multiplier，牧师「信仰」+15%）
+      // 换算与套装侧同口径（×100 转百分点），三者并入同一治疗乘区，修复前该词条零消费方
+      const passiveHealBonus = extractHealBonusPoints(statModifiers);
       const { isCrit: healCrit, multiplier: healCritMultiplier } = rollPlayerCrit(ctx.character.attributes, undefined, statModifiers);
       // T1-1（升级方案）：回退 P4-017 —— 治疗不再吃天赋伤害倍率，
       // 治疗加成走 healing_multiplier 专乘区（castSkill 的 health_restore 分支已应用）；
       // P12-006：形态 damageMultiplier 仍对治疗生效（德鲁伊树形态）
       const formDmgMult = ctx.form.damageMultiplier;
       const preHeal = Math.floor(result.heal * formDmgMult);
-      const finalHeal = Math.floor(preHeal * (1 + (healBonus + setHealBonus) / HEAL_BONUS_DIVISOR) * healCritMultiplier);
+      const finalHeal = Math.floor(preHeal * (1 + (healBonus + setHealBonus + passiveHealBonus) / HEAL_BONUS_DIVISOR) * healCritMultiplier);
       // mana_restore 的 MP 已在 castSkill 中恢复，此处仅对 health_restore 调用 receiveHeal
       if (!isManaRestore) {
         ctx.character.receiveHeal(finalHeal);

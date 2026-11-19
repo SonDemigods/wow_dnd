@@ -57,5 +57,20 @@ export type { StatModifierEntry } from './pipeline';
 // P21-004：护盾前减伤入参类型
 export type { DefenderPreShieldModifiers } from './pipeline';
 
+// P21-005：stat_modifier 词条 key 单源登记表（key 常量 / 消费方表 / 各通道提取函数）
+export {
+  STAT_MOD_KEY,
+  STAT_MOD_CONSUMER,
+  STAT_MOD_UNWIRED,
+  STAT_MOD_ALIAS,
+  normalizeStatModKey,
+  SUPPORTED_STAT_MOD_KEYS,
+  isSupportedStatModKey,
+  isModifierListStatModKey,
+  extractDefenseStatMultiplier,
+  extractDodgeChancePoints,
+  extractHealBonusPoints,
+} from './statModifierKeys';
+
 // 处理器注册
 export { createDefaultRegistry } from './handlers/index';

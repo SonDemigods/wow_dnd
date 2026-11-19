@@ -102,6 +102,27 @@ describe('applyDefenderPreShieldModifiers：护盾前减伤纯函数（P21-004�
     expect(applyDefenderPreShieldModifiers(70, { positionMultiplier: 0 })).toBe(0);
   });
 
+  // ===== P21-005：防御词条倍率（physical/magic_defense_multiplier）接入同一阶段 =====
+
+  it('防御词条倍率按除法口径逐步取整（防御力 +15% → floor(70/1.15)）', () => {
+    expect(applyDefenderPreShieldModifiers(70, { statDefenseMultiplier: 1.15 })).toBe(60);
+    expect(applyDefenderPreShieldModifiers(70, { statDefenseMultiplier: 1 })).toBe(70);
+  });
+
+  it('四类修正按「形态 → 防御词条 → 被动减伤 → 站位」逐步取整', () => {
+    // floor(70/1.3)=53 → floor(53/1.15)=46 → floor(46×0.8)=36 → floor(36×0.8)=28
+    expect(applyDefenderPreShieldModifiers(70, {
+      formDefenseMultiplier: 1.3, statDefenseMultiplier: 1.15, damageReduction: 0.2, positionMultiplier: 0.8,
+    })).toBe(28);
+  });
+
+  it('非法防御词条倍率（0 / 负数 / NaN / Infinity）兜底为无修正', () => {
+    expect(applyDefenderPreShieldModifiers(70, { statDefenseMultiplier: 0 })).toBe(70);
+    expect(applyDefenderPreShieldModifiers(70, { statDefenseMultiplier: -1.15 })).toBe(70);
+    expect(applyDefenderPreShieldModifiers(70, { statDefenseMultiplier: Number.NaN })).toBe(70);
+    expect(applyDefenderPreShieldModifiers(70, { statDefenseMultiplier: Number.POSITIVE_INFINITY })).toBe(70);
+  });
+
   it('三类修正按「形态 → 被动 → 站位」逐步取整，不合并取整', () => {
     // floor(70/1.3)=53 → floor(53×0.8)=42 → floor(42×0.8)=33
     expect(applyDefenderPreShieldModifiers(70, {
@@ -155,12 +176,24 @@ describe('processDamagePipeline 阶段 2.5：护盾按减伤后的伤害结算�
     expect(r.finalDamage).toBe(6);
   });
 
+  it('P21-005 防御词条同样先于护盾：+15% 防御使进入盾结算的伤害降到 60', () => {
+    const defender = shieldContainer(50);
+    const r = run(defender, { statDefenseMultiplier: 1.15 });
+    // floor(70/1.15)=60 → 吸收 50 + 造成 10（修复前该词条无任何消费方，仍是吸收 50 + 造成 20）
+    expect(r.actualDamage).toBe(60);
+    expect(r.absorbed).toBe(50);
+    expect(r.finalDamage).toBe(10);
+    expect(defender.effects[0]?.value).toBe(0);
+  });
+
   it('守恒不变量：任意修正组合下 吸收 + 最终 === 进入护盾结算的伤害', () => {
     const combos = [
       undefined,
       { formDefenseMultiplier: 1.3 },
       { damageReduction: 0.2 },
       { positionMultiplier: 0.8 },
+      { statDefenseMultiplier: 1.15 },
+      { formDefenseMultiplier: 1.3, statDefenseMultiplier: 1.15, damageReduction: 0.2 },
       { formDefenseMultiplier: 1.3, damageReduction: 0.2, positionMultiplier: 0.8 },
       { formDefenseMultiplier: 0.9, damageReduction: 0.95 },
     ] as const;

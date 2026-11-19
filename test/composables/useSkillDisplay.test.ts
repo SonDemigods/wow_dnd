@@ -16,7 +16,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { useSkillDisplay } from '@/composables/useSkillDisplay';
-import { calculateSkillDamage, type Skill } from '@/modules/skill';
+import { calculateSkillDamage, calculateBuffValue, type Skill } from '@/modules/skill';
 import { useCombatStore } from '@/modules/combat/store';
 import type { ResourceSystem } from '@/modules/combat/resources/types';
 import { createTestPinia } from '../utils/setup';
@@ -265,6 +265,40 @@ describe('useSkillDisplay - 技能展示工具函数', () => {
         ],
       });
       expect(getSkillEffectText(skill)).toBe('反伤 +8 (3回合)，防御姿态 (2回合)');
+    });
+
+    /**
+     * P21-011：增益 / 减益数值原先直接输出配置原值，而施放侧走
+     * `calculateBuffValue(b, 有效属性, skill.rank)`（属性加成 + 技能等级缩放）。
+     */
+    it('P21-011：传入 stats 时增益数值与 calculateBuffValue 同口径（含等级缩放）', () => {
+      const stats = { str: 10, dex: 10, con: 10, int: 10, wis: 20, cha: 10 };
+      const buff = { type: 'attack_up', value: 12, turns: 2 };
+      const skill = makeSkill({
+        type: 'buff', effect: { type: 'buff', value: 0 }, rank: 3, buffs: [buff],
+      });
+      // 结算侧基准：floor(12 + 20×0.30) = 18 → ×skillRankMultiplier(3)=1.2 → floor 21.6 = 21
+      expect(calculateBuffValue(buff, stats as never, 3)).toBe(21);
+      expect(getSkillEffectText(skill, stats as never)).toBe('攻击 +21 (2回合)');
+      // 战斗外拿不到属性 → 退回配置原值（与伤害 / 恢复分支的兜底一致）
+      expect(getSkillEffectText(skill)).toBe('攻击 +12 (2回合)');
+    });
+
+    it('P21-011：减益数值同样走结算口径，标记型效果不做缩放', () => {
+      const stats = { str: 10, dex: 10, con: 10, int: 10, wis: 20, cha: 10 };
+      const debuff = makeSkill({
+        type: 'debuff', effect: { type: 'debuff', value: 0 },
+        buffs: [{ type: 'attack_down', value: 12, turns: 2 }],
+      });
+      // floor(12 + 20×0.30) = 18，rank 缺省 1 → 不缩放
+      expect(getSkillEffectText(debuff, stats as never)).toBe('攻击 -18 (2回合)');
+
+      // 标记型（配置 value 为 0）即便传入属性也不得凭空长出数值
+      const marker = makeSkill({
+        type: 'debuff', effect: { type: 'debuff', value: 0 },
+        buffs: [{ type: 'taunt', value: 0, turns: 1 }],
+      });
+      expect(getSkillEffectText(marker, stats as never)).toBe('嘲讽 (1回合)');
     });
 
     it('未知 effect.type 返回 ${value}', () => {

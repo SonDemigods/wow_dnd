@@ -25,6 +25,7 @@ import type { Attributes } from '@/modules/character';
 import { CRIT_DAMAGE_MULTIPLIER } from '@/config/combat';
 import { defaultRng, type Rng } from '@/utils/rng';
 import type { StatModifierEntry } from '../../effects/pipeline';
+import { STAT_MOD_KEY } from '../../effects/statModifierKeys';
 
 /**
  * 暴击判定结果
@@ -56,10 +57,10 @@ function extractCritModifiers(
   let critDamageMultiplierBonus = 0;
   for (const m of modifiers) {
     if (!Number.isFinite(m.value)) continue;
-    if (m.stat === 'crit_chance') {
+    if (m.stat === STAT_MOD_KEY.CRIT_CHANCE) {
       // value 是 0~1 小数，乘 100 转换为百分点（与 attrs.critChance 同口径）
       critChanceBonus += m.value * 100;
-    } else if (m.stat === 'crit_damage_multiplier') {
+    } else if (m.stat === STAT_MOD_KEY.CRIT_DAMAGE_MULTIPLIER) {
       critDamageMultiplierBonus += m.value;
     }
   }

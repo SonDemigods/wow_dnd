@@ -9,7 +9,10 @@
  * 3. 被动效果通过 effect.type 分发处理：
  *    - resource_gen：直接调用 resourceSystems.generate 生成资源
  *    - heal：on_attack 按伤害百分比吸血；on_turn_start/on_damaged/on_low_hp 按最大生命百分比治疗
- *    - stat_modifier：通过 getStatModifiers() 暴露给伤害管线与暴击判定（P3-146 已接入）
+ *    - stat_modifier：按 `statModifierKeys.ts` 单源登记表分发（P21-005）
+ *        · 攻击 / 暴击 / 防御 / 闪避 / 治疗五类：经 getStatModifiers() 由对应消费方就地读取
+ *        · mana_regen_percent：本文件在 on_turn_start 直接经法力授予通道入账
+ *        · 未登记 key：不再静默忽略，由 `validatePassiveStatKeys` 在 DEV 点名
  *    - damage_reduction：通过 getDamageReduction() 暴露给 applyEnemyDamageToPlayer
  *    - buff：通过 applyBuff() 写入 EffectContainer（P3-146 已接入，如术士腐蚀术 DOT）
  *
@@ -34,6 +37,10 @@ import {
   addEffectToContainer,
   createEmptyContainer,
   generateEffectId,
+  // P21-005：stat_modifier 词条 key 单源登记表（列表过滤 + 瞬时型分流）
+  STAT_MOD_KEY,
+  isModifierListStatModKey,
+  normalizeStatModKey,
   type Effect,
   type EffectType,
 } from '../effects';
@@ -69,6 +76,20 @@ export function usePassiveSkills(
   let passives: PassiveSkill[] = [];
 
   /**
+   * 已播报过「激活」的状态型被动 id（P21-006）
+   *
+   * 状态型效果（`damage_reduction` 与持续型 `stat_modifier`）的数值由消费方实时读取
+   * （`getDamageReduction` / `getStatModifiers` 每次结算都按条件求值），本身没有「每次触发
+   * 结算一次」的语义。但低血类被动的 `checkLowHpPassives` 同时挂在 `onTurnStart` 与
+   * `onDamaged` 两个入口上，HP 低于 `LOW_HP_PASSIVE_THRESHOLD` 的持久战里：
+   * 每个敌人每次命中 + 每个玩家回合各产「触发被动：X」+「减伤生效：受到伤害 -N%」两条日志，
+   * 且经 P20-018 的增量落库写进 IndexedDB —— 有效信息被彻底淹没。
+   *
+   * 故本集合记录「这一条状态型被动在当前状态区间内已经播报过」，只在状态翻转时再播一次。
+   */
+  const announcedStatePassives = new Set<string>();
+
+  /**
    * 加载当前职业的被动技能
    * 应在 startCombat 中调用
    *
@@ -80,8 +101,12 @@ export function usePassiveSkills(
     try {
       await configCache.loadPassives();
       passives = configCache.getPassivesByClassId(ctx.character.classId);
+      // P21-006：换场 / 换职业即新的状态区间，播报状态必须清零，
+      // 否则下一场低血被动一声不响（宁可从简播报，不可永久静音）
+      announcedStatePassives.clear();
     } catch (err) {
       passives = [];
+      announcedStatePassives.clear();
       errorReporter.report(err, 'manual', {
         context: '被动技能加载失败，已清空被动列表继续开局（避免沿用上一场/上一职业被动）',
         classId: ctx.character.classId,
@@ -147,15 +172,81 @@ export function usePassiveSkills(
 
   /**
    * 检查并触发低血量被动（生命低于 LOW_HP_PASSIVE_THRESHOLD）
+   *
+   * P21-006：本函数同时被 `onTurnStart` 与 `onDamaged` 调用，因此低血期间会被反复进入。
+   * 触发链保持原样（数值侧本就必须实时生效），但日志改由状态翻转驱动：
+   * 进入低血时按被动各播一次（见 `shouldAnnounceStatePassive`），
+   * 脱离低血时补一条结束日志并清掉低血被动的播报标记（下次再掉进低血会重新播报）。
    */
   function checkLowHpPassives(): void {
     const hpRatio = ctx.character.hp / ctx.character.maxHp;
     // P9-070 修复：魔法数字 0.3 提取为配置常量 LOW_HP_PASSIVE_THRESHOLD
-    if (hpRatio < LOW_HP_PASSIVE_THRESHOLD) {
-      passives
-        .filter(p => p.trigger === 'on_low_hp')
-        .forEach(p => applyPassive(p));
+    if (hpRatio >= LOW_HP_PASSIVE_THRESHOLD) {
+      announceLowHpExit();
+      return;
     }
+    passives
+      .filter(p => p.trigger === 'on_low_hp')
+      .forEach(p => applyPassive(p));
+  }
+
+  /**
+   * 低血状态结束时的收尾（P21-006）
+   *
+   * 只清低血型被动的播报标记：非低血触发的状态型被动（如法师「法力涌动」那类
+   * `on_turn_start` 词条）与低血无关，若一并清掉会让下面那条结束日志对玩家说谎
+   * （「X 的效果不再触发」其实仍在触发）。
+   */
+  function announceLowHpExit(): void {
+    const lowHpPassives = passives.filter(p => p.trigger === 'on_low_hp');
+    const names = lowHpPassives
+      .filter(p => announcedStatePassives.has(p.id))
+      .map(p => p.name);
+    lowHpPassives.forEach(p => announcedStatePassives.delete(p.id));
+    if (names.length === 0) return;
+    addCombatLog({
+      actorType: 'system',
+      actorId: 'player',
+      actorName: ctx.character.name,
+      eventType: 'passive_effect',
+      isCrit: false,
+      isDodge: false,
+      message: `脱离低血状态：${names.join('、')} 的效果暂不生效`,
+    });
+  }
+
+  /**
+   * 该效果是否为「状态型」效果（P21-006）
+   *
+   * 状态型 = 数值由消费方实时读取、不随触发次数累加的效果：
+   * - `damage_reduction` → `getDamageReduction()`；
+   * - 持续型 `stat_modifier` → `getStatModifiers()`。
+   * 瞬时型（`resource_gen` / `heal` / `buff` 与 `mana_regen_percent` 词条）每次触发都真的
+   * 结算一次，播报次数必须与结算次数一致，不在降噪范围内。
+   */
+  function isStatePassiveEffect(effect: PassiveEffect): boolean {
+    if (effect.type === 'damage_reduction') return true;
+    if (effect.type === 'stat_modifier') {
+      return normalizeStatModKey(effect.stat) !== STAT_MOD_KEY.MANA_REGEN_PERCENT;
+    }
+    return false;
+  }
+
+  /**
+   * 状态型被动是否应当播报（P21-006：只在状态翻转的那一次返回 true）
+   *
+   * 顺带修掉一个谎报：条件不满足时原先也照播「触发被动 / 减伤生效」，
+   * 而 `getDamageReduction` / `getStatModifiers` 会按同一条件过滤 → 玩家看到「减伤生效」
+   * 但这一击根本没减伤。条件不成立即视为「未进入状态」，既不播报也清掉标记。
+   */
+  function shouldAnnounceStatePassive(passive: PassiveSkill): boolean {
+    if (passive.effect.condition && !evaluateCondition(passive.effect.condition)) {
+      announcedStatePassives.delete(passive.id);
+      return false;
+    }
+    if (announcedStatePassives.has(passive.id)) return false;
+    announcedStatePassives.add(passive.id);
+    return true;
   }
 
   /**
@@ -172,6 +263,13 @@ export function usePassiveSkills(
         return; // 未触发，静默跳过
       }
     }
+
+    // P21-006：状态型效果只在「状态翻转」那一次走下面的日志与分支——
+    // 其数值本就由 getDamageReduction() / getStatModifiers() 实时读取，重复触发不产生任何
+    // 新结算，只产生重复日志（低血持久战里每个敌人每次命中 + 每个玩家回合各两条）。
+    // 该分支内 stat_modifier / damage_reduction 两个 case 除日志外无副作用
+    //（瞬时型 mana_regen_percent 已被 isStatePassiveEffect 排除），提前返回不丢结算。
+    if (isStatePassiveEffect(passive.effect) && !shouldAnnounceStatePassive(passive)) return;
 
     // 记录被动触发日志
     addCombatLog({
@@ -193,8 +291,11 @@ export function usePassiveSkills(
         applyHeal(effect, context, passive.trigger);
         break;
       case 'stat_modifier':
-        // P3-146：stat_modifier 已通过 getStatModifiers() 接入伤害管线与暴击判定，
-        // 此处仅记录日志（条件评估在 getStatModifiers 中实时计算）
+        // P21-005：stat_modifier 按 key 分流——
+        // · mana_regen_percent 是「回合开始按最大法力百分比回蓝」的瞬时结算，在此入账；
+        // · 其余词条（攻击 / 暴击 / 防御 / 闪避 / 治疗）由各自的消费方实时读取
+        //   getStatModifiers()，此处只记录日志（条件评估同样在读取时实时进行）。
+        if (normalizeStatModKey(effect.stat) === STAT_MOD_KEY.MANA_REGEN_PERCENT) applyManaRegen(effect);
         applyStatModifier(effect);
         break;
       case 'damage_reduction':
@@ -280,10 +381,14 @@ export function usePassiveSkills(
   }
 
   /**
-   * 应用属性修正效果（BIZ-5）
+   * 记录属性修正日志（BIZ-5 / P21-005）
    *
-   * stat_modifier 效果通过 getStatModifiers() 方法暴露给战斗计算管线，
-   * 在伤害计算和暴击判定时读取并应用。此处仅记录日志。
+   * `stat_modifier` 按 key 分成两类口径：
+   * - **瞬时型**（`mana_regen_percent`）：配置语义是「回合开始时恢复 N% 最大法力」，
+   *   触发即结算，由调用点分流到 `applyManaRegen`（修复前该类被动完全无消费方，
+   *   法师「法力涌动」、牧师「神圣冥想」的 5% 回蓝纹丝不动）；
+   * - **持续型**（攻击 / 暴击 / 防御 / 闪避 / 治疗倍率）：由 `getStatModifiers()` 暴露，
+   *   在伤害管线、暴击 / 闪避判定、治疗乘区内实时读取，此处只记录日志。
    */
   function applyStatModifier(effect: PassiveEffect): void {
     if (effect.stat) {
@@ -297,6 +402,19 @@ export function usePassiveSkills(
         message: `属性修正：${effect.stat} +${Math.round(effect.value * 100)}%`,
       });
     }
+  }
+
+  /**
+   * 应用「按最大法力百分比回蓝」词条（P21-005）
+   *
+   * 法力在 ResourceSystemFactory 里没有对应系统（mage/priest/shaman/druid 返回空数组），
+   * 必须走注入式法力授予通道，与 `resource_gen` 的 `stat: 'mana'` 分支同一口径：
+   * 被动侧不写第二条 `character.changeMp` 直连，否则「法力授予」再次分裂成两套。
+   */
+  function applyManaRegen(effect: PassiveEffect): void {
+    if (!Number.isFinite(effect.value) || effect.value <= 0) return;
+    if (manaGrant) manaGrant.grantPercent(effect.value);
+    else reportUnlandableResourceGrant('被动', effect.stat ?? STAT_MOD_KEY.MANA_REGEN_PERCENT);
   }
 
   /**
@@ -471,10 +589,16 @@ export function usePassiveSkills(
   }
 
   /**
-   * 获取当前激活的属性修正列表（BIZ-5）
+   * 获取当前激活的属性修正列表（BIZ-5 / P21-005）
    *
-   * 返回所有满足条件的 stat_modifier 被动效果，供伤害计算和暴击判定使用。
+   * 返回所有满足条件、且**已在 `statModifierKeys.ts` 登记消费方**的 stat_modifier 被动效果，
+   * 供伤害计算、暴击 / 闪避判定与治疗乘区使用。
    * 传入 targetId 后，含 'target_hp' 条件的被动会按目标敌人生命百分比评估。
+   *
+   * P21-005 过滤：未登记的 key（当前仅 `max_mana_multiplier`，见登记表遗留说明）与
+   * 瞬时型 `mana_regen_percent` 不进列表——前者无消费方、后者已在触发时结算，
+   * 留在列表里只会让四个消费方各拿到一个自己看不懂的条目。
+   * 配置里出现新的死词条时由 `validatePassiveStatKeys`（DEV）点名，不靠本函数兜沉默。
    *
    * @param targetId - 可选目标敌人 ID（用于 target_hp 条件评估，AOE 场景应按每个目标传入）
    * @returns 属性修正数组（含 stat 和 value）
@@ -483,9 +607,11 @@ export function usePassiveSkills(
     const result: Array<{ stat: string; value: number }> = [];
     for (const p of passives) {
       if (p.effect.type !== 'stat_modifier') continue;
+      if (!isModifierListStatModKey(p.effect.stat)) continue;
       if (p.effect.condition && !evaluateCondition(p.effect.condition, targetId)) continue;
       if (p.effect.stat) {
-        result.push({ stat: p.effect.stat, value: p.effect.value });
+        // P21-005：以规范 key 下发（存档里的历史别名在此归一），消费方只认一种写法
+        result.push({ stat: normalizeStatModKey(p.effect.stat)!, value: p.effect.value });
       }
     }
     return result;

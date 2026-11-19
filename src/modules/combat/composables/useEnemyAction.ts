@@ -10,6 +10,8 @@ import type { BattleContext, IAiStrategy } from '../ai/types';
 import type { AiStrategyType } from '@/modules/enemy';
 import type { ICombatContext } from '../combatContext';
 import { triggerTalentProcs } from './helpers/talentProc';
+// P21-005：闪避率合成（面板 + dodge_chance 词条）与防御词条倍率
+import { resolvePlayerDodgeChance } from './helpers/dodgeCalc';
 import { eventBus, GameEvents } from '../../bus';
 import { rollCritical, rollDodge } from '../service';
 import { AggressiveStrategy, DefensiveStrategy, BalancedStrategy, BossPhaseStrategy } from '../ai/strategies';
@@ -23,8 +25,10 @@ import {
   processDamagePipeline,
   hasEffect,
   isEffectType,
+  extractDefenseStatMultiplier,
   type Effect,
   type DamageType,
+  type StatModifierEntry,
 } from '../effects';
 import type { useCombatState } from './useCombatState';
 import type { useCombatLog } from './useCombatLog';
@@ -119,6 +123,28 @@ export function useEnemyAction(
 ) {
   const { addCombatLog, createPlayerEffectContext, createEnemyEffectContext } = log;
   const { playerEffects, enemyEffects, effectRegistry, resourceSystems } = state;
+
+  /**
+   * 玩家侧 `stat_modifier` 词条列表（P21-005）
+   *
+   * 闪避与防御词条都要读同一份列表，收成一个入口，避免三条攻击路径各写一遍取值口径。
+   * 被注入方为可选（`passive?`），缺省时返回空列表 = 无词条加成，与修复前行为一致。
+   *
+   * @param targetEnemyId - 触发词条评估的目标敌人 ID（`target_hp` 条件词条需要）
+   */
+  function getPlayerStatModifiers(targetEnemyId?: string): ReadonlyArray<StatModifierEntry> {
+    return passive?.getStatModifiers(targetEnemyId) ?? [];
+  }
+
+  /**
+   * 玩家本次受击的闪避概率（P21-005）
+   *
+   * 修复前三个受击入口各自 `attributes.dodgeChance / 100` 直接判定，被动闪避词条零消费方。
+   * 现统一走 `resolvePlayerDodgeChance`，与暴击侧「面板 + 词条单处合成」对称。
+   */
+  function getPlayerDodgeChance(targetEnemyId?: string): number {
+    return resolvePlayerDodgeChance(ctx.character.attributes, getPlayerStatModifiers(targetEnemyId));
+  }
 
   // ==================== AI 策略 ====================
 
@@ -313,6 +339,8 @@ export function useEnemyAction(
     // 迁移前二者在管线外、护盾之后应用 → 护盾按未减伤伤害被消耗，
     // 日志「护盾吸收 N」+「造成 M」之和大于原始伤害。
     // 天赋 damage_reduction 仍由 combatContext.takeDamage 应用（见本批遗留说明）
+    // P21-005：被动「物理 / 魔法防御力 +N%」词条同样在此接入（按本次伤害类型取对应 key），
+    // 修复前该词条在全库零消费方
     const pipeResult = processDamagePipeline(
       effectRegistry,
       enemyEffects.value[e.id] || createEmptyContainer(),
@@ -325,6 +353,7 @@ export function useEnemyAction(
       undefined,
       {
         formDefenseMultiplier: ctx.form.defenseMultiplier,
+        statDefenseMultiplier: extractDefenseStatMultiplier(getPlayerStatModifiers(e.id), damageType),
         damageReduction: passive?.getDamageReduction() || 0,
       },
     );
@@ -483,7 +512,8 @@ export function useEnemyAction(
    * 敌方范围伤害对玩家方全体单位各结算一次（P20-016② / P20-033② 修复）
    *
    * 每个单位各自过一次判定并复用既有承伤管线，不在此重复实现任何结算规则：
-   * - 玩家：按玩家面板 `dodgeChance` 判闪避，命中走 `applyEnemyDamageToPlayer`
+   * - 玩家：按「面板 `dodgeChance` + 被动闪避词条」判闪避（P21-005），命中走
+   *   `applyEnemyDamageToPlayer`
    *   （站位减伤、被动/形态减伤、护盾吸收、死亡结算都在管线内）
    * - 宠物：与单体路径同口径——**宠物不参与闪避判定**，直接走 `applyEnemyDamageToPet`
    *
@@ -516,7 +546,7 @@ export function useEnemyAction(
         continue;
       }
 
-      const isDodge = rollDodge(ctx.character.attributes.dodgeChance / 100);
+      const isDodge = rollDodge(getPlayerDodgeChance(e.id));
       if (isDodge) {
         addCombatLog({
           actorType: 'enemy', actorId: e.id, actorName: e.name,
@@ -622,9 +652,8 @@ export function useEnemyAction(
       };
     }
 
-    // 检查玩家闪避
-    const dodgeChance = ctx.character.attributes.dodgeChance / 100;
-    const isDodge = rollDodge(dodgeChance);
+    // 检查玩家闪避（P21-005：面板 + 被动 dodge_chance 词条单处合成）
+    const isDodge = rollDodge(getPlayerDodgeChance(e.id));
 
     if (isDodge) {
       addCombatLog({
@@ -720,9 +749,8 @@ export function useEnemyAction(
       };
     }
 
-    // 检查玩家闪避
-    const dodgeChance = ctx.character.attributes.dodgeChance / 100;
-    const isDodge = rollDodge(dodgeChance);
+    // 检查玩家闪避（P21-005：面板 + 被动 dodge_chance 词条单处合成）
+    const isDodge = rollDodge(getPlayerDodgeChance(e.id));
 
     if (isDodge) {
       addCombatLog({
@@ -837,9 +865,8 @@ export function useEnemyAction(
         };
       }
 
-      // 检查玩家闪避
-      const dodgeChance = ctx.character.attributes.dodgeChance / 100;
-      const isDodge = rollDodge(dodgeChance);
+      // 检查玩家闪避（P21-005：与普攻 / 技能 / 范围攻击同一合成口径）
+      const isDodge = rollDodge(getPlayerDodgeChance(e.id));
 
       if (isDodge) {
         addCombatLog({

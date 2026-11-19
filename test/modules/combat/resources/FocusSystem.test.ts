@@ -25,8 +25,19 @@ describe('FocusSystem 猎人集中值', () => {
     expect(focus.isInteger).toBe(true);
   });
 
-  it('默认构造参数 initialValue=100', () => {
+  // P21-050：起手即满值会让「集中值掌控（on_combat_start 授予 30）」被上限钳成 0，
+  // 故起手改为 70，给该被动留足额缺口。
+  it('默认构造参数 initialValue=FOCUS_INITIAL_VALUE（70，给起手型被动留缺口）', () => {
     const f = new FocusSystem();
+    expect(f.currentValue).toBe(70);
+    expect(f.maxValue).toBe(100);
+  });
+
+  it('起手缺口足以容纳被动「集中值掌控」的 30 点授予（P21-050 防回归）', () => {
+    const f = new FocusSystem();
+    const gap = f.maxValue - f.currentValue;
+    expect(gap).toBeGreaterThanOrEqual(30);
+    f.grant(30);
     expect(f.currentValue).toBe(100);
   });
 
