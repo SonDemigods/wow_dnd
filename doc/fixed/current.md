@@ -1,7 +1,7 @@
 # 当前待修复问题
 
 > 最近批次：**第二十一轮 全量玩法逻辑深审（十一组并行取证 + 主代理逐条回读复核）**，原登记 **58 项**（P1 2 项 / P2 27 项 / P3 29 项）；另有**当前不可达的潜在缺陷 7 项**单列末节登记表，不计入本轮修复项
-> 修复进度：**已清零 12 项**（第一批 P21-001 / 002 两项 P1 + 第二批 P21-003 / 004 / 022 / 023 / 049 + 第三批 P21-005 / 006 / 010 / 050 / 011），**本文件剩余待修复 46 项**；已修前七项见 [fixed_20261118090335.md](./fixed_20261118090335.md)，第三批五项（被动词条消费方接线、日志边沿播报、召唤单源扣费、集中值起手缺口、增益减益展示口径）见 [fixed_20261119084654.md](./fixed_20261119084654.md)
+> 修复进度：**已清零 19 项**（第一批 P21-001 / 002 两项 P1 + 第二批 P21-003 / 004 / 022 / 023 / 049 + 第三批 P21-005 / 006 / 010 / 050 / 011 + 第四批 P21-007 / 008 / 009 / 030 / 038 / 039 / 040），**本文件剩余待修复 39 项**；已修前七项见 [fixed_20261118090335.md](./fixed_20261118090335.md)，第三批五项（被动词条消费方接线、日志边沿播报、召唤单源扣费、集中值起手缺口、增益减益展示口径）见 [fixed_20261119084654.md](./fixed_20261119084654.md)，第四批七项（宠物范围技能与职业归属门禁、撕咬特效事件、重召冷却可见性、宠物先攻速度口径、形态切换治疗基数）见 [fixed_20261119134607.md](./fixed_20261119134607.md)
 > 本轮方法：**十一组并行只读深审**（回合调度与状态机 / 伤害管线与效果系统 / 玩家动作与职业资源 / 敌方 AI 与 Boss 机制 / 宠物与德鲁伊形态 / 角色属性天赋与展示口径 / 装备套装物品背包 / 数据层标定与引用完整性 / 战斗外围奖励与经济循环 / 展示层与战斗入口 / **存档与持久化链路（历轮首次专项）**）+ 主代理逐条回读源码复核 + 在 `src/data` 定位驱动条目
 > 取证口径：**P1 两项与 P2 二十七项已由主代理逐行回读源码确认**（含 `CombatPopup.vue:1123-1128`、`useCombatAnimations.ts:152-170 / 345-362`、`useCombatState.ts:150-152`、`usePlayerAction.ts:317`、`useEnemyAction.ts:348`、`usePlayerSkill.ts:205 + 230-245`、`usePetAction.ts:538`、`config_skills.ts:709`、`config_skills.ts:2981`、`validate.ts:969`、`exploration/store.ts:300-309`、`useLootHandler.ts:226-237`、`usePassiveSkills.ts:151-185`、`useSkillDisplay.ts:126-157`、`icons.ts:53-70`、`PetCodexPopup.vue:92-101`、`quest/store.ts:1053-1065`、`map/store.ts:98-110`、`console/commands/combat.ts:70` 等）；P3 二十九项为审查组给出、主代理抽样确认的展示层 / 口径 / 卫生类问题，其中**标定三项（P21-055 ~ 057）沿用第 / 五批登记的遗留量化口径**
 > 往轮定位：第二十轮 37 项已于 2026-11-16 全部清零并归档（七批，最新 [fixed_20261116114407.md](./fixed_20261116114407.md)），本文件不再保留其待修复条目；历轮「已核对且判定不成立的方向」（P19-N\*、P20-N\*）随各批归档留存，本轮新增的 N 表见文末
@@ -12,13 +12,12 @@
 
 ## 分类索引
 
-> 已修条目（第一批 P21-001 / 002、第二批 P21-003 / 004 / 022 / 023 / 049、第三批 P21-005 / 006 / 010 / 011 / 050）已随批移出本文件，下表只列**仍在册**的编号
+> 已修条目（第一批 P21-001 / 002、第二批 P21-003 / 004 / 022 / 023 / 049、第三批 P21-005 / 006 / 010 / 011 / 050、第四批 P21-007 / 008 / 009 / 030 / 038 / 039 / 040）已随批移出本文件，下表只列**仍在册**的编号
 
 | 类别 | 编号 | 项数 |
 |------|------|------|
 | 战斗状态机与 UI 门禁（卡死 / 谎报） | P21-029 | 1 |
 | 伤害管线与效果系统（结算顺序 / 写入丢失） | P21-032 | 1 |
-| 宠物与德鲁伊形态 | P21-007 / 008 / 009 / 030 / 038 / 039 / 040 | 7 |
 | 面板显示与结算口径分叉 | P21-012 / 037 / 041 / 042 | 4 |
 | 掉落与经济约束（含用户 TODO 第 1 行） | P21-013 / 014 / 015 / 036 / 051 | 5 |
 | 配置校验与引用完整性 | P21-016 ~ 020 / 043 / 046 / 048 | 8 |
@@ -26,7 +25,7 @@
 | 展示层与渲染卫生 | P21-031 / 033 / 034 / 035 | 4 |
 | Boss 与套装口径 | P21-044 / 045 / 047 | 3 |
 | 数值标定遗留（第 / 五批顺延） | P21-055 / 056 / 057 | 3 |
-| **合计** | P21-001 ~ 058 中除已修十二项 | **46** |
+| **合计** | P21-001 ~ 058 中除已修十九项 | **39** |
 
 ---
 
@@ -36,27 +35,7 @@
 
 ---
 
-## P2（19 项）
-
-### P21-007 宠物「对所有敌人 / 全体」技能实现为单体
-
-- **根因**：`usePetAction.ts:270-457` 全程单目标（`selectPetTarget` → 一次 pipeline → 一次 `takeDamage`），`applyPetSkillEffects:200-223` 也只挂该 `target`。
-- **驱动条目**：`warlockPets.ts:250-258` `rain_of_fire`「对所有敌人」、`hunterPets.ts:260-277` `primal_ferocity`「对所有敌人」/ `terrifying_roar`「全体敌人」，且 priority 最高被 AI 首选。
-- **后果**：图鉴与召唤窗描述写范围，实际只命中一只；玩家按 AOE 定价选宠 / 选目标全部落空。
-- **修复方向**：补 AOE 分支，或把文案与倍率收口为单体口径（二者择一，不可只改文案）。
-
-### P21-008 宠物图鉴不按职业过滤，收集进度分母恒为 10（`TODO.md` 第 7 行）
-
-- **根因**：`src/components/popup/PetCodexPopup.vue:92-95` 的 `groups` 硬编码「术士恶魔 + 猎人野兽」两组全量返回，`:101` 的 `total` 恒为 `WARLOCK_PETS + HUNTER_PETS` 之和；组件已收到 `classId`（`:98` 的 `currentOwner`）却没用于过滤。
-- **后果**：术士 / 猎人各见 10 只，收集进度上限恒 5/10；非本职业宠物只打角标仍整卡展示。
-- **修复方向**：`groups` 与 `total` 都按 `currentOwner` 收口（用户 TODO 原话：术士只展示术士的宠物，猎人只展示猎人的宠物）。
-
-### P21-009 任务宠物解锁奖励无职业门禁，跨职业宠物写入存档后又被丢弃
-
-- **根因**：`src/modules/quest/store.ts:1053-1060` 遍历 `definition.petUnlocks` 直调 `unlockPetCallback`，`pets/store.ts:381-383` 的 `unlockPet` 无 owner / 存在性校验。
-- **驱动条目**：`src/data/config_quests.ts:623` `['felhunter','cat']`、`:922` `['boar','succubus']`——两条奖励各混装两职业，任务板按区域开放给全职业。
-- **后果**：任意职业都收到两条「新的宠物加入了你的队伍！」日志并写进 `petData`；术士侧的 `cat` 在下一场 `initialize`（`pets/store.ts:181`）被丢弃，奖励日志与召唤窗不符。
-- **修复方向**：解锁侧用 `getPetOwnerOf` 收口（非本职业拒绝并写明原因），任务侧按职业筛奖励。
+## P2（16 项）
 
 ### P21-012 面板暴击率不含天赋 / 被动 / 套装来源，与战斗结算不同源
 
@@ -165,11 +144,10 @@
 - **后果**：敌方回合照常自动扣血，但无战斗界面 / 无日志 / 无操作入口，只能靠控制台 `win`/`flee` 脱身；因无 `lootPool`，胜利面板恒零战利品（同入口传参不同源）。
 - **修复方向**：控制台开战后经统一入口请求展示战斗遮罩，并复用探索侧的传参装配。
 
-## P3（27 项）
+## P3（23 项）
 
 ### 展示层与渲染卫生
 
-- **P21-030 狩猎指令的宠物撕咬不发 `COMBAT_DEAL_DAMAGE`**：`usePlayerSkill.ts:586-611` 只 `addCombatLog`，P20-021 的收口只落在 `usePetAction.ts:397-404`。驱动 `config_skills.ts:850`（`requiresActivePet: true`）。后果：敌人血条下降但敌人卡无飘字 / 震动 / 粒子，玩家看不出这一击来自谁。修复：同 `usePetAction.ts:404` 补发（`actorType:'pet'` + `enemyId`）。
 - **P21-031 `EFFECT_ICONS` 缺 `taunt`**：`config/icons.ts:53-70` 16 键 vs `effect-type.ts:29-34` 的 17 个 `EFFECT_TYPE_VALUES`，仅图标表漏 `taunt`（中文名表 / 分类表均已登记）。后果：嘲讽徽章走 `EFFECT_ICON_FALLBACK` 星花，与其他控制效果视觉无区分。修复：补图标 + 加 DEV 断言比对键集（P20-036 单源判据）。
 - **P21-032 重建先攻会把已死亡并移除的敌人重新插回**：`useInitiative.ts:134-136` 的 `units` 取自 `state.enemies.value`（`useCombatState.ts:133-135` 不筛 `hp`），而 `singleEnemyTurn:496` 只过滤 `initiativeOrder`，尸体在 `cleanup()` 前不离 `enemyIds`。后果：每具尸体重占一个顺位，`turn` 被切到 `'enemy'` 空转一次 500ms 定时器再跳回；并把 P21-001 的 `pet→player` 偶发改为 `pet→尸体→player`，使卡死更难复现。修复：构建 `units` 时按 `hp > 0` 过滤。
 - **P21-033 结果遮罩 3 秒自动关闭的计时起点早于结算完成**：`store.ts:201`（victory 分支，位于 `await gainExp/gainGold` 之前）即写 `combatResult`，`CombatPopup.vue:1131-1134` 立刻 `scheduleAutoClose()`，而结算尾部（`store.ts:229-259 / :312-320`）在其后。后果：收尾链路耗时超阈值时遮罩在结算未完就 `emit('close')` 卸载组件，玩家看不到经验 / 金币 / P20-027 战利品明细。修复：首次排程点后移到 `cleanup()` 之后那次 `combatResult` 赋值。
@@ -180,9 +158,6 @@
 ### 口径分叉与死配置
 
 - **P21-037 套装进度展示层零接入，`setService` 的 UI 出口成建制死 API**：`describeSetProgress`（`item/descriptors.ts:162-189`）、`describeSetBonusEffect`（`:149`）、`getSetProgressById`、`SetProgress.nextTier` / `partsStatus` 在 `src` 生产代码零调用方。驱动：穿满 `warrior_t1` 2 件（`config_set_definitions.ts:43-51`，str+5）后 UI 无任何套装区块。修复：装备面板接入 `activeSetBonuses` + `describeSetProgress`（接入前注意 `setService.ts:86-89` 的 `partsStatus.itemId` 在未匹配时回传的是同槽位**另一件**在穿装备的 id）。
-- **P21-038 召唤窗不反映重召冷却**：`PetSummonPopup.vue:124-126` 只判资源 + 已有激活，冷却门禁只在 `pets/service.ts:307-312`。后果：宠物阵亡后 3 回合内列表全亮，点击才 toast 拒绝。修复：把 `resummonCooldown` 传入并标灰 + 显示剩余回合。
-- **P21-039 猎豹 `speed_up` 对宠物先攻完全无效**：`useInitiative.ts:92 / :129` 读 `activePet.speed` 原值，不读宠物效果容器。驱动：`pets/hunterPets.ts:159-162` `frenzy` 自挂 `speed_up 20`（全库宠物侧唯一 speed 条目）。**该项推翻 P20-N06 的「全库无路径给宠物挂 speed」前提**，故从口径缺口升为可观察缺陷。修复：宠物先攻 / 重排一并吃容器 speed 修正。
-- **P21-040 形态切换治疗量基数漂移且日志虚高**：`forms/store.ts:241` 用 `formCtx.maxHp`（= 基础上限 × **当前**形态 `hpMultiplier`，`character/store.ts:225`）算 `healPercent`，而倍率在 `:255` 才切换。后果：熊 → 其他形态按 1.3 倍上限回血（13% 对配置 10%），`:262` 的冒险日志按虚高值写「恢复 X 点生命」，随后倍率下调还会钳掉部分。修复：按基础上限结算、日志用实际增量。
 - **P21-041 天赋 tooltip 泄漏内部英文 id（第四批遗留「逐族审计」的具体泄漏点）**：`character/talents/service.ts:327` `已解锁技能 ${effect.skillId}`（例：`paladin_light_of_dawn`，条目 `paladin_ret_t5`，`config_class_talents.ts:226-231`）、`:332` `「${effect.targetSkill}」伤害提升`（`skill_enhance` 条目 `:143 / :223 / :328 / :441 / :998`）、`:323` `${effect.stat.replace(/_max$/,'')}上限` → `rage上限` / `soul_shard上限`（`:42 / :410 / :848 / :965`）、`:356` `labels[effect.type] ?? effect.type` 兜底外泄裸枚举。经 `TalentsPanel.vue:207 / :214 / :218 / :223` 渲染。修复：为 skillId 与资源 key 建中文名字典，兜底不得回落裸枚举。
 - **P21-042 天赋 `active_unlock` 仅结算侧承认，展示与装备侧不认**：`skill/composables/useSkillState.ts:70-73`（`unlockedSkills` 只按 `unlockLevel`）与 `useSkillBar.ts:33`（`canEquipSkill` 只按 `unlockLevel`）未纳入 `effectSummary.unlockedSkills`，而 `useSkillCasting.ts:79 / :190` 已纳入。驱动：`paladin_ret_t5` + `paladin_light_of_dawn`（`config_skills.ts:655`，`unlockLevel:10`）。修复：`unlockedSkills` 并入天赋 `effectSummary`，与施法侧同源（修复前先确认 `TALENT_TIER_CONFIG` tier5 的 minLevel 以定影响面）。
 - **P21-043 `validateTalentData` 自带第二份效果类型清单**：`validate.ts:324-329` 硬编码 12 项 `validEffectTypes`，与 `character/talents/types.ts:50-63` 的 `TALENT_EFFECT_TYPES` 重复（当前两份一致，属 P20-023 / 036 同族分叉风险）。修复：改 `new Set(TALENT_EFFECT_TYPES)` 派生。
@@ -195,7 +170,7 @@
 ### 外围奖励与任务落库口径
 
 - **P21-051 `_consumeCollectObjectives` 扣除不足时静默放行，P15-504 闸门失效**：`quest/store.ts:947-956` 仅 `errorReporter`，不回退完成 / 发奖，也无玩家可见提示。驱动：`config_quests.ts:1797` `elwynn_collect_bread`（bread×5，xp 80 / gold 40）——接单后按「累计收集」累加（P13-006），途中吃掉 / 卖掉 4 个，获得第 5 个触发完成 → 只扣到 1 个 → 白拿 40 金 + 80 经验；同族 `:1769 / :1811 / :1825 / :1839`。修复：扣除不足时拒绝完成或按缺口折算，并给中文提示。
-- **P21-052 发奖 / 接取 / 领奖三处不检查落库与回调结果即宣称成功**（同族三点一并处置）：① `map/store.ts:340-359` 通关奖励 `void gainExp/gainGold` + `:361-367` 无条件写「获得 X 经验、Y 金币」（P20-029 遗留表已声明「本项只收解锁段」，发奖段仍是三件套）；② `quest/store.ts:708` 的 `await _persistInstance` 结果未消费即 emit `QUEST_ACCEPTED` + 「接受了任务」日志（`:711-718`），`:865` 丢弃 `_updateAndPersistInstance` 结果仍 emit `QUEST_REWARDED` + 「提交了任务」日志（`:868 / :875-881`）；③ `:1060-1064` 不消费 `unlockPetCallback` 返回值即写「新的宠物加入了你的队伍！」且不计入 `result.allSucceeded`。后果：写库失败 + 重载后所得蒸发，而冒险日志永久宣称已获得；任务状态回退后可重复宣称提交。**与 P20-N28（奖励不重复）不同面。** 修复：`await` 结果，失败即回滚内存态、不发事件与日志，或改「暂未到账」口径。
+- **P21-052 发奖 / 接取 / 领奖三处不检查落库与回调结果即宣称成功**（同族三点一并处置）：① `map/store.ts:340-359` 通关奖励 `void gainExp/gainGold` + `:361-367` 无条件写「获得 X 经验、Y 金币」（P20-029 遗留表已声明「本项只收解锁段」，发奖段仍是三件套）；② `quest/store.ts:708` 的 `await _persistInstance` 结果未消费即 emit `QUEST_ACCEPTED` + 「接受了任务」日志（`:711-718`），`:865` 丢弃 `_updateAndPersistInstance` 结果仍 emit `QUEST_REWARDED` + 「提交了任务」日志（`:868 / :875-881`）；③ `:1060-1064` 不消费 `unlockPetCallback` 返回值即写「新的宠物加入了你的队伍！」且不计入 `result.allSucceeded`。**（第四批 P21-009 已收口其中的宠物部分：解锁回调返回是否成功、被拒不写日志；事件与落库口径仍待本批处置。）**后果：写库失败 + 重载后所得蒸发，而冒险日志永久宣称已获得；任务状态回退后可重复宣称提交。**与 P20-N28（奖励不重复）不同面。** 修复：`await` 结果，失败即回滚内存态、不发事件与日志，或改「暂未到账」口径。
 - **P21-053 P20-028 回滚后 `movePlayer` 二次落库把玩家写在未探索格上**：`exploration/store.ts:852-855`——`revealGrid` 因落库失败返回 false 后，`movePlayer` 仍 `persistState()`，把 `:845` 已推进的 `playerPosition` 写到刚回滚成未探索的格上。后果：DB 出现「玩家站在未探索格上」；该格非驻留格时 `:817-821` 直接 return false，P20-028 的「请稍后重试」提示不可执行，须先走开再走回。修复：`revealed === false` 且位置落在未落库格上时一并回滚位置。
 - **P21-054 地图解锁 / 通关落库静默失败、无暴露面**：`map/store.ts:372-382`（`markZoneCompleted`）、`:284 / :297`（`addUnlockedZone`）、`:396`（`unlockNextTierZones`）全部 `void safeSaveState()`，失败既不重试也不像背包那样暴露 `persistError`（P19-012 口径）。后果：读档回退为未通关（通关奖励由探索 latch 防重，不会重复领），表现为 UI 与进度不一致。修复：统一走带 `persistError` + 失败重试的保存包装。
 
@@ -230,7 +205,7 @@
 1. **已完成（2026-11-18，见 [fixed_20261118090335.md](./fixed_20261118090335.md)）** —— **第一批（两项 P1，先止卡死与谎报，已交付）**：交付 P21-001（回合门禁第三态）→ P21-002（末击杀伤害归位）。两项都是单点守卫改动，回归面小、体感收益最大。
 2. **已完成（2026-11-18，见 [fixed_20261118090335.md](./fixed_20261118090335.md)）** —— **第二批（结算与写入正确性，五项已全部交付）**：交付 P21-003（proc 容器 `??=`）→ P21-004（减伤前移到护盾前，需与 P20-N14 的乘区一致性表同步更新）→ P21-022（玩家侧归零不谎报 + 给原因）→ P21-023（`skipTurn` 契约化，顺带成为第五个 `notifyRejectedAction` 调用点）→ P21-049（命中后钩子共享块）。
 3. **第三批（配置词条消费方与展示口径）✅ 已于 2026-11-19 交付**：P21-005 → P21-006 → P21-010 → P21-050 → P21-011 共五项，归档见 [fixed_20261119084654.md](./fixed_20261119084654.md)。**P21-012 经复核不在本批做**——原列的「与 P21-012 共用一次入参合成函数重构」不成立（战斗外拿不到词条列表），已在该条目内写明前置，挪入面板口径批。
-4. **第四批（宠物与形态）**：P21-007 → P21-008（用户 TODO）→ P21-009 → P21-030 → P21-038 → P21-039 → P21-040。
+4. **第四批（宠物与形态）✅ 已于 2026-11-19 交付**：P21-007（宠物范围技能补 AOE 分支 + 每目标 0.8 分摊）→ P21-008（用户 TODO：图鉴与进度分母按职业收口，职业映射收口到 `getPetOwnerByClassId`）→ P21-009（解锁侧职业与存在性双闸，被拒不播奖励日志）→ P21-030（撕咬补发 `COMBAT_DEAL_DAMAGE`）→ P21-038（重召冷却在召唤窗可见并预先标灰）→ P21-039（宠物先攻吃 `getSpeedMod`）→ P21-040（形态切换治疗按基础上限结算、日志用实际增量），归档见 [fixed_20261119134607.md](./fixed_20261119134607.md)。
 5. **第五批（掉落与经济，含用户 TODO 第 1 行）**：P21-013 → P21-014 → P21-015 → P21-036 → P21-051。掉落三项应在同一次改动里收口为「取池时按当前等级 + 职业过滤」，避免区域池与 Boss inline drops 再次分叉。
 6. **第六批（配置校验与标定，先落判据再调平）**：P21-016 → P21-017 → P21-018 → P21-019 → P21-020 → P21-043 → P21-046 → P21-048 → P21-055 → P21-056 → P21-057。
 7. **第七批（持久化与落库口径）**：P21-021 → P21-025 → P21-026 → P21-027 → P21-028 → P21-052 → P21-053 → P21-054 → P21-058。
