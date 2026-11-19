@@ -29,6 +29,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { WARLOCK_PETS, DEFAULT_UNLOCKED_PETS } from '@/modules/combat/pets/warlockPets';
 import { HUNTER_PETS, DEFAULT_UNLOCKED_HUNTER_PETS } from '@/modules/combat/pets/hunterPets';
 import { usePetStore } from '@/modules/combat/pets/store';
+import type { PetType } from '@/modules/combat/pets/types';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { createTestPinia } from '../../../utils/setup';
 
@@ -598,6 +599,48 @@ describe('usePetStore 宠物召唤 Store', () => {
       store.initialize(1);
       store.unlockPet('imp'); // 已默认解锁
       expect(store.state.unlockedPets).toHaveLength(2);
+    });
+
+    it('返回是否解锁成功：成功为 true 并写入列表（P21-009）', () => {
+      store.initialize(1);
+      expect(store.unlockPet('succubus')).toBe(true);
+      expect(store.state.unlockedPets).toContain('succubus');
+    });
+
+    it('owner 匹配的宠物正常解锁（P21-009）', () => {
+      store.initialize(1, undefined, 'warlock');
+      expect(store.unlockPet('succubus', 'warlock')).toBe(true);
+      expect(store.state.unlockedPets).toContain('succubus');
+    });
+
+    it('owner 不匹配时拒绝解锁并返回 false（P21-009：任务奖励混装两职业宠物）', () => {
+      store.initialize(1, undefined, 'warlock');
+      const before = [...store.state.unlockedPets];
+      expect(store.unlockPet('boar', 'warlock')).toBe(false);
+      expect(store.state.unlockedPets).toEqual(before);
+      expect(store.unlockPet('boar', null)).toBe(false);
+      expect(store.state.unlockedPets).toEqual(before);
+    });
+
+    it('术士不能解锁猎人宠物、猎人不能解锁术士宠物（P21-009 双向）', () => {
+      store.initialize(1, undefined, 'hunter');
+      expect(store.unlockPet('boar', 'hunter')).toBe(true);
+      expect(store.unlockPet('succubus', 'hunter')).toBe(false);
+      expect(store.state.unlockedPets).not.toContain('succubus');
+    });
+
+    it('未知宠物 ID 一律拒绝（P21-009：不把不存在的宠物烤进存档）', () => {
+      store.initialize(1);
+      const before = [...store.state.unlockedPets];
+      expect(store.unlockPet('not_a_pet' as unknown as PetType)).toBe(false);
+      expect(store.unlockPet('not_a_pet' as unknown as PetType, 'warlock')).toBe(false);
+      expect(store.state.unlockedPets).toEqual(before);
+    });
+
+    it('省略 owner 时只校验存在性（天赋链路按职业树解锁，语义不变）', () => {
+      store.initialize(1, undefined, 'warlock');
+      expect(store.unlockPet('boar')).toBe(true);
+      expect(store.state.unlockedPets).toContain('boar');
     });
   });
 

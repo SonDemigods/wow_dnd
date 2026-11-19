@@ -2028,3 +2028,65 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
     });
   });
 });
+
+// -------------------- P21-039：宠物先攻速度吃 getSpeedMod --------------------
+
+describe('P21-039：宠物先攻速度应用 getSpeedMod 效果修正', () => {
+  /**
+   * 玩家速度 = dex(10) + 玩家侧修正（mock 恒为 0）。
+   * 宠物基准速度分别取低于 / 高于玩家两种档位，用来观察速度效果能否真的改变行动顺序。
+   */
+  function build(opts: { petSpeed: number; petMod: number }) {
+    const state = makeStateMock();
+    const petEffects = createEmptyContainer();
+    // reduceSum 按效果上下文分流：宠物容器返回 petMod，其余容器返回 0
+    state.effectRegistry.reduceSum = vi.fn(
+      (_container: unknown, _hook: string, ctxArg: { ownerType?: string }) =>
+        (ctxArg?.ownerType === 'pet' ? opts.petMod : 0),
+    ) as never;
+    const pet = {
+      petStore: {
+        hasActivePet: true,
+        activePet: { name: '猎豹', instanceId: 'pet_1', speed: opts.petSpeed, effects: petEffects },
+      },
+      createPetEffectContext: vi.fn(() => ({
+        ownerId: 'pet_1', ownerType: 'pet', baseStats: { speed: opts.petSpeed }, currentHp: 20, maxHp: 20,
+      })),
+      petTakeTurn: vi.fn(),
+    } as never;
+    const init = useInitiative(
+      state, makeLogMock(), makeMockCtx(), makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock(), pet,
+    );
+    return { state, init, pet };
+  }
+
+  it('无速度效果：慢于玩家的宠物排在玩家之后（与修复前一致）', () => {
+    const { state, init } = build({ petSpeed: 6, petMod: 0 });
+    init.buildInitiativeOrder();
+    expect(state.initiativeOrder.value).toEqual(['player', 'pet']);
+  });
+
+  it('猎豹 speed_up 计入先攻速度，把慢于玩家的宠物提到玩家之前', () => {
+    const { state, init, pet } = build({ petSpeed: 6, petMod: 30 });
+    init.buildInitiativeOrder();
+    expect(state.initiativeOrder.value).toEqual(['pet', 'player']);
+    // 修正必须读宠物自身的效果容器（speed_up 挂在 petInstance.effects 上）
+    expect(pet.createPetEffectContext).toHaveBeenCalledWith(pet.petStore.activePet);
+  });
+
+  it('减速拖慢宠物：原本先手的宠物被排到玩家之后', () => {
+    const { state, init } = build({ petSpeed: 12, petMod: -5 });
+    init.buildInitiativeOrder();
+    expect(state.initiativeOrder.value).toEqual(['player', 'pet']);
+  });
+
+  it('无激活宠物时不进先攻序列（回归）', () => {
+    const state = makeStateMock();
+    const init = useInitiative(
+      state, makeLogMock(), makeMockCtx(), makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock(),
+      { petStore: { hasActivePet: false, activePet: null }, createPetEffectContext: vi.fn(), petTakeTurn: vi.fn() } as never,
+    );
+    init.buildInitiativeOrder();
+    expect(state.initiativeOrder.value).toEqual(['player']);
+  });
+});

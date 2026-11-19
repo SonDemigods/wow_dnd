@@ -263,7 +263,8 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'attack',
         damageMultiplier: 1.3,
         cooldown: 3,
-        priority: 9
+        priority: 9,
+        aoe: true
       },
       {
         id: 'terrifying_roar',
@@ -273,6 +274,7 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         damageMultiplier: 0,
         cooldown: 4,
         priority: 7,
+        aoe: true,
         effects: [{ type: 'attack_down', value: 20, turns: 2, target: 'enemy' }]
       }
     ],

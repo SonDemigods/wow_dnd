@@ -28,6 +28,7 @@ import {
   type EffectContext,
   type EffectContainer,
   type StatModifierEntry,
+  type DamageType,
   // P19-015：驱散分类与 UI 展示共用 effects 层的单一分类来源
   isBuffEffectType,
 } from '../effects';
@@ -39,6 +40,8 @@ import {
   calculatePetCritChance,
   calculatePetOwnerAttackBonus,
   PET_AI_TARGET_PRIORITY,
+  // P21-007：范围技能每目标分摊系数（与玩家 / 敌方 AOE 同口径）
+  PET_SUMMON_CONFIG,
   type PetSkill,
 } from '../pets';
 import type { usePetStore } from '../pets';
@@ -162,14 +165,19 @@ export function usePetAction(
    * - `self`  → 宠物自身效果容器（pet.effects）
    * - `owner` → 主人效果容器（playerEffects）
    *
+   * P21-007：`targets` 为本次命中的目标集合（范围技能为全体存活敌人，单体技能为单元素），
+   * `target:'enemy'` 的附带效果逐个目标施加，`self` / `owner` 效果仍只施加一次。
+   *
    * 驱散（dispel）：按 kind 分类移除目标容器中的增益/减益效果。
+   * 范围技能不改变驱散语义——全库无「驱散全体」的宠物技能条目，驱散仍聚焦首个命中目标。
    */
-  function applyPetSkillEffects(skill: PetSkill, pet: PetInstance, target: EnemyInstance | null): void {
+  function applyPetSkillEffects(skill: PetSkill, pet: PetInstance, targets: readonly EnemyInstance[]): void {
+    const primaryTarget = targets[0] ?? null;
     // 驱散先行（吞噬魔法等：先驱散再结算附带效果）
     if (skill.dispel) {
       const { target: dispelTarget, count, kind } = skill.dispel;
       const container: EffectContainer | null = dispelTarget === 'enemy'
-        ? (target ? (enemyEffects.value[target.id] ??= createEmptyContainer()) : null)
+        ? (primaryTarget ? (enemyEffects.value[primaryTarget.id] ??= createEmptyContainer()) : null)
         : pet.effects;
       if (container) {
         const isBuffKind = kind === 'buff';
@@ -183,7 +191,7 @@ export function usePetAction(
           }
         }
         if (removed > 0) {
-          const targetName = dispelTarget === 'enemy' ? (target?.name ?? '敌人') : pet.name;
+          const targetName = dispelTarget === 'enemy' ? (primaryTarget?.name ?? '敌人') : pet.name;
           addPetLog({
             eventType: 'combat_skill_cast',
             skillId: skill.id,
@@ -196,30 +204,36 @@ export function usePetAction(
       }
     }
 
-    // 施加附带效果
+    // 施加附带效果（enemy 类逐目标施加，self / owner 类与目标无关、只施加一次）
     for (const fx of skill.effects ?? []) {
-      let container: EffectContainer | null = null;
-      if (fx.target === 'enemy') {
-        container = target ? (enemyEffects.value[target.id] ??= createEmptyContainer()) : null;
-      } else if (fx.target === 'self') {
-        container = pet.effects;
-      } else {
-        container = playerEffects.value;
-      }
-      if (!container) continue;
+      const receivers: (EnemyInstance | null)[] = fx.target === 'enemy'
+        ? [...targets]
+        : [primaryTarget];
+      for (const receiver of receivers) {
+        let container: EffectContainer | null = null;
+        if (fx.target === 'enemy') {
+          if (!receiver) continue;
+          container = enemyEffects.value[receiver.id] ??= createEmptyContainer();
+        } else if (fx.target === 'self') {
+          container = pet.effects;
+        } else {
+          container = playerEffects.value;
+        }
+        if (!container) continue;
 
-      applyEffect(effectRegistry, container, {
-        id: generateEffectId(),
-        type: fx.type,
-        remainingTurns: fx.turns,
-        value: fx.value,
-        source: 'skill',
-        sourceName: skill.name,
-      }, fx.target === 'enemy' && target
-        ? createEnemyEffectContext(target)
-        : fx.target === 'self'
-          ? createPetEffectContext(pet)
-          : createPlayerEffectContext());
+        applyEffect(effectRegistry, container, {
+          id: generateEffectId(),
+          type: fx.type,
+          remainingTurns: fx.turns,
+          value: fx.value,
+          source: 'skill',
+          sourceName: skill.name,
+        }, fx.target === 'enemy' && receiver
+          ? createEnemyEffectContext(receiver)
+          : fx.target === 'self'
+            ? createPetEffectContext(pet)
+            : createPlayerEffectContext());
+      }
     }
   }
 
@@ -267,10 +281,10 @@ export function usePetAction(
       return;
     }
 
-    const target = selectPetTarget();
+    const primaryTarget = selectPetTarget();
     // P20-001 修复：门禁补 target.hp > 0（selectPetTarget 已在存活集合内选取，此处为玩家四条
     // 行动入口统一口径的兜底），目标已死亡时不发起攻击、不消耗宠物回合
-    if (!target || target.hp <= 0) {
+    if (!primaryTarget || primaryTarget.hp <= 0) {
       addPetLog({
         eventType: 'combat_event',
         isCrit: false,
@@ -293,34 +307,41 @@ export function usePetAction(
       return;
     }
 
+    // P21-007 修复：范围技能（`aoe: true`，描述写「对所有敌人 / 全体敌人」的条目）命中全体
+    // 存活敌人。原实现全程单目标——selectPetTarget 选一只 → 一次管线 → 一次 takeDamage，
+    // 而图鉴与召唤窗按范围收益定价（火焰之雨 1.5×、原始凶暴 1.3×、恐惧咆哮降低全体属性），
+    // 玩家按 AOE 选宠 / 选目标全部落空。单体技能仍取 selectPetTarget 的策略目标（含指令集火）。
+    const targets = skill.aoe ? [...aliveEnemies.value] : [primaryTarget];
+
     // 检查敌人闪避（dodgeChance 是百分比，如 3 表示 3%）
     // P0-2：仅面向敌方的技能（伤害/敌方效果/驱散敌方）参与闪避判定，
     // 纯自身/主人增益不受敌人闪避影响
     const targetsEnemy = skill.damageMultiplier > 0
       || (skill.effects ?? []).some(fx => fx.target === 'enemy')
       || skill.dispel?.target === 'enemy';
-    if (targetsEnemy) {
-      const enemyDodgeChance = (target.dodgeChance || 0) / 100;
-      const isDodge = rollDodge(enemyDodgeChance);
-
-      if (isDodge) {
+    // P21-007：范围技能逐目标判定闪避，被闪避的目标单独落空（不影响其余目标）
+    const hitTargets: EnemyInstance[] = [];
+    for (const hit of targets) {
+      if (targetsEnemy && rollDodge((hit.dodgeChance || 0) / 100)) {
         addPetLog({
           eventType: 'combat_miss',
           targetType: 'enemy',
-          targetId: target.id,
-          targetName: target.name,
+          targetId: hit.id,
+          targetName: hit.name,
           skillId: skill.id,
           skillName: skill.name,
           isCrit: false,
           isDodge: true,
-          message: `${pet.name} 的 ${skill.name} 被 ${target.name} 闪避了！`,
+          message: `${pet.name} 的 ${skill.name} 被 ${hit.name} 闪避了！`,
         }, pet);
-        return;
+        continue;
       }
+      hitTargets.push(hit);
     }
+    if (hitTargets.length === 0) return;
 
     // P0-2：施加技能附带效果与驱散（原"仅写日志"分支，现实际生效）
-    applyPetSkillEffects(skill, pet, target);
+    applyPetSkillEffects(skill, pet, hitTargets);
 
     // 仅 damageMultiplier > 0 的技能造成伤害（attack 类技能）
     if (skill.damageMultiplier <= 0) {
@@ -338,11 +359,55 @@ export function usePetAction(
     // P1-1：计算基础伤害（宠物伤害 = (pet.damage + 主人攻强继承) × skill.damageMultiplier）
     // 猎人宠物继承主人物理攻击/敏捷向加成，术士宠物继承主人魔法攻击/智力向加成
     const attackBonus = calculatePetOwnerAttackBonus(pet.owner, ctx.character.attributes);
-    const baseDamage = calculatePetSkillDamage(pet, skill, attackBonus);
+    const singleTargetDamage = calculatePetSkillDamage(pet, skill, attackBonus);
+    // P21-007：范围技能按「多目标换低单价」分摊每目标伤害，与玩家侧 PLAYER_AOE_DAMAGE_PENALTY、
+    // 敌方侧 ENEMY_AOE_DAMAGE_MULTIPLIER 同口径（0.8）——否则把单体技能改成真范围命中，
+    // 等于给末日守卫 / 魔暴龙凭空加上「敌人数 × 倍率」的增益，AOE 定价也就失去了意义。
+    const baseDamage = skill.aoe
+      ? Math.round(singleTargetDamage * PET_SUMMON_CONFIG.aoeDamageMultiplier)
+      : singleTargetDamage;
 
     // P1-1：伤害类型按主人职业分流（猎人 physical / 术士 magical），替换原硬编码 'physical'
     const damageType = getPetDamageType(pet.owner);
 
+    // P1-1：宠物分支天赋（hunter_beast/warlock_demon）伤害倍率 + P12-006 形态 damageMultiplier
+    // 职业强关联：仅宠物专属分支的 damage_multiplier 对宠物生效，全局聚合只强化主人自身
+    // P17-008：宠物天赋倍率钳制上限，与玩家侧 talentDamageMultiplier 同口径防乘区膨胀
+    const petTalentDmgMult = Math.min(ctx.talent.petDamageMultiplier ?? 0, TALENT_PET_DAMAGE_MULTIPLIER_MAX);
+    const formDmgMult = ctx.form.damageMultiplier;
+    const combinedMult = (petTalentDmgMult > 0 ? 1 + petTalentDmgMult : 1) * formDmgMult;
+
+    // P1-1：宠物暴击率随主人职业主属性缩放（猎人敏捷 / 术士智力）
+    // P21-007：暴击率与目标无关只算一次，暴击判定本身逐目标独立掷骰（与玩家 AOE 同口径）
+    const critChance = calculatePetCritChance(pet.owner, ctx.character.effectiveStats);
+
+    // P21-007：逐目标结算。单体技能 hitTargets 只有一个元素，结算链与修复前完全一致
+    for (const target of hitTargets) {
+      strikePetTarget(pet, skill, target, baseDamage, damageType, combinedMult, critChance);
+      // Boss 反击（反弹/反击）可能击杀宠物：范围技能不能让已阵亡的宠物继续输出
+      if (!petStore.hasActivePet) break;
+    }
+  }
+
+  /**
+   * 宠物对单个目标结算一次技能伤害（P21-007：从 petTakeTurn 抽出，供范围技能逐目标复用）
+   *
+   * 结算链与抽出前完全一致：伤害管线（攻防修正 / 站位衰减）→ 天赋与形态倍率 → 暴击
+   * → Boss 防御机制 → takeDamage → Boss 反击 → 特效事件与战斗日志。
+   *
+   * @param baseDamage - 已含范围分摊的每目标「管线前」基数
+   * @param combinedMult - 宠物天赋倍率 × 形态 damageMultiplier（与目标无关，调用侧算一次）
+   * @param critChance - 宠物暴击率（百分比，随主人职业主属性缩放）
+   */
+  function strikePetTarget(
+    pet: PetInstance,
+    skill: PetSkill,
+    target: EnemyInstance,
+    baseDamage: number,
+    damageType: DamageType,
+    combinedMult: number,
+    critChance: number,
+  ): void {
     // 走伤害管线：攻击方容器为宠物自身效果容器（P0-1），受敌人 debuff（易伤/防御降低）和护盾影响
     const pipeResult = processDamagePipeline(
       effectRegistry,
@@ -358,19 +423,10 @@ export function usePetAction(
       { positionMultiplier: state.getPositionDamageMultiplier(target.id, damageType) },
     );
 
-    // P1-1：宠物分支天赋（hunter_beast/warlock_demon）伤害倍率 + P12-006 形态 damageMultiplier
-    // 职业强关联：仅宠物专属分支的 damage_multiplier 对宠物生效，全局聚合只强化主人自身
-    // P17-008：宠物天赋倍率钳制上限，与玩家侧 talentDamageMultiplier 同口径防乘区膨胀
-    const petTalentDmgMult = Math.min(ctx.talent.petDamageMultiplier ?? 0, TALENT_PET_DAMAGE_MULTIPLIER_MAX);
-    const formDmgMult = ctx.form.damageMultiplier;
-    const combinedMult = (petTalentDmgMult > 0 ? 1 + petTalentDmgMult : 1) * formDmgMult;
-
-    // P1-1：宠物暴击判定（暴击率随主人职业主属性缩放：猎人敏捷 / 术士智力）
     // P19-013 修复：① 倍率不再硬取 CRIT_DAMAGE_MULTIPLIER，改走 critCalc.resolveCritMultiplier，
     // 与玩家侧同一算式（吃 crit_damage_multiplier 词条 + 4 倍上限钳制）；
     // ② 取整口径对齐玩家的「先合区取整 → 乘暴击 → 再取整」，
     // 原单次 floor 使宠物伤害整体略高 0~1 点。
-    const critChance = calculatePetCritChance(pet.owner, ctx.character.effectiveStats);
     const isCrit = rollCritical(critChance / 100);
     const critStatModifiers: ReadonlyArray<StatModifierEntry> = [
       ...(ownerStatModifiers?.(target.id) ?? []),

@@ -134,6 +134,8 @@ export interface PetSkillDispel {
  * @property {number} priority - AI 选择优先级（数值越大越优先）
  * @property {PetSkillEffect[]} [effects] - 附带效果列表（P0-2）
  * @property {PetSkillDispel} [dispel] - 驱散配置（P0-2）
+ * @property {boolean} [aoe] - P21-007：命中全体存活敌人的范围技能（伤害与 `target:'enemy'`
+ *   附带效果都按存活集合逐个结算，伤害另乘 `PET_SUMMON_CONFIG.aoeDamageMultiplier` 分摊系数）
  */
 export interface PetSkill {
   id: string;
@@ -145,6 +147,7 @@ export interface PetSkill {
   priority: number;
   effects?: PetSkillEffect[];
   dispel?: PetSkillDispel;
+  aoe?: boolean;
 }
 
 /**
@@ -321,6 +324,14 @@ export const PET_SUMMON_CONFIG = {
   affinityAttrCoefficient: 0.002,
   /** 宠物技能效果值每级成长系数（P17-016：效果值 × (1 + 该系数 × (等级-1))，修复技能数值不可升级） */
   skillValueGrowthPerLevel: 0.05,
+  /**
+   * 范围技能每目标伤害分摊系数（P21-007）
+   *
+   * 范围技能对每个敌人的伤害 = round(单体口径伤害 × 该系数)，与玩家侧
+   * `PLAYER_AOE_DAMAGE_PENALTY`、敌方侧 `ENEMY_AOE_DAMAGE_MULTIPLIER` 同为 0.8，
+   * 三侧共用「多目标换低单价」口径；否则把单体技能改成真范围等于凭空获得 N 倍增益。
+   */
+  aoeDamageMultiplier: 0.8,
   /** 猎人驯服概率（P17-016：战胜可驯服敌人后按此概率将其驯为宠物） */
   tameChance: 0.35,
 } as const;

@@ -63,9 +63,9 @@ import type {
   WarlockPetType,
   PetSkill,
 } from '@/modules/combat/pets/types';
-import { getPetDefinition, rollTamePet } from '@/modules/combat/pets/service';
+import { getPetDefinition, rollTamePet, getPetOwnerByClassId, getPetOwnerOf, getAllPetDefinitions } from '@/modules/combat/pets/service';
 import { createRngFromFn } from '@/utils/rng';
-import { ENEMY_LEVEL_SCALE_COEFFICIENT } from '@/config/combat';
+import { ENEMY_LEVEL_SCALE_COEFFICIENT, PLAYER_AOE_DAMAGE_PENALTY, ENEMY_AOE_DAMAGE_MULTIPLIER } from '@/config/combat';
 
 // ============================================================
 // PET_SUMMON_CONFIG 常量
@@ -106,6 +106,37 @@ describe('PET_SUMMON_CONFIG 常量', () => {
 
   it('resummonCooldownTurns 为 3（P1-3 重召冷却回合数）', () => {
     expect(PET_SUMMON_CONFIG.resummonCooldownTurns).toBe(3);
+  });
+
+  it('aoeDamageMultiplier 为 0.8，与玩家 / 敌方 AOE 每目标系数同口径（P21-007）', () => {
+    expect(PET_SUMMON_CONFIG.aoeDamageMultiplier).toBe(0.8);
+    expect(PET_SUMMON_CONFIG.aoeDamageMultiplier).toBe(PLAYER_AOE_DAMAGE_PENALTY);
+    expect(PET_SUMMON_CONFIG.aoeDamageMultiplier).toBe(ENEMY_AOE_DAMAGE_MULTIPLIER);
+  });
+});
+
+// ============================================================
+
+describe('getPetOwnerByClassId 职业→宠物所有者映射（P21-008）', () => {
+  it('猎人为 hunter、术士为 warlock', () => {
+    expect(getPetOwnerByClassId('hunter')).toBe('hunter');
+    expect(getPetOwnerByClassId('warlock')).toBe('warlock');
+  });
+
+  it('非宠物职业返回 null 而不是兜底成某个职业', () => {
+    for (const classId of ['warrior', 'priest', 'mage', 'rogue', 'druid', 'shaman', 'paladin', 'monk', 'deathknight', '']) {
+      expect(getPetOwnerByClassId(classId)).toBeNull();
+    }
+  });
+
+  it('映射结果与宠物定义归属一致：该职业可召唤的宠物全部归属它', () => {
+    for (const classId of ['hunter', 'warlock']) {
+      const owner = getPetOwnerByClassId(classId);
+      expect(owner).not.toBeNull();
+      const pets = getAllPetDefinitions(owner as 'hunter' | 'warlock');
+      expect(pets.length).toBeGreaterThan(0);
+      expect(pets.every(pet => getPetOwnerOf(pet.id as PetType) === owner)).toBe(true);
+    }
   });
 });
 

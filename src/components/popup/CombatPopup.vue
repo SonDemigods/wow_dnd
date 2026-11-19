@@ -331,6 +331,7 @@
       :has-active-pet="!!combatStore.hasActivePet"
       :active-pet-id="combatStore.activePet?.petId ?? null"
       :class-id="characterStore.classId"
+      :resummon-cooldown="combatStore.petResummonCooldown"
       @summon="handlePetSummon"
       @dismiss="handlePetDismiss"
       @close="showPetSummonModal = false"

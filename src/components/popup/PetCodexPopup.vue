@@ -3,26 +3,28 @@
     <div class="pet-codex-modal">
       <div class="pet-codex-header">
         <span class="pet-codex-title">宠物图鉴</span>
-        <span class="pet-codex-progress">已收集 {{ unlockedIds.length }} / {{ total }}</span>
+        <span class="pet-codex-progress">已收集 {{ unlockedCount }} / {{ total }}</span>
         <button class="codex-close" @click="handleClose">
           <BaseIcon :name="COMMON_ICONS.cancel" :size="16" />
         </button>
       </div>
       <div class="pet-codex-body">
+        <div v-if="groups.length === 0" class="codex-empty">
+          {{ emptyText }}
+        </div>
         <div v-for="group in groups" :key="group.owner" class="codex-group">
-          <div :class="['codex-group-title', { 'group-foreign': group.owner !== currentOwner }]">
+          <div class="codex-group-title">
             {{ group.label }}
           </div>
           <div
             v-for="pet in group.pets"
             :key="pet.id"
-            :class="['codex-pet-card', { 'codex-foreign': group.owner !== currentOwner }]"
+            class="codex-pet-card"
           >
             <div class="codex-pet-icon"><BaseIcon :name="pet.icon" :size="26" /></div>
             <div class="codex-pet-info">
               <div class="codex-pet-name">
                 {{ pet.name }}
-                <span v-if="group.owner !== currentOwner" class="codex-foreign-tag">非本职业</span>
                 <span :class="['codex-badge', { 'badge-unlocked': isUnlocked(pet.id) }]">
                   {{ isUnlocked(pet.id) ? '已解锁' : '未解锁' }}
                 </span>
@@ -57,21 +59,22 @@
 <script setup lang="ts">
 /**
  * @fileoverview 宠物图鉴弹窗组件（P2-3）
- * @description 收集/查看全部宠物：按职业分组展示术士恶魔与猎人野兽，
- *              含属性、技能、AI 行为与收集状态；非本职业宠物标记角标。
+ * @description 收集 / 查看全部宠物：展示本职业宠物的属性、技能、AI 行为与收集状态。
+ *              P21-008：图鉴按当前角色职业收口（术士只见术士恶魔、猎人只见猎人野兽），
+ *              收集进度分母同为本职业宠物数，不再恒为两职业之和。
  *              展示型组件，宠物静态数据直接读取，收集状态经 props 传入。
  */
 import { computed } from 'vue';
 import BaseIcon from '@/components/common/BaseIcon.vue';
 import { COMMON_ICONS } from '@/config/icons';
-import { WARLOCK_PETS, HUNTER_PETS, type Pet, type PetOwner } from '@/modules/combat/pets';
+import { WARLOCK_PETS, HUNTER_PETS, getPetOwnerByClassId, type Pet, type PetOwner } from '@/modules/combat/pets';
 
 const props = defineProps<{
   /** 是否显示弹窗 */
   visible: boolean;
   /** 已解锁的宠物类型 ID 列表（收集状态） */
   unlockedIds: string[];
-  /** 当前角色职业 ID（用于标记非本职业宠物） */
+  /** 当前角色职业 ID（用于筛出本职业宠物） */
   classId: string;
 }>();
 
@@ -88,17 +91,34 @@ const aiLabels: Record<string, string> = {
   support: '辅助',
 };
 
-/** 分组展示（术士恶魔 / 猎人野兽） */
-const groups = computed(() => [
-  { owner: 'warlock' as PetOwner, label: '术士恶魔', pets: Object.values(WARLOCK_PETS) as Pet[] },
-  { owner: 'hunter' as PetOwner, label: '猎人野兽', pets: Object.values(HUNTER_PETS) as Pet[] },
-]);
+/** 各职业图鉴分组标题 */
+const groupLabels: Record<PetOwner, string> = {
+  warlock: '术士恶魔',
+  hunter: '猎人野兽',
+};
 
-/** 当前角色对应的宠物职业 */
-const currentOwner = computed<PetOwner>(() => (props.classId === 'hunter' ? 'hunter' : 'warlock'));
+/** 当前角色对应的宠物职业（P21-008：非宠物职业为 null） */
+const currentOwner = computed(() => getPetOwnerByClassId(props.classId));
 
-/** 全部宠物数量 */
-const total = computed(() => Object.keys(WARLOCK_PETS).length + Object.keys(HUNTER_PETS).length);
+/** 分组展示（P21-008：只保留本职业一组，非宠物职业为空） */
+const groups = computed(() => {
+  const owner = currentOwner.value;
+  if (!owner) return [];
+  const pets = (owner === 'warlock' ? Object.values(WARLOCK_PETS) : Object.values(HUNTER_PETS)) as Pet[];
+  return [{ owner, label: groupLabels[owner], pets }];
+});
+
+/** 收集进度分母 = 本职业宠物数（修复前恒为术士 5 + 猎人 5 = 10） */
+const total = computed(() => groups.value.reduce((sum, group) => sum + group.pets.length, 0));
+
+/** 收集进度分子：只数展示集合内已解锁的宠物（P21-008，避免残留的另一职业解锁 ID 撑大进度） */
+const unlockedCount = computed(() => groups.value.reduce(
+  (sum, group) => sum + group.pets.filter(pet => isUnlocked(pet.id)).length,
+  0,
+));
+
+/** 非宠物职业的空态文案 */
+const emptyText = '当前职业不拥有宠物';
 
 /** 收集状态 */
 function isUnlocked(petId: string): boolean {
@@ -193,10 +213,6 @@ function handleClose(): void {
   display: flex;
   align-items: center;
   gap: 6px;
-
-  &.group-foreign {
-    color: @color-mid-gray;
-  }
 }
 
 .codex-pet-card {
@@ -208,11 +224,6 @@ function handleClose(): void {
   background: @white-03;
   border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: @radius-sm;
-
-  &.codex-foreign {
-    opacity: 0.55;
-    filter: grayscale(0.4);
-  }
 }
 
 .codex-pet-icon {
@@ -240,14 +251,11 @@ function handleClose(): void {
   gap: 6px;
 }
 
-.codex-foreign-tag {
-  font-size: 9px;
-  color: @color-dim-gray;
-  background: @overlay-light;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  padding: 0 5px;
-  border-radius: @radius-xs;
-  font-weight: @font-weight-normal;
+.codex-empty {
+  padding: 24px 0;
+  text-align: center;
+  font-size: @font-sm;
+  color: @color-mid-gray;
 }
 
 .codex-badge {

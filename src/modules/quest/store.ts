@@ -88,8 +88,14 @@ type GetInventoryItemCountCallback = (itemId: string) => number;
 type AddItemToInventoryCallback = (itemId: string, quantity: number) => number;
 /** P15-504：任务交付扣除 collect 目标物品的回调（走 inventory.removeItem，不受 quest kind 禁丢门禁影响） */
 type RemoveItemFromInventoryCallback = (itemId: string, quantity: number) => number;
-/** P17-016：宠物解锁回调（完成带 petUnlocks 奖励的任务时调用，由 GameBootstrap 注入 petStore.unlockPet） */
-type UnlockPetCallback = (petType: string) => void;
+/**
+ * P17-016：宠物解锁回调（完成带 petUnlocks 奖励的任务时调用，由 GameBootstrap 注入 petStore.unlockPet）
+ *
+ * P21-009：返回「是否真的解锁」。任务板按区域开放给全职业，而单条奖励可混装两职业的
+ * 宠物（`config_quests.ts` 的 `['felhunter','cat']` / `['boar','succubus']`），注入方会
+ * 按角色职业拒绝非本职业条目；调用方据此决定是否播「新的宠物加入了你的队伍！」。
+ */
+type UnlockPetCallback = (petType: string) => boolean;
 
 /**
  * 背包操作回调引用（模块级单例）
@@ -1057,7 +1063,11 @@ export const useQuestStore = defineStore('quest', () => {
         });
         continue;
       }
-      unlockPetCallback(petType);
+      // P21-009：解锁被拒（非本职业宠物 / 未知 ID）时不播奖励日志——修复前无条件写
+      // 「新的宠物加入了你的队伍！」，而该宠物会在下一场战斗初始化时按 owner 被丢弃，
+      // 玩家白拿一次提示且召唤窗里找不到它。奖励本身不因此判为发放失败：
+      // 同一条奖励里属于本职业的宠物已正常到账。
+      if (!unlockPetCallback(petType)) continue;
       useLogStore().addLogEntry({
         id: generateLogId(), timestamp: Date.now(), type: 'quest',
         message: '任务奖励：新的宠物加入了你的队伍！', icon: 'game-icons:laurel-crown'

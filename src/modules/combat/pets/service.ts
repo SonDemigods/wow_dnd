@@ -87,6 +87,23 @@ export function getPetOwnerOf(petType: PetType): PetOwner | null {
 }
 
 /**
+ * 由角色职业 ID 推导宠物所有者职业（P21-008：宠物职业归属的唯一映射口径）
+ *
+ * 宠物系统是猎人 / 术士专属，其余职业没有宠物，因此返回 null 而不是兜底成某个职业。
+ * 此前战斗初始化（`combat/store.ts`）与宠物图鉴（`PetCodexPopup.vue`）各写了一份
+ * `classId === 'hunter' ? 'hunter' : 'warlock'` 三元式，后者让战士图鉴里出现整页术士恶魔、
+ * 收集进度分母恒为 10。
+ *
+ * @param classId - 角色职业 ID
+ * @returns 对应的宠物所有者职业；该职业不拥有宠物时为 null
+ */
+export function getPetOwnerByClassId(classId: string): PetOwner | null {
+  if (classId === 'hunter') return 'hunter';
+  if (classId === 'warlock') return 'warlock';
+  return null;
+}
+
+/**
  * 按所有者职业过滤宠物 ID（P20-009）
  *
  * 用途：解锁列表是角色级长线数据（随 exportPetData 落库），单例 petStore 在跨职业

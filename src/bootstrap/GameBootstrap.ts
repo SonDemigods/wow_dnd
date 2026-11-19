@@ -14,7 +14,7 @@ import { useMapStore } from '@/modules/map';
 import { useExplorationStore } from '@/modules/exploration';
 import { useQuestStore, setQuestExternalCallbacks, clearQuestExternalCallbacks, initEnemyNameMap } from '@/modules/quest';
 import { useCombatStore } from '@/modules/combat';
-import { usePetStore } from '@/modules/combat/pets';
+import { usePetStore, getPetOwnerByClassId } from '@/modules/combat/pets';
 import type { PetType } from '@/modules/combat/pets';
 import { useAudioStore } from '@/modules/audio';
 import { useTalentStore } from '@/modules/character/talents';
@@ -123,7 +123,9 @@ export class GameBootstrapService {
       // P15-504：任务交付扣除 collect 目标物品（走 removeItem，不带 quest kind 禁丢门禁）
       removeItemFromInventory: (itemId, quantity) => inventoryStore.removeItem(itemId, quantity),
       // P17-016：任务宠物解锁奖励（回调注入切断 quest → combat/pets 静态依赖）
-      unlockPet: (petType) => usePetStore().unlockPet(petType as PetType),
+      // P21-009：按角色职业门禁——任务板按区域开放给全职业，而单条 petUnlocks 奖励可混装
+      // 两职业的宠物，非本职业条目一律拒绝（返回 false 后任务侧不再播「新的宠物加入了你的队伍！」）
+      unlockPet: (petType) => usePetStore().unlockPet(petType as PetType, getPetOwnerByClassId(useCharacterStore().classId)),
     });
 
     // P9-077 修复：注入形态系统外部上下文（character/log Store 方法）
@@ -133,7 +135,9 @@ export class GameBootstrapService {
     // 形态增益会被永久烤进存档。character 侧在 persistCharacter 时剔除该部分，
     // 内存仍生效（战斗面板与伤害管线照常吃到形态加成）。
     setFormContext({
-      get maxHp() { return useCharacterStore().maxHp; },
+      // P21-040：形态切换治疗改按**基础上限**（不含形态 HP 倍率）结算，
+      // 并取 receiveHeal 返回的实际增量写日志
+      get baseMaxHp() { return useCharacterStore().baseMaxHp; },
       receiveHeal: (amount) => useCharacterStore().receiveHeal(amount),
       applyBonus: (delta) => useCharacterStore().applyBonus(delta, { transient: true }),
       removeBonus: (delta) => useCharacterStore().removeBonus(delta, { transient: true }),

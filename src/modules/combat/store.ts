@@ -43,8 +43,8 @@ import { usePassiveSkills } from './composables/usePassiveSkills';
 import { usePetAction, type PetSummonResult } from './composables/usePetAction';
 import { useSetBonusHooks } from './composables/useSetBonusHooks';
 import type { IManaGrantChannel } from './composables/helpers/resourceGrant';
-import { usePetStore } from './pets';
-import type { PetType, PetOwner } from './pets';
+import { usePetStore, getPetOwnerByClassId } from './pets';
+import type { PetType } from './pets';
 // P20-002：德鲁伊形态切换动作（type='form'）
 import type { DruidFormType } from './forms/types';
 
@@ -469,9 +469,9 @@ export const useCombatStore = defineStore('combat', () => {
     // P1-2：宠物职业门禁收紧——宠物系统为猎人/术士专属，非宠物职业不初始化宠物系统、
     // 不生成任何宠物状态（替换原 classId==='hunter'?'hunter':'warlock' 的 'warlock' 兜底），
     // 仅清空残留状态，防止角色切换后上一职业的宠物残留并进入先攻顺序
-    const petClassId = ctx.character.classId;
-    if (petClassId === 'hunter' || petClassId === 'warlock') {
-      const petOwner: PetOwner = petClassId === 'hunter' ? 'hunter' : 'warlock';
+    // P21-008：classId → owner 的映射收口到 pets 层 getPetOwnerByClassId，与宠物图鉴同一口径
+    const petOwner = getPetOwnerByClassId(ctx.character.classId);
+    if (petOwner) {
       // petStore.initialize 的 logCallback 签名为 (message: string) => void，
       // 而 addCombatLog 接收完整 CombatLog 对象，此处包装为系统日志写入
       pet.petStore.initialize(
@@ -988,6 +988,8 @@ export const useCombatStore = defineStore('combat', () => {
     hasActivePet: computed(() => pet.petStore.hasActivePet),
     activePet: computed(() => pet.petStore.activePet),
     unlockedPets: computed(() => pet.petStore.unlockedPets),
+    // P21-038：阵亡后的重召冷却剩余回合，供召唤窗把「点了才被拒」的选项预先标灰
+    petResummonCooldown: computed(() => pet.petStore.state.resummonCooldown),
     // P20-002：德鲁伊形态系统状态（仅德鲁伊消费，供战斗行动栏形态入口渲染）
     currentForm,
     switchableForms,

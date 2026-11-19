@@ -182,14 +182,20 @@ vi.mock('@/modules/character/talents', () => ({
     clearPetCallbacks: hoisted.talentClearPetCallbacksMock,
   }),
 }));
-vi.mock('@/modules/combat/pets', () => ({
-  usePetStore: () => ({
-    unlockPet: hoisted.unlockPetMock,
-    lockPet: hoisted.lockPetMock,
-    importPetData: hoisted.petImportPetDataMock,
-    exportPetData: hoisted.petExportPetDataMock,
-  }),
-}));
+vi.mock('@/modules/combat/pets', async () => {
+  // P21-009：装配点改用 getPetOwnerByClassId 做任务宠物奖励的职业门禁，
+  // 该纯函数用真实实现，只 mock usePetStore
+  const actual = await vi.importActual<typeof import('@/modules/combat/pets')>('@/modules/combat/pets');
+  return {
+    ...actual,
+    usePetStore: () => ({
+      unlockPet: hoisted.unlockPetMock,
+      lockPet: hoisted.lockPetMock,
+      importPetData: hoisted.petImportPetDataMock,
+      exportPetData: hoisted.petExportPetDataMock,
+    }),
+  };
+});
 
 import { gameBootstrap } from '@/bootstrap/GameBootstrap';
 import { eventBus, GameEvents } from '@/modules/bus';

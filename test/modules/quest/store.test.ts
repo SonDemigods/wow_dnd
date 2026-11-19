@@ -509,7 +509,8 @@ describe('useQuestStore - 任务 Store', () => {
     });
 
     it('onEnemyKilled 完成：petUnlocks 经 unlockPet 回调解锁宠物并记日志（P17-016）', async () => {
-      const unlockPet = vi.fn();
+      // P21-009：回调返回「是否真的解锁」，夹具按成功语义返回 true
+      const unlockPet = vi.fn(() => true);
       setQuestExternalCallbacks({
         getInventoryItemCount: () => 0,
         addItemToInventory: () => 0,
@@ -540,6 +541,43 @@ describe('useQuestStore - 任务 Store', () => {
         type: 'quest',
         message: expect.stringContaining('宠物'),
       }));
+    });
+
+    it('onEnemyKilled 完成：解锁被拒（非本职业宠物）时不播「宠物加入」日志，任务照常完成（P21-009）', async () => {
+      // 任务奖励混装两职业宠物（配置里 ['boar','succubus'] 即如此），
+      // 装配侧按角色职业把非本职业的那条判为失败
+      const unlockPet = vi.fn((petType: string) => petType === 'boar');
+      setQuestExternalCallbacks({
+        getInventoryItemCount: () => 0,
+        addItemToInventory: () => 0,
+        unlockPet,
+      });
+
+      const def = makeDefinition({
+        id: 'q1',
+        petUnlocks: ['boar', 'succubus'],
+        objectives: [makeKillObjective({ key: 'kill_goblin', target: 1, enemyId: 'goblin' })],
+      });
+      const store = useQuestStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        questDefinitions: defMap(def),
+        questInstances: instMap(makeInstance({
+          questId: 'q1',
+          progress: [{ objectiveKey: 'kill_goblin', current: 0, target: 1 }],
+        })),
+      });
+
+      await store.onEnemyKilled('goblin');
+
+      expect(unlockPet).toHaveBeenCalledTimes(2);
+      // 只播本职业那一条
+      const petLogs = mocks.logStore.addLogEntry.mock.calls
+        .map(c => (c[0] as { message: string }).message)
+        .filter(m => m.includes('宠物'));
+      expect(petLogs).toHaveLength(1);
+      // 被拒不等于奖励发放失败：同一条奖励里本职业的宠物已到账，任务正常结算
+      expect(store.getQuestInstance('q1')!.status).toBe('completed');
     });
 
     it('onEnemyKilled 完成：unlockPet 回调未注入时跳过宠物奖励但任务照常完成（P17-016）', async () => {

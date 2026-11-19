@@ -1111,6 +1111,17 @@ describe('usePlayerSkill - 玩家技能 Composable（QA-9）', () => {
         (c: unknown[]) => (c[0] as { actorType: string }).actorType === 'pet'
       );
       expect(petLogs.length).toBeGreaterThan(0);
+
+      // P21-030：撕咬同样要发 COMBAT_DEAL_DAMAGE 且带 enemyId，否则特效层零反馈、
+      // 敌人血条"自己下降"（宠物自身技能那条链路已在 P20-021 补齐，此处对齐）
+      const { eventBus, GameEvents } = await import('@/modules/bus');
+      const petDamageEvents = (eventBus.emit as ReturnType<typeof vi.fn>).mock.calls
+        .filter((c: unknown[]) => c[0] === GameEvents.COMBAT_DEAL_DAMAGE)
+        .map(c => c[1] as { actorType?: string; enemyId?: string; amount?: number })
+        .filter(e => e.actorType === 'pet');
+      expect(petDamageEvents).toHaveLength(1);
+      expect(petDamageEvents[0].enemyId).toBe('e1');
+      expect(petDamageEvents[0].amount).toBeGreaterThan(0);
     });
 
     it('requiresActivePet 技能目标被玩家伤害击杀时不触发宠物联动', async () => {

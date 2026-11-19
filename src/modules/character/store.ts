@@ -222,7 +222,11 @@ export const useCharacterStore = defineStore('character', () => {
   const hp = computed(() => character.value?.hp || 0);
   // P12-006 修复：形态 HP 倍率（德鲁伊变形时设置，非持久化，角色切换/退出战斗时重置）
   const formHpMultiplier = ref(1);
-  const maxHp = computed(() => Math.floor((character.value?.maxHp || 100) * formHpMultiplier.value));
+  // P21-040：不含形态倍率的**基础上限**（= 角色属性表算出的 maxHp）。有效上限 maxHp 会随形态
+  // 上下浮动，凡需要「与形态无关」口径的消费方（如形态切换治疗）都必须取这一项，
+  // 否则同一档配置的治疗量会随「从哪个形态切走」漂移。
+  const baseMaxHp = computed(() => character.value?.maxHp || 100);
+  const maxHp = computed(() => Math.floor(baseMaxHp.value * formHpMultiplier.value));
   const hpPercentage = computed(() => {
     // maxHp 已通过 || 100 兜底保证非 0，无需额外除零防御
     return Math.min(100, Math.round((hp.value / maxHp.value) * 100));
@@ -700,17 +704,25 @@ export const useCharacterStore = defineStore('character', () => {
     await persistCharacter();
   }
 
-  /** 获得生命恢复（供其他模块直接调用） */
-  async function receiveHeal(amount: number): Promise<void> {
+  /**
+   * 获得生命恢复（供其他模块直接调用）
+   *
+   * P21-040：返回**实际**治疗增量（按有效 maxHp 封顶后的净值）。此前返回 void，
+   * 调用方只能按申请量写日志——申请 13 点而只落地 5 点时，日志虚报「恢复 13 点生命」。
+   * 无角色 / 非法入参时为 0。
+   */
+  async function receiveHeal(amount: number): Promise<number> {
     // P19-021：同 takeDamage，脏入参会把 hp 写成脏值并落库
     const healAmount = toNonNegativeAmount(amount, '获得治疗');
-    if (!character.value || healAmount <= 0) return;
+    if (!character.value || healAmount <= 0) return 0;
     // P15-101 修复：同 takeDamage，以有效 maxHp（乘形态倍率后）封顶，
     // 否则形态额外生命池治疗无法回满（applyHpChange 会卡在原始 maxHp）。
     const originalMaxHp = character.value.maxHp;
+    const hpBefore = character.value.hp;
     const healed = applyHpChange({ ...character.value, maxHp: maxHp.value }, healAmount);
     character.value = { ...healed, maxHp: originalMaxHp };
     await persistCharacter();
+    return Math.max(0, character.value.hp - hpBefore);
   }
 
   /** 直接设置生命值 */
@@ -1417,7 +1429,7 @@ async function setMountChoice(tierIndex: number, optionId: string | null): Promi
     statsBreakdown,
     attributes,
     level, exp, expToNextLevel, expPercentage,
-    hp, maxHp, hpPercentage,
+    hp, maxHp, baseMaxHp, hpPercentage,
     formHpMultiplier, setFormHpMultiplier, resetFormHpMultiplier,
     mana, maxMana, manaPercentage,
     gold, name,

@@ -1259,6 +1259,28 @@ describe('useCharacterStore - 角色 Store', () => {
       expect(store.maxHp).toBe(130);
     });
 
+    // ==================== P21-040：基础上限与实际治疗增量 ====================
+    it('P21-040 baseMaxHp：形态倍率只作用于有效上限，基础上限保持不变', async () => {
+      const store = setupLoggedInStore(makeChar({ hp: 50, maxHp: 100 }));
+      expect(store.baseMaxHp).toBe(100);
+      expect(store.maxHp).toBe(100);
+      await store.setFormHpMultiplier(1.3);
+      expect(store.maxHp).toBe(130);
+      expect(store.baseMaxHp).toBe(100);
+    });
+
+    it('P21-040 receiveHeal：返回实际治疗增量（被上限削减时不等于申请量）', async () => {
+      const store = setupLoggedInStore(makeChar({ hp: 90, maxHp: 100 }));
+      await expect(store.receiveHeal(30)).resolves.toBe(10);
+      expect(store.character?.hp).toBe(100);
+    });
+
+    it('P21-040 receiveHeal：非法入参返回 0 且不变更', async () => {
+      const store = setupLoggedInStore(makeChar({ hp: 50, maxHp: 100 }));
+      await expect(store.receiveHeal(0)).resolves.toBe(0);
+      expect(store.character?.hp).toBe(50);
+    });
+
     it('P15-101 takeDamage：形态倍率>1 时受伤不按原始 maxHp 削平形态额外生命池', async () => {
       const store = setupLoggedInStore(makeChar({ hp: 130, maxHp: 100 }));
       await store.setFormHpMultiplier(1.3); // 有效 maxHp=130

@@ -22,7 +22,8 @@ import type { Stats } from '@/modules/character/types';
 const mocks = vi.hoisted(() => ({
   characterStore: {
     maxHp: 100,
-    receiveHeal: vi.fn().mockResolvedValue(undefined),
+    // P21-040：receiveHeal 回传「实际治疗增量」（夹具按全额落地语义返回申请量）
+    receiveHeal: vi.fn((amount: number) => Promise.resolve(amount)),
     // P9-077 修复：测试更新 — 补充 applyBonus/removeBonus 供 setFormContext 注入
     applyBonus: vi.fn().mockResolvedValue(undefined),
     removeBonus: vi.fn().mockResolvedValue(undefined),
@@ -61,7 +62,8 @@ describe('德鲁伊形态系统 Store', () => {
 
     // P9-077 修复：测试更新 — 通过 setFormContext 注入外部依赖，替代直接 import useCharacterStore/useLogStore
     setFormContext({
-      get maxHp() { return mocks.characterStore.maxHp; },
+      // P21-040：治疗基数改为不含形态倍率的基础上限（夹具里形态倍率不参与，与 maxHp 同值）
+      get baseMaxHp() { return mocks.characterStore.maxHp; },
       receiveHeal: mocks.characterStore.receiveHeal,
       applyBonus: mocks.characterStore.applyBonus,
       removeBonus: mocks.characterStore.removeBonus,
@@ -217,6 +219,36 @@ describe('德鲁伊形态系统 Store', () => {
       expect(mocks.logStore.addLogEntry).toHaveBeenCalled();
     });
 
+    // P21-040：治疗基数为不含形态 HP 倍率的基础上限（原用有效上限，熊形态切走按 1.3 倍算）
+    it('治疗量只由基础上限决定，与形态 HP 倍率无关（连续切换每档恒为基础上限的 10%）', async () => {
+      mocks.characterStore.maxHp = 100;
+      expect((await store.switchTo('bear')).success).toBe(true);
+      expect(mocks.characterStore.receiveHeal).toHaveBeenLastCalledWith(10);
+      // 熊形态 +30% HP 生效中再切走：仍是基础上限的 10%，不随来源形态上浮
+      store.tickCooldownEnd();
+      store.tickCooldownEnd();
+      expect((await store.switchTo('cat')).success).toBe(true);
+      expect(mocks.characterStore.receiveHeal).toHaveBeenLastCalledWith(10);
+    });
+
+    it('P21-040：日志按实际到账的治疗量写（封顶削减时不再虚报申请量）', async () => {
+      // 申请 10 点，实际只落地 4 点（受有效上限/血量封顶）
+      mocks.characterStore.receiveHeal.mockResolvedValueOnce(4);
+      expect((await store.switchTo('bear')).success).toBe(true);
+      expect(mocks.characterStore.receiveHeal).toHaveBeenCalledWith(10);
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ message: '切换为熊形态，恢复 4 点生命' })
+      );
+    });
+
+    it('P21-040：满血切换（实际治疗 0）不再写「恢复 0 点生命」', async () => {
+      mocks.characterStore.receiveHeal.mockResolvedValueOnce(0);
+      expect((await store.switchTo('bear')).success).toBe(true);
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ message: '切换为熊形态' })
+      );
+    });
+
     it('切换为相同形态返回失败及原因', async () => {
       const result = await store.switchTo('humanoid');
       expect(result.success).toBe(false);
@@ -286,8 +318,9 @@ describe('德鲁伊形态系统 Store', () => {
     function createLedgerCtx() {
       const ledger: Record<string, number> = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
       const ctx = {
-        maxHp: 100,
-        receiveHeal: vi.fn().mockResolvedValue(undefined),
+        baseMaxHp: 100,
+        // P21-040：返回实际治疗增量（全额落地）
+        receiveHeal: vi.fn((amount: number) => Promise.resolve(amount)),
         applyBonus: vi.fn(async (delta: Partial<Stats>) => {
           for (const k of Object.keys(delta) as Array<keyof Stats>) ledger[k] += delta[k] || 0;
         }),

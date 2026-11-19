@@ -37,10 +37,17 @@ import { generateLogId } from '@/modules/log';
  * 替代原先直接 import useCharacterStore/useLogStore，便于测试 mock 与依赖收口。
  */
 export interface FormStoreContext {
-  /** 角色最大生命值 */
-  readonly maxHp: number;
-  /** 恢复生命值 */
-  receiveHeal: (amount: number) => Promise<void>;
+  /**
+   * 角色**基础上限**（不含形态 HP 倍率，P21-040）
+   *
+   * 形态切换治疗以此为基数：配置写「切换恢复 10% 生命」就应当恒为基础上限的 10%。
+   * 原口径取的是含形态倍率的有效上限，熊形态（+30% HP）切走时按 1.3 倍上限算治疗
+   * （配置 10% 实给 13%），且此时倍率尚未下调，随后降回 1.0 还会把一部分治疗钳掉——
+   * 同一档配置的治疗量随「从哪个形态切走」漂移。
+   */
+  readonly baseMaxHp: number;
+  /** 恢复生命值，返回实际治疗增量（P21-040：受有效上限封顶后的净值） */
+  receiveHeal: (amount: number) => Promise<number>;
   /** 施加属性加成（正值 delta） */
   applyBonus: (delta: Partial<Stats>) => Promise<void>;
   /** 移除属性加成（正值 delta，表示要移除的量） */
@@ -237,12 +244,13 @@ export const useFormStore = defineStore('druidForm', () => {
     // P20-002 修复：分流算式收敛到 applyFormStatDelta，与 reset 回退共用同一口径
     await applyFormStatDelta(formState.value.currentForm, targetForm);
 
-    // 应用形态切换治疗
-    const healAmount = calculateFormSwitchHeal(targetForm, formCtx.maxHp);
+    // 应用形态切换治疗（P21-040：基数取不含形态倍率的基础上限，与来源形态无关）
+    const healAmount = calculateFormSwitchHeal(targetForm, formCtx.baseMaxHp);
+    let healedAmount = 0;
     if (healAmount > 0) {
       // P1-11 修复：await receiveHeal 并添加 try-catch，避免未捕获的 Promise rejection
       try {
-        await formCtx.receiveHeal(healAmount);
+        healedAmount = await formCtx.receiveHeal(healAmount);
       } catch (e) {
         console.error('[FormsStore] receiveHeal 失败:', e);
       }
@@ -259,7 +267,11 @@ export const useFormStore = defineStore('druidForm', () => {
       id: generateLogId(),
       timestamp: Date.now(),
       type: 'combat',
-      message: `切换为${newForm.name}，恢复 ${healAmount} 点生命`,
+      // P21-040：日志按**实际到账**的治疗量写（受有效上限封顶时申请量会被削减），
+      // 满血切换则不再虚报「恢复 X 点生命」
+      message: healedAmount > 0
+        ? `切换为${newForm.name}，恢复 ${healedAmount} 点生命`
+        : `切换为${newForm.name}`,
       icon: newForm.icon
     });
 
@@ -311,12 +323,14 @@ export const useFormStore = defineStore('druidForm', () => {
   /**
    * 计算切换到目标形态的治疗量
    *
+   * P21-040：与 switchTo 同口径，基数为不含形态倍率的基础上限。
+   *
    * @param targetForm - 目标形态
    * @returns 治疗量
    */
   function calculateHealAmount(targetForm: DruidFormType): number {
-    // P9-077 修复：通过 formCtx 访问 maxHp
-    return calculateFormSwitchHeal(targetForm, formCtx?.maxHp ?? 0);
+    // P9-077 修复：通过 formCtx 访问上限
+    return calculateFormSwitchHeal(targetForm, formCtx?.baseMaxHp ?? 0);
   }
 
   return {

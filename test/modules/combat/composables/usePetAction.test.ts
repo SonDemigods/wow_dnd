@@ -264,6 +264,160 @@ describe('usePetAction - 宠物行动 Composable（P3-156）', () => {
     petStoreMock.commandSkill = null;
   });
 
+  // -------------------- P21-007：范围技能 --------------------
+
+  describe('petTakeTurn：范围技能命中全体存活敌人（P21-007）', () => {
+    /** 范围伤害技能（对齐 doomguard.rain_of_fire：1.5×、对所有敌人） */
+    const petSkillAoeDamage: PetSkill = {
+      id: 'rain_of_fire', name: '火焰之雨', description: '对所有敌人造成范围伤害',
+      category: 'attack', damageMultiplier: 1.5, cooldown: 3, priority: 10, aoe: true,
+    };
+    /** 范围减益技能（对齐 terrifying_roar：0 伤害 + attack_down 全体敌人） */
+    const petSkillAoeDebuff: PetSkill = {
+      id: 'terrifying_roar', name: '恐惧咆哮', description: '降低全体敌人属性',
+      category: 'debuff', damageMultiplier: 0, cooldown: 4, priority: 7, aoe: true,
+      effects: [{ type: 'attack_down', value: 20, turns: 2, target: 'enemy' }],
+    };
+    /** 与上同参数的单体版（用于对照 AOE 分摊系数） */
+    const petSkillSingleDamage: PetSkill = { ...petSkillAoeDamage, aoe: false };
+
+    it('范围技能对每只存活敌人各结算一次，单体技能仍只命中一只', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemies = [makeEnemy({ id: 'e1' }), makeEnemy({ id: 'e2' }), makeEnemy({ id: 'e3' })];
+      const state = makeStateMock(enemies, enemies[0]);
+      const ctx = makeMockCtx();
+      petStoreMock.petTakeAction.mockReturnValue(petSkillAoeDamage);
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock).petTakeTurn();
+
+      const { processDamagePipeline } = await import('@/modules/combat/effects');
+      expect(vi.mocked(processDamagePipeline)).toHaveBeenCalledTimes(3);
+      expect(ctx.enemy.takeDamage.mock.calls.map(c => c[0])).toEqual(['e1', 'e2', 'e3']);
+
+      // 对照：同一技能去掉 aoe 只命中 selectPetTarget 的策略目标
+      vi.mocked(processDamagePipeline).mockClear();
+      ctx.enemy.takeDamage.mockClear();
+      petStoreMock.petTakeAction.mockReturnValue(petSkillSingleDamage);
+      usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock).petTakeTurn();
+      expect(vi.mocked(processDamagePipeline)).toHaveBeenCalledTimes(1);
+      expect(ctx.enemy.takeDamage).toHaveBeenCalledTimes(1);
+      expect(ctx.enemy.takeDamage.mock.calls[0][0]).toBe('e1');
+    });
+
+    it('范围技能每目标基数 = round(单体基数 × 分摊系数)，与玩家/敌方 AOE 同为 0.8', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemies = [makeEnemy({ id: 'e1' }), makeEnemy({ id: 'e2' })];
+      const state = makeStateMock(enemies, enemies[0]);
+      const ctx = makeMockCtx();
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      const { processDamagePipeline } = await import('@/modules/combat/effects');
+      const { PET_SUMMON_CONFIG } = await import('@/modules/combat/pets');
+
+      petStoreMock.petTakeAction.mockReturnValue(petSkillSingleDamage);
+      usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock).petTakeTurn();
+      const singleBase = vi.mocked(processDamagePipeline).mock.calls[0][6] as number;
+      expect(singleBase).toBeGreaterThan(0);
+
+      vi.mocked(processDamagePipeline).mockClear();
+      petStoreMock.petTakeAction.mockReturnValue(petSkillAoeDamage);
+      usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock).petTakeTurn();
+      const aoeCalls = vi.mocked(processDamagePipeline).mock.calls;
+      expect(aoeCalls).toHaveLength(2);
+      // 分摊系数与玩家侧 PLAYER_AOE_DAMAGE_PENALTY、敌方侧 ENEMY_AOE_DAMAGE_MULTIPLIER 同口径
+      expect(PET_SUMMON_CONFIG.aoeDamageMultiplier).toBe(0.8);
+      for (const call of aoeCalls) {
+        expect(call[6]).toBe(Math.round(singleBase * 0.8));
+      }
+    });
+
+    it('范围技能逐目标判定闪避：闪避者不落伤害，其余目标照常结算', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemies = [makeEnemy({ id: 'e1' }), makeEnemy({ id: 'e2' })];
+      const state = makeStateMock(enemies, enemies[0]);
+      const ctx = makeMockCtx();
+      const logMock = makeLogMock();
+      petStoreMock.petTakeAction.mockReturnValue(petSkillAoeDamage);
+      // 第一只闪避、第二只未闪避
+      vi.mocked(rollDodge).mockReturnValueOnce(true);
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      usePetAction(state, logMock, ctx, makeBossMock(), petStoreMock).petTakeTurn();
+
+      expect(ctx.enemy.takeDamage.mock.calls.map(c => c[0])).toEqual(['e2']);
+      const messages = logMock.addCombatLog.mock.calls.map(c => (c[0] as { message: string }).message);
+      expect(messages.filter(m => m.includes('闪避'))).toHaveLength(1);
+    });
+
+    it('范围减益技能把 attack_down 施加到全体敌人（自身/主人效果仍只施加一次）', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemies = [makeEnemy({ id: 'e1' }), makeEnemy({ id: 'e2' }), makeEnemy({ id: 'e3' })];
+      const state = makeStateMock(enemies, enemies[0]);
+      const ctx = makeMockCtx();
+      petStoreMock.petTakeAction.mockReturnValue(petSkillAoeDebuff);
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      usePetAction(state, makeLogMock(), ctx, makeBossMock(), petStoreMock).petTakeTurn();
+
+      for (const id of ['e1', 'e2', 'e3']) {
+        const applied = state.enemyEffects.value[id]?.effects ?? [];
+        expect(applied).toHaveLength(1);
+        expect(applied[0].type).toBe('attack_down');
+        expect(applied[0].value).toBe(20);
+      }
+      // 纯减益不造成伤害
+      expect(ctx.enemy.takeDamage).not.toHaveBeenCalled();
+    });
+
+    it('Boss 反击击杀宠物后，范围技能不再让已阵亡的宠物继续输出', async () => {
+      const pet = makePetInstance();
+      petStoreMock.hasActivePet = true;
+      petStoreMock.activePet = pet;
+      const enemies = [makeEnemy({ id: 'e1' }), makeEnemy({ id: 'e2' }), makeEnemy({ id: 'e3' })];
+      const state = makeStateMock(enemies, enemies[0]);
+      const ctx = makeMockCtx();
+      petStoreMock.petTakeAction.mockReturnValue(petSkillAoeDamage);
+      // 第一击后 Boss 反击把宠物打死
+      const bossMock = {
+        applyBossDefenseMechanics: vi.fn((_e: unknown, d: number) => ({ damage: d, blocked: false })),
+        applyBossCounterMechanics: vi.fn(() => { petStoreMock.hasActivePet = false; }),
+        checkBossRevive: vi.fn(() => false),
+      } as never;
+
+      const { usePetAction } = await import('@/modules/combat/composables/usePetAction');
+      usePetAction(state, makeLogMock(), ctx, bossMock, petStoreMock).petTakeTurn();
+
+      expect(ctx.enemy.takeDamage.mock.calls.map(c => c[0])).toEqual(['e1']);
+    });
+
+    it('真实条目：文案写「所有敌人 / 全体敌人」的宠物技能都已标记 aoe', async () => {
+      const { getAllPetDefinitions, getPetDefinition } = await import('@/modules/combat/pets');
+      const all = [...getAllPetDefinitions('warlock'), ...getAllPetDefinitions('hunter')];
+      expect(all.length).toBeGreaterThan(0);
+      const flagged: string[] = [];
+      for (const def of all) {
+        for (const skill of def.skills ?? []) {
+          // 描述声明范围收益（所有敌人 / 全体敌人）却没有 aoe 标记 = 文案与实现分叉
+          if (/所有敌人|全体敌人/.test(skill.description)) {
+            expect(skill.aoe, `${def.name}.${skill.id} 描述声明范围但未标记 aoe`).toBe(true);
+            flagged.push(skill.id);
+          }
+        }
+      }
+      expect(flagged.sort()).toEqual(['primal_ferocity', 'rain_of_fire', 'terrifying_roar']);
+      // 类型标记可经实例深拷贝透传（createPetInstance 用展开复制技能）
+      expect(getPetDefinition('doomguard')?.skills?.find(s => s.id === 'rain_of_fire')?.aoe).toBe(true);
+    });
+  });
+
   // -------------------- petTakeTurn --------------------
 
   describe('petTakeTurn：宠物回合行动', () => {

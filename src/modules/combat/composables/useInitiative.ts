@@ -75,6 +75,7 @@ export function useInitiative(
    *
    * P2-1：玩家与敌人速度均通过 effectRegistry.reduceSum 应用 getSpeedMod 效果修正，
    * 使减速/冰冻效果能正确影响先攻顺序。
+   * P21-039：宠物速度同走该口径（宠物自身的 speed_up 与敌方对其施加的减速都生效）。
    * 单位已不存在于战斗（如死亡后被移除的敌人）时回退为 0，由回合调度按死亡流程清理。
    *
    * @param unitId - 单位 ID（'player' / 'pet' / 敌人实例 ID）
@@ -89,7 +90,17 @@ export function useInitiative(
       return Math.floor(baseSpeed * ctx.form.speedMultiplier);
     }
     if (unitId === 'pet') {
-      return pet?.petStore.activePet?.speed ?? 0;
+      const petInstance = pet?.petStore.activePet;
+      if (!petInstance || !pet) return 0;
+      // P21-039 修复：宠物速度同样要吃 getSpeedMod 效果修正。猎豹的 speed_up(+30) 与敌方
+      // 对其施加的 speed_down/freeze 都挂在 `petInstance.effects` 上，而原实现返回裸
+      // `activePet.speed`，这些效果在先攻序里永远不体现——「疾奔：移动速度 +30%」形同空词条。
+      const petSpeedMod = state.effectRegistry.reduceSum(
+        petInstance.effects,
+        'getSpeedMod',
+        pet.createPetEffectContext(petInstance)
+      );
+      return petInstance.speed + petSpeedMod;
     }
     const enemy = state.enemies.value.find(e => e.id === unitId);
     if (!enemy) return 0;
@@ -123,10 +134,10 @@ export function useInitiative(
     units.push({ id: 'player', speed: getUnitSpeed('player') });
 
     // P3-156：宠物先攻（仅当有激活的召唤物时插入）
+    // P21-039：速度走 getUnitSpeed('pet')，与玩家 / 敌人同一口径（含 getSpeedMod 修正）
     if (pet?.petStore.hasActivePet) {
-      const petInstance = pet.petStore.activePet;
-      if (petInstance) {
-        units.push({ id: 'pet', speed: petInstance.speed });
+      if (pet.petStore.activePet) {
+        units.push({ id: 'pet', speed: getUnitSpeed('pet') });
       }
     }
 

@@ -32,6 +32,7 @@ import {
   lockPet as lockPetFn,
   getPetDefinition,
   filterPetIdsByOwner,
+  getPetOwnerOf,
   getSummonablePetDefinitions,
   getGrowth,
   getPetLevel,
@@ -376,10 +377,39 @@ export const usePetStore = defineStore('warlock-pets', () => {
   }
 
   /**
-   * 解锁新宠物
+   * 解锁新宠物（P21-009：补存在性与职业门禁）
+   *
+   * 解锁有三条入口且都在本入口汇合：任务奖励（`quest/store`）、天赋 `unlock_pet` 效果、
+   * 战斗初始化时同步天赋解锁列表。任务奖励按区域开放给全职业，而配置里单条奖励可混装
+   * 两职业的宠物（`config_quests.ts` 的 `['felhunter','cat']` / `['boar','succubus']`），
+   * 修复前无条件写入：任意职业都收到「新的宠物加入了你的队伍！」日志并落库，而下一场
+   * 战斗的 `initialize` 又按 owner 把这些跨职业条目丢弃（P20-009）——奖励日志与召唤窗不符。
+   *
+   * 职业判据由调用方传入而不是读 `currentOwner`：后者只在战斗 `initialize` 时赋值，
+   * 任务 / 天赋解锁都发生在战斗外，此时它还是上一场战斗（或默认术士）的值。
+   *
+   * @param petType - 宠物类型 ID
+   * @param owner - 期望的宠物所有者职业；`null` 表示当前角色没有宠物系统（一律拒绝）；
+   *   省略表示调用方自行保证归属（天赋链路按职业树解锁），仅校验 ID 存在性
+   * @returns 是否真的写入了解锁列表
    */
-  function unlockPet(petType: PetType): void {
+  function unlockPet(petType: PetType, owner?: PetOwner | null): boolean {
+    const petOwner = getPetOwnerOf(petType);
+    if (petOwner === null) {
+      log(`解锁失败：不存在的宠物 ${petType}`);
+      return false;
+    }
+    if (owner !== undefined && owner !== petOwner) {
+      const ownerLabel = owner === 'hunter' ? '猎人' : owner === 'warlock' ? '术士' : '当前职业';
+      log(`解锁失败：${getPetDefinition(petType).name} 不是${ownerLabel}可拥有的宠物`);
+      // 战斗外的 log 回调为空，跨职业解锁在战斗外原本完全静默，开发期补一条可见告警
+      if (import.meta.env.DEV) {
+        console.warn(`[宠物解锁] 拒绝 ${petType}：归属 ${petOwner}，解锁方职业为 ${owner ?? '无宠物职业'}`);
+      }
+      return false;
+    }
     updateState(unlockPetFn(state.value, petType));
+    return true;
   }
 
   /** 锁定（移除解锁）宠物，天赋 unlearn 时回退 */

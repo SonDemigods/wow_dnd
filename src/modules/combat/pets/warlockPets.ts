@@ -254,7 +254,8 @@ export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet> = {
         category: 'attack',
         damageMultiplier: 1.5,
         cooldown: 3,
-        priority: 10
+        priority: 10,
+        aoe: true
       },
       {
         id: 'doom_bolt',

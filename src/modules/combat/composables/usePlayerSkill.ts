@@ -633,6 +633,18 @@ export function usePlayerSkill(
               if (actualPetDamage > 0) {
                 const petKill = ctx.enemy.takeDamage(updatedTarget.id, actualPetDamage);
                 boss.applyBossCounterMechanics(updatedTarget, actualPetDamage);
+                // P21-030：撕咬与宠物自身技能（usePetAction.strikePetTarget）统一发
+                // COMBAT_DEAL_DAMAGE 并带 enemyId。原口径整条撕咬只有日志、没有特效事件，
+                // 特效层按 actorType==='pet' + enemyId 定位敌人卡，缺失时敌人血条"自己下降"，
+                // 玩家看不出这是宠物打的（P20-021 只补了宠物技能回合那条链路）。
+                eventBus.emit(GameEvents.COMBAT_DEAL_DAMAGE, {
+                  amount: actualPetDamage,
+                  damageType: 'physical',
+                  targetName: updatedTarget.name || '敌人',
+                  actorType: 'pet',
+                  enemyId: updatedTarget.id,
+                  isCrit: false,
+                });
                 addCombatLog({
                   actorType: 'pet',
                   actorId: petInst.instanceId,

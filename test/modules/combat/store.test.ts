@@ -534,6 +534,14 @@ describe('useCombatStore - 战斗 Store', () => {
       petStore.dismiss();
       expect(store.hasActivePet).toBe(false);
       expect(store.activePet).toBeNull();
+
+      // P21-038：阵亡后的重召冷却也要回流到战斗 Store（供召唤窗预先标灰，
+      // 否则冷却内每个选项都显示可点、点了才被引擎拒绝）
+      expect(store.petResummonCooldown).toBe(0);
+      petStore.summon('imp', 10);
+      petStore.takeDamage(99999);
+      expect(store.petResummonCooldown).toBe(petStore.state.resummonCooldown);
+      expect(store.petResummonCooldown).toBeGreaterThan(0);
     });
   });
 
@@ -2023,8 +2031,9 @@ describe('useCombatStore - 战斗 Store', () => {
     function createLedgerCtx() {
       const ledger: Record<string, number> = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
       const ctx = {
-        maxHp: 100,
-        receiveHeal: vi.fn().mockResolvedValue(undefined),
+        // P21-040：治疗基数为不含形态倍率的基础上限，receiveHeal 回传实际治疗增量
+        baseMaxHp: 100,
+        receiveHeal: vi.fn((amount: number) => Promise.resolve(amount)),
         applyBonus: vi.fn(async (delta: Partial<Stats>) => {
           for (const k of Object.keys(delta) as Array<keyof Stats>) ledger[k] += delta[k] || 0;
         }),

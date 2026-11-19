@@ -79,6 +79,8 @@ export {
   // P20-009：解锁列表按 owner 过滤（角色级数据跨职业复用的收口点）
   getPetOwnerOf,
   filterPetIdsByOwner,
+  // P21-008：角色职业 → 宠物所有者职业的唯一映射（无宠物职业返回 null）
+  getPetOwnerByClassId,
   // R-1：统一宠物查询（合并原术士/猎人分叉查询）
   getAllPetDefinitions,
   getSummonablePetDefinitions,

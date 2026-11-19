@@ -323,7 +323,9 @@ export function createCombatContext(): ICombatContext {
       gainExp: (amount) => characterStore.gainExp(amount),
       gainGold: (amount) => characterStore.gainGold(amount),
       handleDeath: () => characterStore.handleDeath(),
-      receiveHeal: (amount) => characterStore.receiveHeal(amount),
+      // P21-040：character store 的 receiveHeal 改为回传「实际治疗增量」，
+      // 本接口的签名仍是 Promise<void>（战斗侧无消费方），在此收口丢弃返回值
+      receiveHeal: async (amount) => { await characterStore.receiveHeal(amount); },
       changeMp: (amount) => characterStore.changeMp(amount),
     },
     skill: {
