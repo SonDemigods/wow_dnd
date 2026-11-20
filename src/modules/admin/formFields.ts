@@ -10,6 +10,7 @@
 import type { ConfigTableName } from './types';
 import type { FormField } from '@/components/admin/fields/types';
 import { TALENT_EFFECT_TYPES } from '@/modules/character/talents';
+import { BOSS_MECHANIC_TYPES } from '@/modules/boss/types';
 
 /** 各配置表的表单字段定义 */
 export const formFieldsMap: Record<ConfigTableName, FormField[]> = {
@@ -137,8 +138,19 @@ export const formFieldsMap: Record<ConfigTableName, FormField[]> = {
       { value: 'boss_phase', label: 'Boss阶段 (boss_phase)' },
     ] },
     { key: 'isBoss', label: 'Boss标记', type: 'switch' },
-    { key: 'phases', label: '阶段配置', type: 'json', placeholder: '[{"name":"阶段一","hpThreshold":0.5,"skills":["skill_id"]}]' },
-    { key: 'intro', label: '出场演出', type: 'json', placeholder: '{"text":"Boss出现了！","animation":"shake"}' },
+    // P21-019：placeholder 原先提示了 `[{"name","hpThreshold","skills"}]`，而 `BossPhase`
+    // 根本没有 `skills` 字段（真实字段是 `mechanics` / `statMultipliers`）——照提示配出的
+    // 阶段只剩换 AI，玩家看不到任何阶段机制且校验不报错。样例改为合法结构，
+    // 并给 `mechanics[].type` 挂上枚举门禁（白名单与引擎执行器同源，见 BOSS_MECHANIC_TYPES）。
+    {
+      key: 'phases',
+      label: '阶段配置',
+      type: 'json',
+      placeholder: '[{"name":"狂暴","hpThreshold":0.3,"aiStrategy":"aggressive","mechanics":[{"type":"enrage","intervalTurns":1,"params":{"attackMultiplier":1.5}}],"statMultipliers":{"physicalAttack":1.3,"magicAttack":1.3},"dialogue":["Boss 进入狂暴！"]}]',
+      jsonEnums: { 'phases[].mechanics[].type': BOSS_MECHANIC_TYPES },
+    },
+    // P21-019 同族修正：`BossIntro` 的真实字段是 `effect` / `lines` / `duration`
+    { key: 'intro', label: '出场演出', type: 'json', placeholder: '{"effect":"lightning","lines":["Boss出现了！"],"duration":2800}' },
   ],
   quests: [
     { key: 'id', label: 'ID', type: 'text', required: true, placeholder: '唯一标识' },

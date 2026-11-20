@@ -58,6 +58,7 @@ const bossCreateFnMock = vi.fn();
 
 /** 从 mock 中取出 spy 引用，便于断言 */
 import { enemyDbService } from '@/modules/enemy/db';
+import { ENEMY_SKILL_COEFFICIENT_DEFAULT } from '@/config/combat';
 import { createEnemyInstance, calculateEnemyDamage } from '@/modules/enemy/service';
 import { useEnemyStore, setBossCreateFn } from '@/modules/enemy/store';
 import { ENEMY_HEAL_HP_RATIO } from '@/config/combat';
@@ -573,7 +574,7 @@ describe('useEnemyStore - 敌人 Store', () => {
       expect(result.damage).toBe(15);
     });
 
-    it('effect.coefficient 为 undefined 时回退到 1（行 194 ?? 1 分支）', () => {
+    it('effect.coefficient 缺省时回退到 ENEMY_SKILL_COEFFICIENT_DEFAULT（P21-016）', () => {
       const store = useEnemyStore();
       store.$patch({
         enemiesCache: { e1: makeEnemyInstance({ id: 'e1', physicalAttack: 20, skillPool: ['sk-1'] }) },
@@ -583,15 +584,37 @@ describe('useEnemyStore - 敌人 Store', () => {
           id: 'sk-1',
           type: 'physical_damage',
           cooldown: 0,
-          // coefficient 未设置，触发 ?? 1 回退
+          // coefficient 未设置，触发缺省分支（P21-016：缺省不再是 1.0）
           effect: { type: 'physical_damage', value: 5 } as any,
         })
       );
 
       const result = store.useSkill('e1', 'sk-1');
       expect(result.success).toBe(true);
-      // baseDamage = round(20 * 1 + 5) = 25（coefficient 回退到 1）
-      expect(result.damage).toBe(25);
+      // P21-016 修复：漏配系数的缺省由 1.0 改为标定带中位值（0.5）。
+      // 1.0 高于 P20-034 的标定上限 0.55 近一倍，"忘配"会静默变成一倍伤害加成
+      expect(ENEMY_SKILL_COEFFICIENT_DEFAULT).toBe(0.5);
+      // baseDamage = round(20 × 0.5 + 5) = 15（缺省系数走配置常量，不是硬编码）
+      expect(result.damage).toBe(Math.round(20 * ENEMY_SKILL_COEFFICIENT_DEFAULT + 5));
+    });
+
+    it('显式声明的 coefficient 原样生效，缺省只在漏配时兜底（P21-016）', () => {
+      const store = useEnemyStore();
+      store.$patch({
+        enemiesCache: { e1: makeEnemyInstance({ id: 'e1', physicalAttack: 20, skillPool: ['sk-1'] }) },
+      });
+      skillStoreMocks.getSkill.mockReturnValue(
+        makeSkill({
+          id: 'sk-1',
+          type: 'physical_damage',
+          cooldown: 0,
+          effect: { type: 'physical_damage', value: 5, coefficient: 0.55 },
+        })
+      );
+
+      const result = store.useSkill('e1', 'sk-1');
+      // baseDamage = round(20 × 0.55 + 5) = 16（声明值优先，缺省不得覆盖）
+      expect(result.damage).toBe(16);
     });
 
     it('cooldown 为 0 时不记录冷却（行 138 false 分支）', () => {

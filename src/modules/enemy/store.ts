@@ -18,7 +18,7 @@ import { createEnemyInstance, calculateEnemyDamage } from './service';
 import { enemyDbService } from './db';
 import { useSkillStore } from '@/modules/skill';
 import { errorHandler } from '@/services';
-import { ENEMY_HEAL_HP_RATIO } from '@/config/combat';
+import { ENEMY_HEAL_HP_RATIO, ENEMY_SKILL_COEFFICIENT_DEFAULT } from '@/config/combat';
 
 // ============================================================================
 // Boss 创建回调注入（阶段四：切断 enemy → boss 反向依赖）
@@ -282,7 +282,10 @@ export const useEnemyStore = defineStore('enemies', () => {
     const attackStat = (skill.type === 'magic_damage'
       ? enemy.magicAttack
       : enemy.physicalAttack) ?? 10;
-    const coefficient = skill.effect.coefficient ?? 1;
+    // P21-016：缺省不再是 1.0。1.0 高于 P20-034 的标定带上限（0.55）近一倍，
+    // 「忘配 coefficient」会静默变成一倍伤害加成（death_grip 即是），且旧存档里
+    // 已存在漏配行（技能表整行 seed、补种跳过已存在行），故缺省走标定带中位值。
+    const coefficient = skill.effect.coefficient ?? ENEMY_SKILL_COEFFICIENT_DEFAULT;
     // P14-608 修复：effect.value 缺少 ?? 0 兜底，DB 数据损坏时 NaN 伤害进入 takeDamage
     const baseDamage = Math.round(attackStat * coefficient + (skill.effect.value ?? 0));
 

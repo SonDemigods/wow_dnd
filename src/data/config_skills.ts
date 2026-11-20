@@ -2981,7 +2981,8 @@ export const MONSTER_ABILITIES: Skill[] = [
     description: '用死亡能量拖拽目标的灵魂',
     mpCost: 0,
     type: 'magic_damage',
-    effect: { type: 'magic_damage', value: 22 },
+    // P21-016：补 coefficient（原漏配 → 引擎按 1.0 兜底，是 P20-034 标定上限 0.55 的 1.8 倍）
+    effect: { type: 'magic_damage', value: 22, coefficient: 0.5 },
     unlockLevel: 1,
     cooldown: 2,
     targetType: 'single',

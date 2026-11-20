@@ -1264,8 +1264,8 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       };
       state.bossPhaseManagers.set('boss1', phaseManager);
       state.bossInstances.set('boss1', wrapAsBossInstance(bossEnemy));
-      // mock processBossPhaseMechanics 返回触发的机制
-      vi.mocked(processBossPhaseMechanics).mockReturnValue(['enrage']);
+      // mock processBossPhaseMechanics 返回触发的机制（P21-046：回传机制本体）
+      vi.mocked(processBossPhaseMechanics).mockReturnValue([{ type: 'enrage', intervalTurns: 1 }]);
       const boss = makeBossMock();
       const log = makeLogMock();
       const init = useInitiative(state, log, makeMockCtx(), makeEnemyActionMock(), boss, vi.fn(), makePassiveMock());
@@ -1276,8 +1276,11 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       expect(log.addCombatLog).toHaveBeenCalledWith(expect.objectContaining({
         message: expect.stringContaining('狂暴'),
       }));
-      // 调用 boss.applyMechanicEffect
-      expect(boss.applyMechanicEffect).toHaveBeenCalledWith(expect.objectContaining({ base: bossEnemy }), 'enrage', phase);
+      // 调用 boss.applyMechanicEffect（P21-046：第二参数是触发的机制本体，不再传 phase 反查）
+      expect(boss.applyMechanicEffect).toHaveBeenCalledWith(
+        expect.objectContaining({ base: bossEnemy }),
+        expect.objectContaining({ type: 'enrage' })
+      );
     });
 
     it('phaseManager 不存在时不处理阶段逻辑', () => {
@@ -1456,8 +1459,8 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       };
       state.bossPhaseManagers.set('boss1', phaseManager);
       state.bossInstances.set('boss1', wrapAsBossInstance(bossEnemy));
-      // 返回未知机制类型（不在 mechNames 映射中）
-      vi.mocked(processBossPhaseMechanics).mockReturnValue(['unknown_mech' as never]);
+      // 返回未知机制类型（不在 mechNames 映射中；P21-046 后回传的是机制本体）
+      vi.mocked(processBossPhaseMechanics).mockReturnValue([{ type: 'unknown_mech', intervalTurns: 1 } as never]);
       const boss = makeBossMock();
       const log = makeLogMock();
       const init = useInitiative(state, log, makeMockCtx(), makeEnemyActionMock(), boss, vi.fn(), makePassiveMock());
@@ -1468,7 +1471,10 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       expect(log.addCombatLog).toHaveBeenCalledWith(expect.objectContaining({
         message: expect.stringContaining('unknown_mech'),
       }));
-      expect(boss.applyMechanicEffect).toHaveBeenCalledWith(expect.objectContaining({ base: bossEnemy }), 'unknown_mech', phase);
+      expect(boss.applyMechanicEffect).toHaveBeenCalledWith(
+        expect.objectContaining({ base: bossEnemy }),
+        expect.objectContaining({ type: 'unknown_mech' })
+      );
     });
   });
 

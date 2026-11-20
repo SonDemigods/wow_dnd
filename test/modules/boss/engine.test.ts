@@ -408,7 +408,7 @@ describe('executeBossMechanic', () => {
 });
 
 describe('processBossPhaseMechanics', () => {
-  it('遍历阶段所有机制并返回触发的类型列表', () => {
+  it('遍历阶段所有机制并返回触发的机制列表（P21-046：回传本体而非类型）', () => {
     const boss = makeBoss();
     const phase: BossPhase = {
       hpThreshold: 1.0,
@@ -421,7 +421,28 @@ describe('processBossPhaseMechanics', () => {
       ]
     };
     const triggered = processBossPhaseMechanics(wrapAsBossInstance(boss), phase, 1);
-    expect(triggered).toEqual(['enrage', 'damage_shield']);
+    // 契约变更：回传机制配置对象本体（消费方不再按类型反查参数）
+    expect(triggered.map(m => m.type)).toEqual(['enrage', 'damage_shield']);
+    expect(triggered[0]).toBe(phase.mechanics[0]);
+    expect(triggered[1]).toBe(phase.mechanics[1]);
+  });
+
+  it('同阶段两条同类型机制各自回传本体，参数不再互相顶掉（P21-046）', () => {
+    const boss = makeBoss();
+    const phase: BossPhase = {
+      hpThreshold: 1.0,
+      name: '阶段1',
+      dialogue: [],
+      aiStrategy: 'balanced',
+      mechanics: [
+        { type: 'debuff_aura', intervalTurns: 1, params: { debuffType: 'attack_down' } },
+        { type: 'debuff_aura', intervalTurns: 1, params: { debuffType: 'defense_down' } }
+      ]
+    };
+    const triggered = processBossPhaseMechanics(wrapAsBossInstance(boss), phase, 1);
+    // 修复前消费方用 `find(m => m.type === mechType)` 反查，第二条永久拿到第一条的参数
+    expect(triggered.map(m => m.type)).toEqual(['debuff_aura', 'debuff_aura']);
+    expect(triggered.map(m => m.params?.debuffType)).toEqual(['attack_down', 'defense_down']);
   });
 
   it('未到间隔的机制不触发', () => {
@@ -452,7 +473,7 @@ describe('processBossPhaseMechanics', () => {
       ]
     };
     const triggered = processBossPhaseMechanics(wrapAsBossInstance(boss), phase, 2);
-    expect(triggered).toEqual(['enrage']);
+    expect(triggered.map(m => m.type)).toEqual(['enrage']);
   });
 
   it('空机制列表返回空数组', () => {

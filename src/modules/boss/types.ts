@@ -68,17 +68,29 @@ export type BossIntroEffect = 'darken' | 'shake' | 'flame' | 'freeze' | 'lightni
  * 2026-11：全部 17 种机制均已实现 combat 层消费方（useBossMechanics.applyMechanicEffect
  * 与 useEnemyAction.enemyAction），配置后均有实际战斗效果。
  *
+ * 2026-11-19（P21-018）：本清单同时以运行时常量 `BOSS_MECHANIC_TYPES` 导出，
+ * 作为「配置枚举校验白名单」与「后台表单合法取值提示」的唯一来源。
+ * 此前它只有类型、没有运行时候选，于是配置校验器无法判断 `mechanics[].type` 是否拼错，
+ * 而引擎查不到执行器时 `return false` 静默跳过（日志照播「触发了机制」）——
+ * 后台把 `enrage` 拼成 `endrage`，整场狂暴不发生且无任何报错。
+ * 执行器注册表 `Record<BossMechanicType, MechanicExecutor>` 由类型系统强制覆盖全集，
+ * 故「清单里有、执行器没有」在编译期即失败。
+ *
  * @see BossMechanic.type 每个机制实例需指定一个机制类型
  * @see BossPhase.mechanics Boss 阶段通过机制列表配置战斗行为
+ * @see src/data/validate.ts validateBossMechanicTypes 枚举白名单校验
  * @see engine.ts mechanicExecutors 执行器实现现状清单
  */
-export type BossMechanicType =
-  | 'summon_minions' | 'summon_elite'
-  | 'damage_shield' | 'invulnerable' | 'reflect_damage'
-  | 'enrage' | 'aoe_attack' | 'charge_attack'
-  | 'stun_player' | 'silence_player' | 'debuff_aura'
-  | 'arena_hazard' | 'healing_zone'
-  | 'split' | 'revive' | 'steal_buff' | 'counter_stance';
+export const BOSS_MECHANIC_TYPES = [
+  'summon_minions', 'summon_elite',
+  'damage_shield', 'invulnerable', 'reflect_damage',
+  'enrage', 'aoe_attack', 'charge_attack',
+  'stun_player', 'silence_player', 'debuff_aura',
+  'arena_hazard', 'healing_zone',
+  'split', 'revive', 'steal_buff', 'counter_stance',
+] as const;
+
+export type BossMechanicType = typeof BOSS_MECHANIC_TYPES[number];
 
 /**
  * Boss 出场配置接口

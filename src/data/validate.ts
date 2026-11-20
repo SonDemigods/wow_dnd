@@ -28,7 +28,9 @@ import {
   STAT_MOD_UNWIRED,
   normalizeStatModKey,
 } from '@/modules/combat/effects/statModifierKeys';
-import { COLLECT_TARGET_MAX_BOSS_BATTLES, ENEMY_SKILL_PHASE_MULTIPLIER_MAX } from '@/config/combat';
+import { COLLECT_TARGET_MAX_BOSS_BATTLES, ENEMY_SKILL_PHASE_MULTIPLIER_MAX, ENEMY_SKILL_COEFFICIENT_DEFAULT, ENEMY_SKILL_COEFFICIENT_MAX, BOSS_ENRAGE_ATTACK_MULTIPLIER_DEFAULT } from '@/config/combat';
+import { BOSS_MECHANIC_TYPES } from '@/modules/boss/types';
+import { TALENT_EFFECT_TYPES } from '@/modules/character/talents/types';
 
 /**
  * 校验所有地点的 enemies/bosses ID 是否存在于 MOBS/BOSSES 数据集
@@ -207,6 +209,21 @@ export function validateBossPhasesOrder(): number {
         bossValid = false;
       }
       prevThreshold = phase.hpThreshold;
+
+      // P21-048：阈值 0 的基础阶段配 `statMultipliers` 是**死配置**。
+      // 首次定位阶段时 `getCurrentPhase` 有意把 `changed` 置为 false（P15-005：首定位
+      // 不是阶段转换，否则开战即播【阶段转换】日志并覆盖模板 AI），而 `useInitiative`
+      // 只在 `result.changed` 时调 `applyPhaseStats` —— 基础阶段的属性倍率永远不会被应用。
+      // 现网全部 Boss 的基础阶段都留空（当前不可达），但配上去读起来像生效、实际不生效，
+      // 与 P20-033 系列的「配置写了却没走到引擎」同一族，故按错误拦截。
+      if (phase.hpThreshold === 0 && phase.statMultipliers && Object.keys(phase.statMultipliers).length > 0) {
+        errors.push(
+          `Boss ${boss.id} (${boss.name}) 的 phases[${i}] "${phase.name}"（hpThreshold=0 的基础阶段）` +
+          `配了 statMultipliers ${JSON.stringify(phase.statMultipliers)}，但基础阶段的倍率永不生效` +
+          `（首次定位不算阶段转换，不调 applyPhaseStats）；需按倍率生效请改配到具体阈值阶段或直接调 Boss 基础属性`
+        );
+        bossValid = false;
+      }
     }
     if (bossValid) validCount++;
   }
@@ -327,12 +344,11 @@ export function validateSkillBuffs(): number {
  */
 export function validateTalentData(): number {
   const errors: string[] = [];
-  const validEffectTypes: ReadonlySet<string> = new Set([
-    'stat_bonus', 'damage_multiplier', 'damage_reduction', 'stat_modifier',
-    'healing_multiplier', 'resource_bonus', 'skill_enhance', 'unlock_pet',
-    // T1-3 新增机制型效果
-    'cooldown_reduction', 'resource_cost_reduction', 'proc', 'active_unlock',
-  ]);
+  // P21-043：白名单从 `TALENT_EFFECT_TYPES` 派生，不再自带第二份清单。
+  // 原先这里硬编码 12 项，与 `character/talents/types.ts` 的同名常量重复：
+  // 两份当前一致，但新增效果类型时只需改一处就会让校验器把它判为「未知效果类型」，
+  // 属 P20-023 / 036 同族的「同一事实两处登记」分叉风险（后台表单的枚举提示也用同一常量）。
+  const validEffectTypes: ReadonlySet<string> = new Set(TALENT_EFFECT_TYPES);
   // 禁用效果类型（违反 2.1 合规约束）：crit_bonus / hp_multiplier / special / mana_max
   // P9-062 修复：补充遗漏的 mana_max 到 bannedEffectTypes
   // T0-2/T1-2：special 已删除；crit_bonus 已退役（由 stat_modifier 承载暴击语义），保留禁用校验防误配
@@ -773,6 +789,90 @@ export function validateBossMechanicCombos(): number {
 }
 
 /**
+ * 校验 Boss 阶段机制类型必须落在引擎注册表内（P21-018 枚举门禁）
+ *
+ * 缺陷：`mechanics[].type` 此前没有枚举校验，而引擎查不到执行器时 `return false`
+ * 静默跳过（调用方照播「触发了机制」）。后台 `phases` 又是裸 JSON 文本框，
+ * 拼错一个字母（`enrage` → `endrage`）= 整场狂暴不发生、日志照播、零报错。
+ *
+ * 白名单取 `BOSS_MECHANIC_TYPES`（与派生联合类型、执行器注册表同源）：
+ * 执行器表是 `Record<BossMechanicType, MechanicExecutor>`，类型系统保证清单内
+ * 每一项都有执行器，因此「清单内但引擎不认识」不可能发生，清单即执行器键集。
+ *
+ * @returns 机制类型全部合法的 Boss 数量；发现未知类型时输出 console.error
+ */
+export function validateBossMechanicTypes(): number {
+  const known = new Set<string>(BOSS_MECHANIC_TYPES);
+  const errors: string[] = [];
+  let cleanCount = 0;
+
+  for (const boss of BOSSES) {
+    let bossClean = true;
+    for (const [i, phase] of (boss.phases ?? []).entries()) {
+      for (const [j, mechanic] of (phase.mechanics ?? []).entries()) {
+        if (known.has(mechanic.type)) continue;
+        errors.push(
+          `Boss ${boss.id} (${boss.name}) 的 phases[${i}] "${phase.name}" mechanics[${j}] ` +
+          `type="${String(mechanic.type)}" 不在机制类型清单内，引擎查不到执行器会静默不生效` +
+          `（合法取值：${BOSS_MECHANIC_TYPES.join(' / ')}）`
+        );
+        bossClean = false;
+      }
+    }
+    if (bossClean) cleanCount++;
+  }
+
+  if (errors.length > 0) {
+    console.error(`[数据校验] Boss 阶段机制类型有 ${errors.length} 处不在引擎清单内:`);
+    errors.forEach(e => console.error(`  - ${e}`));
+  } else {
+    console.log(`[数据校验] Boss 阶段机制类型枚举校验通过：${cleanCount} 个 Boss 的全部机制 type 均落在 ${BOSS_MECHANIC_TYPES.length} 种已注册类型内`);
+  }
+  return cleanCount;
+}
+
+/**
+ * 检查同一阶段内是否出现重复的机制类型（P21-046，仅告警）
+ *
+ * 缺陷：`processBossPhaseMechanics` 曾把触发的机制退化成一个类型数组，消费方按类型
+ * 反查参数，同阶段两条同类型机制时第二条的参数永久失效且无提示。引擎已改为回传机制本体
+ * （各自带自己的参数，均生效），因此这里降级为**告警**：重复不再是"静默错参数"，
+ * 但同阶段同类型通常仍是误配（想配两种减益光环时更常见的写法是漏删前一条）。
+ *
+ * @returns 无重复类型的 Boss 数量
+ */
+export function validateBossMechanicUniqueness(): number {
+  const warnings: string[] = [];
+  let cleanCount = 0;
+
+  for (const boss of BOSSES) {
+    let bossClean = true;
+    for (const [i, phase] of (boss.phases ?? []).entries()) {
+      const seen = new Map<string, number>();
+      for (const mechanic of phase.mechanics ?? []) {
+        seen.set(mechanic.type, (seen.get(mechanic.type) ?? 0) + 1);
+      }
+      for (const [type, count] of seen) {
+        if (count > 1) {
+          warnings.push(
+            `Boss ${boss.id} (${boss.name}) 的 phases[${i}] "${phase.name}" 有 ${count} 条 type="${type}" 机制：` +
+            `两条都会各自按自己的参数触发，请确认是有意配置而非漏删前一条`
+          );
+          bossClean = false;
+        }
+      }
+    }
+    if (bossClean) cleanCount++;
+  }
+
+  if (warnings.length > 0) {
+    console.warn(`[数据校验] Boss 阶段存在 ${warnings.length} 处同类型重复机制:`);
+    warnings.forEach(w => console.warn(`  - ${w}`));
+  }
+  return cleanCount;
+}
+
+/**
  * 校验敌方治疗技能的配置与治疗口径一致（P20-033①）
  *
  * 口径（与 `src/modules/enemy/store.ts` 的治疗分支一一对应）：
@@ -806,6 +906,57 @@ export function validateEnemyHealSkills(): number {
     errors.forEach(e => console.error(`  - ${e}`));
   } else {
     console.log(`[数据校验] 敌方治疗技能口径校验通过：${validCount} 个 health_restore 技能的 effect 配置均与治疗口径一致`);
+  }
+  return validCount;
+}
+
+/**
+ * 校验敌方伤害技能必须显式声明有效的 `effect.coefficient`（P21-016）
+ *
+ * 口径（与 `src/modules/enemy/store.ts` 的技能伤害分支一一对应）：
+ * 敌方技能伤害 = `round(攻击属性 × (effect.coefficient ?? ENEMY_SKILL_COEFFICIENT_DEFAULT) + value)`。
+ *
+ * 缺陷：`coefficient` 此前是一个**可选且漏配即按 1.0** 的字段，而 P20-034 已把全部敌方伤害
+ * 技能标定到 0.35~0.55 —— 漏配不是回到中性而是拿到上限 1.8 倍的伤害，且配错完全不报错。
+ * `death_grip`（死亡之握）正是漏配后由亡灵骑士 / 亡者领主 / 死亡骑士整场使用的那条。
+ *
+ * 两条判据（与 P20-036「零数值闸」同族：配置数值必须真的有效）：
+ * 1. 未声明 / 非有限值 / ≤ 0 → 错误（引擎会回落到缺省，等于静默改变伤害）；
+ * 2. 超过标定带上限 `ENEMY_SKILL_COEFFICIENT_MAX` → 错误（判据④只覆盖 Boss 战，
+ *    小怪在普通遭遇里配超高系数此前无人拦截）。
+ *
+ * @returns 配置有效的敌方伤害技能数量；不合规时输出 console.error
+ */
+export function validateEnemyDamageCoefficients(): number {
+  const errors: string[] = [];
+  let validCount = 0;
+
+  for (const skill of MONSTER_ABILITIES) {
+    if (skill.type !== 'magic_damage' && skill.type !== 'physical_damage') continue;
+    const coefficient = skill.effect.coefficient;
+    if (typeof coefficient !== 'number' || !Number.isFinite(coefficient) || coefficient <= 0) {
+      errors.push(
+        `敌方伤害技能 ${skill.id} (${skill.name}) 未声明有效的 effect.coefficient` +
+        `（当前${coefficient === undefined ? '缺省' : `为 ${coefficient}`}），` +
+        `引擎会回落到缺省 ${ENEMY_SKILL_COEFFICIENT_DEFAULT}；漏配等于静默改变伤害，必须显式声明`
+      );
+      continue;
+    }
+    if (coefficient > ENEMY_SKILL_COEFFICIENT_MAX) {
+      errors.push(
+        `敌方伤害技能 ${skill.id} (${skill.name}) 的 effect.coefficient=${coefficient} 超过标定带上限 ` +
+        `${ENEMY_SKILL_COEFFICIENT_MAX}（P20-034 收口带 0.35~0.55；判据④只拦 Boss 战，小怪配超同样会让一次技能远超普攻）`
+      );
+      continue;
+    }
+    validCount++;
+  }
+
+  if (errors.length > 0) {
+    console.error(`[数据校验] 敌方伤害技能 coefficient 有 ${errors.length} 处不合规:`);
+    errors.forEach(e => console.error(`  - ${e}`));
+  } else {
+    console.log(`[数据校验] 敌方伤害技能 coefficient 校验通过：${validCount} 个伤害技能均显式声明且落在标定带内`);
   }
   return validCount;
 }
@@ -957,26 +1108,58 @@ export function validateNumericBands(): number {
     }
   }
 
-  // ==================== 判据④：阶段倍率 × 技能 coefficient 总上限 ====================
+  // ==================== 判据④：阶段倍率 × 狂暴倍率 × 技能 coefficient 总上限 ====================
 
   const abilityById = new Map(MONSTER_ABILITIES.map(ability => [ability.id, ability]));
   for (const boss of BOSSES) {
     const phases = boss.phases ?? [];
     if (phases.length === 0) continue;
+
+    // P21-017：把 `enrage` 的第三段乘区计入。狂暴把 base 两攻整体再乘一次
+    // （`boss/engine.ts` 的 enrage 执行器），且 P12-008 后每次 `applyPhaseStats` 都按
+    // `runtime.enraged` 补回，一旦触发就不再复位。原判据只乘 `statMultipliers`，
+    // 于是「阶段倍率 × 狂暴 × coefficient」的中间段完全不被统计：
+    // 亡者领主「死亡挣扎」魔攻 ×1.5 × 狂暴 1.5 × death_grip 缺省 1.0 = 2.25 > 上限 2.0，
+    // 校验器却算得 1.5 放行。
+    // 取交口径与运行时一致：
+    // - 阶段按 `hpThreshold` 降序规范化（与 `phaseManager.normalizePhases` 同规则），
+    //   降序即战斗中的时间序，HP 由高到低逐个进入；
+    // - 狂暴是单向棘轮，故按时间序累计「至此为止的最大狂暴倍率」，
+    //   未触发过狂暴的阶段不计入（避免把不可能同时出现的组合误判为超限）。
+    const chronological = phases
+      .map((phase, idx) => ({ phase, idx }))
+      .sort((a, b) => b.phase.hpThreshold - a.phase.hpThreshold);
+    const enrageFactorByPhase = new Array<number>(phases.length).fill(1);
+    let enrageFactor = 1;
+    for (const { phase, idx } of chronological) {
+      const enrage = phase.mechanics?.find(m => m.type === 'enrage');
+      if (enrage) {
+        const raw = enrage.params?.attackMultiplier;
+        const declared = typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+          ? raw
+          : BOSS_ENRAGE_ATTACK_MULTIPLIER_DEFAULT;
+        enrageFactor = Math.max(enrageFactor, declared);
+      }
+      enrageFactorByPhase[idx] = enrageFactor;
+    }
+
     for (const skillId of boss.skillPool ?? []) {
       const skill = abilityById.get(skillId);
       // 引用有效性由 validateBossSkillPool 负责，此处只关心已被消费的 coefficient
       if (!skill) continue;
       if (skill.type !== 'magic_damage' && skill.type !== 'physical_damage') continue;
-      const coefficient = skill.effect.coefficient ?? 1;
+      // P21-016：缺省口径与 `enemy/store.ts` 取同一常量，不再各写一个 1
+      const coefficient = skill.effect.coefficient ?? ENEMY_SKILL_COEFFICIENT_DEFAULT;
       // 与 `enemy/store.ts` 的 `skill.type === 'magic_damage' ? magicAttack : physicalAttack` 同口径
       const statKey = skill.type === 'magic_damage' ? 'magicAttack' : 'physicalAttack';
       for (let i = 0; i < phases.length; i++) {
         const multiplier = phases[i].statMultipliers?.[statKey] ?? 1;
-        const total = multiplier * coefficient;
+        const enrage = enrageFactorByPhase[i];
+        const total = multiplier * enrage * coefficient;
         if (total > ENEMY_SKILL_PHASE_MULTIPLIER_MAX) {
           errors.push(
-            `Boss ${boss.id} (${boss.name}) 的 phases[${i}] "${phases[i].name}" ${statKey}×${multiplier} ` +
+            `Boss ${boss.id} (${boss.name}) 的 phases[${i}] "${phases[i].name}" ${statKey}×${multiplier}` +
+            `${enrage > 1 ? ` × 狂暴×${enrage}` : ''} ` +
             `与技能 ${skill.id} coefficient=${coefficient} 叠乘为 ${total.toFixed(2)}，` +
             `超过总倍率上限 ${ENEMY_SKILL_PHASE_MULTIPLIER_MAX}（P20-034 的"阶段倍率 × 技能系数"无上限缺陷，需调平）`
           );
@@ -1135,4 +1318,10 @@ if (import.meta.env.DEV) {
   validatePassiveStatKeys();
   // P21-010：特殊动作技能自身不定价（价格由宠物表 cost 单源决定）
   validateSpecialActionSkillCost();
+  // P21-016：敌方伤害技能必须显式声明有效的 coefficient（漏配曾按 1.0 结算）
+  validateEnemyDamageCoefficients();
+  // P21-018：Boss 阶段机制类型必须落在引擎注册表内（拼错即整场静默失效）
+  validateBossMechanicTypes();
+  // P21-046：同阶段同类型重复机制告警
+  validateBossMechanicUniqueness();
 }

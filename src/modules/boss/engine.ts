@@ -19,7 +19,7 @@
 import type { BossPhase, BossMechanic, BossMechanicType, BossInstance } from './types';
 // P20-003 修复③：护盾量按 Boss 等级缩放（与 useBossMechanics.scaleBossEffectValue 同公式）、
 // 护盾累计上限按本体最大生命比例。内联实现而非复用 combat 侧函数，避免 boss → combat 反向依赖
-import { BOSS_EFFECT_SCALE_STEP, BOSS_SHIELD_MAX_HP_RATIO } from '@/config/combat';
+import { BOSS_EFFECT_SCALE_STEP, BOSS_SHIELD_MAX_HP_RATIO, BOSS_ENRAGE_ATTACK_MULTIPLIER_DEFAULT } from '@/config/combat';
 
 // ============================================================================
 // 机制参数强类型定义（阶段二升级）
@@ -146,7 +146,8 @@ const statAndDefenseExecutors: Record<StatAndDefenseMechanic, MechanicExecutor> 
       };
     }
     // 阶段二修复：|| 会吞掉 0，改用 ?? 仅在 undefined/null 时回退
-    const multiplier = params?.attackMultiplier ?? 1.5;
+    // P21-017：缺省倍率收口到配置常量（校验器判据④按同一值计入总倍率）
+    const multiplier = params?.attackMultiplier ?? BOSS_ENRAGE_ATTACK_MULTIPLIER_DEFAULT;
     // P13-008 修复：记录实际生效倍率，供 applyPhaseStats 阶段切换后按同值补回
     boss.runtime.enrageMultiplier = multiplier;
     boss.base.physicalAttack = Math.round((boss.base.physicalAttack ?? 10) * multiplier);
@@ -276,6 +277,14 @@ const mechanicExecutors: Record<BossMechanicType, MechanicExecutor> = {
 // ============================================================================
 
 /**
+ * 已告警过的未知机制类型（P21-018）
+ *
+ * 未知类型多来自后台裸 JSON 配置，同一场战斗每回合都会重试一遍，逐次告警会刷屏，
+ * 故按类型去重（模块级集合，与注册表同为进程级生命周期）。
+ */
+const warnedUnknownMechanicTypes = new Set<string>();
+
+/**
  * 执行单个 Boss 机制
  *
  * 根据机制的 intervalTurns 判断是否到达触发间隔，满足条件时调用对应执行器。
@@ -293,29 +302,39 @@ export function executeBossMechanic(boss: BossInstance, mechanic: BossMechanic, 
     return false;
   }
   const executor = mechanicExecutors[mechanic.type];
-  if (executor) {
-    // 阶段二升级：params 类型为 Record<string, string | number>，
-    // 此处安全窄化为 MechanicParams 联合类型（所有字段均为 optional，结构兼容）
-    // P14-602 修复：params 来源于可编辑 DB 配置，数值字段运行时可能是字符串，
-    // 强制将已知数值字段转为 number，防止字符串拼接/NaN
-    const rawParams = mechanic.params as Record<string, unknown> | undefined;
-    const params: MechanicParams | undefined = rawParams
-      ? {
-          attackMultiplier: toNum(rawParams.attackMultiplier),
-          shieldAmount: toNum(rawParams.shieldAmount),
-          reflectPercent: toNum(rawParams.reflectPercent),
-          count: toNum(rawParams.count),
-          debuffType: typeof rawParams.debuffType === 'string' ? rawParams.debuffType : rawParams.debuffType as string | undefined,
-          healPerTurn: toNum(rawParams.healPerTurn),
-        }
-      : undefined;
-    executor(boss, params);
-    // 阶段三 3.5：执行器修改 boss.runtime.xxx，combat 层通过 bossInstances Map 直接读取 runtime
-    //（不再需要 syncRuntimeToBase 同步到 base 顶层）
-    mechanic.lastTriggerTurn = turnCount;
-    return true;
+  if (!executor) {
+    // P21-018：未知机制类型原先完全静默——`return false` 后调用方照播「触发了机制」，
+    // 玩家看不到任何效果、开发者看不到任何报错。机制类型多来自后台的裸 JSON 文本框，
+    // 拼错一个字母即可整场失效，故 DEV 下按类型去重告警一次。
+    if (import.meta.env.DEV && !warnedUnknownMechanicTypes.has(String(mechanic.type))) {
+      warnedUnknownMechanicTypes.add(String(mechanic.type));
+      console.warn(
+        `[Boss机制] 未注册的机制类型 "${String(mechanic.type)}"（Boss ${boss.base.id}），` +
+        `合法取值见 BOSS_MECHANIC_TYPES；该机制整场不会生效`
+      );
+    }
+    return false;
   }
-  return false;
+  // 阶段二升级：params 类型为 Record<string, string | number>，
+  // 此处安全窄化为 MechanicParams 联合类型（所有字段均为 optional，结构兼容）
+  // P14-602 修复：params 来源于可编辑 DB 配置，数值字段运行时可能是字符串，
+  // 强制将已知数值字段转为 number，防止字符串拼接/NaN
+  const rawParams = mechanic.params as Record<string, unknown> | undefined;
+  const params: MechanicParams | undefined = rawParams
+    ? {
+        attackMultiplier: toNum(rawParams.attackMultiplier),
+        shieldAmount: toNum(rawParams.shieldAmount),
+        reflectPercent: toNum(rawParams.reflectPercent),
+        count: toNum(rawParams.count),
+        debuffType: typeof rawParams.debuffType === 'string' ? rawParams.debuffType : rawParams.debuffType as string | undefined,
+        healPerTurn: toNum(rawParams.healPerTurn),
+      }
+    : undefined;
+  executor(boss, params);
+  // 阶段三 3.5：执行器修改 boss.runtime.xxx，combat 层通过 bossInstances Map 直接读取 runtime
+  //（不再需要 syncRuntimeToBase 同步到 base 顶层）
+  mechanic.lastTriggerTurn = turnCount;
+  return true;
 }
 
 /**
@@ -326,9 +345,9 @@ export function executeBossMechanic(boss: BossInstance, mechanic: BossMechanic, 
  * @param boss - 组合式 Boss 实例
  * @param phase - 当前阶段配置
  * @param turnCount - 当前回合数
- * @returns 本轮触发的机制类型列表（供日志/特效使用）
+ * @returns 本轮触发的**机制配置对象**列表（供日志/特效/参数消费）
  */
-export function processBossPhaseMechanics(boss: BossInstance, phase: BossPhase, turnCount: number): BossMechanicType[] {
+export function processBossPhaseMechanics(boss: BossInstance, phase: BossPhase, turnCount: number): BossMechanic[] {
   // P15-004 修复：invulnerable 执行器只置位，全项目原本没有任何清除点，
   // 一旦触发 Boss 永久免伤且 Boss 战禁逃跑 → 战斗卡死。
   // 本函数是每个 Boss 回合的机制结算入口，在此复位上一轮的免疫标记，
@@ -336,10 +355,15 @@ export function processBossPhaseMechanics(boss: BossInstance, phase: BossPhase, 
   if (boss.runtime.invulnerable) {
     boss.runtime.invulnerable = false;
   }
-  const triggered: BossMechanicType[] = [];
+  // P21-046 修复：回传机制对象本体而不是退化成 `BossMechanicType[]`。
+  // 消费方（useBossMechanics.applyMechanicEffect）原先用
+  // `phase.mechanics.find(m => m.type === mechType)` 反查参数，同阶段出现两条同类型机制时
+  // 永远命中第一条 —— 第二条的参数（召唤数量、光环类型…）永久失效且无任何提示。
+  // 回传本体后反查环节整体消失，同类型多条各自带自己的参数生效。
+  const triggered: BossMechanic[] = [];
   for (const mechanic of phase.mechanics) {
     if (executeBossMechanic(boss, mechanic, turnCount)) {
-      triggered.push(mechanic.type);
+      triggered.push(mechanic);
     }
   }
   return triggered;
@@ -393,7 +417,7 @@ export function applyPhaseStats(boss: BossInstance, phase: BossPhase): void {
     // P13-008 修复：必须用 enrage 执行器本次实际生效的倍率（已记入 runtime），
     // 原硬编码 1.5 会使配置了非默认 attackMultiplier 的 Boss 在阶段切换后
     // 狂暴倍率被静默改写（如配 2.0 的 Boss 切阶段后变 1.5）
-    const enrageMultiplier = boss.runtime.enrageMultiplier ?? 1.5;
+    const enrageMultiplier = boss.runtime.enrageMultiplier ?? BOSS_ENRAGE_ATTACK_MULTIPLIER_DEFAULT;
     boss.base.physicalAttack = Math.round((boss.base.physicalAttack ?? 10) * enrageMultiplier);
     boss.base.magicAttack = Math.round((boss.base.magicAttack ?? 10) * enrageMultiplier);
   }

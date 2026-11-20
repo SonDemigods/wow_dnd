@@ -40,9 +40,15 @@ const REFERENCE_GRAPH: Record<string, Array<{ table: string; field: string }>> =
     { table: 'config_equipment_items', field: 'setId' },
   ],
   // -------- P15-933 补全：怪物/首领/物品/装备的删除引用检查 --------
-  // 怪物被任务的击杀目标引用（objectives[].enemyId，见 data/config_quests.ts）
+  // 怪物被任务的击杀目标（objectives[].enemyId）、区域的遭遇列表（enemies）、
+  // 首领阶段机制的召唤目标（phases[].mechanics[].params.minionId）引用（P21-020 补两条）
   config_mobs: [
     { table: 'config_quests', field: 'objectives.enemyId' },
+    // P21-020②：删小怪 → 区域遭遇为空（进区打不到怪）、击杀类任务永久卡死，且无任何提示
+    { table: 'config_locations', field: 'enemies' },
+    // P21-020③：删被召唤的小怪 → useBossMechanics 的 `if (minion)` 静默不召唤，
+    // 召唤机制整场空转（config_bosses 的亡者军团 / 亡者大军两处即依赖 mob_skeleton）
+    { table: 'config_bosses', field: 'phases.mechanics.params.minionId' },
   ],
   // 首领被地点的 Boss 分布引用（config_locations.bosses: string[]，见 data/config_locations.ts）；
   // 任务击杀目标 enemyId 亦可指向首领，一并检查
@@ -76,6 +82,9 @@ const REFERENCE_GRAPH: Record<string, Array<{ table: string; field: string }>> =
     { table: 'config_class_talents', field: 'talents.effects.skillId' },
     { table: 'config_class_talents', field: 'talents.effects.targetSkill' },
     { table: 'config_bosses', field: 'skillPool' },
+    // P21-020①：小怪技能池同样在 enemy/store 侧被静默过滤，删技能会让危险档小怪
+    // 退化为纯普攻（P20-036 判据⑤要求危险及以上必须配 skillPool，删完后该判据也不报错）
+    { table: 'config_mobs', field: 'skillPool' },
   ],
 };
 

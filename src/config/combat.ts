@@ -729,6 +729,55 @@ export const PLAYER_SURVIVAL_MIN_TURNS = 3;
 export const ENEMY_SKILL_PHASE_MULTIPLIER_MAX = 2.0;
 
 /**
+ * 敌方伤害技能未声明 `effect.coefficient` 时的缺省系数（P21-016）
+ *
+ * 原缺省是 **1.0**（`enemy/store.ts` 的 `skill.effect.coefficient ?? 1`），而 P20-034 已把
+ * 全部敌方伤害技能的 coefficient 标定到 0.35~0.55 —— 于是「忘配 coefficient」不是回到中性，
+ * 而是悄悄拿到标定上限 1.8 倍的伤害。`death_grip`（死亡之握）正是这条漏网的：三只亡灵系
+ * 敌人（亡灵骑士 / 亡者领主 / 死亡骑士）整场可用，实伤 = 魔攻 × **1.0** + 22。
+ *
+ * 缺省取 0.5 而不是 0：
+ * - 0 会把漏配变成"只打固定值"，同样是配错却静默改变玩法，且 `value: 22` 读起来完全不像
+ *   一个纯固定伤害技能；
+ * - 0.5 落在标定带中位，与同带内所有 `value` 20~25 的技能同量级，漏配的伤害等于标定值；
+ * - 真正的防线是 DEV 配置闸 `validateEnemyDamageCoefficients`（漏配即报错），
+ *   本常量只兜住**已经带着漏配落进 IndexedDB 的旧存档**——技能表整行 seed、补种跳过已存在行，
+ *   只改配置表触不到老档（P21-005 别名同源的理由）。
+ *
+ * 本常量同时被校验器判据④引用，保证「校验用的系数」与「运行时用的系数」是同一个值。
+ *
+ * @see src/data/validate.ts validateEnemyDamageCoefficients
+ * @see src/modules/enemy/store.ts useSkill 技能伤害分支
+ */
+export const ENEMY_SKILL_COEFFICIENT_DEFAULT = 0.5;
+
+/**
+ * 敌方伤害技能 `effect.coefficient` 的标定带上限（P21-016 校验闸用）
+ *
+ * P20-034 把全部敌方伤害技能的 coefficient 标定到 0.35~0.55，但这一契约此前**没有任何闸**：
+ * 判据④只覆盖 Boss 战（阶段倍率 × coefficient），小怪在普通遭遇里配 1.3 也不会报错。
+ * 本常量把带上限固定下来，与缺省值一样单源在配置层，供 `validateEnemyDamageCoefficients` 判定。
+ */
+export const ENEMY_SKILL_COEFFICIENT_MAX = 0.55;
+
+/**
+ * `enrage`（狂暴）机制未配置 `params.attackMultiplier` 时的缺省倍率（P21-017）
+ *
+ * 狂暴把 Boss 的基础两攻整体再乘一次（`boss/engine.ts` 的 enrage 执行器），
+ * 且 P12-008 后每次 `applyPhaseStats` 都会用 `runtime.enraged` 把这个倍率补回来
+ * —— 它是叠在「阶段属性倍率」之上的**第三段乘区**。此前 1.5 这个值在引擎里
+ * 硬编码了两处、校验器完全看不见，导致 P20-034 的总倍率闸可以被打穿：
+ * 亡者领主「死亡挣扎」阶段魔攻 ×1.5 × 狂暴 1.5 × 技能系数 = 2.25 倍，
+ * 而校验器只按 ×1.5 算得 1.5 ≤ 2.0 放行。
+ *
+ * 本常量三处共用（enrage 执行器、applyPhaseStats 补回、判据④），单一来源。
+ *
+ * @see src/modules/boss/engine.ts enrage 执行器 / applyPhaseStats
+ * @see src/data/validate.ts validateNumericBands 判据④
+ */
+export const BOSS_ENRAGE_ATTACK_MULTIPLIER_DEFAULT = 1.5;
+
+/**
  * 仅靠 Boss 掉落获取的收集任务目标物，凑满目标量所需的最大 Boss 场次数（P20-036 判据③）
  *
  * 判据来源：collect 任务的 `target` 与目标物的可获取速率是**两个互不引用的配置列**

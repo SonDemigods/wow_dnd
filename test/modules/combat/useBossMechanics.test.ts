@@ -147,6 +147,17 @@ function makePhase(o: Partial<BossPhase> = {}): BossPhase {
 
 // ==================== 测试用例 ====================
 
+/**
+ * 按类型取出夹具阶段里的机制配置（P21-046）
+ *
+ * `applyMechanicEffect` 的入参由「机制类型 + 阶段」改为「触发的机制本体」，
+ * 夹具仍按类型定位只是测试侧的取值方式，被测函数不再做这一步反查。
+ */
+function mechOf(phase: BossPhase, type: string) {
+  // 夹具阶段没配该机制时构造一个无参数机制：等价于修复前 `mechanic?.params || {}` 的兜底路径
+  return phase.mechanics.find(m => m.type === type) ?? ({ type, intervalTurns: 1 } as never);
+}
+
 describe('useBossMechanics - Boss 机制 Composable', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -298,7 +309,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'stun_player', intervalTurns: 3, params: { turns: 2 } }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'stun_player', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'stun_player'));
 
       // 验证 stun 效果已添加
       expect(state.playerEffects.value.effects).toHaveLength(1);
@@ -326,7 +337,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'stun_player', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'stun_player', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'stun_player'));
 
       expect(state.playerEffects.value.effects[0].remainingTurns).toBe(1);
     });
@@ -342,7 +353,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'silence_player', intervalTurns: 5, params: { turns: 3 } }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'silence_player', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'silence_player'));
 
       expect(state.playerEffects.value.effects[0].type).toBe('silence');
       expect(state.playerEffects.value.effects[0].remainingTurns).toBe(3);
@@ -361,7 +372,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'silence_player', intervalTurns: 5 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'silence_player', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'silence_player'));
 
       expect(state.playerEffects.value.effects[0].remainingTurns).toBe(2);
     });
@@ -381,7 +392,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'debuff_aura', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'debuff_aura'));
 
       // baseValue=10, bossLevel=5 → 10 × 1.32 = 13.2 → 13
       expect(state.playerEffects.value.effects[0].type).toBe('attack_down');
@@ -402,7 +413,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'debuff_aura', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'debuff_aura', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'debuff_aura'));
 
       expect(state.playerEffects.value.effects[0].type).toBe('attack_down');
       // level=1 → 10 × 1.0 = 10
@@ -430,7 +441,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'healing_zone', intervalTurns: 2, params: { healPerTurn: 50 } }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'healing_zone', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'healing_zone'));
 
       expect(healEnemy).toHaveBeenCalledWith(enemy.id, 50);
       expect(enemy.hp).toBe(150);
@@ -456,7 +467,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'healing_zone', intervalTurns: 2, params: { healPerTurn: 50 } }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'healing_zone', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'healing_zone'));
 
       expect(enemy.hp).toBe(1000);
       expect(log.addCombatLog).toHaveBeenCalledTimes(1);
@@ -480,7 +491,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'healing_zone', intervalTurns: 2, params: { healPerTurn: 50 } }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'healing_zone', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'healing_zone'));
 
       expect(healEnemy).toHaveBeenCalledWith(enemy.id, 50);
       expect(enemy.hp).toBe(1000);
@@ -502,7 +513,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'healing_zone', intervalTurns: 2 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'healing_zone', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'healing_zone'));
 
       expect(healEnemy).toHaveBeenCalledWith(enemy.id, 5);
       expect(enemy.hp).toBe(105);
@@ -519,7 +530,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'aoe_attack', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'aoe_attack', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'aoe_attack'));
 
       expect(state.playerEffects.value.effects).toHaveLength(0);
       expect(log.addCombatLog).not.toHaveBeenCalled();
@@ -537,9 +548,9 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
       });
 
       // reflect_damage / enrage / damage_shield 等走 default 分支
-      boss.applyMechanicEffect(bossInstance, 'reflect_damage', phase);
-      boss.applyMechanicEffect(bossInstance, 'enrage', phase);
-      boss.applyMechanicEffect(bossInstance, 'damage_shield', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'reflect_damage'));
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'enrage'));
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'damage_shield'));
 
       expect(state.playerEffects.value.effects).toHaveLength(0);
       expect(log.addCombatLog).not.toHaveBeenCalled();
@@ -558,7 +569,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
       });
 
       // 不应抛错，mechanic 找不到时 params 默认为 {}
-      expect(() => boss.applyMechanicEffect(bossInstance, 'stun_player', phase)).not.toThrow();
+      expect(() => boss.applyMechanicEffect(bossInstance, mechOf(phase, 'stun_player'))).not.toThrow();
       // stun 效果仍会添加（用默认参数）
       expect(state.playerEffects.value.effects).toHaveLength(1);
     });
@@ -580,7 +591,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'summon_minions', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
       await flushPromises();
 
       expect(bossCtx.createMinion).not.toHaveBeenCalled();
@@ -600,7 +611,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'summon_minions', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
       await flushPromises();
 
       expect(bossCtx.createMinion).not.toHaveBeenCalled();
@@ -623,7 +634,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'summon_minions', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
       await flushPromises();
 
       // createMinion 调用 2 次，参数为 ('slime', bossLevel)
@@ -677,7 +688,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         bossInstance.runtime.pendingSummons = 3;
         const phase = makePhase({ mechanics: [{ type: 'summon_minions', intervalTurns: 3 }] });
 
-        boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+        boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
         await flushPromises();
 
         expect(bossCtx.createMinion).not.toHaveBeenCalled();
@@ -704,7 +715,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         bossInstance.runtime.pendingSummons = 2;
         const phase = makePhase({ mechanics: [{ type: 'summon_minions', intervalTurns: 3 }] });
 
-        boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+        boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
         await flushPromises();
 
         expect(bossCtx.createMinion).toHaveBeenCalledTimes(2);
@@ -726,7 +737,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         bossInstance.runtime.pendingSummons = 3;
         const phase = makePhase({ mechanics: [{ type: 'summon_minions', intervalTurns: 3 }] });
 
-        boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+        boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
         await flushPromises();
 
         expect(bossCtx.createMinion).toHaveBeenCalledTimes(2);
@@ -751,7 +762,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         bossInstance.runtime.pendingSummons = 1;
         const phase = makePhase({ mechanics: [{ type: 'summon_minions', intervalTurns: 3 }] });
 
-        boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+        boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
         await flushPromises();
 
         // 旧实现回落到 {back, col:0}（与 Boss 同格并白拿后排减伤）
@@ -772,7 +783,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         bossInstance.runtime.pendingSummons = 2;
         const phase = makePhase({ mechanics: [{ type: 'summon_minions', intervalTurns: 3 }] });
 
-        boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+        boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
         await flushPromises();
 
         expect(bossCtx.createMinion).not.toHaveBeenCalled();
@@ -796,7 +807,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         const phase = makePhase({ mechanics: [{ type: 'summon_minions', intervalTurns: 3 }] });
 
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-        boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+        boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
         await flushPromises();
         errSpy.mockRestore();
 
@@ -822,7 +833,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 1, minionId: 'mob_skeleton' } }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
       await flushPromises();
 
       // P17-023：原硬编码 'slime'，召唤物种类应跟随 params.minionId
@@ -846,7 +857,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'summon_minions', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
       await flushPromises();
 
       // 仅 m2 被添加
@@ -875,7 +886,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'summon_minions', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
       await flushPromises();
 
       expect(bossCtx.rebuildInitiativeOrder).not.toHaveBeenCalled();
@@ -900,7 +911,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'summon_minions', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
       await flushPromises();
 
       // P2-32 修复：catch 块现在使用 console.error 记录完整错误信息（包含错误对象）
@@ -932,7 +943,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'summon_minions', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
       await flushPromises();
 
       // 应该分配到 col 2（最后一个可用列）
@@ -959,7 +970,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'summon_minions', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
       await flushPromises();
 
       // P2-41 修复：前排三列全满时回退到后排 col 0
@@ -993,7 +1004,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'stun_player', intervalTurns: 3, params: { turns: 1 } }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'stun_player', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'stun_player'));
 
       expect(bossCtx.getPlayerName).toHaveBeenCalled();
       // 日志中包含 getPlayerName 返回的玩家名称
@@ -1586,7 +1597,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'summon_elite', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'summon_elite', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_elite'));
       await flushPromises();
 
       expect(bossCtx.createMinion).toHaveBeenCalledWith('slime', 5);
@@ -1614,7 +1625,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'summon_elite', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'summon_elite', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_elite'));
       await flushPromises();
 
       expect(bossCtx.createMinion).not.toHaveBeenCalled();
@@ -1633,7 +1644,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'summon_elite', intervalTurns: 3, params: { count: 0 } }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'summon_elite', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_elite'));
       await flushPromises();
 
       expect(bossCtx.createMinion).not.toHaveBeenCalled();
@@ -1659,7 +1670,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'split', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'split', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'split'));
       await flushPromises();
 
       expect(bossCtx.createMinion).toHaveBeenCalledTimes(2);
@@ -1688,7 +1699,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'split', intervalTurns: 3, params: { count: 1 } }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'split', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'split'));
       await flushPromises();
 
       expect(bossCtx.createMinion).toHaveBeenCalledTimes(1);
@@ -1716,7 +1727,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 1, minionId: 'mob_skeleton' } }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'summon_minions', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
       await flushPromises();
 
       expect(minion.origin).toBe('summon');
@@ -1734,7 +1745,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'summon_elite', intervalTurns: 3, params: { count: 1, minionId: 'mob_skeleton' } }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'summon_elite', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_elite'));
       await flushPromises();
 
       expect(elite.origin).toBe('summon');
@@ -1751,7 +1762,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'split', intervalTurns: 3, params: { count: 1 } }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'split', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'split'));
       await flushPromises();
 
       expect(clone.origin).toBe('split');
@@ -1771,7 +1782,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'arena_hazard', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'arena_hazard', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'arena_hazard'));
 
       // scaleBossEffectValue(8, 5) = floor(8 × 1.32) = 10
       expect(bossCtx.applyDamageToPlayer).toHaveBeenCalledWith(10);
@@ -1792,7 +1803,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'arena_hazard', intervalTurns: 3, params: { damage: 25 } }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'arena_hazard', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'arena_hazard'));
 
       // level 1 无缩放
       expect(bossCtx.applyDamageToPlayer).toHaveBeenCalledWith(25);
@@ -1818,7 +1829,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'steal_buff', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'steal_buff', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'steal_buff'));
 
       // 玩家身上增益被移除
       expect(state.playerEffects.value.effects.find(e => e.type === 'attack_up')).toBeUndefined();
@@ -1843,7 +1854,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         mechanics: [{ type: 'steal_buff', intervalTurns: 3 }],
       });
 
-      boss.applyMechanicEffect(bossInstance, 'steal_buff', phase);
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'steal_buff'));
 
       expect(state.enemyEffects.value['boss-steal']).toBeUndefined();
       const logCall = log.addCombatLog.mock.calls[0][0];

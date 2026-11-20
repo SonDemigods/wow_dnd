@@ -304,7 +304,7 @@ describe('validateEnemyHealSkills（敌方治疗技能配置 vs 治疗口径）'
 
   it('非治疗类技能不参与本校验', async () => {
     const { validateEnemyHealSkills } = await loadValidate([], [], [
-      makeMonsterSkill({ id: 'sk_atk', type: 'magic_damage', effect: { type: 'magic_damage', value: 30, coefficient: 1.3 } })
+      makeMonsterSkill({ id: 'sk_atk', type: 'magic_damage', effect: { type: 'magic_damage', value: 30, coefficient: 0.5 } })
     ]);
 
     expect(validateEnemyHealSkills()).toBe(0);

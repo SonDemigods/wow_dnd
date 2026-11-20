@@ -9,7 +9,11 @@
  * 2. validateItemSets —— 套装 ID 唯一性 + parts 槽位不重复 + bonusTiers 门槛严格递增（P15-219）
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { validateLocationData, validateQuestData, validateItemSets, validateItemRefs, validateTalentAndClassRefs, validateQuestLocationRefs, validateSpecialActionSkillCost } from '@/data/validate';
+import { validateLocationData, validateQuestData, validateItemSets, validateItemRefs, validateTalentAndClassRefs, validateQuestLocationRefs, validateSpecialActionSkillCost, validateEnemyDamageCoefficients, validateNumericBands, validateBossMechanicTypes, validateBossPhasesOrder } from '@/data/validate';
+import { TALENT_EFFECT_TYPES } from '@/modules/character/talents/types';
+import { MONSTER_ABILITIES } from '@/data/config_skills';
+import type { Skill } from '@/modules/skill/types';
+import { ENEMY_SKILL_COEFFICIENT_DEFAULT, ENEMY_SKILL_COEFFICIENT_MAX } from '@/config/combat';
 import { LOCATIONS } from '@/data/config_locations';
 import { MOBS } from '@/data/config_mobs';
 import { BOSSES } from '@/data/config_bosses';
@@ -782,5 +786,181 @@ describe('validateTalentAndClassRefs 职业限制数组（P18-023）', () => {
     expect(errSpy).not.toHaveBeenCalled();
     expect(count).toBeGreaterThan(0);
     errSpy.mockRestore();
+  });
+});
+
+// ============================================================================
+// P21-016 / P21-017：敌方伤害系数闸与总倍率闸的狂暴补项
+// ============================================================================
+
+describe('validateEnemyDamageCoefficients 敌方伤害技能系数闸（P21-016）', () => {
+  it('真实配置：伤害技能全部显式声明 coefficient 且不超标定带', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const count = validateEnemyDamageCoefficients();
+    expect(count).toBeGreaterThan(0);
+    expect(errSpy).not.toHaveBeenCalled();
+    errSpy.mockRestore();
+    logSpy.mockRestore();
+  });
+
+  it('death_grip 已补 coefficient（原漏配按 1.0 结算，是标定上限的 1.8 倍）', () => {
+    const grip = MONSTER_ABILITIES.find(s => s.id === 'death_grip');
+    expect(grip).toBeDefined();
+    expect(grip?.effect.coefficient).toBe(ENEMY_SKILL_COEFFICIENT_DEFAULT);
+    expect(ENEMY_SKILL_COEFFICIENT_DEFAULT).toBeLessThanOrEqual(ENEMY_SKILL_COEFFICIENT_MAX);
+  });
+
+  it('漏配与超带两种不合规都会点名报错', () => {
+    const missing = {
+      id: '__p21_016_missing', name: '测试漏配', mpCost: 0, type: 'magic_damage',
+      effect: { type: 'magic_damage', value: 10 }, unlockLevel: 1, cooldown: 1,
+      targetType: 'single', usableBy: 'enemy',
+    } as unknown as Skill;
+    const overBand = {
+      id: '__p21_016_over', name: '测试超带', mpCost: 0, type: 'magic_damage',
+      effect: { type: 'magic_damage', value: 10, coefficient: 1.3 }, unlockLevel: 1,
+      cooldown: 1, targetType: 'single', usableBy: 'enemy',
+    } as unknown as Skill;
+    MONSTER_ABILITIES.push(missing, overBand);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      validateEnemyDamageCoefficients();
+      const messages = errSpy.mock.calls.map(c => String(c[0])).join('\n');
+      expect(messages).toContain('__p21_016_missing');
+      expect(messages).toContain('__p21_016_over');
+    } finally {
+      MONSTER_ABILITIES.splice(MONSTER_ABILITIES.length - 2, 2);
+      errSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+});
+
+describe('validateNumericBands 判据④计入 enrage 倍率（P21-017）', () => {
+  it('阶段倍率 × 狂暴 × coefficient 超限时报错，且文案标出狂暴因子', () => {
+    const boss = BOSSES.find(b => b.id === 'boss_death_lord');
+    const phase = boss?.phases?.find(p => p.mechanics?.some(m => m.type === 'enrage'));
+    expect(phase).toBeDefined();
+    const original = phase!.statMultipliers;
+    // 抬到「只有算上狂暴才越界」的档位：
+    // 2.5 × 狂暴 1.5 × shadow_bolt 0.55 = 2.0625 > 2.0；不算狂暴则 2.5 × 0.55 = 1.375 ≤ 2.0
+    // —— 本用例因此能钉住「狂暴这一段乘区确实被计入」
+    phase!.statMultipliers = { ...(original ?? {}), magicAttack: 2.5 };
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      validateNumericBands();
+      const messages = errSpy.mock.calls.map(c => String(c[0])).join('\n');
+      expect(messages).toContain('boss_death_lord');
+      expect(messages).toContain('狂暴×1.5');
+      expect(messages).toContain('shadow_bolt');
+    } finally {
+      phase!.statMultipliers = original;
+      errSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
+  it('未触发过狂暴的阶段不把该倍率计入（不与不可能的组合相乘）', () => {
+    const boss = BOSSES.find(b => b.id === 'boss_death_lord');
+    const earlyPhase = boss?.phases?.find(p => !p.mechanics?.some(m => m.type === 'enrage') && p.hpThreshold >= 0.6);
+    expect(earlyPhase).toBeDefined();
+    const original = earlyPhase!.statMultipliers;
+    // 狂暴在更低血量的阶段才触发：把早阶段抬到 2.5 × 0.55 = 1.375（不超限），
+    // 若错误地把狂暴计入则会是 2.0625 并报错 → 不报错即证明"取交"生效
+    earlyPhase!.statMultipliers = { ...(original ?? {}), magicAttack: 2.5 };
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      validateNumericBands();
+      const messages = errSpy.mock.calls.map(c => String(c[0])).join('\n');
+      expect(messages).not.toContain(`${boss?.id} (${boss?.name}) 的 phases`);
+    } finally {
+      earlyPhase!.statMultipliers = original;
+      errSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+});
+
+// ============================================================================
+// P21-018 / P21-043 / P21-048：机制枚举闸、天赋效果白名单单源、基础阶段死配置
+// ============================================================================
+
+describe('validateBossMechanicTypes 机制类型枚举闸（P21-018）', () => {
+  it('真实配置：全部机制 type 都落在引擎注册的清单内', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const count = validateBossMechanicTypes();
+    expect(count).toBeGreaterThan(0);
+    expect(errSpy).not.toHaveBeenCalled();
+    errSpy.mockRestore();
+    logSpy.mockRestore();
+  });
+
+  it('拼错的机制类型会被点名并给出合法取值（拼错即整场静默失效）', () => {
+    const boss = BOSSES.find(b => (b.phases?.length ?? 0) > 0);
+    const phase = boss!.phases![0];
+    const original = phase.mechanics;
+    phase.mechanics = [{ type: 'endrage', intervalTurns: 1 } as never];
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      validateBossMechanicTypes();
+      const messages = errSpy.mock.calls.map(c => String(c[0])).join('\n');
+      expect(messages).toContain('endrage');
+      // 合法取值随清单一起给出，后台配置者无需去读源码
+      expect(messages).toContain('enrage');
+    } finally {
+      phase.mechanics = original;
+      errSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+});
+
+describe('validateBossPhasesOrder 基础阶段死配置判据（P21-048）', () => {
+  it('阈值 0 的基础阶段配了 statMultipliers 会报错（倍率永不生效）', () => {
+    const boss = BOSSES.find(b => b.phases?.some(p => p.hpThreshold === 0));
+    const basePhase = boss!.phases!.find(p => p.hpThreshold === 0);
+    const original = basePhase!.statMultipliers;
+    basePhase!.statMultipliers = { physicalAttack: 1.2 };
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      validateBossPhasesOrder();
+      const messages = errSpy.mock.calls.map(c => String(c[0])).join('\n');
+      expect(messages).toContain('基础阶段');
+      expect(messages).toContain('永不生效');
+    } finally {
+      basePhase!.statMultipliers = original;
+      errSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
+  it('真实配置的基础阶段全部留空倍率（当前不可达的缺陷未落地）', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    validateBossPhasesOrder();
+    const messages = errSpy.mock.calls.map(c => String(c[0])).join('\n');
+    expect(messages).not.toContain('基础阶段');
+    errSpy.mockRestore();
+    logSpy.mockRestore();
+  });
+});
+
+describe('validateTalentData 效果类型白名单单源（P21-043）', () => {
+  it('白名单派生自 TALENT_EFFECT_TYPES，与收口前的十二项清单逐项一致', () => {
+    // 收口前 validate.ts 自带一份硬编码 12 项清单；派生后必须与它逐值相同，
+    // 否则"单源"会以悄悄放宽/收紧校验的形式引入回归
+    expect([...TALENT_EFFECT_TYPES].sort()).toEqual([
+      'stat_bonus', 'damage_multiplier', 'damage_reduction', 'stat_modifier',
+      'healing_multiplier', 'resource_bonus', 'skill_enhance', 'unlock_pet',
+      'cooldown_reduction', 'resource_cost_reduction', 'proc', 'active_unlock',
+    ].sort());
+    expect(new Set(TALENT_EFFECT_TYPES).size).toBe(TALENT_EFFECT_TYPES.length);
   });
 });

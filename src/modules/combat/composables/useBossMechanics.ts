@@ -8,7 +8,7 @@
  * useCharacterStore / useEnemyStore，使 Boss 机制可独立测试与复用。
  */
 import type { EnemyInstance, EnemyOrigin } from '@/modules/enemy';
-import type { BossIntro, BossPhase, BossMechanicType, BossInstance } from '@/modules/boss';
+import type { BossIntro, BossMechanic, BossInstance } from '@/modules/boss';
 import { wrapAsBossInstance, isBossEnemyInstance } from '@/modules/boss';
 import { BossPhaseManager } from '@/modules/boss';
 import {
@@ -269,12 +269,14 @@ export function useBossMechanics(
    *   - 运行时状态（pendingSummons 等）通过 boss.runtime 访问
    *
    * @param boss - 组合式 Boss 实例
-   * @param mechType - 机制类型
-   * @param phase - 当前阶段（用于获取参数）
+   * @param mechanic - 本轮触发的机制配置对象本体（P21-046：不再按类型反查）
    */
-  function applyMechanicEffect(boss: BossInstance, mechType: BossMechanicType, phase: BossPhase): void {
-    const mechanic = phase.mechanics.find(m => m.type === mechType);
-    const params = mechanic?.params || {};
+  function applyMechanicEffect(boss: BossInstance, mechanic: BossMechanic): void {
+    // P21-046 修复：原入参是 mechType + phase，内部用
+    // `phase.mechanics.find(m => m.type === mechType)` 反查参数，同阶段两条同类型机制时
+    // 永远命中第一条，第二条的参数（召唤数量 / 光环类型 / 治疗量…）永久失效且无提示。
+    const mechType = mechanic.type;
+    const params = mechanic.params || {};
     const playerName = bossCtx.getPlayerName();
     const { base, runtime } = boss;
 

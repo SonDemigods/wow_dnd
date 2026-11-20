@@ -331,6 +331,58 @@ describe('referenceGraph 关联完整性检查', () => {
     });
   });
 
+  // -------------------- P21-020：补三条高危删除边 --------------------
+
+  describe('checkReferences：P21-020 补全的三条删除边', () => {
+    it('删除小怪时被区域遭遇列表（config_locations.enemies）阻断', async () => {
+      // 缺这条边的后果：删完区域遭遇为空，进区打不到怪、击杀类任务永久卡死且零提示
+      await adminDbService.add('config_locations', {
+        id: 'loc_1', name: '幽暗森林', enemies: ['mob_1', 'mob_2'],
+      }, 'loc_1');
+
+      const result = await checkReferences('config_mobs', 'mob_1');
+
+      expect(result.hasReferences).toBe(true);
+      const ref = result.details.find(d => d.table === 'config_locations');
+      expect(ref?.field).toBe('enemies');
+      expect(ref?.count).toBe(1);
+    });
+
+    it('删除小怪时被 Boss 阶段召唤目标（phases[].mechanics[].params.minionId）阻断', async () => {
+      // 缺这条边的后果：useBossMechanics 的 `if (minion)` 静默不召唤，召唤机制整场空转
+      await adminDbService.add('config_bosses', {
+        id: 'boss_1',
+        name: '亡者领主',
+        phases: [{
+          name: '亡者大军',
+          hpThreshold: 0.6,
+          mechanics: [{ type: 'summon_minions', intervalTurns: 2, params: { minionId: 'mob_1' } }],
+        }],
+      }, 'boss_1');
+
+      const result = await checkReferences('config_mobs', 'mob_1');
+
+      expect(result.hasReferences).toBe(true);
+      const ref = result.details.find(d => d.table === 'config_bosses');
+      expect(ref?.field).toBe('phases.mechanics.params.minionId');
+      expect(ref?.count).toBe(1);
+    });
+
+    it('删除技能时被小怪技能池（config_mobs.skillPool）阻断', async () => {
+      // 缺这条边的后果：小怪技能池被静默过滤，危险档小怪退化为纯普攻
+      await adminDbService.add('config_mobs', {
+        id: 'mob_9', name: '骷髅武士', skillPool: ['sk_dread'],
+      }, 'mob_9');
+
+      const result = await checkReferences('config_skills', 'sk_dread');
+
+      expect(result.hasReferences).toBe(true);
+      const ref = result.details.find(d => d.table === 'config_mobs');
+      expect(ref?.field).toBe('skillPool');
+      expect(ref?.count).toBe(1);
+    });
+  });
+
   // -------------------- P15-935：引用查询失败不再静默跳过 --------------------
   describe('checkReferences：P15-935 查询失败路径', () => {
     it('引用方表查询失败时上报 errorReporter 并计入 queryFailedTables', async () => {
@@ -345,12 +397,15 @@ describe('referenceGraph 关联完整性检查', () => {
 
       // 3. Assert：不静默跳过——失败表计入"引用未知"，且中文上报含表名
       expect(result.hasReferences).toBe(false);
-      expect(result.queryFailedTables).toEqual(['config_quests']);
-      expect(reportSpy).toHaveBeenCalledTimes(1);
-      const reported = reportSpy.mock.calls[0][0];
-      expect(reported).toBeInstanceOf(Error);
-      expect((reported as Error).message).toContain('引用检查查询失败');
-      expect((reported as Error).message).toContain('config_quests');
+      // P21-020：config_mobs 的引用边从 1 条补到 3 条（任务击杀目标 / 区域遭遇 /
+      // Boss 阶段召唤目标），三条全部查询失败时都要计入"引用未知"
+      expect(result.queryFailedTables).toEqual(['config_quests', 'config_locations', 'config_bosses']);
+      expect(reportSpy).toHaveBeenCalledTimes(3);
+      const reported = reportSpy.mock.calls.map(c => String((c[0] as Error).message)).join('\n');
+      expect(reported).toContain('引用检查查询失败');
+      for (const table of ['config_quests', 'config_locations', 'config_bosses']) {
+        expect(reported).toContain(table);
+      }
 
       // Cleanup
       getAllSpy.mockRestore();

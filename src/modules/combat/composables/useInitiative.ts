@@ -606,7 +606,8 @@ export function useInitiative(
         }
         if (currentPhase) {
           const triggered = processBossPhaseMechanics(bossInstance, currentPhase, state.turnCount.value);
-          for (const mechType of triggered) {
+          for (const mechanic of triggered) {
+            const mechType = mechanic.type;
             const mechNames: Record<string, string> = {
               enrage: '狂暴', damage_shield: '伤害护盾', aoe_attack: '范围攻击',
               summon_minions: '召唤小怪', summon_elite: '召唤精英', stun_player: '眩晕玩家',
@@ -622,8 +623,8 @@ export function useInitiative(
               message: `${e.name} 触发了【${mechNames[mechType] || mechType}】机制！`
             });
 
-            // 实际应用机制效果（阶段十：triggered 已为 BossMechanicType[]，无需断言）
-            boss.applyMechanicEffect(bossInstance, mechType, currentPhase);
+            // 实际应用机制效果（P21-046：直接传触发的机制本体，参数不再按类型反查）
+            boss.applyMechanicEffect(bossInstance, mechanic);
           }
         }
       }
