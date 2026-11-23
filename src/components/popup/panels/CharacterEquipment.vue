@@ -50,6 +50,17 @@
       </div>
     </div>
 
+    <div v-if="setProgressGroups.length" class="equipment-group">
+      <div class="group-label"><BaseIcon name="chest-armor" gradient="gold" :size="12" /> 套装</div>
+      <div v-for="group in setProgressGroups" :key="group.setId" class="set-card">
+        <div
+          v-for="(line, lineIndex) in group.lines"
+          :key="`${group.setId}-${lineIndex}`"
+          :class="lineIndex === 0 ? 'set-line set-line-title' : 'set-line set-line-detail'"
+        >{{ line }}</div>
+      </div>
+    </div>
+
     <div v-if="selectedSlot" class="equipment-detail">
       <template v-if="selectedSlot.equipment">
         <div class="detail-header">
@@ -95,7 +106,7 @@ import { useToast } from '@/composables/useToast';
 import { errorHandler } from '@/services/ErrorHandler';
 import type { EquipmentSlot, EquipmentItem } from '@/modules/equipment';
 import type { Stats } from '@/modules/character';
-import { getRarityName, getStatName } from '@/modules/item/descriptors';
+import { getRarityName, getStatName, describeSetProgress } from '@/modules/item/descriptors';
 import ItemIcon from '../../common/ItemIcon.vue';
 import BaseIcon from '@/components/common/BaseIcon.vue';
 import { COMMON_ICONS } from '@/config/icons';
@@ -137,6 +148,29 @@ const selectedSlot = computed<SlotInfo | null>(() => {
   if (!key) return null;
   return [...weaponSlots.value, ...armorSlots.value].find(s => s.key === key) ?? null;
 });
+
+/**
+ * P21-037：套装进度展示行（`item/descriptors.describeSetProgress` 是本面板的唯一文本出口）
+ *
+ * `equipmentStore.activeSetBonuses` 早已是结算侧的唯一套装真源（战斗侧 `useSetBonusHooks`
+ * 与装备侧 `useSetBonus` 都读它），但展示层从未接入，导致「穿满 2 件吃到力量 +5，
+ * 面板上却一个字都不提」。此处接线同时把 `describeSetProgress` 从死 API 变为生产调用。
+ *
+ * 名称解析域 = 当前在穿的 7 件装备：`partsStatus.itemId` 经 P21-037 修正后只在
+ * 「该槽位穿的确实是本套装部件」时非 null，因此该槽位的装备名一定能在这里解析到；
+ * 解析域之外的 id 返回 undefined，部件行退化为只展示槽位名。
+ */
+function resolveEquippedItemName(itemId: string): string | undefined {
+  return [...weaponSlots.value, ...armorSlots.value]
+    .find(slot => slot.equipment?.id === itemId)?.equipment?.name;
+}
+
+const setProgressGroups = computed(() =>
+  equipmentStore.activeSetBonuses.map(progress => ({
+    setId: progress.setId,
+    lines: describeSetProgress(progress, resolveEquippedItemName),
+  }))
+);
 
 function selectEquipment(slot: SlotInfo) {
   if (slot.locked) {
@@ -289,6 +323,30 @@ onUnmounted(() => {
 }
 
 .slot-lock-overlay .lock-text { font-size: @font-2xs; color: @text-secondary; font-weight: @font-weight-bold; }
+
+.set-card {
+  background: @overlay-light;
+  border: @border-sm;
+  border-radius: @radius-lg;
+  padding: @spacing-md @spacing-lg;
+
+  & + .set-card { margin-top: @spacing-md; }
+}
+
+/* describeSetProgress 用行首两个空格表达部件行/奖励行的层级，需保留空白 */
+.set-line { white-space: pre-wrap; }
+
+.set-line-title {
+  color: @accent-color;
+  font-size: @font-base;
+  font-weight: @font-weight-bold;
+  margin-bottom: @spacing-xs;
+}
+
+.set-line-detail {
+  color: @text-secondary;
+  font-size: @font-sm;
+}
 
 .equipment-detail {
   background: @overlay-light;

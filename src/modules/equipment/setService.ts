@@ -33,7 +33,8 @@ import { errorReporter } from '@/utils/errorReport';
  *
  * @property spec - 部件规格（来自 ItemSet.parts）
  * @property equipped - 该部件当前是否已穿戴且匹配（槽位有装备 + 子类型/ID 约束满足）
- * @property itemId - 实际穿戴的装备 ID（未穿戴为 null）
+ * @property itemId - **本套装该部件**实际穿戴的装备 ID；未穿戴或该槽位穿的不是本套装
+ *                    部件时为 null（P21-037：见 `isPartEquipped` 内的说明）
  */
 export interface SetPartStatus {
   spec: SetPartSpec;
@@ -75,6 +76,12 @@ export interface SetProgress {
  * 1. 该槽位必须有装备
  * 2. 若 spec.subtype 指定，装备子类型必须一致
  * 3. 若 spec.itemId 指定，装备 ID 必须一致
+ *
+ * P21-037：`itemId` 只在**匹配**时回传。原实现只要槽位有装备就回传 `equipped.item.id`
+ * （哪怕 subtype/itemId 都不满足），于是「本套装的 helm 部件」会带上同槽位那件
+ * **别家套装**装备的 id；`item/descriptors.describeSetProgress` 正是拿这个 id 去解析
+ * 装备名，接入面板后玩家会在本套装的部件行上看到不属于本套装的装备名，
+ * 误以为「就差这件没集齐」。不匹配一律回 null，部件行据此只展示槽位名。
  */
 function isPartEquipped(spec: SetPartSpec, equipment: EquipmentState): { equipped: boolean; itemId: string | null } {
   const equipped = equipment[spec.slot];
@@ -83,10 +90,10 @@ function isPartEquipped(spec: SetPartSpec, equipment: EquipmentState): { equippe
   }
   const subtypeMatch = !spec.subtype || equipped.item.subtype === spec.subtype;
   const itemIdMatch = !spec.itemId || equipped.item.id === spec.itemId;
-  return {
-    equipped: subtypeMatch && itemIdMatch,
-    itemId: equipped.item.id
-  };
+  if (!subtypeMatch || !itemIdMatch) {
+    return { equipped: false, itemId: null };
+  }
+  return { equipped: true, itemId: equipped.item.id };
 }
 
 /**

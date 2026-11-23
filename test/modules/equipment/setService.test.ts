@@ -183,7 +183,29 @@ describe('getSetProgress 套装进度计算', () => {
     const progress = getSetProgress(makeArmorSet(), equipment);
 
     expect(progress.equippedPieces).toBe(0);
-    expect(progress.partsStatus.find(p => p.spec.slot === 'helm')?.equipped).toBe(false);
+    const helmStatus = progress.partsStatus.find(p => p.spec.slot === 'helm');
+    expect(helmStatus?.equipped).toBe(false);
+    // P21-037：不匹配不得回传该槽位在穿装备的 id（否则描述层会把别家套装的装备名
+    // 印到本套装的部件行上）
+    expect(helmStatus?.itemId).toBeNull();
+  });
+
+  // P21-037 修复：原实现只要槽位有装备就回传 equipped.item.id，于是 describeSetProgress
+  // 拿去解析装备名时，「本套装差这件」的部件行会显示同槽位那件**别家套装**装备的名字。
+  // 现网 39 套的 parts 全部声明了 itemId（config_set_definitions.ts:43-47），走的正是这条路径。
+  it('槽位穿的是别家套装部件时 itemId 为 null（P21-037）', () => {
+    const exactSet = makeArmorSet({
+      parts: [{ slot: 'helm', subtype: 'helm', itemId: 'specific_helm' }],
+      bonusTiers: [{ requiredPieces: 1, bonuses: [] }],
+    });
+    const equipment = emptyEquipment();
+    // 槽位与子类型全对，只有装备 id 不属于本套装
+    equipment.helm = makeEquippedItem('helm', { id: 'other_helm', setId: 'other_set' });
+    const helmStatus = getSetProgress(exactSet, equipment)
+      .partsStatus.find(p => p.spec.slot === 'helm');
+
+    expect(helmStatus?.equipped).toBe(false);
+    expect(helmStatus?.itemId).toBeNull();
   });
 
   it('itemId 约束：仅指定 ID 的装备计为已穿戴', () => {
