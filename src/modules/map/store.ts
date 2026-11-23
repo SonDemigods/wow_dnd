@@ -81,6 +81,21 @@ export const useMapStore = defineStore('map', () => {
   /** 模块是否已完成初始化 */
   const initialized = ref(false);
 
+  /**
+   * 当前内存态 `state` 所属的角色 ID（P21-025 同代校验的代次标记）
+   *
+   * `currentCharacterId` 是 GameStore 的只读 computed，切角色时**立即**指向新角色，
+   * 而 `state` 要到 `initialize(newCid)` 的多层 await 之后才被换成新角色的存档
+   * （`useGameActions.ts` 的 `setCurrentCharacterId` 先于 `gameBootstrap.initialize`，
+   * 其间隔着 bootstrap 四层 `Promise.all`）。这段窗口内任何落库都会把**旧角色的整份
+   * 解锁 / 通关集合**写进**新角色**的记录（`map/db.ts` 的 unlockedZones / completedZones
+   * 是整字段覆盖），且覆盖写不可回滚。
+   *
+   * 只在 `initialize` 完成状态换页后置位、`clearUIState` 清空，因此它表达的是
+   * 「这份内存态是为谁加载的」，与「当前选中的是谁」分开记账。
+   */
+  const stateOwnerCharacterId = ref<string | null>(null);
+
   // ==================== 计算属性 ====================
   // P15-617 说明：getView 为未接线的 store 级视图读口。生产视图 MapView.vue 使用组件本地
   // zoomLevel/panX/panY ref 管理视图，不读取本计算属性。当前仅单元测试覆盖，保留作 API 契约。
@@ -88,6 +103,32 @@ export const useMapStore = defineStore('map', () => {
   const getCurrentLocation = computed(() => currentLocation.value);
 
   // ==================== 持久化 ====================
+  /**
+   * 同代校验：内存态是否仍属于当前选中的角色（P21-025）
+   *
+   * 判定依据见 `stateOwnerCharacterId` 注释 —— 切角色到 `initialize` 换页完成之间，
+   * `currentCharacterId` 已指向新角色而内存 `state` 仍是旧角色的，此时写库会把旧角色
+   * 的整份解锁 / 通关集合覆盖进新角色的记录（`map/db.ts` 的整字段覆盖写不可回滚），
+   * 故一律中止并上报，由调用方走既有的落库失败回滚分支。
+   *
+   * `stateOwnerCharacterId` 为 null（本模块从未 `initialize`，或已被 `clearUIState` 清空）
+   * 时无从判定代次，保持原行为放行 —— 该形态下内存态是空默认值而非某个具体角色的存档，
+   * 不构成跨角色覆盖。
+   *
+   * @param action - 落库动作的中文描述，用于上报上下文
+   * @returns true 可继续落库；false 已判定跨代，调用方须放弃本次写库
+   */
+  function isStateSameGeneration(action: string): boolean {
+    const owner = stateOwnerCharacterId.value;
+    if (owner === null || owner === currentCharacterId.value) return true;
+    errorReporter.report(new Error('地图状态代次不一致，已中止落库'), 'manual', {
+      context: `地图${action}已中止：内存态属于角色 ${owner}，当前角色为 ${currentCharacterId.value}，已避免跨角色覆盖写`,
+      characterId: currentCharacterId.value,
+      stateOwnerCharacterId: owner,
+    });
+    return false;
+  }
+
   /**
    * 安全保存地图状态，捕获并记录错误，避免影响到调用方
    *
@@ -97,6 +138,8 @@ export const useMapStore = defineStore('map', () => {
    */
   async function safeSaveState(): Promise<boolean> {
     if (!currentCharacterId.value) return true;
+    // P21-025：内存态与当前角色非同一代时中止写库（调用方据此走回滚分支）
+    if (!isStateSameGeneration('状态持久化')) return false;
     try {
       await mapDbService.saveMapState(currentCharacterId.value, state.value);
       return true;
@@ -156,6 +199,8 @@ export const useMapStore = defineStore('map', () => {
     } else {
       state.value = { view: { ...DEFAULT_MAP_VIEW } };
     }
+    // P21-025：状态换页完成即记账"这份内存态属于谁"，此前的落库一律被同代校验拦截
+    stateOwnerCharacterId.value = characterId;
 
     // 加载地点数据
     await loadLocations();
@@ -225,9 +270,14 @@ export const useMapStore = defineStore('map', () => {
    *
    * P18-008：enterZone 与 revertLocation 共用同一落库口径，避免两条写 currentLocation
    * 的路径只有一条会上报失败。
+   *
+   * P21-025：补同代校验。`initialize` 一开始就把 `currentLocation` 置 null，因此切角色
+   * 窗口内不存在"旧角色的区域"残留，但该校验仍必要 —— 换页未完成时把当时选中的区域写进
+   * 新角色的记录同样属于跨角色覆盖，且 currentLocationId 是整字段覆盖写、不可回滚。
    */
   function persistCurrentLocationId(zoneId: string): void {
     if (!currentCharacterId.value) return;
+    if (!isStateSameGeneration('当前区域持久化')) return;
     mapDbService.saveCurrentLocationId(currentCharacterId.value, zoneId)
       .catch(err => {
         // P2 DB-5 修复：上报 errorReporter 便于运维监测
@@ -467,11 +517,16 @@ export const useMapStore = defineStore('map', () => {
     safeSaveState();
   }
 
-  /** 保存当前标签页（按角色隔离持久化） */
+  /**
+   * 保存当前标签页（按角色隔离持久化）
+   *
+   * P21-025：与状态 / 当前区域同一同代校验口径，避免切角色窗口内把上一个角色的标签页
+   * 写进新角色的记录（同为整字段覆盖写）。
+   */
   async function saveCurrentTab(tab: string): Promise<void> {
-    if (currentCharacterId.value) {
-      await mapDbService.saveCurrentTab(currentCharacterId.value, tab);
-    }
+    if (!currentCharacterId.value) return;
+    if (!isStateSameGeneration('标签页持久化')) return;
+    await mapDbService.saveCurrentTab(currentCharacterId.value, tab);
   }
 
   /** 获取当前标签页（按角色隔离读取） */
@@ -493,6 +548,8 @@ export const useMapStore = defineStore('map', () => {
     currentLocation.value = null;
     locations.value = new Map();
     initialized.value = false;
+    // P21-025：内存态已回到空默认值，不再代表任何角色的存档，解除代次记账
+    stateOwnerCharacterId.value = null;
   }
 
   return {

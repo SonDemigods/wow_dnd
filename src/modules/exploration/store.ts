@@ -295,19 +295,36 @@ export const useExplorationStore = defineStore('exploration', () => {
    * completedZones 回写：首次判定完成时调用 mapStore.markZoneCompleted 回写大地图完成态
    * （exploration→map 无循环依赖，符合"业务逻辑优先 Store Action 直接调用"规范）。
    * explorationComplete 亦随探索存档落库供 UI/后续迭代消费。
+   *
+   * P21-021 修复：latch 与 map 侧落库结果同生共死。原实现把 `explorationComplete = true`
+   * 放在 `void markZoneCompleted()` 之前且不感知结果，而该标志紧随其后的 `persistState()`
+   * 会随探索存档落库；map 侧 `saveMapState` 失败时只回滚自己的 `completedZones`，本侧 latch
+   * 仍为 true → 重载后 `:300` 的早退门禁永久生效，通关奖励与下一等级段解锁**永久不发**，
+   * 日志却写着「请稍后重试」（无重试入口可执行）。
+   *
+   * 现口径：先占位（本方法可被多路径并发命中，门禁必须先进入占位态防重入），
+   * `await` map 侧结果，失败即回退占位，调用方紧随其后的 `persistState()` 落库的就是
+   * 回退后的 false，玩家下一次探索同一区域仍可重新触发通关。
+   *
+   * `markZoneCompleted` 返回 null 有两种含义：① 该区域此前已完成（幂等拦截）；
+   * ② 落库失败已回滚。两者用「map 侧此刻是否仍记录该区域已完成」区分——
+   * ①仍记录，②已回滚。
    */
-  function checkCompletion(): void {
+  async function checkCompletion(): Promise<void> {
     if (explorationComplete.value) return;
     const allCellsExplored =
       grid.value.length > 0 && grid.value.every(row => row.every(cell => cell.explored));
-    if (bossDefeated.value || allCellsExplored) {
-      explorationComplete.value = true;
-      // P15-612 修复：探索完成回写大地图 completedZones（FR-EXP-010"任一条件"完成语义）
-      if (currentAreaId.value) {
-        // P19-024：markZoneCompleted 内部改「先落库成功再发奖」，本处不消费结果，
-        // 落库失败已在 map store 内回滚通关标记、上报并写日志，无需在此重复处理。
-        void useMapStore().markZoneCompleted(currentAreaId.value);
-      }
+    if (!(bossDefeated.value || allCellsExplored)) return;
+
+    explorationComplete.value = true;
+    if (!currentAreaId.value) return;
+    // P15-612 修复：探索完成回写大地图 completedZones（FR-EXP-010"任一条件"完成语义）
+    const areaId = currentAreaId.value;
+    const mapStore = useMapStore();
+    // P19-024：markZoneCompleted 内部「先落库成功再发奖」，失败的回滚与日志已在 map 侧处理
+    const result = await mapStore.markZoneCompleted(areaId);
+    if (result === null && !mapStore.state.completedZones?.includes(areaId)) {
+      explorationComplete.value = false;
     }
   }
 
@@ -766,7 +783,7 @@ export const useExplorationStore = defineStore('exploration', () => {
       // 上面已把最后一格置 explored 并递增 visitedCells，漏调 checkCompletion 会让
       // 「只剩最后一格未探索时被打死」的区域永久停留「未完成」，completedZones 不回写，
       // 下游解锁链受影响（此后不再有成功移动，也没有任何路径会重算 explorationComplete）
-      checkCompletion();
+      await checkCompletion();
       await persistState();
       await characterStore.handleDeath();
       return true;
@@ -785,7 +802,7 @@ export const useExplorationStore = defineStore('exploration', () => {
     // 同步通知已注册的 UI 回调（无 cellType 的普通格子探索）
     uiCallbacks.value?.onCellExplored?.({});
 
-    checkCompletion();
+    await checkCompletion();
     await persistState();
     return true;
   }
@@ -845,14 +862,28 @@ export const useExplorationStore = defineStore('exploration', () => {
 
     // 其他格（含已击败怪物/已开宝箱等 completed 格）：推进位置后结算
     // completed 格 revealGrid 入口拒绝（无事件），但位置推进成功，玩家可穿过已清理区域
+    const from = { ...playerPosition.value };
     playerPosition.value = { x, y };
     cell.accessible = true;
+    // P21-053：记录调用前的落库失败标记，用于区分 revealGrid 返回 false 的两种原因
+    const persistFailedBefore = persistFailed.value;
     const revealed = await revealGrid(x, y);
     // P9-034 修复：revealGrid 对 completed 格返回 false，但仍需刷新视线以更新可见区域
     // P15-613 修复：revealGrid 未接管结算（返回 false）时其内部不会 persistState，
     // 位置推进需在此单独落库，否则刷新后 playerPosition 回退至上一持久格；
     // revealed=true 时 revealGrid 各路径已自行持久化，不重复落库
     if (!revealed) {
+      // P21-053 修复：revealGrid 的 false 有两种含义——① completed 格无事件（正常穿过）；
+      // ② 即时结算格落库失败，其内部已把该格回滚成未探索（P20-028）。原实现在 ② 之下仍
+      // `persistState()`，把 :848 已推进的 playerPosition 写到刚回滚成未探索的格上，DB 出现
+      // 「玩家站在未探索格上」；该格非驻留格时下一次 movePlayer 直接 return false，
+      // P20-028 那句「请稍后重试」根本无从执行，必须走开再走回才能恢复。
+      // 两种 false 用「本次调用是否新产生落库失败」区分：仅 ② 会让 persistFailed 由 false 翻真。
+      if (persistFailed.value && !persistFailedBefore) {
+        playerPosition.value = from;
+        refreshGrid();
+        return false;
+      }
       refreshGrid();
       await persistState();
     }
@@ -918,7 +949,7 @@ export const useExplorationStore = defineStore('exploration', () => {
       previousPosition.value = null;
 
       refreshGrid();
-      checkCompletion();
+      await checkCompletion();
       await persistState();
     } else {
       // 战斗失败或逃跑：揭示格子内容，但保持可再次挑战
@@ -935,7 +966,7 @@ export const useExplorationStore = defineStore('exploration', () => {
       }
       refreshGrid();
       // P9-092 修复：失败路径也触发 checkCompletion，确保已满足条件时能正确标记探索完成
-      checkCompletion();
+      await checkCompletion();
       await persistState();
     }
 
@@ -1248,7 +1279,7 @@ export const useExplorationStore = defineStore('exploration', () => {
       await useQuestStore().onEnemyKilled(bossId);
     }
     bossDefeated.value = true;
-    checkCompletion();
+    await checkCompletion();
     await persistState();
   }
 

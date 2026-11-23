@@ -576,6 +576,104 @@ describe('useMapStore - 地图 Store', () => {
     });
   });
 
+  // -------------------- Action: 同代校验（P21-025） --------------------
+  describe('Action: 同代校验（P21-025）', () => {
+    it('内存态属于另一角色时中止写库：markZoneCompleted 回滚并返回 null，不跨角色覆盖', async () => {
+      // Arrange：当前选中已是 c2（切角色即时生效），内存 state 仍是为 c1 加载的存档
+      //（map/db 的 unlockedZones / completedZones 是整字段覆盖写，窗口内写库即串档）
+      vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'zone-a', name: '测试区域' }));
+      vi.mocked(computeZoneCompletionRewards).mockReturnValue({ gold: 30, exp: 90 });
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      mocks.gameStore.currentCharacterId = 'c2';
+      const store = useMapStore();
+      await store.initialize('c1');
+      vi.mocked(mapDbService.saveMapState).mockClear();
+
+      // Act
+      const result = await store.markZoneCompleted('zone-a');
+
+      // Assert：写库被中止（未产生任何跨角色覆盖），通关标记回滚、奖励不发
+      expect(result).toBeNull();
+      expect(mapDbService.saveMapState).not.toHaveBeenCalled();
+      expect(store.state.completedZones).toEqual([]);
+      expect(store.state.unlockedZones).toBeUndefined();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(mocks.characterStore.gainExp).not.toHaveBeenCalled();
+      expect(mocks.characterStore.gainGold).not.toHaveBeenCalled();
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('通关奖励暂未发放') })
+      );
+      // 上报含代次上下文，便于运维定位串档拦截
+      expect(reportSpy).toHaveBeenCalledWith(expect.any(Error), 'manual', expect.objectContaining({
+        context: expect.stringContaining('跨角色覆盖写'),
+        characterId: 'c2',
+        stateOwnerCharacterId: 'c1',
+      }));
+      reportSpy.mockRestore();
+    });
+
+    it('内存态与当前角色同一代时照常写库（回归保护）', async () => {
+      vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'zone-a' }));
+      vi.mocked(computeZoneCompletionRewards).mockReturnValue({ gold: 0, exp: 0 });
+      // 显式置空解锁目标，避免相邻用例的 mockReturnValue 泄漏成第二次落库
+      vi.mocked(getUnlockedZonesAfterCompletion).mockReturnValue([]);
+      mocks.gameStore.currentCharacterId = 'c1';
+      const store = useMapStore();
+      await store.initialize('c1');
+      vi.mocked(mapDbService.saveMapState).mockClear();
+
+      const result = await store.markZoneCompleted('zone-a');
+
+      expect(result).not.toBeNull();
+      expect(store.state.completedZones).toEqual(['zone-a']);
+      expect(mapDbService.saveMapState).toHaveBeenCalledTimes(1);
+      expect(mapDbService.saveMapState).toHaveBeenCalledWith('c1', expect.anything());
+    });
+
+    it('从未 initialize（无代次可判定）时保持原行为放行写库', async () => {
+      vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'zone-a' }));
+      vi.mocked(computeZoneCompletionRewards).mockReturnValue({ gold: 0, exp: 0 });
+      vi.mocked(getUnlockedZonesAfterCompletion).mockReturnValue([]);
+      mocks.gameStore.currentCharacterId = 'c1';
+      const store = useMapStore();
+
+      await store.markZoneCompleted('zone-a');
+
+      expect(store.state.completedZones).toEqual(['zone-a']);
+      expect(mapDbService.saveMapState).toHaveBeenCalledTimes(1);
+    });
+
+    it('clearUIState 解除代次记账（切角色重建前不误拦）', async () => {
+      mocks.gameStore.currentCharacterId = 'c2';
+      const store = useMapStore();
+      await store.initialize('c1');
+      store.clearUIState();
+      vi.mocked(mapDbService.saveMapState).mockClear();
+
+      await store.saveCurrentTab('map');
+
+      expect(mapDbService.saveCurrentTab).toHaveBeenCalledWith('c2', 'map');
+    });
+
+    it('同代校验同样拦下当前区域与标签页的跨角色写库', async () => {
+      vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'zone-a' }));
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      mocks.gameStore.currentCharacterId = 'c2';
+      const store = useMapStore();
+      await store.initialize('c1');
+
+      await store.saveCurrentTab('explore');
+      const entered = store.enterZone('zone-a');
+
+      expect(mapDbService.saveCurrentTab).not.toHaveBeenCalled();
+      expect(mapDbService.saveCurrentLocationId).not.toHaveBeenCalled();
+      // 内存态仍按原语义推进（拦的是跨角色写库，不改变 enterZone 的返回值口径）
+      expect(entered).toBe(true);
+      expect(store.currentLocation?.id).toBe('zone-a');
+      reportSpy.mockRestore();
+    });
+  });
+
   // -------------------- Action: unlockNextTierZones（P17-015） --------------------
   describe('Action: unlockNextTierZones（P17-015）', () => {
     it('解锁目标写入 unlockedZones 并返回本次新解锁列表', async () => {

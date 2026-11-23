@@ -58,8 +58,10 @@ const mocks = vi.hoisted(() => ({
     onEnemyKilled: vi.fn().mockResolvedValue(undefined),
   },
   // P15-612：map store mock（探索完成时 checkCompletion 回写 completedZones）
+  // P21-021：checkCompletion 需读 completedZones 区分「幂等拦截」与「落库失败已回滚」
   mapStore: {
     markZoneCompleted: vi.fn(),
+    state: { completedZones: [] as string[] },
   },
 }));
 
@@ -209,6 +211,8 @@ describe('useExplorationStore - 探索 Store', () => {
     mocks.characterStore.hp = 100;
     // P3-153：重置 gameStore.currentCharacterId（默认未登录状态）
     mocks.gameStore.currentCharacterId = null;
+    // P21-021：重置 map 侧通关集合（checkCompletion 据此区分幂等拦截与落库回滚）
+    mocks.mapStore.state.completedZones = [];
   });
 
   // -------------------- State 初始值 --------------------
@@ -378,6 +382,72 @@ describe('useExplorationStore - 探索 Store', () => {
       expect(store.explorationComplete).toBe(false);
       // P15-612：未完成时不回写 completedZones
       expect(mocks.mapStore.markZoneCompleted).not.toHaveBeenCalled();
+    });
+
+    // P21-021：latch 与 map 侧落库结果同生共死。原实现先置 explorationComplete=true 再
+    // `void markZoneCompleted()`，map 侧写库失败只回滚自己的 completedZones，本侧 latch 仍为
+    // true 且随探索存档落库 → 重载后早退门禁永久生效，通关奖励与解锁链永久不发
+    it('P21-021：map 侧落库失败回滚时 latch 回退为 false，且落库快照含回退后的 false', async () => {
+      mocks.gameStore.currentCharacterId = 'char_1';
+      const saveSpy = vi.mocked(explorationDbService.saveExplorationData);
+      // markZoneCompleted 返回 null 且 map 侧此刻不再记录该区域 → 属「落库失败已回滚」
+      mocks.mapStore.markZoneCompleted.mockResolvedValueOnce(null);
+      mocks.mapStore.state.completedZones = [];
+      vi.mocked(dispatchCellEvent).mockResolvedValueOnce({ completed: true });
+      const store = useExplorationStore();
+      store.$patch({
+        grid: makeSingleCellGrid(makeCell({ x: 0, y: 0, type: 'treasure', accessible: true })),
+        currentAreaId: 'forest',
+        visitedCells: 1,
+      });
+
+      // Act：揭示唯一格子 → 全格 explored → checkCompletion
+      await store.revealGrid(0, 0);
+
+      // Assert：latch 回退，且紧随其后的探索落库写的就是回退后的 false（下次仍可重新通关）
+      expect(mocks.mapStore.markZoneCompleted).toHaveBeenCalledWith('forest');
+      expect(store.explorationComplete).toBe(false);
+      expect(saveSpy).toHaveBeenCalled();
+      expect(saveSpy.mock.calls[saveSpy.mock.calls.length - 1][1].explorationComplete).toBe(false);
+    });
+
+    it('P21-021：map 侧幂等拦截（此刻仍记录该区域已完成）时 latch 保持 true', async () => {
+      mocks.gameStore.currentCharacterId = 'char_1';
+      const saveSpy = vi.mocked(explorationDbService.saveExplorationData);
+      mocks.mapStore.markZoneCompleted.mockResolvedValueOnce(null);
+      mocks.mapStore.state.completedZones = ['forest'];
+      vi.mocked(dispatchCellEvent).mockResolvedValueOnce({ completed: true });
+      const store = useExplorationStore();
+      store.$patch({
+        grid: makeSingleCellGrid(makeCell({ x: 0, y: 0, type: 'treasure', accessible: true })),
+        currentAreaId: 'forest',
+        visitedCells: 1,
+      });
+
+      await store.revealGrid(0, 0);
+
+      // Assert：null 但 map 侧仍记录完成 → 是幂等拦截而非回滚，latch 不得被误清
+      expect(store.explorationComplete).toBe(true);
+      expect(saveSpy.mock.calls[saveSpy.mock.calls.length - 1][1].explorationComplete).toBe(true);
+    });
+
+    it('P21-021：map 侧返回结算结果（落库成功）时 latch 保持 true', async () => {
+      mocks.gameStore.currentCharacterId = 'char_1';
+      mocks.mapStore.markZoneCompleted.mockResolvedValueOnce({
+        rewards: { gold: 30, exp: 90 },
+        unlockedZoneIds: ['hills'],
+      });
+      vi.mocked(dispatchCellEvent).mockResolvedValueOnce({ completed: true });
+      const store = useExplorationStore();
+      store.$patch({
+        grid: makeSingleCellGrid(makeCell({ x: 0, y: 0, type: 'treasure', accessible: true })),
+        currentAreaId: 'forest',
+        visitedCells: 1,
+      });
+
+      await store.revealGrid(0, 0);
+
+      expect(store.explorationComplete).toBe(true);
     });
   });
 
@@ -1912,6 +1982,102 @@ describe('useExplorationStore - 探索 Store', () => {
       expect(moved).toBe(true);
       expect(saveSpy).toHaveBeenCalledTimes(1);
       expect(saveSpy.mock.calls[0][1].playerPosition).toEqual({ x: 1, y: 0 });
+    });
+  });
+
+  // -------------------- Actions：movePlayer 落库失败回退（P21-053） --------------------
+  describe('Actions：movePlayer 落库失败回退（P21-053）', () => {
+    it('目标格结算落库失败：回退 playerPosition、返回 false，不留下「站在未探索格上」的快照', async () => {
+      // Arrange：右侧宝箱格本次落库失败 → revealGrid 内部已把该格回滚成未探索（P20-028）
+      mocks.gameStore.currentCharacterId = 'char_1';
+      const saveSpy = vi.mocked(explorationDbService.saveExplorationData);
+      saveSpy.mockRejectedValueOnce(new Error('quota exceeded'));
+      const store = useExplorationStore();
+      store.$patch({
+        grid: [
+          [
+            makeCell({ x: 0, y: 0, type: 'start', explored: true }),
+            makeCell({ x: 1, y: 0, type: 'treasure', accessible: true }),
+          ],
+        ],
+        currentAreaId: 'forest',
+        playerPosition: { x: 0, y: 0 },
+        visitedCells: 1,
+      });
+      vi.mocked(isPassable).mockReturnValue(true);
+
+      // Act
+      const moved = await store.movePlayer(1, 0);
+
+      // Assert：位置一并回滚，与刚回滚成未探索的格子保持一致；本次没有任何成功落库
+      expect(moved).toBe(false);
+      expect(store.playerPosition).toEqual({ x: 0, y: 0 });
+      expect(store.getGridCell(1, 0)?.explored).toBe(false);
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(store.persistFailed).toBe(true);
+      // 该格未被发奖，玩家重新点击即可重试
+      expect(dispatchCellEvent).not.toHaveBeenCalled();
+    });
+
+    it('completed 格的 false 不是落库失败：穿过已清理格仍返回 true 并落库推进后的位置', async () => {
+      // Arrange：revealGrid 对 completed 格返回 false（无事件），但本次未产生落库失败，
+      // 不能用 persistFailed 的历史值误判为「结算回滚」而把正常穿过一并拦掉
+      mocks.gameStore.currentCharacterId = 'char_1';
+      const saveSpy = vi.mocked(explorationDbService.saveExplorationData);
+      const store = useExplorationStore();
+      store.$patch({
+        grid: [
+          [
+            makeCell({ x: 0, y: 0, type: 'start', explored: true }),
+            makeCell({ x: 1, y: 0, type: 'monster', monsterId: 'goblin', completed: true }),
+          ],
+        ],
+        currentAreaId: 'forest',
+        playerPosition: { x: 0, y: 0 },
+      });
+      vi.mocked(isPassable).mockReturnValue(true);
+
+      // Act
+      const moved = await store.movePlayer(1, 0);
+
+      expect(moved).toBe(true);
+      expect(store.playerPosition).toEqual({ x: 1, y: 0 });
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(saveSpy.mock.calls[0][1].playerPosition).toEqual({ x: 1, y: 0 });
+    });
+
+    it('落库失败被下一次成功落库清除后，穿过 completed 格不再被误拦', async () => {
+      // Arrange：先制造一次落库失败（stale persistFailed），随后落库恢复正常
+      mocks.gameStore.currentCharacterId = 'char_1';
+      const saveSpy = vi.mocked(explorationDbService.saveExplorationData);
+      saveSpy.mockRejectedValueOnce(new Error('quota exceeded'));
+      const store = useExplorationStore();
+      store.$patch({
+        grid: [
+          [
+            makeCell({ x: 0, y: 0, type: 'start', explored: true }),
+            makeCell({ x: 1, y: 0, type: 'treasure', accessible: true }),
+            makeCell({ x: 2, y: 0, type: 'monster', monsterId: 'goblin', completed: true }),
+          ],
+        ],
+        currentAreaId: 'forest',
+        playerPosition: { x: 0, y: 0 },
+        visitedCells: 1,
+      });
+      vi.mocked(isPassable).mockReturnValue(true);
+      await store.movePlayer(1, 0);
+      expect(store.persistFailed).toBe(true);
+      // 落库恢复：重新点击该宝箱格成功（safePersistState 成功后复位 persistFailed）
+      vi.mocked(dispatchCellEvent).mockResolvedValueOnce({ completed: true });
+      expect(await store.movePlayer(1, 0)).toBe(true);
+      expect(store.persistFailed).toBe(false);
+
+      // Act：穿过右侧 completed 格
+      const moved = await store.movePlayer(2, 0);
+
+      // Assert：stale 的失败标记不得拦截正常穿过
+      expect(moved).toBe(true);
+      expect(store.playerPosition).toEqual({ x: 2, y: 0 });
     });
   });
 
