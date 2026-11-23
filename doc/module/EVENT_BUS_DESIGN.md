@@ -228,6 +228,7 @@ eventBus.emit(GameEvents.CHARACTER_LEVEL_UP, { oldLevel: 5, newLevel: 6 });
 | `UI_PANEL_OPENED` | `'ui_panel_opened'` | 面板打开 | `{ panel: string }` |
 | `UI_PANEL_CLOSED` | `'ui_panel_closed'` | 面板关闭 | `{ panel: string }` |
 | `UI_CLICK` | `'ui_click'` | UI点击 | `{ source: string }` |
+| `UI_REQUEST_COMBAT_OVERLAY` | `'ui_request_combat_overlay'` | 绕过探索流程的开战路径请求展示战斗遮罩（P21-029，控制台 `spawn` 等） | `{ source: string }` |
 | `CONFIRM_CONFIRMED` | `'confirm_confirmed'` | 确认对话框确认 | `{ action: string }` |
 | `CONFIRM_CANCELED` | `'confirm_canceled'` | 确认对话框取消 | `{ action: string }` |
 
@@ -359,6 +360,7 @@ export enum GameEvents {
   UI_PANEL_OPENED = 'ui_panel_opened',
   UI_PANEL_CLOSED = 'ui_panel_closed',
   UI_CLICK = 'ui_click',
+  UI_REQUEST_COMBAT_OVERLAY = 'ui_request_combat_overlay',
   CONFIRM_CONFIRMED = 'confirm_confirmed',
   CONFIRM_CANCELED = 'confirm_canceled',
 
@@ -427,6 +429,7 @@ export interface GameEventPayloadMap {
   [GameEvents.DATA_EXPORTED]: null;
   [GameEvents.DATA_IMPORTED]: null;
   [GameEvents.UI_CLICK]: { source: string };
+  [GameEvents.UI_REQUEST_COMBAT_OVERLAY]: { source: string };
 }
 ```
 
@@ -464,6 +467,7 @@ export interface GameEventPayloadMap {
 | v5.0 | 2026-07-10 | 严格对齐源码重写：修正 EventCallback 类型为 unknown[]；修正 API 签名均使用泛型 K extends keyof GameEventPayloadMap；修正 COMBAT_START/COMBAT_END 载荷类型为 EnemyInstance；补充完整 IEventBus 接口与完整 GameEventPayloadMap（含全部 39 个事件映射）；补充 emit 快照遍历（P3-10）、clearGroup 精确移除、removeEvent 同步清理 groups 等实现细节；补充枚举字符串值 | System |
 | v6.0 | 2026-08-03 | 对齐源码增量更新：新增 INVENTORY_FULL 事件（P2-42），事件总数更新为 46；修正 COMBAT_END 载荷补充 enemyCount/enemyNames（P3-89）；修正 once 实现为 try/finally（P0 修复）；补充顶层聚合入口 modules/index.ts（bus 段）re-export 说明；核实 modules/game 模块（P3-116）未引入总线事件 | System |
 | v6.1 | 2026-11-05 | 对齐源码（P17-029 载荷瘦身）：COMBAT_START/ZONE_ENTERED/QUEST_COMPLETED/SKILL_LEARNED 四事件载荷由完整业务对象改为最小信号（enemyId+enemyName / locationId+locationName / questId+questTitle / skillId+skillName）；外部类型依赖移除 EnemyInstance、LocationData。注：COMBAT_END 行仍为 P3-89 旧口径镜像，实际载荷自 P3-177 起为 { result }（历史漂移，待回写） | System |
+| v6.2 | 2026-11-23 | 新增 `UI_REQUEST_COMBAT_OVERLAY`（P21-029）：绕过探索流程的开战路径（控制台 `spawn`）请求 GameMain 侧打开战斗遮罩的公开入口。注：本文事件表自 v6.1 后未再全量对齐源码（P17 之后新增的音频/宠物/导入导出等事件未收录），全量回写属长线文档同步课题 | System |
 
 ---
 
