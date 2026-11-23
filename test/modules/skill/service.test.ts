@@ -22,6 +22,7 @@ import {
   isSkillEquipped,
   canCastSkill,
   type CanCastSkillOptions,
+  isSkillUnlocked,
 } from '@/modules/skill/service';
 import type { Skill, SkillBar, SkillBuffEffect } from '@/modules/skill/types';
 import { skillRankMultiplier, calculateTotalSkillPoints, calculateSpentSkillPoints } from '@/modules/skill/types';
@@ -648,6 +649,22 @@ describe('canLearnSkill 学习条件校验', () => {
     const skill = makeSkill({ id: 'skill_002', unlockLevel: 1 });
     const learned: Skill[] = [makeSkill({ id: 'skill_001' })];
     expect(canLearnSkill(skill, 10, learned)).toBe(true);
+  });
+});
+
+// P21-042：技能解锁判据单源（施法 / UI 可用性 / 列表展示 / 技能栏装备四侧共用）
+describe('isSkillUnlocked 解锁判据（P21-042）', () => {
+  it('等级达标即解锁，与天赋清单无关', () => {
+    const skill = makeSkill({ id: 's1', unlockLevel: 5 });
+    expect(isSkillUnlocked(skill, { level: 5, talentUnlockedIds: [] })).toBe(true);
+    expect(isSkillUnlocked(skill, { level: 6, talentUnlockedIds: [] })).toBe(true);
+  });
+
+  it('等级不足时，命中天赋 active_unlock 清单也算解锁', () => {
+    const skill = makeSkill({ id: 's1', unlockLevel: 10 });
+    expect(isSkillUnlocked(skill, { level: 1, talentUnlockedIds: ['s1'] })).toBe(true);
+    expect(isSkillUnlocked(skill, { level: 1, talentUnlockedIds: ['other'] })).toBe(false);
+    expect(isSkillUnlocked(skill, { level: 1, talentUnlockedIds: [] })).toBe(false);
   });
 });
 

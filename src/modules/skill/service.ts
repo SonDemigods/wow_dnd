@@ -327,6 +327,30 @@ export function canLearnSkill(
 }
 
 /**
+ * 技能解锁判据（P21-042 单源）
+ *
+ * 「这个技能现在算不算已解锁」原先有四条各自为政的读取路径：施法 `castSkill`、UI 可用性
+ * `canUseSkill`、列表展示 `unlockedSkills` / `lockedSkills`、技能栏装备 `canEquipSkill`。
+ * 只有前两条把天赋 `active_unlock`（`effectSummary.unlockedSkills`）当放行依据，后两条只看
+ * `unlockLevel`，同一个技能可以「施得出来却装不上技能栏」，也可以「解锁列表里查无此人」。
+ *
+ * 本函数把四侧收成同一个判据：等级达标 **或** 已被天赋解锁。等级与天赋清单由调用方传入
+ * （判据不读 Store，避免 skill 模块反向依赖 character / talents）。
+ *
+ * @param skill - 待判定技能（只需 id 与 unlockLevel）
+ * @param context.level - 角色当前等级
+ * @param context.talentUnlockedIds - 天赋 active_unlock 已解锁的技能 ID
+ *        （即 `talentStore.effectSummary.unlockedSkills`）
+ * @returns `true` = 已解锁
+ */
+export function isSkillUnlocked(
+  skill: Pick<Skill, 'id' | 'unlockLevel'>,
+  context: { level: number; talentUnlockedIds: readonly string[] }
+): boolean {
+  return skill.unlockLevel <= context.level || context.talentUnlockedIds.includes(skill.id);
+}
+
+/**
  * 验证技能栏槽位索引是否有效
  *
  * 技能栏固定 4 个槽位（0-3），此函数提供运行时边界检查。

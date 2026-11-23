@@ -71,6 +71,15 @@ const mocks = vi.hoisted(() => ({
   gameStore: {
     currentCharacterId: null as string | null,
   },
+  // P21-042：解锁判据要读天赋 active_unlock 清单。默认空清单与收口前真实 talentStore
+  // （configCache 未加载 → effectSummary 全默认）同语义，个别用例临时改写并复位。
+  talentStore: {
+    effectSummary: {
+      unlockedSkills: [] as string[],
+      resourceCostReduction: 0,
+      cooldownReduction: 0,
+    },
+  },
 }));
 
 // ==================== Mock：skill db ====================
@@ -102,6 +111,11 @@ vi.mock('@/modules/skill/service', () => ({
   validateSkillBarSlot: vi.fn((slot: number) => slot >= 0 && slot <= 3),
   canCastSkill: vi.fn(() => ({ canCast: true, reason: '' })),
   isSkillEquipped: vi.fn((bar: SkillBar, skillId: string) => bar.slots.includes(skillId)),
+  // P21-042：解锁判据单源，桩实现与真实实现同语义（等级达标 或 天赋 active_unlock 清单命中）
+  isSkillUnlocked: vi.fn((
+    skill: { id: string; unlockLevel: number },
+    ctx: { level: number; talentUnlockedIds: readonly string[] }
+  ) => skill.unlockLevel <= ctx.level || ctx.talentUnlockedIds.includes(skill.id)),
   // P20-035②：内置冷却规则本身在 service.test.ts 用真实现覆盖，
   // 这里只保留同款形状，供 store 层断言"冷却写入是否发生 + 写入值"
   getSkillCooldown: vi.fn((skill: { cooldown?: number; type?: string }) => {
@@ -127,6 +141,18 @@ vi.mock('@/modules/log/store', () => ({
 vi.mock('@/modules/game', () => ({
   useGameStore: () => mocks.gameStore,
 }));
+// P21-042：unlockedSkills / canEquipSkill / castSkill / canUseSkill 四侧统一读天赋解锁清单。
+// effectSummary 以真实 `createEmptyEffectSummary()` 为底再叠加可控字段，
+// 避免桩缺字段（skillEnhancements / procs 等）让 castSkill 在读到 undefined 的数组上 filter。
+vi.mock('@/modules/character/talents', async () => {
+  const { createEmptyEffectSummary } = await import('@/modules/character/talents/service');
+  return {
+    useTalentStore: () => ({
+      ...mocks.talentStore,
+      effectSummary: { ...createEmptyEffectSummary(), ...mocks.talentStore.effectSummary },
+    }),
+  };
+});
 
 // ==================== 取出 spy 引用 ====================
 import { skillsDbService } from '@/modules/skill/db';
@@ -257,6 +283,23 @@ describe('useSkillStore - 技能 Store', () => {
       store.$patch({ skills: [s1, s2] });
       mocks.characterStore.level = 3;
       expect(store.lockedSkills).toEqual([s2]);
+    });
+
+    // P21-042：展示侧原先只看 unlockLevel，不认天赋 active_unlock，
+    // 于是施法侧承认的技能在解锁列表里「查无此人」。两侧现共用 isSkillUnlocked，
+    // 两列表由同一判据取反，恒互补。
+    it('unlockedSkills / lockedSkills：天赋 active_unlock 解锁的技能不算锁定（P21-042）', () => {
+      const store = useSkillStore();
+      const s1 = makeSkill({ id: 's1', unlockLevel: 10 });
+      store.$patch({ skills: [s1] });
+      mocks.characterStore.level = 1;
+      mocks.talentStore.effectSummary.unlockedSkills = ['s1'];
+      try {
+        expect(store.unlockedSkills).toEqual([s1]);
+        expect(store.lockedSkills).toEqual([]);
+      } finally {
+        mocks.talentStore.effectSummary.unlockedSkills = [];
+      }
     });
 
     it('equippedSkills：通过 skillBar.slots 映射 Skill 对象，空槽返回 null，未找到也返回 null', () => {
@@ -865,6 +908,22 @@ describe('useSkillStore - 技能 Store', () => {
       const result = await store.equipSkill('s1', 0);
 
       expect(result).toBe(false);
+    });
+
+    // P21-042：修前 canEquipSkill 只看 unlockLevel，天赋 active_unlock 解锁的技能
+    // 「施得出来却装不进技能栏」。装备侧现与施法侧共用 isSkillUnlocked。
+    it('equipSkill：天赋 active_unlock 解锁的技能可越等级门禁装备（P21-042）', async () => {
+      const s1 = makeSkill({ id: 's1', unlockLevel: 10 });
+      mocks.characterStore.level = 1;
+      const store = useSkillStore();
+      store.skillTemplates.set('s1', s1);
+      mocks.talentStore.effectSummary.unlockedSkills = ['s1'];
+      try {
+        expect(await store.equipSkill('s1', 0)).toBe(true);
+        expect(store.skillBar.slots[0]).toBe('s1');
+      } finally {
+        mocks.talentStore.effectSummary.unlockedSkills = [];
+      }
     });
 
     it('equipSkill：成功装备已学技能到指定槽位 + persist', async () => {

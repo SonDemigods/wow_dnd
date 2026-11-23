@@ -8,7 +8,8 @@ import { useTalentStore } from '@/modules/character/talents';
 import { useLogStore } from '@/modules/log';
 import { generateLogId } from '@/modules/log';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { canCastSkill } from '../service';
+// P21-042：解锁判据单源（施法 / UI 可用性 / 列表展示 / 技能栏装备四侧共用）
+import { canCastSkill, isSkillUnlocked } from '../service';
 import { calculateSkillDamage, calculateBuffValue, getSkillCooldown } from '../service';
 import type { SkillState } from './useSkillState';
 import type { SkillUseResult, AppliedEffectInfo, SkillResourceChecker } from '../types';
@@ -76,7 +77,9 @@ export function useSkillCasting(state: SkillState) {
     // 原实现只在 UI 侧 canUseSkill 校验解锁等级，直接调用 castSkill 的程序路径
     // （战斗层 / 控制台命令 / 脚本）可越级施放尚未解锁的技能。
     // T1-3：active_unlock 天赋解锁的技能绕过等级门禁（天赋解锁即视为可施放）。
-    if (skill.unlockLevel > characterStore.level && !unlockedSkills.includes(skillId)) {
+    // P21-042：门禁表达式换成 `service.isSkillUnlocked` 单源判据（行为不变），
+    // 展示与装备侧改由同判据驱动，四侧不再分叉。
+    if (!isSkillUnlocked(skill, { level: characterStore.level, talentUnlockedIds: unlockedSkills })) {
       return {
         success: false, skillId, type: skill.type,
         message: `角色等级不足，需要 ${skill.unlockLevel} 级才能施放`
@@ -186,8 +189,9 @@ export function useSkillCasting(state: SkillState) {
 
     const characterStore = useCharacterStore();
     // T1-3：active_unlock 天赋解锁的技能绕过等级门禁（与 castSkill 同口径）
+    // P21-042：同走 isSkillUnlocked 单源判据
     const { resourceCostReduction, unlockedSkills } = useTalentStore().effectSummary;
-    if (skill.unlockLevel > characterStore.level && !unlockedSkills.includes(skillId)) return false;
+    if (!isSkillUnlocked(skill, { level: characterStore.level, talentUnlockedIds: unlockedSkills })) return false;
 
     const charData = characterStore.getCharacterData();
     if (!charData) return false;

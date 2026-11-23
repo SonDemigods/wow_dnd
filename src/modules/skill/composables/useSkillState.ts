@@ -11,6 +11,9 @@ import { skillsDbService } from '../db';
 import { errorReporter } from '@/utils/errorReport';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { useCharacterStore } from '@/modules/character';
+// P21-042：解锁判据与施法侧同源，需要天赋 active_unlock 清单
+import { useTalentStore } from '@/modules/character/talents';
+import { isSkillUnlocked } from '../service';
 import { useLogStore } from '@/modules/log';
 import { generateLogId } from '@/modules/log';
 import { useGameStore } from '@/modules/game';
@@ -67,15 +70,28 @@ export function useSkillState() {
 
   // ==================== 计算属性 ====================
 
-  const unlockedSkills = computed(() => {
-    const characterStore = useCharacterStore();
-    return skills.value.filter(s => s.unlockLevel <= characterStore.level);
-  });
+  /**
+   * P21-042：解锁判据收口到 `service.isSkillUnlocked`（等级达标 **或** 天赋 active_unlock）。
+   *
+   * 修前这里只看 `unlockLevel`，而施法侧（`castSkill` / `canUseSkill`）早已承认天赋解锁，
+   * 于是同一个技能会「施得出来，却进不了已解锁列表、也装不上技能栏」。
+   * 天赋清单与施法侧同取 `talentStore.effectSummary.unlockedSkills`。
+   */
+  function unlockContext() {
+    return {
+      level: useCharacterStore().level,
+      talentUnlockedIds: useTalentStore().effectSummary.unlockedSkills,
+    };
+  }
 
-  const lockedSkills = computed(() => {
-    const characterStore = useCharacterStore();
-    return skills.value.filter(s => s.unlockLevel > characterStore.level);
-  });
+  const unlockedSkills = computed(() =>
+    skills.value.filter(s => isSkillUnlocked(s, unlockContext()))
+  );
+
+  // 与 unlockedSkills 用同一判据取反，两列表恒互补（不会出现既不在解锁也不在锁定的技能）
+  const lockedSkills = computed(() =>
+    skills.value.filter(s => !isSkillUnlocked(s, unlockContext()))
+  );
 
   const equippedSkills = computed(() => {
     return skillBar.value.slots.map(skillId => {

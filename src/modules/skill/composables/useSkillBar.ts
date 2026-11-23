@@ -4,7 +4,9 @@
  * @module skill/composables
  */
 import { useCharacterStore } from '@/modules/character';
-import { validateSkillBarSlot, isSkillEquipped } from '../service';
+// P21-042：装备门禁与施法侧共用解锁判据（天赋 active_unlock 解锁的技能不得装不上技能栏）
+import { useTalentStore } from '@/modules/character/talents';
+import { validateSkillBarSlot, isSkillEquipped, isSkillUnlocked } from '../service';
 import type { SkillState } from './useSkillState';
 import type { SkillSlotIndex } from '../types';
 
@@ -29,8 +31,12 @@ export function useSkillBar(state: SkillState) {
     const skill = resolveEquipableSkill(skillId);
     if (!skill) return false;
 
-    const characterStore = useCharacterStore();
-    if (skill.unlockLevel > characterStore.level) return false;
+    // P21-042：改走 `service.isSkillUnlocked` 单源判据。修前这里只看 `unlockLevel`，
+    // 天赋 active_unlock 解锁的技能在等级不足时「能施放却装不进技能栏」。
+    if (!isSkillUnlocked(skill, {
+      level: useCharacterStore().level,
+      talentUnlockedIds: useTalentStore().effectSummary.unlockedSkills,
+    })) return false;
 
     // P15-413 修复：同一技能已装备时拒绝再次装备，否则同一技能可占满 4 个槽位
     if (isSkillEquipped(skillBar.value, skillId)) return false;
