@@ -7,7 +7,7 @@
           <div class="skill-bar" :key="barRenderKey">
             <div 
               v-for="(slot, index) in skillBarSlots" 
-              :key="index"
+              :key="slot.index"
               :class="['bar-slot', { empty: !slot.skill, selected: selectedSlotIndex === index }]"
               @click="selectBarSlot(index)"
             >

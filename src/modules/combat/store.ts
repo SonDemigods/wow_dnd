@@ -160,6 +160,8 @@ export const useCombatStore = defineStore('combat', () => {
       state.cleanup();
       // cleanup 会重置所有状态（含 combatResult），需在 cleanup 后重新设置结果供 UI 弹窗展示
       state.combatResult.value = result;
+      // P21-033：结果已最终定型，通知展示侧启动排程类副作用（自动关闭倒计时）
+      eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result });
       pet.petStore.reset();
       // P20-002 修复：形态系统同样需要在无敌人早退分支复位，否则形态加成/倍率残留到战斗外
       try { await ctx.form.reset?.(); } catch (e) { console.error('[CombatStore] 形态系统复位失败:', e); }
@@ -319,6 +321,10 @@ export const useCombatStore = defineStore('combat', () => {
       // P3-174：forceAll=true 保存全部剩余日志
       await log.saveLogs(true);
 
+      // P21-033：cleanup 前的战利品快照（cleanup → resetState 会清空 combatLoot，
+      // 而结果弹窗要在收尾之后继续列明细），与 expGained/goldGained 的回填同一处置
+      const lootSnapshot = [...state.combatLoot.value];
+
       // P3-177：精简 COMBAT_END 事件载荷为最小信号 { result }
       // 消费者（exploration/store.ts、audio/service.ts）仅读取 data.result，
       // 其余字段由监听方自行查询 store 状态。遵循 code_rule.md 跨模块通知最小化原则。
@@ -330,6 +336,13 @@ export const useCombatStore = defineStore('combat', () => {
       state.combatResult.value = result;
       state.expGained.value = result === 'victory' ? totalExp : 0;
       state.goldGained.value = result === 'victory' ? totalGold : 0;
+      // P21-033 修复：战利品明细同样要跨过 cleanup 回填。`resetState()` 会清空
+      // `combatLoot`，而结算面板（P20-027）要在结果停留的数秒内列出「战利品」明细——
+      // 掉落是在本 try 中段（handleLoot）写入的，cleanup 一跑就把它们抹掉，
+      // 玩家看到的是「战利品闪一下随即消失」，实际永远看不到本局掉落明细。
+      state.combatLoot.value = lootSnapshot;
+      // P21-033：结果与展示数据均已定型 → 发出最终盖章信号，展示侧据此启动自动关闭倒计时
+      eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result });
     } catch (e) {
       console.error('[CombatStore] 结束战斗异常:', e);
       // P15-013 修复：结算异常也需落盘剩余战斗日志（best-effort，二次异常仅记录不吞原异常语义）
@@ -338,6 +351,8 @@ export const useCombatStore = defineStore('combat', () => {
       } catch (saveErr) {
         console.error('[CombatStore] 结算异常后保存战斗日志失败:', saveErr);
       }
+      // P21-033：与正常分支一致，cleanup 前快照已收集的战利品明细，异常路径也如实展示
+      const catchLootSnapshot = [...state.combatLoot.value];
       state.cleanup();
       // P8-001 修复：异常时仍设置结果并通知下游，避免战斗状态机不一致
       state.combatResult.value = result;
@@ -345,7 +360,10 @@ export const useCombatStore = defineStore('combat', () => {
       // 按入账标记回填真实值，未入账才归零，避免弹窗显示 0 奖励
       state.expGained.value = rewardsCredited ? totalExp : 0;
       state.goldGained.value = rewardsCredited ? totalGold : 0;
+      state.combatLoot.value = catchLootSnapshot;
       eventBus.emit(GameEvents.COMBAT_END, { result });
+      // P21-033：异常路径同样盖章，否则结果弹窗不会自动关闭（需玩家手点）
+      eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result });
     } finally {
       // P3-156：无论战斗结果如何，都重置宠物系统（清理激活的召唤物、冷却、日志回调）
       pet.petStore.reset();

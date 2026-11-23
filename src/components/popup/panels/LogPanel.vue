@@ -6,7 +6,7 @@
 
     <div class="log-container" ref="logContainer">
       <div
-        v-for="log in logs"
+        v-for="log in renderedLogs"
         :key="log.id"
         class="log-entry"
         :class="`log-type-${log.type}`"
@@ -15,6 +15,9 @@
         <span class="log-icon"><BaseIcon :name="(log.icon || getDefaultIcon(log.type).name)" :gradient="getDefaultIcon(log.type).gradient" :size="16" /></span>
         <span class="log-message">{{ log.message }}</span>
       </div>
+
+      <!-- P21-024：超出渲染上限的更早日志折叠占位（logs 为倒序，故占位在底部） -->
+      <div v-if="collapsedCount > 0" class="log-collapsed">更早日志已折叠（{{ collapsedCount }} 条）</div>
 
       <EmptyState v-if="logs.length === 0" icon="scroll-unfurled" text="暂无冒险记录" />
     </div>
@@ -59,6 +62,29 @@ const showClearConfirm = ref(false);
 
 const logs = computed(() => logStore.logs);
 const currentArea = computed(() => props.currentArea || '未知区域');
+
+/**
+ * P21-024：日志面板单帧渲染上限（条）
+ *
+ * 面板是固定高度的滚动窗口，原实现把 Store 里的**全部**日志（上限
+ * `MAX_LOG_ENTRIES = 1000`，`config/log.ts:22`）一次性铺进 DOM：满日志时约 1000 个
+ * `.log-entry`，每条 3 个 span + 1 个 `BaseIcon` 组件实例（约 4000 节点），
+ * 打开面板与每次新日志的 patch 成本都在千级。
+ *
+ * 与 P20-026（战斗日志）同一口径：**只裁渲染侧，不动数据侧**。数据侧上限与
+ * `PAGE_SIZE / totalPages / getPaginatedLogs` 的分页游标保持原样——本面板没有
+ * 翻页交互，引入分页会把「滚到最新一条」变成多步操作，而渲染裁剪不改变任何数据语义。
+ */
+const MAX_RENDERED_LOGS = 300;
+
+/**
+ * 渲染用日志：`logStore.logs` 已是倒序（`addLogEntry` 头插，最新在头部），
+ * 故直接取头部 N 条即「最近 N 条」，无需 reverse，也不产生对 Store 数组的原地改动。
+ */
+const renderedLogs = computed(() => logs.value.slice(0, MAX_RENDERED_LOGS));
+
+/** 未渲染的更早日志条数（0 = 无折叠，不出占位） */
+const collapsedCount = computed(() => Math.max(0, logs.value.length - MAX_RENDERED_LOGS));
 
 const getDefaultIcon = (type: string): { name: string; gradient: string } => {
   const iconMap: Record<string, { name: string; gradient: string }> = {
@@ -174,6 +200,15 @@ watch(() => props.visible, (val) => {
 .log-message {
   color: #d0d0f0;
   flex: 1;
+}
+
+/* P21-024：折叠占位（沿用本面板既有的弱化色，保证在深色底上仍可读） */
+.log-collapsed {
+  color: #8a8aaa;
+  font-size: @font-sm;
+  text-align: center;
+  padding: @spacing-sm 0;
+  font-style: italic;
 }
 
 .log-type-info { background: rgba(100, 100, 150, 0.1); }

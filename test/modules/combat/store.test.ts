@@ -973,6 +973,89 @@ describe('useCombatStore - 战斗 Store', () => {
       expect(mocks.state!.cleanup).toHaveBeenCalled();
     });
 
+    /**
+     * P21-033：结果最终盖章信号。
+     *
+     * 展示侧（CombatPopup 的自动关闭倒计时）过去挂在 `combatResult` 的首次置位上，
+     * 而 `combatResult` 在 victory 分支里于 `gainExp/gainGold` 之前就被写过一次，
+     * 于是倒计时在奖励入账、掉落、落库尚未完成时就开始跑（时长仅 2~3 秒）。
+     * 现由本信号在 cleanup 与结果回填之后通知展示侧排程。
+     */
+    describe('P21-033 结果最终盖章', () => {
+      it('victory：盖章信号晚于奖励入账、日志落库与 COMBAT_END', async () => {
+        const order: string[] = [];
+        eventBus.on(GameEvents.COMBAT_END, () => order.push('COMBAT_END'));
+        eventBus.on(GameEvents.COMBAT_RESULT_FINALIZED, () => order.push('FINALIZED'));
+
+        const charStub = createCharStub();
+        charStub.gainExp = vi.fn(async () => { order.push('gainExp'); });
+        vi.mocked(useCharacterStore).mockReturnValue(charStub as never);
+        mocks.log!.saveLogs = vi.fn(async () => { order.push('saveLogs'); });
+
+        const store = setupFightingStore([makeEnemy({ id: 'e1', expReward: 30, goldReward: 15 })]);
+        await store.endCombat('victory');
+
+        expect(order).toContain('FINALIZED');
+        expect(order.indexOf('FINALIZED')).toBeGreaterThan(order.indexOf('gainExp'));
+        expect(order.indexOf('FINALIZED')).toBeGreaterThan(order.indexOf('saveLogs'));
+        expect(order.indexOf('FINALIZED')).toBeGreaterThan(order.indexOf('COMBAT_END'));
+        // 盖章时结果与奖励均已定型
+        expect(store.combatResult).toBe('victory');
+        expect(store.expGained).toBe(30);
+        expect(store.goldGained).toBe(15);
+      });
+
+      it('结算链异常走 catch 分支时同样盖章（否则结果弹窗不会自动关闭）', async () => {
+        const finalizedSpy = vi.fn();
+        eventBus.on(GameEvents.COMBAT_RESULT_FINALIZED, finalizedSpy);
+
+        const charStub = createCharStub();
+        vi.mocked(useCharacterStore).mockReturnValue(charStub as never);
+        // saveLogs 拒绝 → 落入 catch（catch 内的二次 saveLogs 同样拒绝并被就地吞掉）
+        mocks.log!.saveLogs = vi.fn().mockRejectedValue(new Error('IndexedDB 写入失败'));
+        const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+        const store = setupFightingStore([makeEnemy({ id: 'e1' })]);
+        await store.endCombat('defeat');
+
+        expect(finalizedSpy).toHaveBeenCalledTimes(1);
+        expect(finalizedSpy).toHaveBeenCalledWith({ result: 'defeat' });
+        expect(store.combatResult).toBe('defeat');
+        errSpy.mockRestore();
+      });
+
+      it('无敌人早退分支同样盖章', async () => {
+        const finalizedSpy = vi.fn();
+        eventBus.on(GameEvents.COMBAT_RESULT_FINALIZED, finalizedSpy);
+
+        const store = useCombatStore();
+        mocks.state!.state.value = 'fighting';
+        mocks.state!.enemies.value = [];
+        await store.endCombat('fled');
+
+        expect(finalizedSpy).toHaveBeenCalledTimes(1);
+        expect(finalizedSpy).toHaveBeenCalledWith({ result: 'fled' });
+      });
+
+      it('战利品明细跨过 cleanup 保留（结算面板能看到本局掉落，而非闪一下消失）', async () => {
+        const charStub = createCharStub();
+        vi.mocked(useCharacterStore).mockReturnValue(charStub as never);
+
+        const store = setupFightingStore([makeEnemy({ id: 'e1', expReward: 10, goldReward: 5 })]);
+        // 掉落在本局战斗中被收集（真实链路由 useLootHandler 写入）
+        mocks.state!.combatLoot.value = [
+          { id: 'loot-1', itemId: 'potion', itemName: '治疗药水', sourceName: '哥布林', amount: 2, lostAmount: 0, salvageGold: 0 },
+        ];
+
+        await store.endCombat('victory');
+
+        // cleanup → resetState 会清空 combatLoot，必须像 expGained/goldGained 一样回填
+        expect(mocks.state!.cleanup).toHaveBeenCalled();
+        expect(store.combatLoot).toHaveLength(1);
+        expect(store.combatLoot[0]).toMatchObject({ itemName: '治疗药水', amount: 2 });
+      });
+    });
+
     it('defeat：emit COMBAT_END、调用 characterStore.handleDeath', async () => {
       const endSpy = vi.fn();
       eventBus.on(GameEvents.COMBAT_END, endSpy);
@@ -1780,6 +1863,37 @@ describe('useCombatStore - 战斗 Store', () => {
       const store = setupFightingStore([makeEnemy()]);
 
       expect(store.getPlayerDisabledActions()).toEqual({ skipTurn: false, types: [] });
+    });
+  });
+
+  /**
+   * P21-035：渲染期被组件模板直接调用的 Store 只读访问器的返回契约。
+   *
+   * `createStubPinia` 会把 setup store 的方法换成返回 undefined 的 spy，组件侧因此对这些
+   * 方法加了渲染兜底；兜底要成立，真实实现必须恒返回同形结果（不得漏成 undefined/null），
+   * 否则「测试里靠兜底通过、线上拿到 undefined」两处语义就分叉了。本组断言钉住契约本身。
+   */
+  describe('渲染期只读访问器契约（P21-035）', () => {
+    it('getEnemyDefenseState：无运行时的敌人返回 false + 0，不返回空值', () => {
+      const store = setupFightingStore([makeEnemy()]);
+      expect(store.getEnemyDefenseState('no-such-enemy')).toEqual({ invulnerable: false, shield: 0 });
+    });
+
+    it('getEnemyDefenseState：invulnerable 严格布尔化、负数护盾归零（徽章文案不会拿到脏值）', () => {
+      const store = setupFightingStore([makeEnemy()]);
+      mocks.state!.bossInstances.set('e1', { runtime: { invulnerable: 'yes', shield: -5 } } as never);
+      expect(store.getEnemyDefenseState('e1')).toEqual({ invulnerable: false, shield: 0 });
+
+      mocks.state!.bossInstances.set('e2', { runtime: { invulnerable: true, shield: 25 } } as never);
+      expect(store.getEnemyDefenseState('e2')).toEqual({ invulnerable: true, shield: 25 });
+    });
+
+    it('getEnemyRowLabel：无站位返回 null，有站位返回 front/back', () => {
+      const store = setupFightingStore([makeEnemy()]);
+      expect(store.getEnemyRowLabel('e1')).toBeNull();
+
+      mocks.state!.enemyPositions.value = { e1: { row: 'front', col: 0 } };
+      expect(store.getEnemyRowLabel('e1')).toBe('front');
     });
   });
 

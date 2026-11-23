@@ -65,7 +65,9 @@
             <span class="option-name">{{ opt.name }}</span>
           </span>
           <span class="option-bonus">
-            <span v-for="(line, i) in mountBonusLines(opt.bonus)" :key="i" class="option-bonus-line">
+            <!-- P21-034：加成行的身份就是那条属性名（`STAT_SHORT` 对六维一一对应，
+                 且行由 bonus 对象的 key 派生，天然不重复），不再掺数组下标 -->
+            <span v-for="line in mountBonusLines(opt.bonus)" :key="line.short" class="option-bonus-line">
               +{{ line.value }} {{ line.short }}
             </span>
           </span>

@@ -219,12 +219,28 @@ export function useGameActions(onExit: () => void) {
         await abortUnstartedBattle(`战斗未进入回合（怪物 "${monsterId}"）`);
         return;
       }
-      showCombat.value = true;
+      openCombatOverlay();
     } catch (err) {
       console.error('[GameActions] 战斗触发失败:', err);
       // P15-600 修复：异常路径同样收口（原实现仅 toast，挂起格残留导致探索死锁）
       await abortUnstartedBattle('战斗触发异常', err);
     }
+  }
+
+  /**
+   * P21-029：打开战斗遮罩的唯一写入点。
+   *
+   * 战斗遮罩只由本 composable 持有，任何"战斗已真实建立"的信号都应经此打开界面，
+   * 而不是各处直接改 `showCombat`——绕过本入口的旁路（此前的控制台 `spawn`）会造出
+   * "战斗状态机在跑、屏幕上没有战斗界面"的半截状态。
+   */
+  function openCombatOverlay(): void {
+    showCombat.value = true;
+  }
+
+  /** P21-029：跨入口的"请展示战斗界面"请求（由绕过探索流程的开战路径 emit） */
+  function handleRequestCombatOverlay(): void {
+    openCombatOverlay();
   }
 
   function handleItemFound(data: { itemId: string; count: number; itemName: string }) {
@@ -378,6 +394,8 @@ export function useGameActions(onExit: () => void) {
       }
       if (disposed) return;
       eventBus.on(GameEvents.CHARACTER_LEVEL_UP, onLevelUp);
+      // P21-029：战斗遮罩的跨入口请求（控制台 spawn 等绕过探索流程的开战路径）
+      eventBus.on(GameEvents.UI_REQUEST_COMBAT_OVERLAY, handleRequestCombatOverlay);
     } catch (err) {
       console.error('[GameMain] 初始化失败:', err);
       // P15-1002 修复：置错误态并保持 loading=true，
@@ -395,6 +413,8 @@ export function useGameActions(onExit: () => void) {
     if (disposed) return;
     disposed = true; // P5-016 修复：设置标记，阻止 init 后续执行
     eventBus.off(GameEvents.CHARACTER_LEVEL_UP, onLevelUp);
+    // P21-029：与 init 的注册成对解除
+    eventBus.off(GameEvents.UI_REQUEST_COMBAT_OVERLAY, handleRequestCombatOverlay);
     if (levelUpTimerId !== null) { clearTimeout(levelUpTimerId); levelUpTimerId = null; }
     // P10-044 修复：显式解除探索模块注册的 UI 回调，
     // 不再依赖 gameBootstrap.dispose()（其内部调用 explorationStore.dispose）间接清理。

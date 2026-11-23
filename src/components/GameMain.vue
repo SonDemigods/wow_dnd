@@ -14,7 +14,8 @@
       <div class="player-resources">
         <ResourceBar icon="health-normal" iconGradient="blood" name="生命" :current="currentHp" :max="maxHp" :percent="hpPercent" type="hp" />
         <ResourceBar v-if="showManaBar" icon="magic-palm" iconGradient="mana" name="法力" :current="currentMp" :max="maxMp" :percent="mpPercent" type="mp" />
-        <ClassResourceBar v-for="(sys, idx) in classResourceSystems" :key="'class-res-' + idx" :resource-system="sys" />
+        <!-- P21-034：key 用资源类型本身（`ResourceSystem.type` 为该职业内的唯一身份），不再掺数组下标 -->
+        <ClassResourceBar v-for="sys in classResourceSystems" :key="sys.type" :resource-system="sys" />
         <ResourceBar icon="star-formation" iconGradient="gold" name="经验" :current="exp" :max="expToNext" :percent="expPercent" type="exp" />
       </div>
     </div>

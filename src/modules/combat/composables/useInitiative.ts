@@ -142,7 +142,13 @@ export function useInitiative(
     }
 
     // 所有敌人速度（P2-1：与玩家侧一致，应用 getSpeedMod 效果修正，使减速/冰冻影响先攻顺序）
-    for (const e of state.enemies.value) {
+    // P21-032 修复：只取存活敌人。原实现走全量 `state.enemies`（不筛 hp），而 corpses 只在
+    // 「轮到自己行动」时才被 singleEnemyTurn 顺手移除，于是任何一次重建（Boss 召唤小怪、
+    // 召唤/解散宠物）都会把场上的尸体重新塞回待行动后缀：既让已死的敌人重新占一个顺位、
+    // 拖慢存活敌人的行动，又因这些空转顺位参与 `advanceTurn` 的取模推进而提前触发
+    // `turnCount++`（新一轮判定），使回合数虚增。先攻序的语义本就是「本轮将要行动的单位」，
+    // 与 P20-001 的 currentTarget 同一口径——身份判定一律走 aliveEnemies。
+    for (const e of state.aliveEnemies.value) {
       units.push({ id: e.id, speed: getUnitSpeed(e.id) });
     }
 

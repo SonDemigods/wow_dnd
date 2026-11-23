@@ -9,6 +9,7 @@
  */
 import { useEnemyStore } from '@/modules/enemy';
 import { useCombatStore } from '@/modules/combat';
+import { eventBus, GameEvents } from '@/modules/bus';
 import { adminQueryService } from '@/modules/admin';
 import { CONSOLE_KILL_DAMAGE } from '@/config/combat'; // P8-301
 import {
@@ -67,7 +68,16 @@ registerCommand({
       if (!enemy) {
         return { success: false, message: `未找到敌人: ${enemyId}，输入 spawn 查看可用列表` };
       }
-      await useCombatStore().startCombat([enemy]);
+      // P21-029 修复：显式声明本路径没有区域掉落池。控制台战斗不经探索流程，
+      // 没有 area.lootPool 可传，留空容易让"漏传"与"确实没有掉落池"看不出区别。
+      await useCombatStore().startCombat([enemy], { lootPool: null });
+      // P21-029 修复：战斗遮罩由 GameMain 侧的 useGameActions 独占持有，探索触发靠的是
+      // 它的 UI 回调；控制台直接开战绕过了那条链路，于是战斗状态机已进入 fighting、
+      // 敌人回合定时器照常推进，屏幕上却没有任何战斗界面（玩家只能 win/flee 盲打收尾）。
+      // 与 P15-600 口径一致：只有战斗真正建立后才请求展示界面。
+      if (useCombatStore().isInCombat) {
+        eventBus.emit(GameEvents.UI_REQUEST_COMBAT_OVERLAY, { source: 'console_spawn' });
+      }
       return { success: true, message: `已生成 ${enemy.name} (HP:${enemy.hp}) 并进入战斗` };
     } catch {
       return { success: false, message: `未找到敌人: ${enemyId}，输入 spawn 查看可用列表` };

@@ -242,6 +242,54 @@ describe('useGameActions - handleBattleTriggered（P15-600）', () => {
   });
 });
 
+/**
+ * P21-029 修复：控制台 `spawn` 等绕过探索流程的开战路径，通过 UI_REQUEST_COMBAT_OVERLAY
+ * 请求战斗遮罩。遮罩由本 composable 独占持有，缺这条入口时战斗在后台照常推进，
+ * 屏幕上却没有战斗界面。
+ */
+describe('useGameActions - 战斗遮罩跨入口请求（P21-029）', () => {
+  let pinia: Pinia;
+
+  beforeEach(() => {
+    pinia = createStubPinia();
+    setActivePinia(pinia);
+    eventBus.clearAll();
+    vi.clearAllMocks();
+    useToast().close();
+  });
+
+  /** 无当前角色时 init 跳过 bootstrap，仅完成监听注册（同 P15-988 用例的入口） */
+  async function initActions() {
+    const actions = useGameActions(() => {});
+    await actions.init();
+    useToast().close();
+    return actions;
+  }
+
+  it('收到遮罩请求时打开战斗界面', async () => {
+    const actions = await initActions();
+    expect(actions.showCombat.value).toBe(false);
+
+    // Act
+    eventBus.emit(GameEvents.UI_REQUEST_COMBAT_OVERLAY, { source: 'console_spawn' });
+
+    // Assert
+    expect(actions.showCombat.value).toBe(true);
+  });
+
+  it('cleanup 后遮罩请求不再生效（监听与 init 成对解除）', async () => {
+    const actions = await initActions();
+    actions.cleanup();
+    actions.showCombat.value = false;
+
+    // Act
+    eventBus.emit(GameEvents.UI_REQUEST_COMBAT_OVERLAY, { source: 'console_spawn' });
+
+    // Assert：卸载后不再写组件状态
+    expect(actions.showCombat.value).toBe(false);
+  });
+});
+
 // P15-988 修复：升级自动解锁技能失败不得静默丢失（原 void 无 catch）
 describe('useGameActions - onLevelUp 自动解锁失败兜底（P15-988）', () => {
   let pinia: Pinia;

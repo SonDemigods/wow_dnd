@@ -116,8 +116,8 @@
             <ResourceBar v-if="showManaBar" icon="magic-palm" iconGradient="mana" name="法力" :current="playerMp" :max="playerMaxMp" :percent="playerMpPercent" type="mp" />
             <!-- 职业专属资源条（怒气/能量/连击点/灵魂碎片/真气等） -->
             <ClassResourceBar
-              v-for="(sys, idx) in combatStore.resourceSystems"
-              :key="'class-res-' + idx"
+              v-for="sys in combatStore.resourceSystems"
+              :key="sys.type"
               :resource-system="sys"
             />
             <!-- P3-156：宠物 HP 条（仅当有激活的召唤物时显示） -->
@@ -579,7 +579,11 @@ function getRowTagLabel(enemyId: string): string {
 
 /** P20-024：Boss 防御机制的只读徽章文案（无敌 / 护盾 N），无则空串 */
 function getDefenseLabel(enemyId: string): string {
-  const defense = combatStore.getEnemyDefenseState(enemyId);
+  // P21-035 修复：`?? { invulnerable: false, shield: 0 }` 与 `playerDisabledActions`
+  // 同一组件测试口径——`createStubPinia` 把 setup store 的方法替成返回 undefined 的 spy，
+  // 渲染期直接取 `.invulnerable` 会让每个挂载用例抛 TypeError（敌卡上有徽章表达式）。
+  // 真实 Store 恒返回 `EnemyDefenseState` 对象，兜底只影响测试环境，不改变线上语义。
+  const defense = combatStore.getEnemyDefenseState(enemyId) ?? { invulnerable: false, shield: 0 };
   if (defense.invulnerable) return '无敌';
   if (defense.shield > 0) return `护盾 ${defense.shield}`;
   return '';
@@ -1148,7 +1152,12 @@ watch(() => combatStore.turn, (newTurn, oldTurn) => {
 watch(() => combatStore.combatResult, (result) => {
   if (result) {
     isAnimating.value = false;
-    scheduleAutoClose();
+    // P21-033 修复：`scheduleAutoClose()` 从此处移走，改挂 COMBAT_RESULT_FINALIZED。
+    // `combatResult` 在结算链里会被写两次（victory 分支在 `gainExp/gainGold` 之前先写一次，
+    // `cleanup()` 清成 null 后在收尾处再写一次），本 watch 因此在"奖励还没入账、掉落还没 roll、
+    // 战斗日志还没落库"时就启动了倒计时。倒计时时长只有 2~3 秒，结算尾部（IndexedDB 落库 /
+    // 任务上报 / 掉落）一旦超过它，弹窗就在结算未完时 `emit('close')` 卸载。
+    // 展示（弹窗动画）留在本 watch 里跟着首次置位走，排程（关闭）交给最终盖章信号。
     // 使用 anime.js 播放结果弹窗动画
     nextTick(() => {
       if (resultPopupRef.value && resultIconRef.value && resultTextRef.value) {
@@ -1161,6 +1170,17 @@ watch(() => combatStore.combatResult, (result) => {
     });
   }
 });
+
+/**
+ * P21-033：结果最终盖章 → 启动自动关闭倒计时
+ *
+ * 信号由 combatStore 在三条收口路径（无敌人早退 / 正常收尾 / 结算异常）的
+ * cleanup 与结果回填之后发出，此时 `combatResult / expGained / goldGained / combatLoot`
+ * 均已定型，倒计时覆盖的就是玩家看到完整结果的时间。
+ */
+function onCombatResultFinalized(): void {
+  scheduleAutoClose();
+}
 
 // scheduleAutoClose / clearAutoClose 已迁移至 useCombatAutoClose
 // （解构为 scheduleAutoClose / clearAutoCloseTimer）
@@ -1190,6 +1210,8 @@ onMounted(async () => {
   eventBus.on(GameEvents.PET_SUMMONED, onPetSummoned);
   eventBus.on(GameEvents.PET_DIED, onPetDied);
   eventBus.on(GameEvents.PET_RESUMMON_READY, onPetResummonReady);
+  // P21-033：结果最终盖章 → 启动自动关闭倒计时（结算收尾完成后才收到）
+  eventBus.on(GameEvents.COMBAT_RESULT_FINALIZED, onCombatResultFinalized);
   // P9-105 修复：改 async + await skillsStore.initialize + try-catch
   try {
     // 确保技能 Store 已初始化（上方监听已生效，此处的异步加载不阻塞事件接收）
@@ -1215,6 +1237,8 @@ onUnmounted(() => {
   eventBus.off(GameEvents.PET_SUMMONED, onPetSummoned);
   eventBus.off(GameEvents.PET_DIED, onPetDied);
   eventBus.off(GameEvents.PET_RESUMMON_READY, onPetResummonReady);
+  // P21-033：与 onMounted 成对解除
+  eventBus.off(GameEvents.COMBAT_RESULT_FINALIZED, onCombatResultFinalized);
   // P3-3：清理宠物演出动效定时器
   if (petFxTimer) clearTimeout(petFxTimer);
   if (petBtnFxTimer) clearTimeout(petBtnFxTimer);

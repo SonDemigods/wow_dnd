@@ -88,7 +88,7 @@ function makeEnemy(o: Partial<EnemyInstance> = {}): EnemyInstance {
 }
 
 function makeStateMock() {
-  return {
+  const mock: Record<string, unknown> = {
     state: ref<'idle' | 'fighting' | 'victory' | 'defeat' | 'flee'>('fighting'),
     enemyIds: ref<string[]>([]),
     targetEnemyId: ref<string | null>(null),
@@ -115,11 +115,17 @@ function makeStateMock() {
       tickAll: vi.fn(() => ({ expiredIds: [], dotDamage: 0, regenAmount: 0 })),
       getDisabledActions: vi.fn(() => ({ skipTurn: false, types: [] })),
     },
-    enemies: computed(() => []),
-    aliveEnemies: computed(() => []),
+    enemies: computed<EnemyInstance[]>(() => []),
     hasBossEnemy: computed(() => false),
     turnTimerId: ref<number | null>(null),
-  } as never;
+  };
+  // P21-032：aliveEnemies 与真实 store 保持同源派生（= enemies.filter(hp > 0)）。
+  // 用惰性 computed 读取 mock.enemies，用例覆盖 state.enemies 后本派生自动跟随，
+  // 避免 mock 内两份敌人列表各自维护而失真（真实 store 从不允许二者不一致）。
+  mock.aliveEnemies = computed(() =>
+    (mock.enemies as { value: EnemyInstance[] }).value.filter(e => e.hp > 0)
+  );
+  return mock as never;
 }
 
 function makeLogMock() {
@@ -419,6 +425,40 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       init.buildInitiativeOrder();
 
       expect(state.initiativeOrder.value[0]).toBe('player');
+    });
+
+    it('P21-032：重建时不把已死敌人重新纳入先攻序（尸体不占顺位）', () => {
+      const state = makeStateMock();
+      // 尸体速度刻意最高：若能进入待行动后缀，必然被排到存活敌人之前
+      const corpse = makeEnemy({ id: 'corpse', hp: 0, stats: { str: 5, dex: 99, con: 5, int: 5, wis: 5, cha: 5 } });
+      const living = makeEnemy({ id: 'living', hp: 30, stats: { str: 5, dex: 4, con: 5, int: 5, wis: 5, cha: 5 } });
+      state.enemies = computed(() => [corpse, living]);
+      // 重建前序列：尸体已被 singleEnemyTurn 摘除，只剩玩家与存活敌人
+      state.initiativeOrder.value = ['player', 'living'];
+      state.currentInitiativeIndex.value = 0;
+
+      const ctx = makeMockCtx({ characterEffectiveStats: { dex: 10 } });
+      const init = useInitiative(state, makeLogMock(), ctx, makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
+      init.buildInitiativeOrder();
+
+      expect(state.initiativeOrder.value).not.toContain('corpse');
+      expect(state.initiativeOrder.value).toEqual(['player', 'living']);
+    });
+
+    it('P21-032：首次构建同样只纳入存活敌人（hp>0 的单位不受影响）', () => {
+      const state = makeStateMock();
+      const corpse = makeEnemy({ id: 'corpse', hp: 0, stats: { str: 5, dex: 50, con: 5, int: 5, wis: 5, cha: 5 } });
+      const living = makeEnemy({ id: 'living', hp: 40, stats: { str: 5, dex: 8, con: 5, int: 5, wis: 5, cha: 5 } });
+      const slow = makeEnemy({ id: 'slow', hp: 10, stats: { str: 5, dex: 3, con: 5, int: 5, wis: 5, cha: 5 } });
+      state.enemies = computed(() => [corpse, living, slow]);
+      state.initiativeOrder.value = [];
+
+      const ctx = makeMockCtx({ characterEffectiveStats: { dex: 10 } });
+      const init = useInitiative(state, makeLogMock(), ctx, makeEnemyActionMock(), makeBossMock(), vi.fn(), makePassiveMock());
+      init.buildInitiativeOrder();
+
+      // 期望顺序：player(10) > living(8) > slow(3)，尸体不参与排序也不占位
+      expect(state.initiativeOrder.value).toEqual(['player', 'living', 'slow']);
     });
   });
 

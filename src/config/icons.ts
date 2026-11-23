@@ -67,6 +67,11 @@ export const EFFECT_ICONS: Record<string, string> = {
   thorn:       'cactus',
   vulnerable:  'heart-organ',
   defend_stance: 'shield',
+  // P21-031 修复：补 taunt（嘲讽强制敌人锁定来源，视线锁定语义贴合）。
+  // 原表漏该键，敌人挂上嘲讽时徽章静默走 EFFECT_ICON_FALLBACK 的通用火花图标，
+  // 玩家无法从图标区分「嘲讽」与任意未登记效果。键集由
+  // test/modules/combat/effects/effect-type.test.ts 断言覆盖全部 EffectType。
+  taunt:       'eye-target',
 };
 
 /** 效果图标回退值 */

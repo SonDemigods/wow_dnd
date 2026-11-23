@@ -8,6 +8,7 @@
  *  - mock useCombatStore（isInCombat / startCombat / endCombat / currentTarget）
  *  - mock useEnemyStore（createEnemy / takeDamage）
  *  - mock adminQueryService（queryAllEnemyTemplates）
+ *  - eventBus 用真实实现，通过 on/off 注册 spy 断言 P21-029 的遮罩请求
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
@@ -48,6 +49,7 @@ vi.mock('@/modules/admin', () => ({
 // 触发 combat 命令注册
 import '@/modules/console/commands/combat';
 import { exec, getCommands } from '@/modules/console/framework';
+import { eventBus, GameEvents } from '@/modules/bus';
 
 // ==================== 测试用例 ====================
 
@@ -91,7 +93,54 @@ describe('console/commands/combat - 战斗类命令', () => {
       const result = await exec('spawn goblin');
       expect(result).toEqual({ success: true, message: '已生成 哥布林 (HP:50) 并进入战斗' });
       expect(enemyMock.createEnemy).toHaveBeenCalledWith('goblin');
-      expect(combatMock.startCombat).toHaveBeenCalledWith([enemy]);
+      // P21-029：显式传空掉落池（控制台战斗不经探索流程，无区域掉落池），不再是隐式漏传第二参
+      expect(combatMock.startCombat).toHaveBeenCalledWith([enemy], { lootPool: null });
+    });
+
+    // P21-029 修复：控制台直接开战绕过了探索侧的 UI 回调，战斗遮罩（由 useGameActions
+    // 独占持有）此前无人打开 → 战斗在后台照常推进，屏幕上什么都没有。
+    it('P21-029：战斗真正建立后 emit 战斗遮罩请求（不再打出"无 UI 的战斗"）', async () => {
+      // Arrange：startCombat 模拟真实状态机进入回合
+      combatMock.startCombat.mockImplementation(async () => {
+        combatMock.isInCombat = true;
+      });
+      enemyMock.createEnemy.mockResolvedValue({ id: 'goblin', name: '哥布林', hp: 50 });
+      const overlaySpy = vi.fn();
+      eventBus.on(GameEvents.UI_REQUEST_COMBAT_OVERLAY, overlaySpy);
+
+      try {
+        // Act
+        const result = await exec('spawn goblin');
+
+        // Assert
+        expect(result.success).toBe(true);
+        expect(overlaySpy).toHaveBeenCalledTimes(1);
+        expect(overlaySpy).toHaveBeenCalledWith({ source: 'console_spawn' });
+      } finally {
+        eventBus.off(GameEvents.UI_REQUEST_COMBAT_OVERLAY, overlaySpy);
+        combatMock.isInCombat = false;
+        // clearAllMocks 不清实现，本用例的 mockImplementation 必须就地还原，
+        // 否则后续 spawn 用例会被误置为"已进入战斗"
+        combatMock.startCombat.mockResolvedValue(undefined);
+      }
+    });
+
+    it('P21-029：startCombat 未真正建立战斗时不请求遮罩（与 P15-600 口径一致）', async () => {
+      // Arrange：stub 版 startCombat 什么都不做，isInCombat 保持 false
+      enemyMock.createEnemy.mockResolvedValue({ id: 'goblin', name: '哥布林', hp: 50 });
+      const overlaySpy = vi.fn();
+      eventBus.on(GameEvents.UI_REQUEST_COMBAT_OVERLAY, overlaySpy);
+
+      try {
+        // Act
+        await exec('spawn goblin');
+
+        // Assert：不请求遮罩，避免弹出没有战斗内容的空遮罩
+        expect(combatMock.startCombat).toHaveBeenCalledTimes(1);
+        expect(overlaySpy).not.toHaveBeenCalled();
+      } finally {
+        eventBus.off(GameEvents.UI_REQUEST_COMBAT_OVERLAY, overlaySpy);
+      }
     });
 
     it('createEnemy 返回 null 时返回失败', async () => {

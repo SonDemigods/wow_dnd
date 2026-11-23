@@ -1,9 +1,10 @@
 /**
- * @fileoverview 效果分类表测试（P19-015）
+ * @fileoverview 效果类型单源表测试（P19-015 / P20-023 / P21-031）
  *
  * 验证 BUFF / DEBUFF 分类表作为「全库唯一 buff/debuff 分类来源」的完整性：
  * 驱散（usePlayerAction / usePetAction）、战斗弹窗（useCombatUiHelpers）、
  * 宠物状态条（PetHpBar）三处共用本表，任一条目漏归类都会让同一效果在不同入口语义相反。
+ * 同时验证面向玩家的效果中文名表与效果图标表（`config/icons.ts`）覆盖 EffectType 全集。
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -15,6 +16,7 @@ import {
   isDebuffEffectType,
   isEffectType,
 } from '@/modules/combat/effects';
+import { EFFECT_ICONS, EFFECT_ICON_FALLBACK } from '@/config/icons';
 
 /** EffectType 全集（与 src/modules/combat/effects/effect-type.ts 的类型定义逐值对齐） */
 const ALL_EFFECT_TYPES = [
@@ -100,5 +102,39 @@ describe('效果中文名表（P20-023）', () => {
 
   it('未知类型原样返回（脏数据便于定位，不静默变成空串）', () => {
     expect(getEffectTypeName('unknown_effect')).toBe('unknown_effect');
+  });
+});
+
+/**
+ * P21-031：效果图标表与 EffectType 的单源一致性。
+ *
+ * `EFFECT_ICONS` 是 `Record<string, string>`（非 `Record<EffectType, string>`），
+ * 编译期不强制补键，漏项只表现为「图标静默退化成通用火花」，与 P20-023 的中文名表
+ * 漏 `taunt` 是同一类缺陷。本组断言把图标表钉在 EffectType 全集上。
+ */
+describe('效果图标表（P21-031）', () => {
+  it('图标表覆盖全部 EffectType，无漏登记', () => {
+    const uniconed = ALL_EFFECT_TYPES.filter(t => !(t in EFFECT_ICONS));
+    expect(uniconed).toEqual([]);
+  });
+
+  it('图标表无多余键（不得登记非法 EffectType）', () => {
+    const extra = Object.keys(EFFECT_ICONS).filter(t => !isEffectType(t));
+    expect(extra).toEqual([]);
+  });
+
+  it('每个图标名均为非空且不带 game-icons 前缀（前缀由 BaseIcon 统一补全）', () => {
+    for (const [type, icon] of Object.entries(EFFECT_ICONS)) {
+      expect(icon.length).toBeGreaterThan(0);
+      expect(icon).not.toMatch(/^game-icons:/);
+      expect(icon, `效果 ${type} 的图标不得等于回退图标`).not.toBe(
+        EFFECT_ICON_FALLBACK.replace(/^game-icons:/, '')
+      );
+    }
+  });
+
+  it('taunt 有专属图标（原表缺该项，嘲讽徽章渲染成通用火花）', () => {
+    expect(EFFECT_ICONS.taunt).toBeTruthy();
+    expect(EFFECT_ICONS.taunt).not.toBe('game-icons:sparkles');
   });
 });

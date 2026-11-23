@@ -65,6 +65,17 @@ export enum GameEvents {
   // ==================== 战斗 ====================
   COMBAT_START = 'combat_start',
   COMBAT_END = 'combat_end',
+  /**
+   * 战斗结果最终盖章（P21-033）
+   *
+   * 与 `COMBAT_END` 的区别：`COMBAT_END` 在结算链中段发出（exploration / audio 等下游
+   * 需要尽早回写格子与切 BGM），而 `combatResult` 自首次置位起还会经历
+   * `cleanup()` 清空 → 结果与经验/金币/战利品回填两次变化。展示侧的**排程类副作用**
+   * （结果弹窗自动关闭倒计时）必须挂在"结果已最终定型"这个信号上，而不是挂在
+   * `combatResult` 的首次置位上：否则倒计时在奖励入账、掉落、落库尚未完成时就开始跑，
+   * 慢设备上弹窗会在结算尾部还没写完时就自行关闭。
+   */
+  COMBAT_RESULT_FINALIZED = 'combat_result_finalized',
   COMBAT_PLAYER_TURN = 'combat_player_turn',
   COMBAT_ENEMY_TURN = 'combat_enemy_turn',
   COMBAT_DEAL_DAMAGE = 'combat_deal_damage',
@@ -118,6 +129,17 @@ export enum GameEvents {
   UI_PANEL_OPENED = 'ui_panel_opened',
   UI_PANEL_CLOSED = 'ui_panel_closed',
   UI_CLICK = 'ui_click',
+  /**
+   * 请求打开战斗遮罩（P21-029）
+   *
+   * 战斗遮罩（`showCombat`）的唯一权威持有者是 `useGameActions`（GameMain 侧），
+   * 探索触发走的是它的 UI 回调，因此此前没有任何入口能让「别的入口开起来的战斗」
+   * 显示出来。控制台 `spawn` 直接调 `combatStore.startCombat()` 便落入这个盲区：
+   * 战斗状态机已进入 `fighting`、敌人回合定时器照常跑，屏幕上却没有战斗界面，
+   * 玩家只能靠 `win` / `flee` 盲打收尾。本事件把「请展示战斗界面」这一 UI 意图
+   * 收成一个公开入口，任何绕过探索流程的开战路径都必须 emit 它。
+   */
+  UI_REQUEST_COMBAT_OVERLAY = 'ui_request_combat_overlay',
   CONFIRM_CONFIRMED = 'confirm_confirmed',
   CONFIRM_CANCELED = 'confirm_canceled',
 
@@ -180,6 +202,8 @@ export interface GameEventPayloadMap {
   [GameEvents.COMBAT_START]: { enemyId: string; enemyName: string };
   // P3-177：精简为最小信号 { result }，跨界模块业务通知仅含必要信息
   [GameEvents.COMBAT_END]: { result: string };
+  /** 战斗结果最终盖章（P21-033），载荷与 COMBAT_END 同为最小信号 */
+  [GameEvents.COMBAT_RESULT_FINALIZED]: { result: string };
   [GameEvents.COMBAT_PLAYER_TURN]: null;
   [GameEvents.COMBAT_ENEMY_TURN]: null;
   // P20-021：actorType 增补 'pet' 并加 enemyId / isCrit —— 宠物造成的伤害需要与玩家/敌人同口径
@@ -245,6 +269,8 @@ export interface GameEventPayloadMap {
   [GameEvents.DATA_EXPORTED]: null;
   [GameEvents.DATA_IMPORTED]: null;
   [GameEvents.UI_CLICK]: { source: string };
+  /** 请求打开战斗遮罩：source 记录开战入口（console_spawn 等），便于埋点与排障（P21-029） */
+  [GameEvents.UI_REQUEST_COMBAT_OVERLAY]: { source: string };
 }
 
 // ============================================================================

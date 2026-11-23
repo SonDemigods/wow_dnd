@@ -14,6 +14,7 @@
  * 9. P20-025：普攻/技能/物品被 store 拒绝时透出原因 toast；被沉默时出原因提示并置灰技能按钮
  * 10. P20-026：日志渲染裁剪到最近 300 条 + 折叠占位（Store 仍保留全量）
  * 11. P20-027：胜利面板列本局战利品，背包已满未入包的条目标红并说明折现
+ * 12. P21-033：自动关闭倒计时只挂 COMBAT_RESULT_FINALIZED（结果首次置位不启动倒计时）
  *
  * 遵循 code_rule：
  *  - 不断言计算后 CSS 样式值（红线），仅断言 class、文本、emit 与 stub 调用。
@@ -35,6 +36,7 @@ import { useInventoryStore } from '@/modules/inventory';
 import { useSkillStore } from '@/modules/skill';
 import { useGameStore } from '@/modules/game';
 import { eventBus, GameEvents } from '@/modules/bus';
+import { AUTO_CLOSE_VICTORY_SEC } from '@/config/combat';
 import { createStubPinia } from '../../utils/setup';
 import type { Character } from '@/modules/character/types';
 import type { EquipmentItem, EquippedItem } from '@/modules/item/types';
@@ -129,6 +131,14 @@ describe('CombatPopup 战斗弹窗组件', () => {
     // P21-023：真实 store 的 skipTurn 恒返回显式契约（SkipTurnResult），
     // 而 stub pinia 把 setup store 方法替成返回 undefined 的 spy，需给出成功结果对齐契约
     vi.mocked(combatStore.skipTurn).mockReturnValue({ success: true, message: '跳过了回合' });
+    // P21-035 约定：渲染期被模板表达式直接读取的 Store 方法，在此给出与真实契约同形的默认桩，
+    // 使各用例无需重复样板、也不会因"stub 返回 undefined"而把渲染正确性寄托在组件侧的兜底上。
+    // 单个用例仍可就地覆盖（如 P20-024 的无敌 / 护盾用例）。
+    // 注：`canCastSkill` 不在其列——它的默认值会左右"技能按钮是否置灰"的断言，
+    // 由用到它的用例逐个显式给出（见 P20-025 用例），避免默认值掩盖真实判定。
+    vi.mocked(combatStore.getEnemyDefenseState).mockReturnValue({ invulnerable: false, shield: 0 });
+    vi.mocked(combatStore.getEnemyRowLabel).mockReturnValue(null);
+    vi.mocked(combatStore.getPlayerDisabledActions).mockReturnValue({ skipTurn: false, types: [] });
     return { characterStore, combatStore };
   }
 
@@ -340,6 +350,49 @@ describe('CombatPopup 战斗弹窗组件', () => {
     await wrapper.find('.result-close-btn').trigger('click');
     expect(wrapper.emitted('close')).toHaveLength(1);
     expect(wrapper.emitted('close')![0]).toEqual(['victory']);
+  });
+
+  /**
+   * P21-033 修复：自动关闭倒计时只挂在「结果最终盖章」信号上。
+   *
+   * 原实现在 `watch(combatResult)` 里就 `scheduleAutoClose()`，而 victory 分支在
+   * `gainExp/gainGold`、掉落、日志落库之前就先写过一次 `combatResult`，倒计时（仅 3 秒）
+   * 于是与结算尾部赛跑；结算一慢，弹窗就在结果还没定型时 `emit('close')` 卸载。
+   */
+  describe('P21-033 结果弹窗自动关闭时机', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('结果首次置位不启动倒计时，盖章信号才启动并按时长关闭', async () => {
+      vi.useFakeTimers();
+      const pinia = createStubPinia();
+      const { combatStore } = setupFightState();
+
+      const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
+      await flushPromises();
+
+      // Act 1：结算链中段的"首次置位"
+      combatStore.$patch((state) => {
+        state.combatResult = 'victory';
+      });
+      await flushPromises();
+      vi.advanceTimersByTime(AUTO_CLOSE_VICTORY_SEC * 1000 + 1000);
+
+      // Assert 1：结果弹窗已出现，但没有自动关闭
+      expect(wrapper.find('.result-overlay').exists()).toBe(true);
+      expect(wrapper.emitted('close')).toBeUndefined();
+
+      // Act 2：收尾完成后的最终盖章
+      eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result: 'victory' });
+      vi.advanceTimersByTime(AUTO_CLOSE_VICTORY_SEC * 1000 - 100);
+      expect(wrapper.emitted('close')).toBeUndefined();
+
+      vi.advanceTimersByTime(200);
+      // Assert 2：盖章后满时长才关闭，且携带结果
+      expect(wrapper.emitted('close')).toHaveLength(1);
+      expect(wrapper.emitted('close')![0]).toEqual(['victory']);
+    });
   });
 
   // ==================== C3：复合物品（已装备魔法武器主动技能）====================
