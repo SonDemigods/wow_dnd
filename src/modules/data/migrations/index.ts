@@ -22,6 +22,44 @@ import { CURRENT_DATA_VERSION } from '@/config/version';
 export const MIGRATIONS: readonly Migration[] = [];
 
 /**
+ * 迁移注册表结构门禁（P21-058）
+ *
+ * 迁移链由人工登记，注册表本身没有任何编译期保证。以下三类登记错误都会把玩家存档
+ * 打进不可恢复的状态，且都要等到某个老存档启动才第一次执行到——必须在运行前拒绝：
+ * - `to <= from`：`runMigrations` 的 `while (currentStep < CURRENT)` 靠 `currentStep = m.to`
+ *   推进，目标版本不高于源版本即**原地死循环**（启动线程被挂住，无报错、无超时）；
+ * - `to > targetVersion`：越过当前代码版本继续往前迁，把数据改成当前代码读不懂的形状；
+ * - 同一 `from` 有两条：`find` 只取第一条，另一条静默永不执行，存档停在"半迁移"状态。
+ *
+ * 空注册表不报错：DATA_VERSION = 1 基线本就无迁移，是否"该有迁移却没有"属于
+ * 升版纪律，由测试侧的版本闸门把守（见 test/data/migrations.test.ts），
+ * 运行时无法区分"没有变更"与"忘了写迁移"。
+ *
+ * @param migrations - 待校验的注册表
+ * @param targetVersion - 当前代码期望的数据版本
+ * @throws 注册表结构非法时抛出中文错误
+ */
+export function validateMigrationChain(migrations: readonly Migration[], targetVersion: number): void {
+  const seenFrom = new Set<number>();
+  for (const m of migrations) {
+    const label = `迁移 ${m.from}→${m.to}（${m.description}）`;
+    if (!Number.isInteger(m.from) || !Number.isInteger(m.to)) {
+      throw new Error(`迁移链结构非法：${label} 的端点版本必须是整数`);
+    }
+    if (m.to <= m.from) {
+      throw new Error(`迁移链结构非法：${label} 目标版本未高于源版本，运行会原地死循环或使版本倒退`);
+    }
+    if (m.to > targetVersion) {
+      throw new Error(`迁移链结构非法：${label} 目标版本高于当前数据版本 v${targetVersion}`);
+    }
+    if (seenFrom.has(m.from)) {
+      throw new Error(`迁移链结构非法：存在两条从 v${m.from} 出发的迁移，后者永不执行`);
+    }
+    seenFrom.add(m.from);
+  }
+}
+
+/**
  * 运行迁移链
  *
  * 将备份数据从 fromVersion 逐步迁移到 CURRENT_DATA_VERSION。
@@ -40,6 +78,8 @@ export function runMigrations(data: BackupData, fromVersion: number): BackupData
   if (fromVersion > CURRENT_DATA_VERSION) {
     throw new Error(`存档版本 v${fromVersion} 高于当前应用版本 v${CURRENT_DATA_VERSION}，可能存在兼容性问题，请更新应用`);
   }
+  // P21-058 修复：动数据之前先校验注册表本身，避免把登记错误带进真实写库
+  validateMigrationChain(MIGRATIONS, CURRENT_DATA_VERSION);
   // P7-026 修复：改用显式链式步进，从 fromVersion 逐步推进到 CURRENT_DATA_VERSION
   // 每步只匹配 m.from === currentStep 的迁移，应用后推进 currentStep = m.to
   let result = data;

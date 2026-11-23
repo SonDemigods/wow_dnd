@@ -138,6 +138,18 @@ export class DataInitializer {
    * 只操作 `data_initialized` 这条标记记录，不触碰 gameState 记录，
    * 因此不会写 gameState.dataVersion 版本戳——迁移门禁（markDataMigrated 体系）
    * 与补种版本是两条互不干扰的版本线。
+   *
+   * P21-026 / L-P21-005b 修复：本方法**只**推进 `seedDataVersion`，不再顺带盖
+   * `seedFieldBackfillVersion`。原实现把两个版本一起写满，而补种（seedMissingRows）
+   * 的语义是"存在即跳过"，既有行原样保留，因此这条写入等于对**没有被重新写入的旧行**
+   * 宣称"字段已齐全"。后果恰好命中 P18-015 的目标人群：P15-912 之前的老存档没有
+   * seedDataVersion → needsReseed 为真 → 补种路径把 seedFieldBackfillVersion 盖成当前值
+   * → backfillSeedFields 门禁判定"已补齐"直接返回 → 那些"行在、列缺"的行永远补不上，
+   * 且此后任何一次 SEED_FIELD_BACKFILL_VERSION 升版都被这条伪标记吞掉。
+   *
+   * 单一归属：`seedFieldBackfillVersion` 只由 backfillSeedFields 在其工作真正完成后写，
+   * 两条版本线各自的事件各自盖章。多出来的一次开销仅是全新库上的一趟幂等空跑
+   * （种子行字段本就齐全，patched 为空即不写库）。
    */
   private async writeInitFlag(): Promise<void> {
     // P15-921 修复：改走 gameStateHelper.saveGameState 的部分字段合并事务，
@@ -147,10 +159,7 @@ export class DataInitializer {
       {
         initializedAt: new Date().toISOString(),
         // P15-912：标记关联数据版本，升级后据此触发幂等补种
-        seedDataVersion: CURRENT_DATA_VERSION,
-        // P18-015：本次写入的行来自完整种子常量，字段本就齐全，
-        // 直接盖满补齐版本，避免刚补完种又跑一遍字段回填
-        seedFieldBackfillVersion: SEED_FIELD_BACKFILL_VERSION
+        seedDataVersion: CURRENT_DATA_VERSION
       },
       this.initFlagKey
     );
@@ -194,7 +203,8 @@ export class DataInitializer {
           db.config_class_talents,
           db.config_set_definitions,
           db.runtime_gameState,
-          db.runtime_mapState,
+          // P21-026 同族卫生（同 P9-063）：初始化路径不读写 runtime_mapState，
+          // 列入事务表只是白拿一张写锁，会无故阻塞地图侧的并发写库
         ],
         async () => {
           if (!isInitialized || needsReseed) {
@@ -333,6 +343,10 @@ export class DataInitializer {
    * 安全性：只处理白名单列，且只填"DB 行为 undefined 而种子行有值"的列，
    * 用户在后台改过的值（列存在）一律不动；补齐完成后在初始化标记上盖版本，
    * 同一版本只跑一次。中途失败不盖版本，下次启动重跑（幂等）。
+   *
+   * P21-026 / L-P21-005b：本方法是 `seedFieldBackfillVersion` 的**唯一**写入方
+   * （writeInitFlag 不再代写），版本章只可能盖在"回填真的跑完"这件事之后，
+   * 否则闸门会被一次什么都没做的补种关闭。
    */
   private async backfillSeedFields(): Promise<void> {
     if (!(await this.needsFieldBackfill())) {

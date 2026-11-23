@@ -18,7 +18,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { db } from '@/modules/data/core';
 import type { GameStateStorage } from '@/modules/data/core';
-import { SEED_FIELD_BACKFILL_VERSION } from '@/config/version';
+import { SEED_FIELD_BACKFILL_VERSION, CURRENT_DATA_VERSION } from '@/config/version';
 import { DataInitializer } from '@/modules/data/initializer';
 import { eventBus, GameEvents } from '@/modules/bus';
 
@@ -99,6 +99,16 @@ async function markBackfillStale(): Promise<void> {
     ...flag,
     id: 'data_initialized',
     seedFieldBackfillVersion: SEED_FIELD_BACKFILL_VERSION - 1,
+  } as GameStateStorage);
+}
+
+/** 把补种版本退回旧值，模拟"落后于 DATA_VERSION、会触发补种重跑的存档" */
+async function markSeedVersionStale(): Promise<void> {
+  const flag = await db.runtime_gameState.get('data_initialized');
+  await db.runtime_gameState.put({
+    ...flag,
+    id: 'data_initialized',
+    seedDataVersion: CURRENT_DATA_VERSION - 1,
   } as GameStateStorage);
 }
 
@@ -203,6 +213,69 @@ describe('P18-015 种子字段级补齐', () => {
     // Assert
     const flag = await db.runtime_gameState.get('data_initialized');
     expect(flag?.seedFieldBackfillVersion).toBe(SEED_FIELD_BACKFILL_VERSION);
+  });
+
+  // -------------------- P21-026 / L-P21-005b：补种路径不得代盖字段补齐版本章 --------------------
+
+  it('补种重跑的当次启动就把缺列行补齐（补种不得代盖字段补齐版本关掉闸门）', async () => {
+    // Arrange：老存档（补种版本落后 → 必触发补种重跑）+ 缺列的既有装备行 + 补齐版本落后。
+    // 这正是 P18-015 的目标人群：P15-912 之前的存档没有 seedDataVersion，
+    // 升级后第一次启动必然走 needsReseed 分支。
+    await initializer.initializeData();
+    await writeStrippedEquipmentRow();
+    await markBackfillStale();
+    await markSeedVersionStale();
+
+    // Act：一次启动（补种 + 字段回填同批发生）
+    await initializer.initializeData();
+
+    // Assert：白名单缺列在本次即回填，而不是被补种写满的伪章永久跳过
+    const row = await db.config_equipment_items.get('eq_p18');
+    expect(row?.effects).toEqual([{ type: 'magic_damage', value: 25 }]);
+    expect(row?.subtype).toBe('staff');
+    // 补齐版本确实推进到当前（由 backfillSeedFields 本人盖章，不是补种代盖）
+    const flag = await db.runtime_gameState.get('data_initialized');
+    expect(flag?.seedFieldBackfillVersion).toBe(SEED_FIELD_BACKFILL_VERSION);
+    expect(flag?.seedDataVersion).toBe(CURRENT_DATA_VERSION);
+  });
+
+  it('旧存档标记（无补齐版本）遇补种重跑时仍执行字段回填', async () => {
+    // Arrange：模拟 P18-015 上线前种下的存档——标记上连 seedFieldBackfillVersion 都没有
+    await initializer.initializeData();
+    await writeStrippedEquipmentRow();
+    const flag = await db.runtime_gameState.get('data_initialized');
+    await db.runtime_gameState.put({
+      id: 'data_initialized',
+      initializedAt: flag?.initializedAt,
+    } as GameStateStorage);
+
+    // Act
+    await initializer.initializeData();
+
+    // Assert：标记无补齐版本 + 无补种版本 → 两条闸门都应打开并各自盖章
+    const row = await db.config_equipment_items.get('eq_p18');
+    expect(row?.effects).toEqual([{ type: 'magic_damage', value: 25 }]);
+    const after = await db.runtime_gameState.get('data_initialized');
+    expect(after?.seedFieldBackfillVersion).toBe(SEED_FIELD_BACKFILL_VERSION);
+    expect(after?.seedDataVersion).toBe(CURRENT_DATA_VERSION);
+  });
+
+  it('字段回填失败时不盖补齐版本（下次启动可重跑）', async () => {
+    // Arrange：补齐闸门打开，但目标表写入抛错（配额满 / 隐私模式）
+    await initializer.initializeData();
+    await writeStrippedEquipmentRow();
+    await markBackfillStale();
+    const bulkPutSpy = vi
+      .spyOn(db.config_equipment_items, 'bulkPut')
+      .mockRejectedValue(new Error('配额已满'));
+
+    // Act & Assert：异常向上抛出，不静默成功
+    await expect(initializer.initializeData()).rejects.toThrow('配额已满');
+
+    // 补齐版本未被盖满 → 下次启动仍会重跑（幂等自愈的前提）
+    const flag = await db.runtime_gameState.get('data_initialized');
+    expect(flag?.seedFieldBackfillVersion).toBe(SEED_FIELD_BACKFILL_VERSION - 1);
+    bulkPutSpy.mockRestore();
   });
 });
 

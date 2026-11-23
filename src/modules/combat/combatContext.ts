@@ -198,8 +198,9 @@ export interface ICombatCommand {
   /** 角色域（写入）：来自 useCharacterStore 的状态变更方法 */
   character: {
     takeDamage(amount: number): Promise<void>;
-    gainExp(amount: number): Promise<void>;
-    gainGold(amount: number): Promise<void>;
+    /** P21-028：回传"是否已确认落库"（战斗胜利结算目前未消费，见 store.ts 的胜利发奖段） */
+    gainExp(amount: number): Promise<boolean>;
+    gainGold(amount: number): Promise<boolean>;
     handleDeath(): Promise<void>;
     receiveHeal(amount: number): Promise<void>;
     changeMp(amount: number): Promise<void>;

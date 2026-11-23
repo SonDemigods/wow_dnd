@@ -36,9 +36,11 @@ const mocks = vi.hoisted(() => ({
     currentCharacterId: null as string | null,
   },
   // P17-015：markZoneCompleted 通关奖励发放走 characterStore
+  // P21-028：gainExp/gainGold 现回传"是否已确认落库"，通关侧据此决定日志措辞，
+  // 默认值取"已落库"（原 undefined 会被识破为未到账）
   characterStore: {
-    gainExp: vi.fn().mockResolvedValue(undefined),
-    gainGold: vi.fn().mockResolvedValue(undefined),
+    gainExp: vi.fn().mockResolvedValue(true),
+    gainGold: vi.fn().mockResolvedValue(true),
   },
   // P17-015：完成/解锁日志走 logStore
   logStore: {
@@ -707,6 +709,33 @@ describe('useMapStore - 地图 Store', () => {
       expect(result).not.toBeNull();
       expect(store.state.completedZones).toEqual(['zone-a']);
       expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(30);
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'zone',
+          message: '完成了区域：测试区域！已到账 30 金币，经验暂未到账，请稍后重试',
+          icon: 'game-icons:warning',
+        })
+      );
+      expect(reportSpy).toHaveBeenCalledWith(expect.any(Error), 'manual', expect.objectContaining({
+        context: '区域通关经验发放失败（exp=90）',
+      }));
+      reportSpy.mockRestore();
+    });
+
+    it('经验未确认落库（返回 false 而非抛错）：日志按未到账生成并上报', async () => {
+      // P21-028：persistCharacter 自带 catch，写库失败不会 reject，
+      // 只以返回值 false 表达——通关侧必须消费它，否则日志照写"获得 90 经验"
+      vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'zone-a', name: '测试区域' }));
+      vi.mocked(computeZoneCompletionRewards).mockReturnValue({ gold: 30, exp: 90 });
+      vi.mocked(getUnlockedZonesAfterCompletion).mockReturnValue([]);
+      mocks.characterStore.gainExp.mockResolvedValueOnce(false);
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const store = useMapStore();
+
+      const result = await store.markZoneCompleted('zone-a');
+
+      expect(result).not.toBeNull();
+      expect(store.state.completedZones).toEqual(['zone-a']);
       expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
         expect.objectContaining({
           type: 'zone',

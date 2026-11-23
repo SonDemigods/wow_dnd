@@ -40,8 +40,10 @@ const mocks = vi.hoisted(() => ({
   characterStore: {
     level: 5,
     getCharacterId: vi.fn().mockReturnValue('char-1'),
-    gainExp: vi.fn().mockResolvedValue(undefined),
-    gainGold: vi.fn().mockResolvedValue(undefined),
+    // P21-028：gainExp/gainGold 现回传"是否已确认落库"，领奖侧据此判定 expGranted/goldGranted，
+    // 默认值取"已落库"（原 undefined 会被识破为未到账）
+    gainExp: vi.fn().mockResolvedValue(true),
+    gainGold: vi.fn().mockResolvedValue(true),
   },
   inventoryStore: {
     addItem: vi.fn(),
@@ -1579,6 +1581,39 @@ describe('useQuestStore - 任务 Store', () => {
       expect(mocks.inventoryStore.addItem).toHaveBeenCalledWith('item_potion', 2);
       expect(reportSpy).toHaveBeenCalled();
       expect(store.getQuestInstance('q-p510')!.status).toBe('completed');
+    });
+
+    it('经验未确认落库（返回 false 而非抛错）同样记为未到账且不中断金币', async () => {
+      // P21-028：gainExp 内部的 persistCharacter 自带 catch，写库失败只回传 false。
+      // 领奖侧若只看异常，就会把"没落库的经验"报成已到账。
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      mocks.characterStore.gainExp.mockResolvedValueOnce(false);
+      const def = makeDefinition({
+        id: 'q-p21-028',
+        xpReward: 100,
+        goldReward: 50,
+        objectives: [makeKillObjective({ target: 1, enemyId: 'goblin' })],
+      });
+      const store = useQuestStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      store.$patch({
+        questDefinitions: defMap(def),
+        questInstances: instMap(makeInstance({
+          questId: 'q-p21-028',
+          progress: [{ objectiveKey: 'kill_goblin', current: 0, target: 1 }],
+        })),
+      });
+
+      // Act
+      await store.onEnemyKilled('goblin');
+
+      // Assert：经验被识破为未到账并上报，金币照常发放
+      expect(mocks.characterStore.gainExp).toHaveBeenCalledWith(100);
+      expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(50);
+      expect(reportSpy).toHaveBeenCalledWith(expect.any(Error), 'manual', expect.objectContaining({
+        context: '任务奖励经验发放失败（exp=100）',
+      }));
+      reportSpy.mockRestore();
     });
 
     it('单个物品发放抛错时其余物品仍照常发放并上报', async () => {

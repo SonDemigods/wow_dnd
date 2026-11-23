@@ -1471,6 +1471,32 @@ describe('useCharacterStore - 角色 Store', () => {
       expect(applyExpGain).not.toHaveBeenCalled();
       expect(characterDbService.saveCharacterData).not.toHaveBeenCalled();
     });
+
+    // -------------------- P21-028：落库结果可被消费 --------------------
+
+    it('gainExp：落库成功返回 true', async () => {
+      const store = setupLoggedInStore(makeChar({ level: 5, exp: 50 }));
+      expect(await store.gainExp(30)).toBe(true);
+    });
+
+    it('gainExp：写库异常被内部捕获、返回 false 且不抛异常', async () => {
+      // persistCharacter 自带 catch（P3-108），调用方的 try/catch 收不到异常，
+      // 只有返回值能识破"没落库的成功"（P21-052 的通关/领奖日志正依赖它）
+      vi.mocked(characterDbService.saveCharacterData).mockRejectedValueOnce(new Error('配额已满'));
+      const store = setupLoggedInStore(makeChar({ level: 5, exp: 50 }));
+      await expect(store.gainExp(30)).resolves.toBe(false);
+      // 内存变更不回退（与 P3-108 既有口径一致）
+      expect(store.character?.exp).toBe(80);
+    });
+
+    it('gainExp：amount<=0 返回 false（不得据此宣称到账）', async () => {
+      const store = setupLoggedInStore(makeChar({ exp: 50 }));
+      expect(await store.gainExp(0)).toBe(false);
+    });
+
+    it('gainExp：未登录返回 false', async () => {
+      expect(await useCharacterStore().gainExp(30)).toBe(false);
+    });
   });
 
   // -------------------- Actions：金币 --------------------
@@ -1516,6 +1542,23 @@ describe('useCharacterStore - 角色 Store', () => {
       const ok = await store.spendGold(50);
       expect(ok).toBe(false);
       expect(characterDbService.saveCharacterData).not.toHaveBeenCalled();
+    });
+
+    // -------------------- P21-028：落库结果可被消费 --------------------
+
+    it('gainGold：落库成功返回 true、写库异常返回 false 且不抛', async () => {
+      const ok = await setupLoggedInStore(makeChar({ gold: 100 })).gainGold(50);
+      expect(ok).toBe(true);
+
+      vi.mocked(characterDbService.saveCharacterData).mockRejectedValueOnce(new Error('配额已满'));
+      const store = setupLoggedInStore(makeChar({ gold: 100 }));
+      await expect(store.gainGold(50)).resolves.toBe(false);
+      expect(store.character?.gold).toBe(150);
+    });
+
+    it('gainGold：amount<=0 返回 false（不得据此宣称到账）', async () => {
+      const store = setupLoggedInStore(makeChar({ gold: 100 }));
+      expect(await store.gainGold(0)).toBe(false);
     });
   });
 

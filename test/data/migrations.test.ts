@@ -3,11 +3,14 @@
  *
  * 覆盖 migrations/ 子模块：
  * 1. runMigrations：空迁移链原样返回数据（fromVersion === CURRENT_DATA_VERSION 与 fromVersion < CURRENT_DATA_VERSION 两路）
- * 2. MIGRATIONS：注册表当前为空（基线版本无迁移）
- * 3. MigrationService.runStartupMigration：存档已是最新版本时返回 migratedRecords: 0
- * 4. P15-920：真实迁移路径先留存预备份且早于数据写回；P17-031：预备份双通道
+ * 2. MIGRATIONS：注册表当前为空（基线版本无迁移）；P21-058 版本闸门——DATA_VERSION 每 +1
+ *    必须有且仅有一条该步迁移，且每条迁移必须幂等、不改入参
+ * 3. validateMigrationChain：P21-058 注册表结构门禁（to<=from 死循环 / 越过当前版本 /
+ *    同源版本重复 / 非整数端点）
+ * 4. MigrationService.runStartupMigration：存档已是最新版本时返回 migratedRecords: 0
+ * 5. P15-920：真实迁移路径先留存预备份且早于数据写回；P17-031：预备份双通道
  *    （localStorage 暂存 + 下载导出）至少一路成功即放行，两路皆失败才中止不改写数据
- * 5. P18-014：真实迁移写回成功后发 DATA_IMPORTED（运行时缓存收口信号），中止迁移时不发
+ * 6. P18-014：真实迁移写回成功后发 DATA_IMPORTED（运行时缓存收口信号），中止迁移时不发
  *
  * 版本基线重构后 DATA_VERSION = 1 为基线，迁移链为空。
  * 未来版本变更时新增 Migration 文件并在此测试中补充对应用例。
@@ -19,7 +22,8 @@
  */
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { runMigrations, MIGRATIONS } from '@/modules/data/migrations';
+import { runMigrations, MIGRATIONS, validateMigrationChain } from '@/modules/data/migrations';
+import type { Migration } from '@/modules/data/migrations/types';
 import { MigrationService, migrationService } from '@/modules/data/migrations/service';
 import { CURRENT_DATA_VERSION } from '@/config/version';
 import { db } from '@/modules/data/core';
@@ -51,6 +55,76 @@ describe('migrations 迁移框架', () => {
     it('当前为空数组（DATA_VERSION = 1 基线版本无迁移）', () => {
       expect(MIGRATIONS).toEqual([]);
       expect(MIGRATIONS.length).toBe(0);
+    });
+
+    // -------------------- P21-058：版本闸门（升 DATA_VERSION 必须同步登记迁移） --------------------
+
+    it('版本闸门：DATA_VERSION 每次 +1 都必须有且仅有一条从该版本出发的迁移', () => {
+      // 服务把缺失 dataVersion 的存档按 v1 起算（service.ts 的 `?? 1`），
+      // 因此链条必须从 v1 起逐级覆盖到 CURRENT_DATA_VERSION，中间不得跳级或重复。
+      // 本用例是"改了 DATA_VERSION 却忘了写迁移"的唯一自动拦截点：
+      // 运行时无法区分"确实无变更"与"忘了登记"，只能由这条升版纪律把守。
+      if (CURRENT_DATA_VERSION <= 1) {
+        expect(MIGRATIONS).toHaveLength(0);
+        return;
+      }
+      for (let v = 1; v < CURRENT_DATA_VERSION; v++) {
+        expect(MIGRATIONS.filter(m => m.from === v)).toHaveLength(1);
+      }
+    });
+
+    it('注册表自身通过结构门禁（无死循环 / 无越界 / 无重复起点）', () => {
+      expect(() => validateMigrationChain(MIGRATIONS, CURRENT_DATA_VERSION)).not.toThrow();
+    });
+
+    it('每条已登记迁移都必须幂等且不修改入参（注册表为空时视为通过）', () => {
+      // 迁移会在"数据已改写、版本戳未落"的窗口被重跑（P15-902 之前的历史存档、
+      // 以及导入路径的重复调用），因此同一步跑两次必须得到同一结果。
+      for (const m of MIGRATIONS) {
+        const base = createMinimalBackupData();
+        const once = m.migrate(base);
+        const twice = m.migrate(once);
+        expect(twice).toEqual(once);
+        // 纯函数：不得就地改写入参
+        expect(base).toEqual(createMinimalBackupData());
+      }
+    });
+  });
+
+  describe('validateMigrationChain 注册表结构门禁（P21-058）', () => {
+    /** 构造一条合法迁移（migrate 为恒等，只用于结构校验） */
+    const step = (from: number, to: number, description = `v${from}→v${to}`): Migration => ({
+      from,
+      to,
+      description,
+      migrate: (data: BackupData) => data,
+    });
+
+    it('合法链通过校验', () => {
+      expect(() => validateMigrationChain([step(1, 2), step(2, 3)], 3)).not.toThrow();
+    });
+
+    it('to <= from 被判为死循环并拒绝', () => {
+      expect(() => validateMigrationChain([step(2, 2)], 3)).toThrow('死循环');
+      expect(() => validateMigrationChain([step(2, 1)], 3)).toThrow('死循环');
+    });
+
+    it('目标版本越过当前数据版本被拒绝', () => {
+      expect(() => validateMigrationChain([step(1, 5)], 3)).toThrow('高于当前数据版本');
+    });
+
+    it('同一源版本登记两条被拒绝（另一条会静默永不执行）', () => {
+      expect(() => validateMigrationChain([step(1, 2, '甲'), step(1, 2, '乙')], 2)).toThrow(
+        '两条从 v1 出发'
+      );
+    });
+
+    it('非整数端点版本被拒绝', () => {
+      expect(() => validateMigrationChain([step(1.5, 2)], 3)).toThrow('必须是整数');
+    });
+
+    it('空注册表不报错（基线版本本就无迁移）', () => {
+      expect(() => validateMigrationChain([], 1)).not.toThrow();
     });
   });
 

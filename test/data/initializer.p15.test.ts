@@ -191,9 +191,14 @@ describe('P15-912 初始化标记关联数据版本', () => {
     // Act：全新库首次初始化（writeInitFlag 恰执行一次）
     await initializer.initializeData();
 
+    const calls = vi.mocked(gameStateHelper.saveGameState).mock.calls;
     // Assert：写入统一经由 helper（而非 initializer 直连 db put），
-    // 且只写标记键自身、目标为 data_initialized 记录
-    expect(vi.mocked(gameStateHelper.saveGameState)).toHaveBeenCalledTimes(1);
+    // 且全部落在标记键自身——不允许任何一次写到 gameState 等其它记录上。
+    // P21-026 口径说明：初始化路径现在有两笔 helper 写入（补种版本 + 字段补齐版本，
+    // 各自的章由各自的方法盖），故"恰一次"收敛为"带 seedDataVersion 的那一笔恰一次"，
+    // 收口约束（必须经 helper）与"只写标记键"约束均保持原样。
+    expect(calls.every(([, key]) => key === 'data_initialized')).toBe(true);
+    expect(calls.filter(([patch]) => patch.seedDataVersion !== undefined)).toHaveLength(1);
     expect(gameStateHelper.saveGameState).toHaveBeenCalledWith(
       expect.objectContaining({ seedDataVersion: CURRENT_DATA_VERSION }),
       'data_initialized'

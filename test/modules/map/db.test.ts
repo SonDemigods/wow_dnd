@@ -223,6 +223,26 @@ describe('MapDbService - 地图数据层（fake-indexeddb 真实 CRUD）', () =>
       expect(state!.view).toEqual({ zoomLevel: 5, panX: 1, panY: 2 });
       expect(state!.currentLocationId).toBe('new-loc');
     });
+
+    // -------------------- P21-027 门禁：同键并发合并写不得丢写 --------------------
+    it('三个写入方并发写同一记录（同一 tick）：三组字段全部存活', async () => {
+      // P21-027 声称「同一 tick 内两个不同字段并发保存，先到的补丁被后到的旧快照整行覆盖」。
+      // 本用例把该场景固化为回归门禁：三个方法各自把 get→merge→put 包在
+      // 同一 rw 事务里（IndexedDB 按表串行化 rw 事务），因此不得出现丢写。
+      // 任一方法被改回"事务外 get + 事务内 put"或改成整行覆盖，本用例即失败。
+      await Promise.all([
+        mapDbService.saveMapState('char-1', makeMapState({ unlockedZones: ['zone-1'], completedZones: ['zone-2'] })),
+        mapDbService.saveCurrentLocationId('char-1', 'forest-1'),
+        mapDbService.saveCurrentTab('char-1', 'quests'),
+      ]);
+
+      const state = await mapDbService.getMapState('char-1');
+      expect(state).not.toBeNull();
+      expect(state!.unlockedZones).toEqual(['zone-1']);
+      expect(state!.completedZones).toEqual(['zone-2']);
+      expect(state!.currentLocationId).toBe('forest-1');
+      expect(state!.currentTab).toBe('quests');
+    });
   });
 
   describe('clearMapState：清空地图状态', () => {

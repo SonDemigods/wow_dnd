@@ -1094,9 +1094,13 @@ export const useQuestStore = defineStore('quest', () => {
     };
 
     // 经验奖励 → characterStore（P15-510：单项异常不中断其余奖励）
+    // P21-028 补口：gainExp 内部的 persistCharacter 自带 catch（fire-and-forget），
+    // 写库失败不会抛到这里，必须同时消费返回值才能识破"没落库的成功"。
     if (rewards.exp > 0) {
       try {
-        await useCharacterStore().gainExp(rewards.exp);
+        if (!(await useCharacterStore().gainExp(rewards.exp))) {
+          throw new Error('经验未确认落库');
+        }
       } catch (error) {
         result.expGranted = false;
         result.allSucceeded = false;
@@ -1107,9 +1111,12 @@ export const useQuestStore = defineStore('quest', () => {
     }
 
     // 金币奖励 → characterStore（P15-510：单项异常不中断其余奖励）
+    // P21-028 补口：同经验段，返回值 false 即未确认落库。
     if (rewards.gold > 0) {
       try {
-        await useCharacterStore().gainGold(rewards.gold);
+        if (!(await useCharacterStore().gainGold(rewards.gold))) {
+          throw new Error('金币未确认落库');
+        }
       } catch (error) {
         result.goldGranted = false;
         result.allSucceeded = false;

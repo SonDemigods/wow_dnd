@@ -272,9 +272,24 @@ export const useCharacterStore = defineStore('character', () => {
     petDataProvider.value = fn;
   }
 
-  /** 保存角色数据到数据库（saveCharacterData 已包含列表字段，无需单独更新列表项） */
-  async function persistCharacter(): Promise<void> {
-    if (!currentCharacterId.value || !character.value) return;
+  /**
+   * 保存角色数据到数据库（saveCharacterData 已包含列表字段，无需单独更新列表项）
+   *
+   * P21-028 修复：回传"是否已确认落库"。原实现内部 catch 后只上报不抛（P3-108 的
+   * fire-and-forget 口径），调用方即使 `await` + `try/catch` 也感知不到写库失败——
+   * 第八批把任务领奖 / 地图通关发奖改成「await 后才宣称到账」时正踩在这个盲点上：
+   * 被调方自带 catch 时，异常永远到不了调用方的 catch 分支，日志照写"已获得 X 经验"，
+   * 重载后所得蒸发。现以返回值承载结果：`true` = 已落库，`false` = 未落库
+   * （未登录的空操作也算未落库，调用方不得据此宣称到账）。
+   *
+   * 仍不抛异常：绝大多数调用点是 UI 侧的 fire-and-forget（改 HP / 换装 / 加点），
+   * 让它们逐个包 try/catch 会把 IndexedDB 异常灌进玩法主流程，与 P3-108 的初衷相悖。
+   * 只有需要"宣称所得"的路径才消费这个返回值。
+   *
+   * @returns true 表示本次已确认写入 DB；false 表示未写入（无角色 / 无变更 / 写库异常）
+   */
+  async function persistCharacter(): Promise<boolean> {
+    if (!currentCharacterId.value || !character.value) return false;
     // P3-108 修复：添加 try-catch，持久化失败时上报错误但不抛出异常（fire-and-forget 模式）
     // 避免 IndexedDB 异常中断业务流程，参考 inventory/store.ts 的 persistInventory 实现
     try {
@@ -295,11 +310,13 @@ export const useCharacterStore = defineStore('character', () => {
         petData
       );
       await characterDbService.saveCharacterData(storage);
+      return true;
     } catch (err) {
       errorReporter.report(err, 'manual', {
         context: '角色数据持久化失败，UI 与 DB 状态可能不一致',
         characterId: currentCharacterId.value,
       });
+      return false;
     }
   }
 
@@ -755,37 +772,61 @@ export const useCharacterStore = defineStore('character', () => {
 
   // ==================== Action：经验值变更 ====================
 
-  /** 获得经验值（供其他模块直接调用） */
-  async function gainExp(amount: number): Promise<void> {
+  /**
+   * 获得经验值（供其他模块直接调用）
+   *
+   * P21-028：回传"是否已确认落库"，供需要宣称所得的调用方（地图通关、任务领奖）消费。
+   * `false` 含三种情形：未登录、入参非正数（本次没有经验可到账）、写库失败。
+   * 内存变更不回退——与既有 P3-108 口径一致（UI 立即看到经验条变化），
+   * 调用方据返回值决定"怎么说"，而不是"要不要给"。
+   *
+   * @param amount - 经验值
+   * @returns true 表示经验已确认落库
+   */
+  async function gainExp(amount: number): Promise<boolean> {
     // P19-021 修复：NaN 会让 applyExpGain 的升级 while 条件与满级归零分支双双失配，
     // NaN 落库后经验线永久停摆；Infinity 同样直接污染 exp 并被持久化。
     const expAmount = toNonNegativeAmount(amount, '获得经验');
-    if (!character.value || expAmount <= 0) return;
+    if (!character.value || expAmount <= 0) return false;
 
     const { character: updated, leveledUp } = applyExpGain(character.value, expAmount);
     const oldLevel = character.value.level;
     character.value = updated;
-    await persistCharacter();
+    const persisted = await persistCharacter();
 
     if (leveledUp) {
       // P15-110 修复：等级已落盘，同步刷新内存列表中该角色条目，避免角色列表读到旧等级
       syncCharacterListLevel(updated.level);
       eventBus.emit(GameEvents.CHARACTER_LEVEL_UP, { oldLevel, newLevel: updated.level });
     }
+    return persisted;
   }
 
   // ==================== Action：金币变更 ====================
 
-  /** 获得金币（供其他模块直接调用） */
-  async function gainGold(amount: number): Promise<void> {
+  /**
+   * 获得金币（供其他模块直接调用）
+   *
+   * P21-028：回传口径同 `gainExp`（true = 已确认落库）。
+   *
+   * @param amount - 金币数
+   * @returns true 表示金币已确认落库
+   */
+  async function gainGold(amount: number): Promise<boolean> {
     // P19-021：同 gainExp，脏入参会把 gold 写成脏值并落库
     const goldAmount = toNonNegativeAmount(amount, '获得金币');
-    if (!character.value || goldAmount <= 0) return;
+    if (!character.value || goldAmount <= 0) return false;
     character.value = applyGoldChange(character.value, goldAmount);
-    await persistCharacter();
+    return await persistCharacter();
   }
 
-  /** 花费金币 */
+  /**
+   * 花费金币
+   *
+   * 注意返回值语义与 `gainExp` / `gainGold` 不同：这里表示"**余额足够且已扣款**"，
+   * 不表示落库已确认（落库失败仍返回 true，见 L-P21-028b 遗留：扣款失败该回滚金币
+   * 还是回滚已到手商品，需与购买流程一起定策，不在本批单改）。
+   */
   async function spendGold(amount: number): Promise<boolean> {
     // P19-021：净化后再判定，避免 NaN / Infinity 进入 canAffordGold 与金币变更
     const cost = toNonNegativeAmount(amount, '花费金币');

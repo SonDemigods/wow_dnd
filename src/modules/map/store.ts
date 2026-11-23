@@ -361,7 +361,8 @@ export const useMapStore = defineStore('map', () => {
    * 首次完成时：
    * 1. 写入 completedZones（幂等，重复调用直接返回 null，不重复发奖）；
    * 2. 按区域等级标定发放一次性通关奖励（computeZoneCompletionRewards →
-   *    characterStore.gainExp/gainGold，fire-and-forget，失败仅上报不影响状态）；
+   *    characterStore.gainExp/gainGold，逐项 await 并按落库确认结果生成日志，
+   *    失败仅上报与改写日志，不回滚已落库的通关）；
    * 3. 解锁同大陆下一等级段区域（unlockNextTierZones，任务/通关 → 解锁新区域）。
    *
    * exploration 的 checkCompletion 依据 FR-EXP-010 "击败 Boss 或探索全部格子
@@ -407,14 +408,22 @@ export const useMapStore = defineStore('map', () => {
     // P21-052 修复：通关奖励改「到账后才宣称到账」。原实现 `void gainExp/gainGold` 不等待
     // 也不感知失败，却无条件写「获得 X 经验、Y 金币」日志；写库失败时玩家看到的日志与
     // 实际所得不符，且重载后所得蒸发（与 P20-029 解锁段、P17-016 宠物段的口径分叉）。
-    // 现在逐项 await：失败项照常上报（保留原「经验发放失败 / 金币发放失败」上下文），
-    // 日志按实际到账项生成，任一项失败追加「暂未到账」提示。
+    // P21-028 补口：光 await + try/catch 感知不到失败——`gainExp` / `gainGold` 内部的
+    // persistCharacter 自带 catch（P3-108 fire-and-forget），异常到不了本处的 catch 分支。
+    // 现同时消费其返回值：false 即未确认落库，按未到账处理。
     const granted: string[] = [];
     const failed: string[] = [];
     if (rewards.exp > 0) {
       try {
-        await useCharacterStore().gainExp(rewards.exp);
-        granted.push(`${rewards.exp} 经验`);
+        if (await useCharacterStore().gainExp(rewards.exp)) {
+          granted.push(`${rewards.exp} 经验`);
+        } else {
+          failed.push('经验');
+          errorReporter.report(new Error('区域通关经验未确认落库'), 'manual', {
+            context: `区域通关经验发放失败（exp=${rewards.exp}）`,
+            zoneId,
+          });
+        }
       } catch (err) {
         errorReporter.report(err as Error, 'manual', {
           context: `区域通关经验发放失败（exp=${rewards.exp}）`,
@@ -425,8 +434,15 @@ export const useMapStore = defineStore('map', () => {
     }
     if (rewards.gold > 0) {
       try {
-        await useCharacterStore().gainGold(rewards.gold);
-        granted.push(`${rewards.gold} 金币`);
+        if (await useCharacterStore().gainGold(rewards.gold)) {
+          granted.push(`${rewards.gold} 金币`);
+        } else {
+          failed.push('金币');
+          errorReporter.report(new Error('区域通关金币未确认落库'), 'manual', {
+            context: `区域通关金币发放失败（gold=${rewards.gold}）`,
+            zoneId,
+          });
+        }
       } catch (err) {
         errorReporter.report(err as Error, 'manual', {
           context: `区域通关金币发放失败（gold=${rewards.gold}）`,

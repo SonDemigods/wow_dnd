@@ -45,6 +45,15 @@ export const DB_SCHEMA_VERSION = 3;
  * 之所以不复用 DATA_VERSION：动它会让全部既有存档被强制拦到主菜单等人工点"数据迁移"，
  * 而字段回填是幂等、无破坏性的自动修复，不值得走那套门禁。
  *
+ * 配置表变更的回灌通道（P21-026 / L-P21-005b 收口的口径，改配置常量时按此对号入座）：
+ * - 新增整行（新物品 / 新技能 / 新任务）→ 升 DATA_VERSION，幂等补种只补缺失键；
+ * - 既有行新增字段（老行缺列）→ 升 SEED_FIELD_BACKFILL_VERSION，并在
+ *   initializer 的 getSeedFieldBackfillSpecs 登记表与字段白名单；
+ * - 字段语义变更（旧值必须换算）→ 只能走迁移链（DATA_VERSION + MIGRATIONS）。
+ * 两条自动通道的版本章由**干活的方法自己盖**（seedDataVersion 由补种写、
+ * seedFieldBackfillVersion 由 backfillSeedFields 写），任何方法代盖他人版本章
+ * 都会把对方的闸门提前关闭。
+ *
  * 升版记录：
  * - 1：回填 config_equipment_items 的 effects / capabilities / subtype / grip /
  *   occupies / classRestriction / setId（P18-001 修复后，老存档行需一次性回填）

@@ -159,5 +159,35 @@ describe('gameStateHelper 游戏状态辅助模块', () => {
       const raw = await db.runtime_gameState.get('gameState');
       expect(raw!.id).toBe('gameState');
     });
+
+    // -------------------- P21-027 门禁：同键并发合并写不得丢写 --------------------
+
+    it('两笔不同字段的补丁并发写入同一 key：两个字段都存活', async () => {
+      // P21-027 声称「get→merge→put 无事务，同一 tick 内两个不同字段并发保存时，
+      // 先到的补丁会被后到的旧快照整行覆盖」。saveGameState 的读-改-写整体包在
+      // db.transaction('rw', runtime_gameState) 内，IndexedDB 会串行化同表 rw 事务，
+      // 故不成立。本用例把该场景固化为回归门禁：一旦有人把 get 挪到事务外，
+      // 或改成整行 put，本用例立即失败。
+      await Promise.all([
+        saveGameState({ currentCharacterId: 'char-1' }),
+        saveGameState({ currentShopId: 'shop-1' }),
+      ]);
+
+      const result = await getGameState();
+      expect(result!.currentCharacterId).toBe('char-1');
+      expect(result!.currentShopId).toBe('shop-1');
+    });
+
+    it('初始化标记与业务状态两条写线并发：各写各的 key 互不覆盖', async () => {
+      // runtime_gameState 用不同 id 承载多类数据（gameState / data_initialized），
+      // 补种盖章与业务落库并发时不得互相抹掉对方的记录
+      await Promise.all([
+        saveGameState({ currentCharacterId: 'char-1' }),
+        saveGameState({ seedDataVersion: 1 }, 'data_initialized'),
+      ]);
+
+      expect((await getGameState())!.currentCharacterId).toBe('char-1');
+      expect((await getGameState('data_initialized'))!.seedDataVersion).toBe(1);
+    });
   });
 });
