@@ -84,6 +84,16 @@ describe('useCombatUiHelpers - 技能消耗口径（P18-004）', () => {
       // Act & Assert
       expect(getSkillCostText(makeSkill({ resourceType: 'unknown_res', resourceCost: 10 }))).toBe('10→5 ');
     });
+
+    // P21-041：本文件曾自持一份 `Record<string, string>` 资源名表，**缺 `rune` 键**，
+    // 亡灵骑士符文技能的消耗文案因此印成「10 」（名字为空）；同表还把 runic_power
+    // 错标成「符文」（那是 rune 的名字）。现统一取 resources/types 的单源表。
+    it('rune / runic_power 各自有名，不再出现空名与错标（P21-041）', () => {
+      const { getSkillCostText } = useCombatUiHelpers();
+
+      expect(getSkillCostText(makeSkill({ resourceType: 'rune', resourceCost: 10 }))).toBe('10 符文');
+      expect(getSkillCostText(makeSkill({ resourceType: 'runic_power', resourceCost: 10 }))).toBe('10 符能');
+    });
   });
 
   describe('canCastSkill 置灰判定', () => {

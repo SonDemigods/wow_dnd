@@ -14,6 +14,9 @@ import type { DamageType } from '@/modules/combat';
 // （combat store 又引 character store），把本已有的「仅 type 导入」变成运行时环依赖；
 // `effect-type.ts` 本身零 import，不引入任何模块间依赖。
 import { getEffectTypeName } from '@/modules/combat/effects/effect-type';
+// P21-041 修复：天赋 tooltip 的「XX上限」面向玩家，必须取资源中文名单源表。
+// 同样走深路径（`resources/types.ts` 仅 import vue 的 type），不引入模块间依赖。
+import { RESOURCE_TYPE_NAMES, type ResourceType } from '@/modules/combat/resources/types';
 import type { Stats } from '../types';
 
 // ============================================================
@@ -538,10 +541,25 @@ export interface TalentEffectDisplay {
   nextText: string;
 }
 
-/** 基础属性中文名映射 */
-const STAT_LABELS: Record<string, string> = {
+/**
+ * 基础属性中文名映射
+ *
+ * P21-041：从 `Record<string, string>` 收成 `Record<keyof Stats, string>`，
+ * 新增核心属性时编译期即要求补名，`stat_bonus` 分支不再需要 `?? effect.stat` 兜底
+ * （那个兜底会把 `str` 这类裸键印到玩家眼前）。
+ */
+const STAT_LABELS: Record<keyof Stats, string> = {
   str: '力量', dex: '敏捷', con: '体质', int: '智力', wis: '感知', cha: '魅力',
 };
+
+/**
+ * 技能 ID → 中文名解析器（P21-041）
+ *
+ * 天赋配置只存 `skillId`（active_unlock）与 `targetSkill`（skill_enhance），技能名
+ * 属于技能模块的数据，天赋服务层不自行持有，由调用方注入（天赋面板传
+ * `skillStore.getSkill(id)?.name`，同步查三层内存缓存）。
+ */
+export type SkillNameResolver = (skillId: string) => string | undefined;
 
 /** 百分比格式化（0.05 → "5%"，0.025 → "2.5%"） */
 function formatPercent(value: number): string {
@@ -560,12 +578,36 @@ function formatNumber(value: number): string {
  * @param effect - 天赋效果
  * @param rank - 当前等级
  * @param maxRank - 有效最大等级（含 maxPointsPerTalent 钳制）
+ * @param resolveSkillName - 技能中文名解析器（P21-041，仅 active_unlock / skill_enhance 用）
  */
-function describeEffect(effect: TalentEffect, rank: number, maxRank: number): TalentEffectDisplay {
+function describeEffect(
+  effect: TalentEffect,
+  rank: number,
+  maxRank: number,
+  resolveSkillName?: SkillNameResolver
+): TalentEffectDisplay {
+  // P21-041：收成 `satisfies` 全键表——新增效果类型时编译期就要求补中文名；
+  // 运行期兜底也不再回落裸枚举（原 `labels[effect.type] ?? effect.type` 会把
+  // `stat_bonus` 这类键名直接印到玩家眼前）。
+  const labels = {
+    stat_bonus: '属性',
+    damage_multiplier: '伤害',
+    damage_reduction: '防御',
+    stat_modifier: '战斗属性',
+    resource_bonus: '资源',
+    skill_enhance: '技能强化',
+    healing_multiplier: '治疗',
+    cooldown_reduction: '冷却',
+    resource_cost_reduction: '消耗',
+    unlock_pet: '宠物',
+    proc: '触发',
+    active_unlock: '解锁技能',
+  } satisfies Record<TalentEffect['type'], string>;
+
   // 一次性效果（unlock_pet/proc/active_unlock）：无等级数值，展示解锁语义
   if (effect.type === 'unlock_pet') {
     return {
-      label: '宠物',
+      label: labels.unlock_pet,
       currentText: rank > 0 ? '已解锁宠物' : '',
       nextText: rank > 0 ? '' : '解锁宠物',
     };
@@ -573,16 +615,21 @@ function describeEffect(effect: TalentEffect, rank: number, maxRank: number): Ta
   if (effect.type === 'proc') {
     const text = `命中时机触发：${formatPercent(effect.chance)} 概率施加 ${getEffectTypeName(effect.effectType)}（${effect.turns} 回合）`;
     return {
-      label: '触发',
+      label: labels.proc,
       currentText: rank > 0 ? text : '',
       nextText: rank > 0 ? '' : text,
     };
   }
   if (effect.type === 'active_unlock') {
+    // P21-041：原实现直接插值 `${effect.skillId}`，玩家在 tooltip 里看到的是
+    // `已解锁技能 paladin_light_of_dawn`。技能名由调用方注入；解析不到（技能模板
+    // 尚未加载）时回落中文短语而**不是**裸 id——宿主天赋的 description 已写明中文
+    // 技能名（如 config_class_talents.ts:227「解锁技能「圣光降临」」），信息不丢失。
+    const skillName = resolveSkillName?.(effect.skillId);
     return {
-      label: '解锁技能',
-      currentText: rank > 0 ? `已解锁技能 ${effect.skillId}` : '',
-      nextText: rank > 0 ? '' : `解锁技能 ${effect.skillId}`,
+      label: labels.active_unlock,
+      currentText: rank > 0 ? (skillName ? `已解锁技能「${skillName}」` : '已解锁专属技能') : '',
+      nextText: rank > 0 ? '' : (skillName ? `解锁技能「${skillName}」` : '解锁专属技能'),
     };
   }
 
@@ -591,7 +638,8 @@ function describeEffect(effect: TalentEffect, rank: number, maxRank: number): Ta
     const v = effect.valuePerRank * r;
     switch (effect.type) {
       case 'stat_bonus':
-        return `${STAT_LABELS[effect.stat] ?? effect.stat} +${formatNumber(v)}`;
+        // P21-041：STAT_LABELS 已收成 Record<keyof Stats, string>，裸键兜底不再需要
+        return `${STAT_LABELS[effect.stat]} +${formatNumber(v)}`;
       case 'damage_multiplier': {
         const prefix = effect.damageType === 'physical' ? '物理'
           : effect.damageType === 'magical' ? '魔法' : '';
@@ -603,10 +651,19 @@ function describeEffect(effect: TalentEffect, rank: number, maxRank: number): Ta
         return effect.stat === 'crit_chance'
           ? `暴击率 +${formatPercent(v)}`
           : `暴击伤害 +${formatPercent(v)}`;
-      case 'resource_bonus':
-        return `${effect.stat.replace(/_max$/, '')}上限 +${formatNumber(v)}`;
-      case 'skill_enhance':
-        return `「${effect.targetSkill}」伤害提升 ${formatPercent(v)}`;
+      case 'resource_bonus': {
+        // P21-041：原 `effect.stat.replace(/_max$/, '')` 交给玩家的是 `rage` /
+        // `soul_shard` 这类裸键（渲染成「rage上限 +20」）。stat 形如
+        // `${ResourceType}_max`（ResourceStatKey），剥掉 `_max` 后查资源中文名单源表。
+        const resourceType = effect.stat.slice(0, -'_max'.length) as ResourceType;
+        return `${RESOURCE_TYPE_NAMES[resourceType] ?? '资源'}上限 +${formatNumber(v)}`;
+      }
+      case 'skill_enhance': {
+        // P21-041：同上，`「${effect.targetSkill}」` 印的是 `warrior_bloodthirst` 裸 id；
+        // 解析不到时回落「专属技能」，宿主 description 已带中文技能名。
+        const skillName = resolveSkillName?.(effect.targetSkill);
+        return `${skillName ? `「${skillName}」` : '专属技能'}伤害提升 ${formatPercent(v)}`;
+      }
       case 'healing_multiplier':
         return `治疗效果提升 ${formatPercent(v)}`;
       case 'cooldown_reduction':
@@ -619,20 +676,9 @@ function describeEffect(effect: TalentEffect, rank: number, maxRank: number): Ta
     }
   };
 
-  const labels: Record<string, string> = {
-    stat_bonus: '属性',
-    damage_multiplier: '伤害',
-    damage_reduction: '防御',
-    stat_modifier: '战斗属性',
-    resource_bonus: '资源',
-    skill_enhance: '技能强化',
-    healing_multiplier: '治疗',
-    cooldown_reduction: '冷却',
-    resource_cost_reduction: '消耗',
-  };
-
   return {
-    label: labels[effect.type] ?? effect.type,
+    // 表已由 `satisfies` 保证全键覆盖，`?? '效果'` 只防运行期脏配置，且绝不回落裸枚举
+    label: labels[effect.type] ?? '效果',
     currentText: rank > 0 ? at(rank) : '',
     nextText: rank >= maxRank ? '' : at(rank + 1),
   };
@@ -646,9 +692,15 @@ function describeEffect(effect: TalentEffect, rank: number, maxRank: number): Ta
  *
  * @param talent - 天赋节点
  * @param rank - 当前已分配等级
+ * @param resolveSkillName - 技能中文名解析器（P21-041）：不传时 `active_unlock` /
+ *                           `skill_enhance` 回落中文短语，任何情况下都不吐裸 skillId
  * @returns 每个效果一条展示记录
  */
-export function describeTalentEffects(talent: Talent, rank: number): TalentEffectDisplay[] {
+export function describeTalentEffects(
+  talent: Talent,
+  rank: number,
+  resolveSkillName?: SkillNameResolver
+): TalentEffectDisplay[] {
   const effectiveMaxRank = Math.min(talent.maxRank, TALENT_POINT_RULES.maxPointsPerTalent);
-  return talent.effects.map(effect => describeEffect(effect, rank, effectiveMaxRank));
+  return talent.effects.map(effect => describeEffect(effect, rank, effectiveMaxRank, resolveSkillName));
 }

@@ -41,6 +41,38 @@ export type ResourceType =
   | 'mana';
 
 /**
+ * 资源类型 → 面向玩家的中文名（P21-041 单源）
+ *
+ * 修前有两份已分叉的同义表：`composables/useCombatUiHelpers.ts`（`Record<string, string>`，
+ * **缺 `rune`**，于是集中值类技能之外、符文类技能的消耗文案直接印成空字符串「5  」）
+ * 与 `components/common/ClassResourceBar.vue`（13 键齐全）。两份还把 `runic_power`
+ * 分别叫「符文」「符能」——「符文」是 `rune` 的名字，属错标。
+ *
+ * 类型标成 `Record<ResourceType, string>`：新增资源类型时编译期即要求补键，
+ * 不再出现「UI 静默少一个名字」。消费方：战斗资源条、技能消耗文案、天赋 tooltip。
+ */
+export const RESOURCE_TYPE_NAMES: Record<ResourceType, string> = {
+  rage: '怒气',
+  energy: '能量',
+  combo_point: '连击',
+  soul_shard: '碎片',
+  chi: '真气',
+  focus: '集中',
+  holy_power: '圣能',
+  runic_power: '符能',
+  rune: '符文',
+  fury: '怒火',
+  soul: '灵魂',
+  essence: '精华',
+  mana: '法力',
+};
+
+/** 资源中文名（未知类型返回 undefined，由调用方决定展示侧回落文案） */
+export function getResourceTypeName(type: ResourceType): string | undefined {
+  return RESOURCE_TYPE_NAMES[type];
+}
+
+/**
  * 资源获取来源
  *
  * 用于资源系统在 `generate` 方法中按来源差异化处理获取量上限。

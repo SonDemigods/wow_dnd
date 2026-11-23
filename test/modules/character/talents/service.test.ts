@@ -907,6 +907,66 @@ describe('talents/service - 天赋纯函数服务层', () => {
       // 按新契约改为中文名（效果名全库唯一来源 `EFFECT_TYPE_NAMES`）
       expect(displays[1].nextText).toContain('15% 概率施加 灼烧');
     });
+
+    // P21-041 修复：tooltip 三处把内部标识直接插进面向玩家的文本
+    // （`rage上限 +20` / `「warrior_bloodthirst」伤害提升` / `已解锁技能 paladin_light_of_dawn`）。
+
+    it('resource_bonus 用资源中文名，不吐 ResourceStatKey 裸键（P21-041）', () => {
+      const talent = makeTalent({
+        maxRank: 2,
+        effects: [makeEffect({ type: 'resource_bonus', stat: 'rage_max', valuePerRank: 10 })],
+      });
+      const displays = describeTalentEffects(talent, 2);
+      expect(displays[0].currentText).toBe('怒气上限 +20');
+      expect(displays[0].currentText).not.toContain('rage');
+      expect(displays[0].currentText).not.toContain('_max');
+
+      // soul_shard_max 这类多段键同样不得漏出英文
+      const shard = makeTalent({
+        maxRank: 1,
+        effects: [makeEffect({ type: 'resource_bonus', stat: 'soul_shard_max', valuePerRank: 1 })],
+      });
+      expect(describeTalentEffects(shard, 1)[0].currentText).toBe('碎片上限 +1');
+    });
+
+    it('skill_enhance 优先用解析器给的技能名，解析不到也不吐裸 targetSkill（P21-041）', () => {
+      const talent = makeTalent({
+        maxRank: 2,
+        effects: [makeEffect({ type: 'skill_enhance', targetSkill: 'warrior_bloodthirst', valuePerRank: 0.05 })],
+      });
+      // 注入解析器（面板侧即 skillStore.getSkill(id)?.name）
+      const named = describeTalentEffects(talent, 1, id => (id === 'warrior_bloodthirst' ? '嗜血猛击' : undefined));
+      expect(named[0].currentText).toBe('「嗜血猛击」伤害提升 5%');
+
+      // 未注入 / 技能模板未加载：回落中文短语，绝不回落裸 id
+      const unnamed = describeTalentEffects(talent, 1);
+      expect(unnamed[0].currentText).toBe('专属技能伤害提升 5%');
+      expect(unnamed[0].currentText).not.toContain('warrior_bloodthirst');
+    });
+
+    it('active_unlock 优先用技能名，未解析时回落中文短语（P21-041）', () => {
+      const talent = makeTalent({
+        maxRank: 2,
+        effects: [makeEffect({ type: 'active_unlock', skillId: 'paladin_light_of_dawn' })],
+      });
+      const resolve = (id: string) => (id === 'paladin_light_of_dawn' ? '圣光降临' : undefined);
+
+      const learned = describeTalentEffects(talent, 1, resolve);
+      expect(learned[0].label).toBe('解锁技能');
+      expect(learned[0].currentText).toBe('已解锁技能「圣光降临」');
+
+      const pending = describeTalentEffects(talent, 0);
+      expect(pending[0].nextText).toBe('解锁专属技能');
+      expect(pending[0].nextText).not.toContain('paladin_light_of_dawn');
+    });
+
+    it('脏效果类型的 label 不回落裸枚举（P21-041）', () => {
+      const talent = makeTalent({
+        maxRank: 1,
+        effects: [{ type: 'not_a_real_type', valuePerRank: 1 } as unknown as TalentEffect],
+      });
+      expect(describeTalentEffects(talent, 1)[0].label).toBe('效果');
+    });
   });
 
   describe('getTalentStatBonuses - 属性加成映射', () => {

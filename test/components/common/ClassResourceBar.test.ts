@@ -19,6 +19,8 @@ import { mount } from '@vue/test-utils';
 import ClassResourceBar from '@/components/common/ClassResourceBar.vue';
 import BaseIcon from '@/components/common/BaseIcon.vue';
 import type { ResourceSystem } from '@/modules/combat/resources/types';
+// P21-041：资源中文名单源表（本组件的 name 已不再自持，改为引用该表）
+import { RESOURCE_TYPE_NAMES } from '@/modules/combat/resources/types';
 
 vi.mock('@iconify/vue', () => ({
   Icon: defineComponent({
@@ -50,18 +52,32 @@ function makeResourceSystem(o: Partial<ResourceSystem> = {}): ResourceSystem {
 
 describe('ClassResourceBar 职业专属资源条组件', () => {
   describe('resourceConfig 名称映射', () => {
+    // P21-041：13 个资源类型全覆盖（原只覆盖 6 个，`holy_power` 由组件自持时叫「神圣」，
+    // 收口到单源表后统一为「圣能」；`runic_power` 与 `rune` 的「符能 / 符文」也在此钉住）
     it.each([
       ['rage', '怒气'],
       ['energy', '能量'],
       ['combo_point', '连击'],
       ['soul_shard', '碎片'],
       ['chi', '真气'],
+      ['focus', '集中'],
+      ['holy_power', '圣能'],
+      ['runic_power', '符能'],
+      ['rune', '符文'],
+      ['fury', '怒火'],
+      ['soul', '灵魂'],
+      ['essence', '精华'],
       ['mana', '法力'],
     ])('type=%s 时 .resource-label 渲染为 %s', (type, name) => {
       const wrapper = mount(ClassResourceBar, {
         props: { resourceSystem: makeResourceSystem({ type: type as ResourceSystem['type'] }) },
       });
       expect(wrapper.find('.resource-label').text()).toBe(name);
+    });
+
+    it('单源表全部值为中文，无资源类型以裸枚举示人（P21-041）', () => {
+      const leaked = Object.entries(RESOURCE_TYPE_NAMES).filter(([, name]) => /[a-z_]/i.test(name));
+      expect(leaked).toEqual([]);
     });
   });
 

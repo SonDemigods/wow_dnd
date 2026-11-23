@@ -161,6 +161,8 @@ import { ref, computed, watch, onUnmounted } from 'vue';
 import { useTalentStore } from '@/modules/character/talents';
 import { describeTalentEffects } from '@/modules/character/talents/service';
 import { useCharacterStore } from '@/modules/character';
+// P21-041：天赋 tooltip 的「已解锁技能 / XX伤害提升」需要技能中文名，取自技能模块
+import { useSkillStore } from '@/modules/skill';
 import type { Talent } from '@/modules/character/talents/types';
 import BaseIcon from '@/components/common/BaseIcon.vue';
 import { COMMON_ICONS } from '@/config/icons';
@@ -171,6 +173,7 @@ import {
 
 const talentStore = useTalentStore();
 const characterStore = useCharacterStore();
+const skillStore = useSkillStore();
 
 const selectedTalent = ref<Talent | null>(null);
 const toastMessage = ref('');
@@ -178,10 +181,22 @@ const toastMessage = ref('');
 
 // ==================== T3-1：详情增强（效果收益/锁定原因/构筑总览） ====================
 
+/**
+ * P21-041：技能中文名解析（`getSkill` 同步查已学 / 职业模板 / 敌方模板三层缓存）。
+ * 技能模板尚未加载时返回 undefined，由服务层回落中文短语，不会吐裸 skillId。
+ */
+function resolveSkillName(skillId: string): string | undefined {
+  return skillStore.getSkill(skillId)?.name;
+}
+
 /** 选中天赋的效果收益（当前/下一级，与配置数值同源） */
 const selectedEffects = computed(() => {
   if (!selectedTalent.value) return [];
-  return describeTalentEffects(selectedTalent.value, talentStore.getTalentRank(selectedTalent.value.id));
+  return describeTalentEffects(
+    selectedTalent.value,
+    talentStore.getTalentRank(selectedTalent.value.id),
+    resolveSkillName
+  );
 });
 
 /** 选中天赋的锁定原因（可学习时为空字符串） */

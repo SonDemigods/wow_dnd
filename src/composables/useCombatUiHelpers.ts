@@ -10,18 +10,17 @@ import { useTalentStore } from '@/modules/character/talents';
 import { useSkillDisplay } from '@/composables/useSkillDisplay';
 import { describeEffect } from '@/modules/item/descriptors';
 import { EFFECT_ICONS as CONFIG_EFFECT_ICONS, EFFECT_ICON_FALLBACK } from '@/config/icons';
+// P21-041：资源中文名单源（深路径导入，避免经 combat 桶文件连带拉入 combat store）
+import { RESOURCE_TYPE_NAMES, type ResourceType } from '@/modules/combat/resources/types';
 // P19-015：buff / debuff 分类的唯一来源（与驱散、宠物状态条共用同一张表）
 import { isBuffEffectType, isDebuffEffectType, getEffectTypeName } from '@/modules/combat/effects';
 import type { Skill } from '@/modules/skill';
 import type { Item } from '@/modules/inventory';
 import type { CombatLog } from '@/modules/combat';
 
-const RESOURCE_TYPE_NAMES: Record<string, string> = {
-  rage: '怒气', energy: '能量', combo_point: '连击点', chi: '真气',
-  holy_power: '圣能', runic_power: '符文', soul_shard: '灵魂碎片',
-  focus: '集中', fury: '怒火', soul: '灵魂', essence: '精华',
-  mana: '法力',
-};
+// P21-041：资源中文名收口到 `combat/resources/types` 的单源表（Record<ResourceType, string>）。
+// 本文件原先自持一份 `Record<string, string>`，缺 `rune` 键（亡灵骑士符文技能的消耗文案
+// 因此印成「5  」空名），且把 runic_power 错标成「符文」（那是 rune 的名字）。
 
 const EFFECT_ICONS = CONFIG_EFFECT_ICONS;
 
@@ -44,7 +43,7 @@ export function useCombatUiHelpers() {
   function getSkillCostText(skill: Skill): string {
     const reduction = getCostReduction();
     if (skill.resourceType && skill.resourceCost) {
-      const name = RESOURCE_TYPE_NAMES[skill.resourceType] || '';
+      const name = RESOURCE_TYPE_NAMES[skill.resourceType as ResourceType] ?? '';
       const effective = getEffectiveSkillCost(skill.resourceCost, reduction);
       return effective === skill.resourceCost
         ? `${effective} ${name}`
