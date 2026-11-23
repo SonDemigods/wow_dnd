@@ -24,6 +24,7 @@ export type {
   EquipmentSlot,
   EquipmentItem,
   EquipmentItemDraft,
+  EquipResult,
   EquippedItem,
   EquipmentState,
   EquipmentDataStorage,
@@ -60,6 +61,10 @@ export {
 } from './slotRegistry';
 
 export { EquipmentDbService, equipmentDbService } from './db';
+
+// P21-013 / 015 / 036：可穿戴门禁（等级 + 职业）单源判定，供穿戴 / 取池 / 掉落三个消费侧共用
+export { checkEquipWearable } from './service';
+export type { WearableContext, WearableRejection } from './service';
 
 export { useEquipmentStore, setInventoryCallbacks, clearInventoryCallbacks } from './store';
 

@@ -30,7 +30,7 @@ import { eventBus, GameEvents } from '@/modules/bus';
 import { useToast } from '@/composables/useToast';
 import { createStubPinia } from '../../utils/setup';
 import type { Item } from '@/modules/inventory';
-import type { EquipmentItem } from '@/modules/equipment';
+import type { EquipmentItem, EquipResult } from '@/modules/equipment';
 
 vi.mock('@iconify/vue', async () => {
   const { defineComponent, h } = await import('vue');
@@ -505,9 +505,10 @@ describe('InventoryPopup 背包弹窗组件', () => {
       vi.mocked(equipmentStore.getEquipmentTemplate).mockReturnValue(chestItem);
       vi.mocked(equipmentStore.isSlotLocked).mockReturnValue(false);
       // 受控挂起的 equipItem：首次调用未结算前发生第二次点击，用于验证防抖计数
-      let resolveEquip: ((v: boolean) => void) | null = null;
+      // P21-036：equipItem 已改返 EquipResult，夹具按新契约回传（true → {success:true}）
+      let resolveEquip: ((v: EquipResult) => void) | null = null;
       vi.mocked(equipmentStore.equipItem).mockImplementation(
-        () => new Promise<boolean>((resolve) => { resolveEquip = resolve; })
+        () => new Promise<EquipResult>((resolve) => { resolveEquip = resolve; })
       );
 
       const wrapper = mount(InventoryPopup, {
@@ -527,13 +528,66 @@ describe('InventoryPopup 背包弹窗组件', () => {
       expect(equipmentStore.equipItem).toHaveBeenCalledWith('chest', chestItem);
 
       // 结算首次装备，复位标志后再次点击应可正常发起（守卫不误伤后续操作）
-      resolveEquip?.(true);
+      resolveEquip?.({ success: true });
       await flushPromises();
       await wrapper.find('.item-slot').trigger('click');
       await wrapper.find('.action-btn.equip').trigger('click');
-      resolveEquip?.(false);
+      resolveEquip?.({ success: false, reason: '「铁甲胸铠」需要等级 10，当前等级 5' });
       await flushPromises();
       expect(equipmentStore.equipItem).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  // P21-036：穿戴门禁失败原因由 Store 回传，UI 直显不再猜
+  describe('P21-036 装备失败原因直显', () => {
+    it('穿戴被拒时 toast 直显 Store 回传的中文原因', async () => {
+      const pinia = createStubPinia();
+      const inventoryStore = useInventoryStore();
+      const equipmentStore = useEquipmentStore();
+      const chestItem: EquipmentItem = {
+        id: 'mithril_sword',
+        name: '秘银之剑',
+        kind: 'equipment',
+        subtype: 'chest',
+        capabilities: ['describable', 'equippable'],
+        rarity: 'rare',
+        icon: 'sword',
+        description: '测试用高等级装备',
+        value: 200,
+        stackable: false,
+        consumable: false,
+        bonus: {},
+        slots: ['chest'],
+        occupies: ['chest'],
+      };
+      inventoryStore.$patch((state) => {
+        state.inventory = [{ itemId: 'mithril_sword', count: 1 }];
+      });
+      vi.mocked(inventoryStore.getItemInfo).mockImplementation(
+        (id: string) => (id === 'mithril_sword' ? chestItem : null)
+      );
+      vi.mocked(equipmentStore.getEquipmentTemplate).mockReturnValue(chestItem);
+      vi.mocked(equipmentStore.isSlotLocked).mockReturnValue(false);
+      vi.mocked(equipmentStore.equipItem).mockResolvedValue({
+        success: false,
+        reason: '「秘银之剑」需要等级 10，当前等级 5',
+      });
+      const toast = useToast();
+      toast.close();
+
+      const wrapper = mount(InventoryPopup, {
+        props: { visible: true },
+        global: { plugins: [pinia] },
+      });
+
+      await wrapper.find('.item-slot').trigger('click');
+      await wrapper.find('.action-btn.equip').trigger('click');
+      await flushPromises();
+
+      // 直显具体原因，且不再出现旧的猜测式文案
+      expect(toast.message.value).toContain('需要等级 10，当前等级 5');
+      expect(toast.type.value).toBe('warning');
+      toast.close();
     });
   });
 });

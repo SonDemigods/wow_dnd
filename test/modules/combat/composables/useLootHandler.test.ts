@@ -29,6 +29,8 @@ import { MONSTER_DROP_CHANCE } from '@/config/loot';
 
 const characterMock = {
   name: '英雄', hp: 100, maxHp: 100,
+  // P21-013 / 015：入袋门禁需要等级与职业语境，夹具必须提供（缺省会让门禁静默跳过）
+  level: 5, classId: 'warrior',
   attributes: { critChance: 0, dodgeChance: 0 } as never,
   effectiveStats: { dex: 10 } as never,
   takeDamage: vi.fn(),
@@ -113,7 +115,8 @@ function makeMockCtx(): ICombatContext {
   return {
     character: {
       get name() { return characterMock.name; },
-      get classId() { return 'warrior' as never; },
+      get classId() { return characterMock.classId as never; },
+      get level() { return characterMock.level; },
       get hp() { return characterMock.hp; },
       get maxHp() { return characterMock.maxHp; },
       get attributes() { return characterMock.attributes; },
@@ -234,6 +237,60 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
       useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy);
 
       expect(inventoryStoreMock.addItem).not.toHaveBeenCalled();
+    });
+
+    // ==================== P21-013：Boss inline drops 的可穿戴门禁 ====================
+
+    it('Boss 掉落中穿戴等级不足的装备被挡下：不入包、不写「获得物品」日志（P21-013）', () => {
+      const enemy = makeEnemy({
+        isBoss: true,
+        drops: [{ itemId: 'mithril_sword', dropRate: 1, minAmount: 1, maxAmount: 1 }],
+      } as Partial<EnemyInstance>);
+      // 夹具语境等级 5，`mithril_sword` 需 Lv10（对应 config_bosses 的 dragon_whelp 掉落）
+      inventoryStoreMock.getItemInfo.mockReturnValue({
+        name: '秘银之剑', kind: 'equipment', levelRequirement: 10,
+      });
+      const log = makeLogMock();
+
+      useLootHandler(log, makeMockCtx()).handleLoot(enemy);
+
+      expect(inventoryStoreMock.addItem).not.toHaveBeenCalled();
+      const messages = log.addCombatLog.mock.calls
+        .map(call => String((call[0] as { message?: string })?.message ?? ''))
+        .join('\n');
+      // 挡下发生在任何玩家可见声明之前，不得出现"获得了但穿不上"的谎报
+      expect(messages).not.toContain('获得物品');
+    });
+
+    it('穿戴等级满足的 Boss 掉落照常入包（门禁不误伤，P21-013）', () => {
+      const enemy = makeEnemy({
+        isBoss: true,
+        drops: [{ itemId: 'iron_sword', dropRate: 1, minAmount: 1, maxAmount: 1 }],
+      } as Partial<EnemyInstance>);
+      inventoryStoreMock.getItemInfo.mockReturnValue({
+        name: '铁剑', kind: 'equipment', levelRequirement: 5,
+      });
+      inventoryStoreMock.addItem.mockReturnValue(1);
+
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy);
+
+      expect(inventoryStoreMock.addItem).toHaveBeenCalledWith('iron_sword', 1);
+    });
+
+    it('非装备掉落（材料 / 消耗品）不受穿戴等级门禁影响（P21-013）', () => {
+      const enemy = makeEnemy({
+        isBoss: true,
+        drops: [{ itemId: 'herb', dropRate: 1, minAmount: 1, maxAmount: 1 }],
+      } as Partial<EnemyInstance>);
+      // 收集类材料带推算 level，但门禁只认 levelRequirement，不得把材料一起挡下
+      inventoryStoreMock.getItemInfo.mockReturnValue({
+        name: '草药', kind: 'material', level: 12,
+      });
+      inventoryStoreMock.addItem.mockReturnValue(1);
+
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy);
+
+      expect(inventoryStoreMock.addItem).toHaveBeenCalledWith('herb', 1);
     });
   });
 
@@ -502,6 +559,69 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
       useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, pool, rng);
 
       expect(inventoryStoreMock.addItem).toHaveBeenCalledWith('small_health_potion', 1);
+    });
+
+    // ==================== P21-015：掉落 roll 的可穿戴门禁 ====================
+
+    /** 构造"必然掉装备"的确定性 Rng（next 归零 → 权重选择恒取首个可用项） */
+    function makeEquipDropRng(): Rng {
+      return {
+        next: vi.fn(() => 0),
+        bool: vi.fn(() => true),
+        int: vi.fn(() => 1),
+        float: vi.fn(() => 0),
+        pick: vi.fn(<T>(arr: readonly T[]): T => arr[0]),
+        shuffle: vi.fn(<T>(arr: readonly T[]): T[] => [...arr]),
+      } as unknown as Rng;
+    }
+
+    it('带职业限制的装备不参与 roll，只掉本职业可用的那件（P21-015）', () => {
+      const enemy = makeEnemy();
+      const pool = makeLootPool({
+        areaLevel: 8,
+        consumables: [],
+        materials: [],
+        equipmentByRarity: { rare: ['warrior_helm_t1', 'any_helm'] },
+      });
+      inventoryStoreMock.getItemInfo.mockImplementation((id: string) => (
+        id === 'warrior_helm_t1'
+          // 穿戴等级 5 = 夹具语境等级，确保被挡下的原因只有"职业不符"这一个
+          ? { name: '战士战盔', kind: 'equipment', levelRequirement: 5, classRestriction: ['warrior'] }
+          : { name: '通用头盔', kind: 'equipment', levelRequirement: 5 }
+      ));
+      inventoryStoreMock.addItem.mockReturnValue(1);
+      // 玩家是猎人：战士套装件应被挡下（修复前它会照常进 roll 池）
+      const ctx = makeMockCtx();
+      Object.defineProperty(ctx.character, 'classId', { get: () => 'hunter' });
+
+      useLootHandler(makeLogMock(), ctx).handleLoot(enemy, pool, makeEquipDropRng());
+
+      expect(inventoryStoreMock.addItem).toHaveBeenCalledWith('any_helm', 1);
+      expect(inventoryStoreMock.addItem).not.toHaveBeenCalledWith('warrior_helm_t1', 1);
+    });
+
+    it('池内候选全被门禁挡下时本次不掉落（不塞穿不上的装备，P21-015）', () => {
+      const enemy = makeEnemy();
+      const pool = makeLootPool({
+        areaLevel: 8,
+        consumables: [],
+        materials: [],
+        equipmentByRarity: { rare: ['warrior_helm_t1'] },
+      });
+      inventoryStoreMock.getItemInfo.mockReturnValue({
+        name: '战士战盔', kind: 'equipment', levelRequirement: 5, classRestriction: ['warrior'],
+      });
+      const ctx = makeMockCtx();
+      Object.defineProperty(ctx.character, 'classId', { get: () => 'hunter' });
+
+      useLootHandler(makeLogMock(), ctx).handleLoot(enemy, pool, makeEquipDropRng());
+
+      expect(inventoryStoreMock.addItem).not.toHaveBeenCalled();
+
+      // 反向对照：同一件装备给战士玩家就会照常掉出，证明上面被挡下的原因是职业而非别的门禁
+      inventoryStoreMock.addItem.mockReturnValue(1);
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy, pool, makeEquipDropRng());
+      expect(inventoryStoreMock.addItem).toHaveBeenCalledWith('warrior_helm_t1', 1);
     });
 
     it('掉落材料时从 materials 池中选取', () => {

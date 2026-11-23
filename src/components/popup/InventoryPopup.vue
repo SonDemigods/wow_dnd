@@ -544,8 +544,8 @@ async function doEquip(item: EquipmentItem, slot: EquipmentSlot) {
   equipInFlight = true;
   // P11-602 修复：用 try/finally 确保弹窗状态始终被清理
   try {
-    const success = await equipmentStore.equipItem(slot, item);
-    if (success) {
+    const result = await equipmentStore.equipItem(slot, item);
+    if (result.success) {
       // 装备槽填充动画（如果角色面板打开）
       // P3 TS-13 修复：使用 instanceof 守卫收窄 HTMLElement 类型，替代 as 断言
       const slotElRaw = document.querySelector(`[data-equip-slot="${slot}"]`);
@@ -564,8 +564,10 @@ async function doEquip(item: EquipmentItem, slot: EquipmentSlot) {
       await loadInventory();
       selectedEntry.value = null;
     } else {
+      // P21-036：直显 Store 回传的具体原因（槽位 / 双手锁定 / 等级 / 职业 / 回滚…），
+      // 不再用一句猜测式文案把四条门禁混成「可能等级不足或槽位不匹配」
       toast.show({
-        message: '装备失败，可能等级不足或槽位不匹配',
+        message: result.reason,
         type: 'warning'
       });
     }

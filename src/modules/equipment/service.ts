@@ -174,11 +174,63 @@ export function getEquipmentBySlot(
  * @param classId - 角色 职业 ID
  * @returns 是否允许该职业装备
  */
-export function checkClassRestriction(item: EquipmentItem, classId: string): boolean {
+export function checkClassRestriction(
+  item: { classRestriction?: readonly string[] },
+  classId: string
+): boolean {
   if (!item.classRestriction || item.classRestriction.length === 0) {
     return true;
   }
   return item.classRestriction.includes(classId);
+}
+
+// ==================== 可穿戴门禁（P21-013 / 015 / 036 单源） ====================
+
+/**
+ * 可穿戴判定的玩家侧语境
+ *
+ * 两个维度都是可选的，**缺省即"该维度不参与判定"**（调用方不知道玩家等级/职业时的口径），
+ * 而非"判定不通过"。因此调用方应把自己确知的维度都传全，否则等于放弃该维度门禁。
+ */
+export interface WearableContext {
+  /** 角色等级；undefined = 语境未知，不做等级判定 */
+  level?: number;
+  /** 职业 ID；undefined = 语境未知，不做职业判定 */
+  classId?: string;
+}
+
+/** 可穿戴门禁的失败原因（机器可读，中文文案由调用方组装，避免本层依赖 Store） */
+export type WearableRejection =
+  | { reason: 'level'; requiredLevel: number }
+  | { reason: 'class' };
+
+/**
+ * 穿戴门禁的**唯一权威判定**：等级 + 职业两条（P21-013 / 015 / 036）
+ *
+ * 三个消费侧必须共用本函数，不得再各写一份判据，否则又是一处口径分叉：
+ * - `equipment/store.equipItem`：穿戴时逐条拒绝并回传中文原因；
+ * - `exploration/service.buildItemPool / buildLootPool`：取池时排除玩家用不上的装备；
+ * - `combat/composables/useLootHandler`：Boss inline `drops` 与怪物 roll 的入袋前门禁。
+ *
+ * 只读 `levelRequirement` / `classRestriction` 两个字段，故入参用结构子集，
+ * 使 `Item` 判别联合（非装备成员无这两个字段）也能直接传入而不必先按 kind 收窄。
+ *
+ * @param item - 物品/装备模板（只需携带门禁相关的两个字段）
+ * @param ctx - 玩家侧语境（等级 / 职业）
+ * @returns null = 可穿戴；否则返回首个不通过的原因
+ */
+export function checkEquipWearable(
+  item: { levelRequirement?: number | null; classRestriction?: readonly string[] },
+  ctx: WearableContext
+): WearableRejection | null {
+  const required = item.levelRequirement;
+  if (ctx.level !== undefined && typeof required === 'number' && required > 0 && ctx.level < required) {
+    return { reason: 'level', requiredLevel: required };
+  }
+  if (ctx.classId !== undefined && !checkClassRestriction(item, ctx.classId)) {
+    return { reason: 'class' };
+  }
+  return null;
 }
 
 // ==================== 套装效果计算（Phase 5.3 新增） ====================

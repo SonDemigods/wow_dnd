@@ -33,6 +33,8 @@ const mocks = vi.hoisted(() => ({
   characterStore: {
     level: 10,
     classId: 'warrior',
+    // P21-036：职业门禁的中文原因会带上职业名，夹具必须提供（否则文案出现 undefined）
+    className: '战士',
     applyBonus: vi.fn().mockResolvedValue(undefined),
     removeBonus: vi.fn().mockResolvedValue(undefined),
     // P15-200：reconcile 读取内存 bonusStats 并在不一致时重持久化角色数据
@@ -279,14 +281,19 @@ describe('useEquipmentStore - 装备 Store', () => {
     it('未初始化角色时返回 false', async () => {
       const store = useEquipmentStore();
       const result = await store.equipItem('weapon1', makeWeapon());
-      expect(result).toBe(false);
+      expect(result.success).toBe(false);
+      // P21-036：失败原因必须具体到玩家可据此行动，不得是猜测式文案
+      if (result.success === false) expect(result.reason).toContain('尚未选择角色');
     });
 
     it('槽位不匹配（武器装到护甲槽）返回 false', async () => {
       const store = useEquipmentStore();
       mocks.gameStore.currentCharacterId = 'char-1';
       const result = await store.equipItem('helm', makeWeapon());
-      expect(result).toBe(false);
+      expect(result.success).toBe(false);
+      // P21-036：原因点名装备名与目标槽位
+      if (result.success === false) expect(result.reason).toContain('铁剑');
+      if (result.success === false) expect(result.reason).toContain('头部');
       // 未触达背包移除
       expect(mocks.inventoryCallbacks.removeItem).not.toHaveBeenCalled();
     });
@@ -297,7 +304,10 @@ describe('useEquipmentStore - 装备 Store', () => {
       mocks.characterStore.level = 3;
       const weapon = makeWeapon({ levelRequirement: 5 });
       const result = await store.equipItem('weapon1', weapon);
-      expect(result).toBe(false);
+      expect(result.success).toBe(false);
+      // P21-036：中文原因带上所需等级与当前等级
+      if (result.success === false) expect(result.reason).toContain('需要等级 5');
+      if (result.success === false) expect(result.reason).toContain('当前等级 3');
     });
 
     it('职业限制不匹配返回 false', async () => {
@@ -306,7 +316,10 @@ describe('useEquipmentStore - 装备 Store', () => {
       mocks.characterStore.classId = 'warrior';
       const weapon = makeWeapon({ classRestriction: ['mage'] });
       const result = await store.equipItem('weapon1', weapon);
-      expect(result).toBe(false);
+      expect(result.success).toBe(false);
+      // P21-036：中文原因点名限定穿戴与玩家职业（不得外泄 mage 这类内部 id）
+      if (result.success === false) expect(result.reason).toContain('限定职业可穿戴');
+      if (result.success === false) expect(result.reason).toContain('战士');
       expect(mocks.inventoryCallbacks.removeItem).not.toHaveBeenCalled();
     });
 
@@ -315,7 +328,7 @@ describe('useEquipmentStore - 装备 Store', () => {
       mocks.gameStore.currentCharacterId = 'char-1';
       mocks.inventoryCallbacks.removeItem.mockReturnValue(0);
       const result = await store.equipItem('weapon1', makeWeapon());
-      expect(result).toBe(false);
+      expect(result.success).toBe(false);
     });
 
     it('成功装备：写入槽位、应用 bonus、持久化、记录日志、返回 true', async () => {
@@ -325,7 +338,7 @@ describe('useEquipmentStore - 装备 Store', () => {
 
       const result = await store.equipItem('weapon1', weapon);
 
-      expect(result).toBe(true);
+      expect(result.success).toBe(true);
       // 槽位已写入
       expect(store.equipment.weapon1).toEqual({ item: weapon, equippedAt: expect.any(Number) });
       // 从背包移除 1 件
@@ -352,7 +365,7 @@ describe('useEquipmentStore - 装备 Store', () => {
 
       const result = await store.equipItem('weapon1', newWeapon);
 
-      expect(result).toBe(true);
+      expect(result.success).toBe(true);
       // 旧装备属性被移除
       expect(mocks.characterStore.removeBonus).toHaveBeenCalledWith({ str: 2 });
       // 旧装备放回背包
@@ -595,7 +608,7 @@ describe('useEquipmentStore - 装备 Store', () => {
       const result = await store.equipItem('weapon1', makeWeapon({ id: 'new' }));
 
       // Assert：落库映射只包含 7 个合法槽位，非法键不再被固化
-      expect(result).toBe(true);
+      expect(result.success).toBe(true);
       const savedIdMap = vi.mocked(equipmentDbService.saveEquipment).mock.calls[0][1];
       expect(Object.keys(savedIdMap).sort()).toEqual([...ALL_EQUIPMENT_SLOTS].sort());
       expect(savedIdMap).not.toHaveProperty('armor1');
@@ -673,7 +686,7 @@ describe('useEquipmentStore - 装备 Store', () => {
       const result = await store.equipItem('weapon1', makeWeapon({ bonus: { str: 5 } }));
 
       // 装备写入成功，返回 true（一致性校验失败不回滚）
-      expect(result).toBe(true);
+      expect(result.success).toBe(true);
       expect(equipmentDbService.saveEquipment).toHaveBeenCalledTimes(1);
       expect(reportSpy).toHaveBeenCalled();
       reportSpy.mockRestore();
@@ -847,7 +860,7 @@ describe('useEquipmentStore - 装备 Store', () => {
 
       const result = await store.equipItem('weapon1', makeWeapon());
 
-      expect(result).toBe(false);
+      expect(result.success).toBe(false);
       expect(store.equipment.weapon1).toBeNull();
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('inventoryRemoveItemCallback 未注入'));
       warnSpy.mockRestore();
@@ -868,7 +881,7 @@ describe('useEquipmentStore - 装备 Store', () => {
 
       const result = await store.equipItem('weapon1', newWeapon);
 
-      expect(result).toBe(false);
+      expect(result.success).toBe(false);
       // 回滚：已从背包移除的新装备被放回背包
       expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith('new', 1, { skipCollectNotify: true });
       errSpy.mockRestore();
@@ -888,7 +901,7 @@ describe('useEquipmentStore - 装备 Store', () => {
 
       const result = await store.equipItem('weapon1', makeWeapon({ id: 'new' }));
 
-      expect(result).toBe(false);
+      expect(result.success).toBe(false);
       errSpy.mockRestore();
     });
 
@@ -995,7 +1008,7 @@ describe('useEquipmentStore - 装备 Store', () => {
 
         const result = await store.equipItem('weapon1', weapon);
 
-        expect(result).toBe(true);
+        expect(result.success).toBe(true);
         expect(store.equipment.weapon1?.item.id).toBe('two_handed_w');
         // weapon2 保持 null（被锁定但无实际数据）
         expect(store.equipment.weapon2).toBeNull();
@@ -1017,7 +1030,7 @@ describe('useEquipmentStore - 装备 Store', () => {
 
         const result = await store.equipItem('weapon1', twoHanded);
 
-        expect(result).toBe(true);
+        expect(result.success).toBe(true);
         // 装备已写入
         expect(store.equipment.weapon1?.item.id).toBe('two_handed_w');
       });
@@ -1035,7 +1048,7 @@ describe('useEquipmentStore - 装备 Store', () => {
 
         const result = await store.equipItem('weapon2', oneHanded);
 
-        expect(result).toBe(false);
+        expect(result.success).toBe(false);
         // 装备未写入
         expect(store.equipment.weapon2).toBeNull();
         // 未触达背包移除
@@ -1056,7 +1069,9 @@ describe('useEquipmentStore - 装备 Store', () => {
 
         const result = await store.equipItem('weapon2', shield);
 
-        expect(result).toBe(false);
+        expect(result.success).toBe(false);
+        // P21-036：双手锁定这条门禁也有独立中文原因，不再与等级 / 槽位混成一句猜测
+        if (result.success === false) expect(result.reason).toContain('副手槽被双手武器占用');
         expect(store.equipment.weapon2).toBeNull();
       });
     });
@@ -1103,7 +1118,7 @@ describe('useEquipmentStore - 装备 Store', () => {
         });
         const equipResult = await store.equipItem('weapon2', shield);
 
-        expect(equipResult).toBe(true);
+        expect(equipResult.success).toBe(true);
         expect(store.equipment.weapon2?.item.id).toBe('shield');
       });
 

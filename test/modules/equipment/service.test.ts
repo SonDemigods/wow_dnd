@@ -22,6 +22,7 @@ import {
   EQUIPMENT_BONUS_STAT_KEYS,
   getEquipmentBySlot,
   checkClassRestriction,
+  checkEquipWearable,
   isSlotLockedByTwoHanded,
 } from '@/modules/equipment/service';
 import type { EquipmentItem, EquippedItem, EquipmentSlot } from '@/modules/equipment/types';
@@ -206,6 +207,54 @@ describe('checkClassRestriction 职业限制', () => {
   it('职业不在限制列表中时拒绝', () => {
     const item = makeItem({ classRestriction: ['warrior'] });
     expect(checkClassRestriction(item, 'mage')).toBe(false);
+  });
+});
+
+// ============================================================================
+// P21-013 / 015 / 036：可穿戴门禁（穿戴 / 取池 / 掉落三侧共用的单源判据）
+// ============================================================================
+
+describe('checkEquipWearable 可穿戴门禁', () => {
+  it('无等级与职业限制时任何语境都可穿戴', () => {
+    const item = { levelRequirement: undefined, classRestriction: undefined };
+    expect(checkEquipWearable(item, { level: 1, classId: 'hunter' })).toBeNull();
+  });
+
+  it('等级不足返回 level 原因并携带所需等级', () => {
+    const item = { levelRequirement: 10 };
+    expect(checkEquipWearable(item, { level: 9 })).toEqual({ reason: 'level', requiredLevel: 10 });
+    // 刚好达标即可穿戴（门禁是 `<`，不是 `<=`）
+    expect(checkEquipWearable(item, { level: 10 })).toBeNull();
+  });
+
+  it('levelRequirement 为 0 / null 时不做等级判定', () => {
+    expect(checkEquipWearable({ levelRequirement: 0 }, { level: 1 })).toBeNull();
+    expect(checkEquipWearable({ levelRequirement: null }, { level: 1 })).toBeNull();
+  });
+
+  it('职业不在限制列表返回 class 原因', () => {
+    const item = { classRestriction: ['warrior'] };
+    expect(checkEquipWearable(item, { level: 99, classId: 'hunter' })).toEqual({ reason: 'class' });
+    expect(checkEquipWearable(item, { level: 99, classId: 'warrior' })).toBeNull();
+  });
+
+  it('语境维度缺省即该维度不参与判定（调用方须传全已知维度）', () => {
+    const item = { levelRequirement: 10, classRestriction: ['warrior'] };
+    // 不知道等级 → 不做等级判定；不知道职业 → 不做职业判定
+    expect(checkEquipWearable(item, {})).toBeNull();
+    expect(checkEquipWearable(item, { classId: 'hunter' })).toEqual({ reason: 'class' });
+    expect(checkEquipWearable(item, { level: 1 })).toEqual({ reason: 'level', requiredLevel: 10 });
+  });
+
+  it('等级与职业同时不满足时优先返回等级原因', () => {
+    const item = { levelRequirement: 10, classRestriction: ['warrior'] };
+    expect(checkEquipWearable(item, { level: 1, classId: 'mage' })).toEqual({ reason: 'level', requiredLevel: 10 });
+  });
+
+  it('非装备物品模板（无这两个字段）不受门禁影响', () => {
+    // Item 判别联合的非装备成员没有 levelRequirement / classRestriction，可直接传入
+    const consumable = { name: '小治疗药水' };
+    expect(checkEquipWearable(consumable, { level: 1, classId: 'hunter' })).toBeNull();
   });
 });
 

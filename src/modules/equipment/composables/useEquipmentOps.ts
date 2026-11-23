@@ -8,11 +8,16 @@ import { useLogStore } from '@/modules/log';
 import { generateLogId } from '@/modules/log';
 import { errorReporter } from '@/utils/errorReport';
 import {
-  validateSlot, computeEquipBonus, checkClassRestriction,
+  validateSlot, computeEquipBonus, checkEquipWearable,
   SLOT_CONFIG, isSlotLockedByTwoHanded,
 } from '../service';
 import type { EquipmentState } from './useEquipmentState';
-import type { EquipmentItem, EquipmentSlot, EquippedItem } from '../types';
+import type { EquipResult, EquipmentItem, EquipmentSlot, EquippedItem } from '../types';
+
+/** P21-036：构造穿戴失败结果（reason 为可直接展示给玩家的中文原因） */
+function rejectEquip(reason: string): EquipResult {
+  return { success: false, reason };
+}
 
 export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<typeof import('./useSetBonus').useSetBonus>) {
   const { equipment, currentCharacterId, persist, persistError, getInventoryCallbacks } = state;
@@ -69,22 +74,33 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
     return equippedItem;
   }
 
-  async function equipItem(slot: EquipmentSlot, item: EquipmentItem): Promise<boolean> {
-    if (!currentCharacterId.value) return false;
-    if (!validateSlot(item, slot)) return false;
-    if (slot === 'weapon2' && isSlotLockedByTwoHanded(equipment.value, 'weapon2')) return false;
+  async function equipItem(slot: EquipmentSlot, item: EquipmentItem): Promise<EquipResult> {
+    if (!currentCharacterId.value) return rejectEquip('尚未选择角色，无法装备');
+    if (!validateSlot(item, slot)) return rejectEquip(`「${item.name}」无法装备到${SLOT_CONFIG[slot].name}`);
+    if (slot === 'weapon2' && isSlotLockedByTwoHanded(equipment.value, 'weapon2')) {
+      return rejectEquip('副手槽被双手武器占用，请先卸下双手武器');
+    }
 
     const characterStore = useCharacterStore();
-    if (item.levelRequirement && characterStore.level < item.levelRequirement) return false;
-    if (!checkClassRestriction(item, characterStore.classId)) return false;
+    // P21-036：等级 / 职业两条门禁走 service.checkEquipWearable 单源判定，
+    // 并把具体原因回传给 UI 直显（修复前四条门禁一律 return false，UI 只能猜）
+    const rejection = checkEquipWearable(item, {
+      level: characterStore.level,
+      classId: characterStore.classId,
+    });
+    if (rejection) {
+      return rejectEquip(rejection.reason === 'level'
+        ? `「${item.name}」需要等级 ${rejection.requiredLevel}，当前等级 ${characterStore.level}`
+        : `「${item.name}」限定职业可穿戴，你当前的职业「${characterStore.className}」无法穿戴`);
+    }
 
     const cb = getInventoryCallbacks();
     if (!cb.removeItem()) {
       console.warn('[EquipmentStore] inventoryRemoveItemCallback 未注入，无法装备物品。');
-      return false;
+      return rejectEquip('装备功能尚未就绪，请稍后重试');
     }
     const removed = cb.removeItem()!(item.id, 1);
-    if (removed <= 0) return false;
+    if (removed <= 0) return rejectEquip(`背包中已没有「${item.name}」`);
 
     let previousEquipped: EquippedItem | null = null;
     // P10-003 修复：暂存自动卸下的 weapon2，用于失败回滚时恢复
@@ -118,7 +134,7 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
       }
       // P14-308 修复：与其他 3 个失败回滚分支一致，补充 flushPersist
       if (cb.flushPersist()) await cb.flushPersist()!();
-      return false;
+      return rejectEquip('装备失败（旧装备未能卸下），已回滚，请重试');
     }
 
     equipment.value[slot] = { item, equippedAt: Date.now() };
@@ -150,7 +166,7 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
       }
       // P7-013 修复：回滚后调用 flushPersist，与其他回滚分支保持一致
       if (cb.flushPersist()) await cb.flushPersist()!();
-      return false;
+      return rejectEquip('装备失败（属性加成未能生效），已回滚，请重试');
     }
 
     // P6-053 修复：reapplySetBonuses 纳入 try-catch，失败时回滚装备状态
@@ -188,7 +204,7 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
       // P11-103 修复：回滚装备后重算套装 bonus，与 unequipItem 回滚一致
       await setBonus.reapplySetBonuses();
       if (cb.flushPersist()) await cb.flushPersist()!();
-      return false;
+      return rejectEquip('装备失败（套装加成重算异常），已回滚，请重试');
     }
 
     try {
@@ -225,14 +241,14 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
       }
       await setBonus.reapplySetBonuses();
       if (cb.flushPersist()) await cb.flushPersist()!();
-      return false;
+      return rejectEquip('装备失败（进度未能保存），已回滚，请重试');
     }
 
     useLogStore().addLogEntry({
       id: generateLogId(), timestamp: Date.now(), type: 'item',
       message: `装备了：${item.name}（${SLOT_CONFIG[slot].name}）`, icon: 'game-icons:crossed-swords'
     });
-    return true;
+    return { success: true };
   }
 
   async function unequipItem(slot: EquipmentSlot): Promise<EquippedItem | null> {

@@ -171,6 +171,7 @@ import {
   updateAccessibleCells,
   computeEventProbability,
   buildItemPool,
+  buildLootPool,
   isPassable,
 } from '@/modules/exploration/service';
 import { dispatchCellEvent, applyEventEffect } from '@/modules/exploration/events';
@@ -1330,6 +1331,45 @@ describe('useExplorationStore - 探索 Store', () => {
 
       // 胜利后格子标记 completed
       expect(store.getGridCell(0, 0)?.completed).toBe(true);
+    });
+
+    // -------------------- P21-014：升级即时重建战利品池 --------------------
+
+    it('init 注册的 CHARACTER_LEVEL_UP 监听器按当前语境重建战利品池，且不动物品格快照（P21-014）', async () => {
+      vi.mocked(explorationDbService.getExplorationData).mockResolvedValueOnce(null);
+      const store = useExplorationStore();
+      await store.init('char_1');
+      await store.enterArea('forest');
+
+      const itemPoolBefore = store.getAreaConfig().itemPool;
+      expect(store.getAreaConfig().lootPool.areaLevel).toBe(1);
+
+      // 升级后重建出"更高区域等级 + 新装备"的池子（夹具按调用次序区分两次构建结果）
+      const rebuilt = {
+        areaLevel: 6, consumables: ['potion'], materials: [],
+        equipmentByRarity: { rare: ['sword'] },
+      };
+      vi.mocked(buildLootPool).mockReturnValue(rebuilt as never);
+
+      eventBus.emit(GameEvents.CHARACTER_LEVEL_UP, { oldLevel: 5, newLevel: 6 });
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      // 修复前：进区后等级涨到 6 也不会重建，装备等级上限冻结在进入时刻
+      expect(store.getAreaConfig().lootPool).toEqual(rebuilt);
+      // P15-615：itemPool 是落库的奖励池快照，逐格消耗，重建等于补满已领奖励 → 必须不动
+      expect(store.getAreaConfig().itemPool).toEqual(itemPoolBefore);
+    });
+
+    it('未处于探索中时升级不触发战利品池重建（P21-014）', async () => {
+      vi.mocked(explorationDbService.getExplorationData).mockResolvedValueOnce(null);
+      const store = useExplorationStore();
+      await store.init('char_1');
+      expect(store.currentAreaId).toBeNull();
+
+      eventBus.emit(GameEvents.CHARACTER_LEVEL_UP, { oldLevel: 5, newLevel: 6 });
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(buildLootPool).not.toHaveBeenCalled();
     });
   });
 

@@ -498,6 +498,24 @@ export const useQuestStore = defineStore('quest', () => {
     const latest = questInstances.value.get(questId);
     if (latest && latest.status !== 'in_progress') return latest;
 
+    // P21-051：交付可行性预检 —— collect 进度是「累计收集」语义（P13-006），物品被吃掉 /
+    // 卖掉都不回退进度，故"目标已全部达成"不等于"背包里还付得出交付物"。
+    // 修复前扣除不足只 errorReporter，任务照常 completed 并发奖 → 白拿奖励（P15-504 闸门失效）。
+    // 门禁必须落在 status 落库**之前**：completed 一旦持久化，回退要跨表，且会留下
+    // "已 completed 但未发奖"的补发窗口（P19-024：先落库成功再发奖）。
+    const shortage = _checkCollectObjectivesDeliverable(definition);
+    if (shortage) {
+      useLogStore().addLogEntry({
+        id: generateLogId(),
+        timestamp: Date.now(),
+        type: 'quest',
+        message: `背包中的交付物不足（需 ${shortage.need} 个，仅有 ${shortage.have} 个），`
+          + `任务「${definition.title}」暂未交付，补齐后再次获得即可交付`,
+        icon: 'game-icons:concern'
+      });
+      return null;
+    }
+
     const updatedInstance: QuestInstance = {
       ...instance,
       status: 'completed',
@@ -692,6 +710,8 @@ export const useQuestStore = defineStore('quest', () => {
     // 需在每条消耗路径反向通知 quest（inventory → quest 反向依赖），且会出现
     // "卖掉物品导致任务进度倒退甚至不可完成"的惩罚性体验。
     // 已知边界（可接受）：接单前已持有足量物品可直接交付；接单后卖掉仍可按已收集数交付。
+    // P21-051 收紧后半句：累计进度仍不回退，但**交付**需要背包真的付得出交付物，
+    // 付不出即由 `_checkCollectObjectivesDeliverable` 拒绝完成并给出中文提示。
     const hasCollectObjective = definition.objectives.some(obj => obj.type === 'collect' && obj.itemId);
     const getItemCount = getInventoryItemCountCallback;
     if (hasCollectObjective && getItemCount) {
@@ -927,10 +947,40 @@ export const useQuestStore = defineStore('quest', () => {
   // ==================== 私有：任务交付扣除物品 ====================
 
   /**
+   * 交付可行性预检（P21-051）
+   *
+   * collect 目标采用「累计收集」语义（P13-006），进度不因消耗 / 出售回退，
+   * 所以完成判定通过后仍可能付不出交付物。本预检在 status 落库前把关，
+   * 不足即拒绝完成（不发奖、不发事件、不改状态），并给出玩家可见的中文提示。
+   *
+   * @param definition - 任务定义（读取 collect 类型目标）
+   * @returns null = 可交付；否则返回首个缺口，供提示文案使用
+   */
+  function _checkCollectObjectivesDeliverable(
+    definition: QuestDefinition
+  ): { itemId: string; need: number; have: number } | null {
+    const getItemCount = getInventoryItemCountCallback;
+    // 回调未注入时无从判定持有量：不以此阻塞任务链路（扣除侧的 errorReporter 仍会暴露异常）
+    if (!getItemCount) return null;
+    for (const objective of definition.objectives) {
+      if (objective.type !== 'collect' || !objective.itemId) continue;
+      const have = getItemCount(objective.itemId);
+      if (have < objective.target) {
+        return { itemId: objective.itemId, need: objective.target, have };
+      }
+    }
+    return null;
+  }
+
+  /**
    * 扣除任务 collect 目标所需的物品（P15-504）
    *
    * 原实现在完成发奖时不扣除目标物品，当 collect 目标为商店商品（如面包、小治疗药水）时，
    * 玩家可以"买 1 件触发完成 → 放弃 → 重接 → 再买"反复刷经验与金币。
+   *
+   * P21-051：正常路径已由 `_checkCollectObjectivesDeliverable` 在落库前把住关口，
+   * 走到本函数时理论上必然付得出；此处保留"扣除不足"上报，只兜预检之后、
+   * 扣除之前的并发消耗窗口（如玩家在 await 落库期间把物品用掉）。
    *
    * 扣除走 inventoryStore.removeItem（经回调注入），该路径不带 quest kind 禁丢门禁
    * （门禁只在 removeItemByIndex / dropItemByIndex / dropItemsByIndices 的丢弃入口），

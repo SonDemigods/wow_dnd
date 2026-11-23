@@ -11,6 +11,7 @@
  *   - P20-014：Boss 机制召唤物 / 分裂体不参与任何掉落结算
  *   - P20-030：满包差额按物品价值折现为金币，且不再对玩家谎报「获得物品 x0！」
  *   - P20-027：入袋结果同步记入 `state.combatLoot`（结算面板列战利品明细）
+ *   - P21-013 / P21-015：入袋前统一走可穿戴门禁（等级 + 职业），穿不上的装备不进背包
  *
  * 依赖 log（战斗日志）、ctx（背包/冒险日志）与可选的 `combatLoot` 收集器，
  * 无需 initiative/endCombat。
@@ -21,6 +22,7 @@ import type { ICombatContext } from '../combatContext';
 import type { AreaLootPool } from '@/modules/exploration';
 import type { ItemRarity } from '@/modules/item';
 import { eventBus, GameEvents } from '@/modules/bus';
+import { checkEquipWearable } from '@/modules/equipment';
 import { generateLogId } from '@/modules/log';
 import { defaultRng, type Rng } from '@/utils/rng';
 import type { useCombatLog } from './useCombatLog';
@@ -46,23 +48,39 @@ function weightedPick<T>(items: Array<{ value: T; weight: number }>, rng: Rng): 
 }
 
 /**
- * 普通怪物掉落 roll：从区域掉落池中按稀有度权重随机选取
+ * 普通怪物掉落 roll：从区域掉落池按稀有度权重随机选取
+ *
+ * P21-013 / 015：`canReceive` 为入袋前门禁（等级 + 职业），取池时即剔除玩家用不上的条目。
+ * 区域池在进区 / 读档时求值，战斗内的等级变化只能在此刻兜住，避免"取池口径"与
+ * "穿戴口径"分叉（与 Boss inline drops 共用同一个 `canReceive`）。
+ *
  * @returns 掉落结果，或 null 表示本次不掉落
  */
 function rollMonsterDrop(
   pool: AreaLootPool,
   rng: Rng,
+  canReceive: (itemId: string) => boolean,
 ): { itemId: string; amount: number } | null {
   if (!rng.bool(MONSTER_DROP_CHANCE)) return null;
 
+  // P21-013 / 015：先按门禁过滤出本次可入袋的候选集，再做类别 / 稀有度加权，
+  // 使权重天然按剩余候选归一化（不会因某稀有度全被过滤而空转到"不掉落"）
+  const consumables = pool.consumables.filter(canReceive);
+  const materials = pool.materials.filter(canReceive);
+  const equipmentByRarity: Record<string, string[]> = {};
+  for (const [rarity, ids] of Object.entries(pool.equipmentByRarity)) {
+    const kept = (ids ?? []).filter(canReceive);
+    if (kept.length > 0) equipmentByRarity[rarity] = kept;
+  }
+
   // 收集可用类别
   const available: Array<{ value: string; weight: number }> = [];
-  if (pool.consumables.length > 0)
+  if (consumables.length > 0)
     available.push({ value: 'consumable', weight: DROP_CATEGORY_WEIGHTS.consumable });
-  if (pool.materials.length > 0)
+  if (materials.length > 0)
     available.push({ value: 'material', weight: DROP_CATEGORY_WEIGHTS.material });
 
-  const allEquip = Object.values(pool.equipmentByRarity).flatMap(v => v ?? []);
+  const allEquip = Object.values(equipmentByRarity).flatMap(v => v ?? []);
   if (allEquip.length > 0)
     available.push({ value: 'equipment', weight: DROP_CATEGORY_WEIGHTS.equipment });
 
@@ -71,13 +89,13 @@ function rollMonsterDrop(
   const category = weightedPick(available, rng);
 
   if (category === 'consumable') {
-    const itemId = rng.pick(pool.consumables);
+    const itemId = rng.pick(consumables);
     const amount = rng.int(CONSUMABLE_DROP_AMOUNT.min, CONSUMABLE_DROP_AMOUNT.max);
     return { itemId, amount };
   }
 
   if (category === 'material') {
-    const itemId = rng.pick(pool.materials);
+    const itemId = rng.pick(materials);
     const amount = rng.int(MATERIAL_DROP_AMOUNT.min, MATERIAL_DROP_AMOUNT.max);
     return { itemId, amount };
   }
@@ -92,7 +110,7 @@ function rollMonsterDrop(
   }
 
   const availableRarities = Object.entries(rarityWeights)
-    .filter(([rarity, weight]) => weight! > 0 && (pool.equipmentByRarity[rarity]?.length ?? 0) > 0)
+    .filter(([rarity, weight]) => weight! > 0 && (equipmentByRarity[rarity]?.length ?? 0) > 0)
     .map(([rarity, weight]) => ({ value: rarity as ItemRarity, weight: weight! }));
 
   if (availableRarities.length === 0) {
@@ -102,7 +120,7 @@ function rollMonsterDrop(
   }
 
   const rarity = weightedPick(availableRarities, rng);
-  const itemId = rng.pick(pool.equipmentByRarity[rarity]!);
+  const itemId = rng.pick(equipmentByRarity[rarity]!);
   return { itemId, amount: 1 };
 }
 
@@ -221,6 +239,27 @@ export function useLootHandler(
   }
 
   /**
+   * P21-013 / 015：入袋前门禁 —— 玩家当前穿不上的装备不进背包
+   *
+   * 判据走 `equipment.checkEquipWearable` 单源，与穿戴门禁、区域取池三处同口径。
+   * 修复前的两条缺口：① Boss inline `drops` 完全不读 `levelRequirement`，Lv1 玩家
+   * 每场 15% 拿到需 Lv10 的 `mithril_sword`（占一个不可堆叠背包格、点穿戴被拒）；
+   * ② 套装件带 `classRestriction` 却进任何职业的掉落池。
+   *
+   * 门禁在**掷骰之后**生效：被挡下的掉落不产生任何玩家可见声明（与 P20-030
+   * 「不谎报」一致），同时保持既有 RNG 调用序列不变，不打乱确定性回放与既有单测。
+   */
+  function canPlayerReceive(itemId: string): boolean {
+    const info = ctx.inventory.getItemInfo(itemId);
+    // 模板缺失不在此判定：addItemToInventory 已有「掉落物品模板缺失」告警分支
+    if (!info) return true;
+    return checkEquipWearable(info, {
+      level: ctx.character.level,
+      classId: ctx.character.classId,
+    }) === null;
+  }
+
+  /**
    * 处理 Boss / 静态 drops 的掉落（逐项概率判定）
    */
   function handleEnemyDrops(e: EnemyInstance, rng: Rng): void {
@@ -230,6 +269,8 @@ export function useLootHandler(
         const span = Math.max(0, drop.maxAmount - drop.minAmount);
         const amount = rng.int(drop.minAmount, drop.minAmount + span);
         if (amount <= 0) return;
+        // P21-013：按穿戴等级 / 职业门禁挡掉玩家用不上的掉落（挡下即不发放，不谎报）
+        if (!canPlayerReceive(drop.itemId)) return;
 
         addItemToInventory(e, drop.itemId, amount);
       }
@@ -262,8 +303,8 @@ export function useLootHandler(
       // Boss: 使用敌人自身的 drops 掉落池
       handleEnemyDrops(e, rng);
     } else if (lootPool) {
-      // 普通怪物: 从区域掉落池 roll
-      const drop = rollMonsterDrop(lootPool, rng);
+      // 普通怪物: 从区域掉落池 roll（P21-015：候选集先过入袋门禁）
+      const drop = rollMonsterDrop(lootPool, rng, canPlayerReceive);
       if (!drop) return;
       addItemToInventory(e, drop.itemId, drop.amount);
     }

@@ -5,6 +5,7 @@
  */
 import type { GridEventType, GridEventProbability, ExplorationCell, RandomEventResult, RandomEventEffectType, MultiOptionEventResult, GridGenerationConfig, CellType, WallSet, AreaEventTemplate, AreaLootPool } from './types';
 import type { Item } from '@/modules/item/types';
+import { checkEquipWearable } from '@/modules/equipment';
 import { defaultRng, type Rng } from '@/utils/rng';
 import {
   GRID_SIZE,
@@ -131,7 +132,7 @@ export function computeEventProbability(avgLevel: number): GridEventProbability 
  * - 消耗品/材料使用自身 `level`
  * - 兜底按稀有度映射推算
  */
-function getItemLevelForFilter(item: { level?: number; levelRequirement?: number; rarity: string }): number {
+function getItemLevelForFilter(item: { level?: number; levelRequirement?: number | null; rarity: string }): number {
   return item.level ?? item.levelRequirement ?? RARITY_LEVEL_MAP[item.rarity] ?? 0;
 }
 
@@ -146,39 +147,50 @@ function getItemLevelForFilter(item: { level?: number; levelRequirement?: number
  * 会掉出高出角色 5 级的装备（拿到穿不上，TODO「装备掉落不合理」残留体感）。
  * 传入 `characterLevel` 时额外钳制装备穿戴等级（levelRequirement ≤ 角色等级）；
  * 不传保持纯区域口径（向后兼容，供不涉及角色语境的调用方使用）。
+ *
+ * P21-015 修复：装备分支的「玩家可穿戴」判定（穿戴等级 + 职业限制）统一委托
+ * `equipment.checkEquipWearable`，与穿戴门禁、Boss inline drops 共用同一份判据。
+ * 传入给门禁的等级是 `getItemLevelForFilter` 的**推算等级**（装备无 `level` 时取
+ * `levelRequirement`，两者都缺时按稀有度推算），故 P17-011 的稀有度兜底口径不变。
  */
 function isItemInAreaWindow(
-  item: { kind?: string; level?: number; levelRequirement?: number; rarity: string },
+  item: { kind?: string; level?: number; levelRequirement?: number | null; rarity: string; classRestriction?: readonly string[] },
   minLevel: number,
   maxLevel: number,
-  characterLevel?: number
+  characterLevel?: number,
+  classId?: string
 ): boolean {
   const itemLevel = getItemLevelForFilter(item);
   if (itemLevel > maxLevel + 2) return false;
   if (item.kind === 'consumable' || item.kind === 'material') return true;
-  if (characterLevel !== undefined && itemLevel > characterLevel) return false;
-  return itemLevel >= minLevel - 1;
+  if (itemLevel < minLevel - 1) return false;
+  return checkEquipWearable(
+    { levelRequirement: itemLevel, classRestriction: item.classRestriction },
+    { level: characterLevel, classId }
+  ) === null;
 }
 
 /**
  * 根据地点等级筛选合适的物品池（纯函数）
- * @param allItems - 所有物品模板（含 kind/level/levelRequirement/rarity 字段的对象）
+ * @param allItems - 所有物品模板（含 kind/level/levelRequirement/rarity/classRestriction 字段的对象）
  * @param minLevel - 区域最低等级
  * @param maxLevel - 区域最高等级
  * @param maxPoolSize - 物品池最大数量
  * @param rng - 随机数生成器，默认使用基于 Math.random 的 defaultRng
  * @param characterLevel - 角色等级（P17-011：装备掉落钳制到可穿戴等级），缺省仅按区域口径
+ * @param classId - 角色职业（P21-015：排除本职业穿不上的装备），缺省不做职业过滤
  * @returns 筛选后的物品ID列表
  */
 export function buildItemPool(
-  allItems: Array<{ id: string; kind?: string; level?: number; levelRequirement?: number; rarity: string }>,
+  allItems: Array<{ id: string; kind?: string; level?: number; levelRequirement?: number | null; rarity: string; classRestriction?: readonly string[] }>,
   minLevel: number,
   maxLevel: number,
   maxPoolSize: number = ITEM_POOL_DEFAULT_MAX_SIZE,
   rng: Rng = defaultRng,
-  characterLevel?: number
+  characterLevel?: number,
+  classId?: string
 ): string[] {
-  const suitableItems = allItems.filter(item => isItemInAreaWindow(item, minLevel, maxLevel, characterLevel));
+  const suitableItems = allItems.filter(item => isItemInAreaWindow(item, minLevel, maxLevel, characterLevel, classId));
   // BIZ-8：使用 Fisher-Yates 洗牌算法，避免 sort(random) 分布不均匀
   // rng.shuffle 返回新数组，不修改原数组，与原手动洗牌行为一致
   const shuffled = rng.shuffle(suitableItems);
@@ -205,6 +217,7 @@ export function buildItemPool(
  * @param minLevel - 区域最低等级
  * @param maxLevel - 区域最高等级
  * @param characterLevel - 角色等级（P17-011：装备掉落钳制到可穿戴等级），缺省仅按区域口径
+ * @param classId - 角色职业（P21-015：排除本职业穿不上的装备），缺省不做职业过滤
  * @returns 分类后的区域掉落池
  */
 export function buildLootPool(
@@ -212,13 +225,14 @@ export function buildLootPool(
   minLevel: number,
   maxLevel: number,
   characterLevel?: number,
+  classId?: string,
 ): AreaLootPool {
   const consumables: string[] = [];
   const materials: string[] = [];
   const equipmentByRarity: Record<string, string[]> = {};
 
   for (const item of allItems) {
-    if (!isItemInAreaWindow(item, minLevel, maxLevel, characterLevel)) continue;
+    if (!isItemInAreaWindow(item, minLevel, maxLevel, characterLevel, classId)) continue;
 
     if (item.kind === 'consumable') {
       consumables.push(item.id);

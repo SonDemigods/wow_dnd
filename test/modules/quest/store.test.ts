@@ -651,6 +651,9 @@ describe('useQuestStore - 任务 Store', () => {
 
       const store = useQuestStore();
       mocks.gameStore.currentCharacterId = 'char-1';
+      // P21-051：collect 进度是「累计收集」语义，交付仍要求背包真的付得出交付物。
+      // 真实链路里拾取事件发生在入包之后，故夹具按"已持有 5 株"预置背包。
+      mocks.inventoryStore.inventory.push({ itemId: 'item_herb', count: 5 });
       store.$patch({
         questDefinitions: defMap(makeDefinition({
           id: 'q1',
@@ -670,6 +673,43 @@ describe('useQuestStore - 任务 Store', () => {
       expect(store.getQuestInstance('q1')!.status).toBe('completed');
       expect(spy).toHaveBeenCalledTimes(1);
       expect(mocks.characterStore.gainExp).toHaveBeenCalledWith(80);
+    });
+
+    it('collect 目标已全部达成但背包付不出交付物：拒绝完成、不发奖、写中文提示（P21-051）', async () => {
+      const spy = vi.fn();
+      eventBus.on(GameEvents.QUEST_COMPLETED, spy);
+
+      const store = useQuestStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      // 累计进度已达成，但途中把 4 株吃掉了（P13-006：消耗不回退进度），背包只剩 1 株
+      mocks.inventoryStore.inventory.push({ itemId: 'item_herb', count: 1 });
+      store.$patch({
+        questDefinitions: defMap(makeDefinition({
+          id: 'q1',
+          type: 'collect',
+          xpReward: 80,
+          goldReward: 30,
+          objectives: [makeCollectObjective({ key: 'collect_herb', target: 5, itemId: 'item_herb' })],
+        })),
+        questInstances: instMap(makeInstance({
+          questId: 'q1',
+          progress: [{ objectiveKey: 'collect_herb', current: 4, target: 5 }],
+        })),
+      });
+
+      await store.onItemCollected('item_herb', 1);
+
+      // 状态不变（未落 completed）、不发奖、不发事件
+      expect(store.getQuestInstance('q1')!.status).toBe('in_progress');
+      expect(spy).not.toHaveBeenCalled();
+      expect(mocks.characterStore.gainExp).not.toHaveBeenCalled();
+      expect(mocks.characterStore.gainGold).not.toHaveBeenCalled();
+      // 交付失败必须玩家可见（P20-025 判据 3：拒绝要给原因，不得静默）
+      const logged = mocks.logStore.addLogEntry.mock.calls
+        .map(call => String((call[0] as { message?: string }).message ?? ''))
+        .join('\n');
+      expect(logged).toContain('暂未交付');
+      expect(logged).toContain('需 5 个，仅有 1 个');
     });
 
     it('onEnemyKilled：跳过非 in_progress 状态和缺失定义的任务（continue 分支 行 455/458）', async () => {

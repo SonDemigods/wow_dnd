@@ -159,7 +159,7 @@ describe('useEquipmentStore - 阶段二 DB-1/DB-2 跨表事务保护', () => {
       const result = await store.equipItem('weapon1', weapon);
 
       // Assert：返回 false
-      expect(result).toBe(false);
+      expect(result.success).toBe(false);
       // 槽位被回滚（新装备移除）
       expect(store.equipment.weapon1).toBeNull();
       // 背包回滚（新装备放回背包）
@@ -198,7 +198,7 @@ describe('useEquipmentStore - 阶段二 DB-1/DB-2 跨表事务保护', () => {
       const result = await store.equipItem('weapon1', newWeapon);
 
       // Assert：返回 false
-      expect(result).toBe(false);
+      expect(result.success).toBe(false);
       // 槽位被回滚：新装备移除，旧装备恢复
       expect(store.equipment.weapon1).toEqual({ item: oldWeapon, equippedAt: 1 });
       // 背包回滚：
@@ -237,7 +237,7 @@ describe('useEquipmentStore - 阶段二 DB-1/DB-2 跨表事务保护', () => {
       const result = await store.equipItem('weapon1', weapon);
 
       // Assert：仍返回 false（不二次抛出）
-      expect(result).toBe(false);
+      expect(result.success).toBe(false);
       // 槽位仍被清空（回滚 bonus 失败不阻断后续槽位回滚）
       expect(store.equipment.weapon1).toBeNull();
       // 记录回滚失败日志
@@ -274,7 +274,7 @@ describe('useEquipmentStore - 阶段二 DB-1/DB-2 跨表事务保护', () => {
       const result = await store.equipItem('weapon1', newWeapon);
 
       // Assert：仍返回 false
-      expect(result).toBe(false);
+      expect(result.success).toBe(false);
       // 旧装备仍被恢复到槽位（bonus 失败不阻断槽位恢复）
       expect(store.equipment.weapon1).toEqual({ item: oldWeapon, equippedAt: 1 });
       // 记录回滚失败日志
@@ -379,7 +379,7 @@ describe('useEquipmentStore - 阶段二 DB-1/DB-2 跨表事务保护', () => {
       const result = await store.equipItem('weapon1', weapon);
 
       // Assert：成功装备且 persistError 被重置
-      expect(result).toBe(true);
+      expect(result.success).toBe(true);
       expect(store.persistError).toBeNull();
       expect(equipmentDbService.saveEquipment).toHaveBeenCalledTimes(1);
     });

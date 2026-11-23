@@ -374,6 +374,47 @@ describe('buildLootPool 区域掉落池构建', () => {
     expect(pool.equipmentByRarity.legendary).toBeUndefined();
   });
 
+  it('排除本职业穿不上的装备（P21-015）', () => {
+    // Arrange：三件装备穿戴等级都够，仅职业限制不同（复现套装件掉给其他职业的缺陷）
+    const items = [
+      { id: 'warrior_helm_t1', kind: 'equipment', rarity: 'rare', levelRequirement: 8, classRestriction: ['warrior'] },
+      { id: 'mage_helm_t1', kind: 'equipment', rarity: 'rare', levelRequirement: 8, classRestriction: ['mage'] },
+      { id: 'any_helm', kind: 'equipment', rarity: 'rare', levelRequirement: 8 },
+    ];
+    // Act：猎人不属于任何一件的限定职业
+    const hunterPool = buildLootPool(items as never[], 5, 10, 10, 'hunter');
+    // Assert：只有无职业限制的通用件留在池中
+    expect(hunterPool.equipmentByRarity.rare).toEqual(['any_helm']);
+
+    // 反向对照：传 warrior 时战士件回到池中，证明过滤依据是职业而非等级
+    const warriorPool = buildLootPool(items as never[], 5, 10, 10, 'warrior');
+    expect(warriorPool.equipmentByRarity.rare).toContain('warrior_helm_t1');
+    expect(warriorPool.equipmentByRarity.rare).not.toContain('mage_helm_t1');
+
+    // 不传 classId 保持原口径（不做职业过滤），避免影响非角色语境的调用方
+    const unclassified = buildLootPool(items as never[], 5, 10, 10);
+    expect(unclassified.equipmentByRarity.rare).toHaveLength(3);
+  });
+
+  it('物品池同样排除本职业穿不上的装备（P21-015）', () => {
+    const items = [
+      { id: 'warrior_helm_t1', kind: 'equipment', rarity: 'rare', levelRequirement: 8, classRestriction: ['warrior'] },
+      { id: 'any_helm', kind: 'equipment', rarity: 'rare', levelRequirement: 8 },
+    ];
+    const pool = buildItemPool(items as never[], 5, 10, undefined, undefined, 10, 'hunter');
+    expect(pool).toEqual(['any_helm']);
+  });
+
+  it('消耗品与材料不受职业门禁影响（P21-015）', () => {
+    const items = [
+      { id: 'potion', kind: 'consumable', rarity: 'common', level: 8 },
+      { id: 'mat', kind: 'material', rarity: 'common', level: 8 },
+    ];
+    const pool = buildLootPool(items as never[], 5, 10, 10, 'hunter');
+    expect(pool.consumables).toContain('potion');
+    expect(pool.materials).toContain('mat');
+  });
+
   it('areaLevel 设置为 minLevel', () => {
     const pool = buildLootPool([], 6, 10);
     expect(pool.areaLevel).toBe(6);

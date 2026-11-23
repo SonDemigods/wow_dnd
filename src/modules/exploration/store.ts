@@ -350,10 +350,13 @@ export const useExplorationStore = defineStore('exploration', () => {
 
     // 物品池：委托给 service 纯函数筛选
     // P17-011：装备掉落钳制到角色可穿戴等级，避免宽段区域掉出穿不上的装备
+    // P21-015：一并传入职业，排除本职业永久穿不上的装备（如战士套装件掉给猎人）
     const allItems = await crossModuleQuery.getAllItemTemplates({ strict });
-    const characterLevel = useCharacterStore().level;
-    const itemPool = buildItemPool(allItems, minLevel, maxLevel, undefined, undefined, characterLevel);
-    const lootPool = buildLootPool(allItems, minLevel, maxLevel, characterLevel);
+    const characterStore = useCharacterStore();
+    const characterLevel = characterStore.level;
+    const classId = characterStore.classId;
+    const itemPool = buildItemPool(allItems, minLevel, maxLevel, undefined, undefined, characterLevel, classId);
+    const lootPool = buildLootPool(allItems, minLevel, maxLevel, characterLevel, classId);
 
     return {
       // P6-105 修复：areaId 存储 location.id 而非 location.name，保持语义一致
@@ -501,8 +504,8 @@ export const useExplorationStore = defineStore('exploration', () => {
       clearRuntimeState();
     }
 
-    // 设置跨模块监听（仅 COMBAT_END 战斗结算）
-    setupCombatListener();
+    // 设置跨模块监听（COMBAT_END 战斗结算 / CHARACTER_LEVEL_UP 战利品池刷新）
+    setupCrossModuleListeners();
   }
 
   // ==================== Action：进入区域 / 开始探索 ====================
@@ -1140,19 +1143,53 @@ export const useExplorationStore = defineStore('exploration', () => {
     }
   }
 
-  // ==================== 跨模块监听（仅 COMBAT_END） ====================
+  // ==================== 跨模块监听（COMBAT_END / CHARACTER_LEVEL_UP） ====================
 
-  /** 监听战斗结束事件，处理探索中的战斗结果。
+  /**
+   * P21-014：升级后按**当前**角色等级重建当前区域的战利品池
+   *
+   * 战利品池在进区 / 读档时以当时的角色等级求值（P17-011 把装备钳制到可穿戴等级），
+   * 而 `loadAreaConfig` 只由 `enterArea` / `init` 调用，升级不触发重建 →
+   * 同区连续练级时装备等级上限冻结在进入时刻，越练越不出新装备。
+   *
+   * 刻意只重建 `lootPool`：`itemPool` 是 P15-615 明确落库的**奖励池快照**，
+   * 随探索格逐格消耗，重建等于把已领走的奖励补回来，故不在此触碰。
+   */
+  async function refreshLootPoolOnLevelUp(): Promise<void> {
+    const areaId = currentAreaId.value;
+    if (!areaId || !currentAreaConfig.value) return;
+    try {
+      const location = await crossModuleQuery.getLocationData(areaId);
+      if (!location) return;
+      // 复用 buildAreaConfig，与进区走同一条构造路径（等级 / 职业语境同源），只采纳 lootPool
+      const rebuilt = await buildAreaConfig(location);
+      // 期间可能已切区 / 退出探索：仍指向原区域才写回，避免把上一区域的池子盖进来
+      if (currentAreaConfig.value && currentAreaId.value === areaId) {
+        currentAreaConfig.value.lootPool = rebuilt.lootPool;
+      }
+    } catch (err) {
+      errorReporter.report(err, 'manual', {
+        context: '升级后刷新战利品池失败，掉落装备等级上限仍按进入区域时的等级',
+        areaId,
+      });
+    }
+  }
+
+  /** 监听战斗结束 / 角色升级事件，处理探索中的战斗结果与战利品池刷新。
    *
    * 使用分组订阅（'exploration'），便于在 dispose() 中一次性清理所有监听器，
    * 避免角色切换或组件重挂载时监听器累积导致的状态错乱（EXP-1 修复）。
    */
-  function setupCombatListener(): void {
+  function setupCrossModuleListeners(): void {
     // 先清理旧监听器，确保 init 多次调用时不会累积（EXP-1）
     eventBus.clearGroup('exploration');
     eventBus.onGroup('exploration', GameEvents.COMBAT_END, (data: { result: string }) => {
       const isVictory = data.result === 'victory';
       onBattleResult(isVictory);
+    });
+    // P21-014：升级即时刷新战利品池（fire-and-forget，失败已在 errorReporter 暴露）
+    eventBus.onGroup('exploration', GameEvents.CHARACTER_LEVEL_UP, () => {
+      void refreshLootPoolOnLevelUp();
     });
   }
 
@@ -1257,6 +1294,8 @@ export const useExplorationStore = defineStore('exploration', () => {
     hasIncompleteExploration,
     bossSealBroken,
     getGridCell,
+    // P21-014：区域配置读取入口（含升级后即时重建的 lootPool），供战斗取池与测试观测
+    getAreaConfig,
 
     // Action（核心流程）
     init,
