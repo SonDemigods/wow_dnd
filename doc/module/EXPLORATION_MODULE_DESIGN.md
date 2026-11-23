@@ -301,7 +301,7 @@ export function dispatchCellEvent(cellType: CellType, ctx: CellEventContext): Pr
 3. 从 `char_exploration` 表加载角色探索数据
 4. 如果存在有效探索数据（含 `currentAreaId` 且 `grid` 非空），恢复全部状态（`currentAreaId`、`grid`、`campUsed`、`playerPosition`、`visitedCells`、`bossDefeated`、`explorationComplete`、`assignedShopId`），设置 `isExploring=true`，并调用 `loadAreaConfig` 恢复区域配置（网格经 `migrateExplorationGrid` 迁移旧怪物 ID）
 5. 如果不存在，重置为空状态（`visitedCells=1`）
-6. 调用 `setupCombatListener()` 设置 `COMBAT_END` 事件监听器（先 `clearGroup('exploration')` 清理旧监听，再 `onGroup` 订阅）
+6. 调用 `setupCrossModuleListeners()` 设置跨模块事件监听（先 `clearGroup('exploration')` 清理旧监听，再 `onGroup` 订阅）：`COMBAT_END` 结算战斗结果、`CHARACTER_LEVEL_UP` 按升级后的等级与职业重建战利品池（P21-014）
 
 ### 进入区域流程
 
@@ -526,7 +526,8 @@ export function dispatchCellEvent(cellType: CellType, ctx: CellEventContext): Pr
 
 | 事件 | 订阅位置 | 处理 |
 |------|----------|------|
-| `COMBAT_END` | `setupCombatListener`（分组 `'exploration'`） | `data.result === 'victory'` → `onBattleResult(isVictory)` |
+| `COMBAT_END` | `setupCrossModuleListeners`（分组 `'exploration'`） | `data.result === 'victory'` → `onBattleResult(isVictory)` |
+| `CHARACTER_LEVEL_UP` | `setupCrossModuleListeners`（分组 `'exploration'`） | `refreshLootPoolOnLevelUp()`：按当前等级/职业重建 `currentAreaConfig.lootPool`，不触碰落库的 `itemPool` 快照（P21-014） |
 
 ### UI 回调机制
 
