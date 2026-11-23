@@ -96,6 +96,18 @@ export const useMapStore = defineStore('map', () => {
    */
   const stateOwnerCharacterId = ref<string | null>(null);
 
+  /**
+   * 地图状态持久化失败标记（P21-054 残余缺口收口）
+   *
+   * 口径与 `exploration/store.ts` 的 `persistFailed`、`inventory/store.ts` 的
+   * `persistError` 对齐：地图侧此前所有写库失败只进 errorReporter，UI 无从提示，
+   * 玩家看到「已通关 / 已解锁」而重载后回退，却不知为何回退。
+   *
+   * 只在**真实写库异常**时置真（成功即复位）；P21-025 的同代拦截**不**置真 ——
+   * 那一次写库本就该被丢弃，内存态属于另一个角色，标记它会让下一个玩家看到误导性提示。
+   */
+  const persistFailed = ref(false);
+
   // ==================== 计算属性 ====================
   // P15-617 说明：getView 为未接线的 store 级视图读口。生产视图 MapView.vue 使用组件本地
   // zoomLevel/panX/panY ref 管理视图，不读取本计算属性。当前仅单元测试覆盖，保留作 API 契约。
@@ -142,9 +154,13 @@ export const useMapStore = defineStore('map', () => {
     if (!isStateSameGeneration('状态持久化')) return false;
     try {
       await mapDbService.saveMapState(currentCharacterId.value, state.value);
+      // P21-054：落库成功 → 内存与 DB 一致，清除失败标记
+      persistFailed.value = false;
       return true;
     } catch (err) {
       // P2 DB-5 修复：上报 errorReporter 便于运维监测，与 inventory/store.ts 的 persistInventory 模式一致
+      // P21-054：同时置失败标记，供 UI 提示「地图进度可能未完全保存」
+      persistFailed.value = true;
       console.error('[map] 保存地图状态失败:', err);
       errorReporter.report(err, 'manual', {
         context: '地图状态持久化失败，UI 与 DB 状态可能不一致',
@@ -281,6 +297,8 @@ export const useMapStore = defineStore('map', () => {
     mapDbService.saveCurrentLocationId(currentCharacterId.value, zoneId)
       .catch(err => {
         // P2 DB-5 修复：上报 errorReporter 便于运维监测
+        // P21-054：地图侧写库失败统一置失败标记（口径同 safeSaveState）
+        persistFailed.value = true;
         console.error('[map] 保存当前区域失败:', err);
         errorReporter.report(err, 'manual', {
           context: '当前区域持久化失败，UI 与 DB 状态可能不一致',
@@ -386,34 +404,49 @@ export const useMapStore = defineStore('map', () => {
     // P20-029：unlockNextTierZones 改异步，需等待其落库结果
     const unlockedZoneIds = await unlockNextTierZones(zoneId);
 
-    // fire-and-forget 发放奖励（gainExp 内部处理升级），失败仅上报
+    // P21-052 修复：通关奖励改「到账后才宣称到账」。原实现 `void gainExp/gainGold` 不等待
+    // 也不感知失败，却无条件写「获得 X 经验、Y 金币」日志；写库失败时玩家看到的日志与
+    // 实际所得不符，且重载后所得蒸发（与 P20-029 解锁段、P17-016 宠物段的口径分叉）。
+    // 现在逐项 await：失败项照常上报（保留原「经验发放失败 / 金币发放失败」上下文），
+    // 日志按实际到账项生成，任一项失败追加「暂未到账」提示。
+    const granted: string[] = [];
+    const failed: string[] = [];
     if (rewards.exp > 0) {
-      void useCharacterStore()
-        .gainExp(rewards.exp)
-        .catch(err => {
-          errorReporter.report(err as Error, 'manual', {
-            context: `区域通关经验发放失败（exp=${rewards.exp}）`,
-            zoneId,
-          });
+      try {
+        await useCharacterStore().gainExp(rewards.exp);
+        granted.push(`${rewards.exp} 经验`);
+      } catch (err) {
+        errorReporter.report(err as Error, 'manual', {
+          context: `区域通关经验发放失败（exp=${rewards.exp}）`,
+          zoneId,
         });
+        failed.push('经验');
+      }
     }
     if (rewards.gold > 0) {
-      void useCharacterStore()
-        .gainGold(rewards.gold)
-        .catch(err => {
-          errorReporter.report(err as Error, 'manual', {
-            context: `区域通关金币发放失败（gold=${rewards.gold}）`,
-            zoneId,
-          });
+      try {
+        await useCharacterStore().gainGold(rewards.gold);
+        granted.push(`${rewards.gold} 金币`);
+      } catch (err) {
+        errorReporter.report(err as Error, 'manual', {
+          context: `区域通关金币发放失败（gold=${rewards.gold}）`,
+          zoneId,
         });
+        failed.push('金币');
+      }
     }
 
+    const zoneName = location?.name ?? zoneId;
+    // 无奖励项（exp/gold 均为 0）时不写「获得 」这类空尾，保持日志可读
+    const completionMessage = failed.length === 0
+      ? (granted.length > 0 ? `完成了区域：${zoneName}！获得 ${granted.join('、')}` : `完成了区域：${zoneName}！`)
+      : `完成了区域：${zoneName}！${granted.length > 0 ? `已到账 ${granted.join('、')}，` : ''}${failed.join('、')}暂未到账，请稍后重试`;
     useLogStore().addLogEntry({
       id: generateLogId(),
       timestamp: Date.now(),
       type: 'zone',
-      message: `完成了区域：${location?.name ?? zoneId}！获得 ${rewards.exp} 经验、${rewards.gold} 金币`,
-      icon: 'game-icons:check-mark'
+      message: completionMessage,
+      icon: failed.length === 0 ? 'game-icons:check-mark' : 'game-icons:warning'
     });
 
     return { rewards, unlockedZoneIds };
@@ -479,10 +512,13 @@ export const useMapStore = defineStore('map', () => {
    * container-aware clampPan（边界随画布尺寸/缩放动态计算，见 P5-030/P8-511），
    * 不消费本方法（固定 ZOOM_MIN/MAX 边界会破坏其动态约束）。
    * 当前仅单元测试覆盖，保留作为 store 级视图 API 契约。
+   *
+   * P21-054：改 await 落库结果并回传是否成功（原实现既不等待也不感知失败，与本模块
+   * P19-024 / P20-029 已确立的「先落库成功再宣称生效」口径不一致）。
    */
-  function zoomTo(level: number): void {
+  async function zoomTo(level: number): Promise<boolean> {
     state.value.view.zoomLevel = clamp(level, ZOOM_MIN, ZOOM_MAX);
-    safeSaveState();
+    return await safeSaveState();
   }
 
   /**
@@ -490,31 +526,35 @@ export const useMapStore = defineStore('map', () => {
    *
    * P15-617 说明：未接线。原因同 zoomTo——MapView.vue 使用 container-aware clampPan，
    * 边界非固定 PAN_MIN/MAX。当前仅单元测试覆盖。
+   * P21-054：同 zoomTo，await 落库结果并回传。
    */
-  function panTo(x: number, y: number): void {
+  async function panTo(x: number, y: number): Promise<boolean> {
     state.value.view.panX = clamp(x, PAN_MIN, PAN_MAX);
     state.value.view.panY = clamp(y, PAN_MIN, PAN_MAX);
-    safeSaveState();
+    return await safeSaveState();
   }
 
   /**
    * 重置视图
    *
    * P15-617 说明：未接线。MapView.vue 视图状态为组件本地 ref，不消费本方法。当前仅单元测试覆盖。
+   * P21-054：同 zoomTo，await 落库结果并回传。
    */
-  function resetView(): void {
+  async function resetView(): Promise<boolean> {
     state.value.view = { ...DEFAULT_MAP_VIEW };
-    safeSaveState();
+    return await safeSaveState();
   }
 
   /**
    * 设置当前大陆
    *
    * P15-617 说明：未接线。当前无生产调用方消费 view.currentContinentId。仅单元测试覆盖。
+   * P21-054：同 zoomTo，await 落库结果并回传（清单原述的「点大陆即触发跨角色覆盖写」
+   * 入口已由 P21-025 的同代校验拦住）。
    */
-  function setCurrentContinent(continentId: string): void {
+  async function setCurrentContinent(continentId: string): Promise<boolean> {
     state.value.view.currentContinentId = continentId;
-    safeSaveState();
+    return await safeSaveState();
   }
 
   /**
@@ -522,11 +562,25 @@ export const useMapStore = defineStore('map', () => {
    *
    * P21-025：与状态 / 当前区域同一同代校验口径，避免切角色窗口内把上一个角色的标签页
    * 写进新角色的记录（同为整字段覆盖写）。
+   *
+   * P21-054：补 catch。原实现只 `await` 不捕获，而调用方（`useGameActions.ts` 的两个页签
+   * 点击处理）并不 await，写库失败即成为未处理 rejection；现按地图侧统一口径上报并置
+   * 失败标记。标签页属 UI 偏好而非玩法进度，失败不回退内存态。
    */
   async function saveCurrentTab(tab: string): Promise<void> {
     if (!currentCharacterId.value) return;
     if (!isStateSameGeneration('标签页持久化')) return;
-    await mapDbService.saveCurrentTab(currentCharacterId.value, tab);
+    try {
+      await mapDbService.saveCurrentTab(currentCharacterId.value, tab);
+    } catch (err) {
+      persistFailed.value = true;
+      console.error('[map] 保存当前标签页失败:', err);
+      errorReporter.report(err, 'manual', {
+        context: '当前标签页持久化失败，UI 与 DB 状态可能不一致',
+        characterId: currentCharacterId.value,
+        tab,
+      });
+    }
   }
 
   /** 获取当前标签页（按角色隔离读取） */
@@ -540,6 +594,16 @@ export const useMapStore = defineStore('map', () => {
   /** 获取指定大陆下的所有地点 */
   function getContinentLocations(continentId: string): LocationData[] {
     return getLocationsByContinent(locations.value, continentId);
+  }
+
+  /**
+   * 清除持久化失败标记（P21-054）
+   *
+   * 口径同 `exploration/store.ts` 的 `clearPersistError`：UI 提示过一次后调用，
+   * 避免同一失败在每次切回地图页时重复提示。
+   */
+  function clearPersistError(): void {
+    persistFailed.value = false;
   }
 
   /** 清除 UI 状态（不删除数据库数据） */
@@ -557,6 +621,8 @@ export const useMapStore = defineStore('map', () => {
     state,
     currentLocation,
     initialized,
+    // P21-054：持久化失败暴露面（口径同 exploration / inventory）
+    persistFailed,
 
     // 计算属性
     getView,
@@ -579,6 +645,7 @@ export const useMapStore = defineStore('map', () => {
     setCurrentContinent,
     saveCurrentTab,
     getCurrentTab,
+    clearPersistError,
     clearUIState
   };
 });

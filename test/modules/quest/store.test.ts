@@ -1060,6 +1060,91 @@ describe('useQuestStore - 任务 Store', () => {
     });
   });
 
+  // -------------------- Actions: 落库失败不得宣称成功（P21-052） --------------------
+  describe('Actions: 落库失败不得宣称成功（P21-052）', () => {
+    it('acceptQuest：落库失败返回 false、回退内存实例、不 emit 也不写「接受了任务」', async () => {
+      const spy = vi.fn();
+      eventBus.on(GameEvents.QUEST_ACCEPTED, spy);
+      vi.mocked(questDbService.saveQuestInstance).mockRejectedValueOnce(new Error('quota exceeded'));
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useQuestStore();
+      store.$patch({ questDefinitions: defMap(makeDefinition({ id: 'q1', levelRequirement: 1 })) });
+
+      const result = await store.acceptQuest('q1');
+
+      expect(result).toBe(false);
+      expect(store.getQuestInstance('q1')).toBeNull();
+      expect(spy).not.toHaveBeenCalled();
+      expect(mocks.logStore.addLogEntry).not.toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('接受了任务') })
+      );
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'quest', message: expect.stringContaining('接受任务未能保存') })
+      );
+    });
+
+    it('acceptQuest：重新接取已放弃任务落库失败时回退为原 abandoned 实例（不是删除）', async () => {
+      vi.mocked(questDbService.saveQuestInstance).mockRejectedValueOnce(new Error('write fail'));
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const abandoned = makeInstance({ questId: 'q1', status: 'abandoned' });
+      const store = useQuestStore();
+      store.$patch({
+        questDefinitions: defMap(makeDefinition({ id: 'q1', levelRequirement: 1 })),
+        questInstances: instMap(abandoned),
+      });
+
+      const result = await store.acceptQuest('q1');
+
+      expect(result).toBe(false);
+      expect(store.getQuestInstance('q1')?.status).toBe('abandoned');
+    });
+
+    it('claimReward：落库失败返回 false、状态回退 completed、不 emit QUEST_REWARDED', async () => {
+      const spy = vi.fn();
+      eventBus.on(GameEvents.QUEST_REWARDED, spy);
+      vi.mocked(questDbService.saveQuestInstance).mockRejectedValueOnce(new Error('write fail'));
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useQuestStore();
+      store.$patch({
+        questDefinitions: defMap(makeDefinition({ id: 'q1' })),
+        questInstances: instMap(makeInstance({ questId: 'q1', status: 'completed', completedAt: 2000 })),
+      });
+
+      const result = await store.claimReward('q1');
+
+      expect(result).toBe(false);
+      expect(store.getQuestInstance('q1')!.status).toBe('completed');
+      expect(spy).not.toHaveBeenCalled();
+      expect(mocks.logStore.addLogEntry).not.toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('提交了任务') })
+      );
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('任务提交未能保存') })
+      );
+    });
+
+    it('abandonQuest：落库失败返回 false、状态回退 in_progress、不写「放弃了任务」', async () => {
+      vi.mocked(questDbService.saveQuestInstance).mockRejectedValueOnce(new Error('write fail'));
+      mocks.gameStore.currentCharacterId = 'char-1';
+      const store = useQuestStore();
+      store.$patch({
+        questDefinitions: defMap(makeDefinition({ id: 'q1', title: '测试任务' })),
+        questInstances: instMap(makeInstance({ questId: 'q1', status: 'in_progress' })),
+      });
+
+      const result = await store.abandonQuest('q1');
+
+      expect(result).toBe(false);
+      expect(store.getQuestInstance('q1')!.status).toBe('in_progress');
+      expect(mocks.logStore.addLogEntry).not.toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('放弃了任务') })
+      );
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining('放弃任务未能保存') })
+      );
+    });
+  });
+
   // -------------------- Actions: abandonQuest --------------------
   describe('Actions: abandonQuest', () => {
     it('成功放弃：status → abandoned + 记录日志（无 emit）', async () => {

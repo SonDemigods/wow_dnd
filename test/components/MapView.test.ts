@@ -22,6 +22,7 @@ import ConfirmPopup from '@/components/common/ConfirmPopup.vue';
 import { useMapStore } from '@/modules/map';
 import { useCharacterStore } from '@/modules/character';
 import { eventBus } from '@/modules/bus';
+import { useToast } from '@/composables/useToast';
 import { createStubPinia } from '../utils/setup';
 import type { MapZone } from '@/modules/map';
 
@@ -99,6 +100,28 @@ describe('MapView 地图视图组件', () => {
     it('挂载后通过 ResizeObserver.observe 监听地图容器', () => {
       mountComp();
       expect(observeMock).toHaveBeenCalledTimes(1);
+    });
+
+    // P21-054：地图侧写库失败此前只进 errorReporter，玩家看到「已通关 / 已解锁」而重载后
+    // 静默回退却无从判断原因，故进地图页需把失败提示一次给到玩家
+    it('persistFailed 标记存在时提示一次并清除标记', () => {
+      const mapStore = useMapStore(pinia);
+      mapStore.persistFailed = true;
+
+      mountComp();
+
+      const toast = useToast();
+      expect(toast.message.value).toContain('地图进度可能未完全保存');
+      expect(mapStore.clearPersistError).toHaveBeenCalledTimes(1);
+    });
+
+    it('无持久化失败时不提示也不清除标记', () => {
+      const mapStore = useMapStore(pinia);
+      mapStore.persistFailed = false;
+
+      mountComp();
+
+      expect(mapStore.clearPersistError).not.toHaveBeenCalled();
     });
   });
 

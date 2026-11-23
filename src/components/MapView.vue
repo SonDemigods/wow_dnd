@@ -321,6 +321,13 @@ function onConfirmEnter() {
 }
 
 onMounted(() => {
+  // P21-054：地图侧写库失败此前只进 errorReporter，玩家看到「已通关 / 已解锁」而重载后
+  // 静默回退，无从判断原因。择小方案（同 P15-1022 探索侧口径）：进地图页提示一次并清除
+  // 标记，避免同一失败在每次切回地图时重复提示。
+  if (mapStore.persistFailed) {
+    useToast().show({ message: '地图进度可能未完全保存，重试一次相关操作即可', type: 'warning', duration: 3000 });
+    mapStore.clearPersistError();
+  }
 
   if (mapContainerRef.value) {
     // 使用 ResizeObserver 监听容器尺寸变化，自动重新计算地图尺寸

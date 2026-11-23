@@ -726,12 +726,33 @@ export const useQuestStore = defineStore('quest', () => {
     }
 
     // 更新内存状态
+    // P21-052：留存接单前的实例（重新接取已放弃任务时有旧实例），落库失败需原样回退
+    const prevInstance = questInstances.value.get(questId) ?? null;
     const newInstances = new Map(questInstances.value);
     newInstances.set(questId, instance);
     questInstances.value = newInstances;
 
     // 持久化到 IndexedDB
-    await _persistInstance(instance);
+    // P21-052 修复：落库结果必须消费。原实现 `await _persistInstance(instance)` 丢弃返回值
+    // 就 emit QUEST_ACCEPTED 并写「接受了任务」日志，写库失败时重载后任务根本不存在，
+    // 而冒险日志永久宣称已接单（与 P15-500 发奖侧「落库失败不发奖」的既有口径分叉）。
+    if (!(await _persistInstance(instance))) {
+      if (prevInstance) {
+        _restoreInstance(questId, prevInstance);
+      } else {
+        const rolled = new Map(questInstances.value);
+        rolled.delete(questId);
+        questInstances.value = rolled;
+      }
+      useLogStore().addLogEntry({
+        id: generateLogId(),
+        timestamp: Date.now(),
+        type: 'quest',
+        message: `接受任务未能保存：${definition.title}，请重新接取`,
+        icon: 'game-icons:warning'
+      });
+      return false;
+    }
 
     // 通知 UI + 记录日志
     eventBus.emit(GameEvents.QUEST_ACCEPTED, { questId, definition });
@@ -888,7 +909,22 @@ export const useQuestStore = defineStore('quest', () => {
       ...instance,
       status: 'turned_in'
     };
-    await _updateAndPersistInstance(questId, updatedInstance);
+    // P21-052 修复：提交状态落库结果必须消费（口径同 P15-500 发奖侧）。原实现丢弃
+    // `_updateAndPersistInstance` 返回值即 emit QUEST_REWARDED 并写「提交了任务」日志，
+    // 写库失败时重载后任务回到 completed，而冒险日志已宣称提交完毕。
+    // 注：奖励在 completed 阶段已发（P15-500 已守「落库失败不发奖」），本处失败只回退
+    // 「已提交」这一状态位，不会造成重复发奖。
+    if (!(await _updateAndPersistInstance(questId, updatedInstance))) {
+      _restoreInstance(questId, instance);
+      useLogStore().addLogEntry({
+        id: generateLogId(),
+        timestamp: Date.now(),
+        type: 'quest',
+        message: `任务提交未能保存：${definition.title}，请重新提交`,
+        icon: 'game-icons:warning'
+      });
+      return false;
+    }
 
     // 通知 UI
     eventBus.emit(GameEvents.QUEST_REWARDED, { questId, definition });
@@ -927,7 +963,21 @@ export const useQuestStore = defineStore('quest', () => {
       ...instance,
       status: 'abandoned'
     };
-    await _updateAndPersistInstance(questId, updatedInstance);
+    // P21-052：与接取 / 提交同一口径——落库失败即回退内存态、不写「放弃了任务」日志
+    if (!(await _updateAndPersistInstance(questId, updatedInstance))) {
+      _restoreInstance(questId, instance);
+      const def = questDefinitions.value.get(questId);
+      if (def) {
+        useLogStore().addLogEntry({
+          id: generateLogId(),
+          timestamp: Date.now(),
+          type: 'quest',
+          message: `放弃任务未能保存：${def.title}，请重新放弃`,
+          icon: 'game-icons:warning'
+        });
+      }
+      return false;
+    }
 
     // 记录冒险日志
     const definition = questDefinitions.value.get(questId);

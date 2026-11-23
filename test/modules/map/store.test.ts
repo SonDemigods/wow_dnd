@@ -674,6 +674,144 @@ describe('useMapStore - 地图 Store', () => {
     });
   });
 
+  // -------------------- Action: 通关奖励到账口径（P21-052） --------------------
+  describe('Action: 通关奖励到账口径（P21-052）', () => {
+    it('经验与金币均到账时日志逐项列出所得', async () => {
+      vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'zone-a', name: '测试区域' }));
+      vi.mocked(computeZoneCompletionRewards).mockReturnValue({ gold: 60, exp: 120 });
+      vi.mocked(getUnlockedZonesAfterCompletion).mockReturnValue([]);
+      const store = useMapStore();
+
+      await store.markZoneCompleted('zone-a');
+
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'zone',
+          message: '完成了区域：测试区域！获得 120 经验、60 金币',
+          icon: 'game-icons:check-mark',
+        })
+      );
+    });
+
+    it('经验到账失败、金币到账成功：日志只宣称已到账项并提示未到账，图标转告警', async () => {
+      vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'zone-a', name: '测试区域' }));
+      vi.mocked(computeZoneCompletionRewards).mockReturnValue({ gold: 30, exp: 90 });
+      vi.mocked(getUnlockedZonesAfterCompletion).mockReturnValue([]);
+      mocks.characterStore.gainExp.mockRejectedValueOnce(new Error('db fail'));
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const store = useMapStore();
+
+      const result = await store.markZoneCompleted('zone-a');
+
+      // 通关本身仍成立（落库已成功），只有未到账的奖励项不宣称到账
+      expect(result).not.toBeNull();
+      expect(store.state.completedZones).toEqual(['zone-a']);
+      expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(30);
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'zone',
+          message: '完成了区域：测试区域！已到账 30 金币，经验暂未到账，请稍后重试',
+          icon: 'game-icons:warning',
+        })
+      );
+      expect(reportSpy).toHaveBeenCalledWith(expect.any(Error), 'manual', expect.objectContaining({
+        context: '区域通关经验发放失败（exp=90）',
+      }));
+      reportSpy.mockRestore();
+    });
+
+    it('零奖励时日志不写「获得 」空尾', async () => {
+      vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'zone-a', name: '测试区域' }));
+      vi.mocked(computeZoneCompletionRewards).mockReturnValue({ gold: 0, exp: 0 });
+      vi.mocked(getUnlockedZonesAfterCompletion).mockReturnValue([]);
+      const store = useMapStore();
+
+      await store.markZoneCompleted('zone-a');
+
+      expect(mocks.logStore.addLogEntry).toHaveBeenCalledWith(
+        expect.objectContaining({ message: '完成了区域：测试区域！' })
+      );
+    });
+  });
+
+  // -------------------- 持久化失败暴露面（P21-054） --------------------
+  describe('持久化失败暴露面（P21-054）', () => {
+    it('写库异常置 persistFailed，后续成功落库自动复位', async () => {
+      mocks.gameStore.currentCharacterId = 'c1';
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const store = useMapStore();
+      await store.initialize('c1');
+      vi.mocked(mapDbService.saveMapState).mockRejectedValueOnce(new Error('quota exceeded'));
+
+      expect(await store.setCurrentContinent('kalimdor')).toBe(false);
+      expect(store.persistFailed).toBe(true);
+
+      expect(await store.setCurrentContinent('eastern-kingdoms')).toBe(true);
+      expect(store.persistFailed).toBe(false);
+
+      store.clearPersistError();
+      expect(store.persistFailed).toBe(false);
+      reportSpy.mockRestore();
+    });
+
+    it('同代拦截不计为持久化失败（该次写库本就该丢弃）', async () => {
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      mocks.gameStore.currentCharacterId = 'c2';
+      const store = useMapStore();
+      await store.initialize('c1');
+
+      expect(await store.zoomTo(3)).toBe(false);
+      expect(store.persistFailed).toBe(false);
+      reportSpy.mockRestore();
+    });
+
+    it('zoomTo / panTo / resetView 落库失败均回传 false（不再 fire-and-forget）', async () => {
+      mocks.gameStore.currentCharacterId = 'c1';
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const store = useMapStore();
+      await store.initialize('c1');
+      vi.mocked(mapDbService.saveMapState).mockRejectedValue(new Error('write fail'));
+
+      expect(await store.zoomTo(3)).toBe(false);
+      expect(await store.panTo(10, 10)).toBe(false);
+      expect(await store.resetView()).toBe(false);
+      // 复位为成功，避免 mockRejectedValue（非 Once）泄漏到后续用例
+      vi.mocked(mapDbService.saveMapState).mockResolvedValue(undefined);
+      reportSpy.mockRestore();
+    });
+
+    it('标签页写库异常被内部捕获（调用方未 await，不得成为未处理 rejection）并置标记', async () => {
+      mocks.gameStore.currentCharacterId = 'c1';
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const store = useMapStore();
+      await store.initialize('c1');
+      vi.mocked(mapDbService.saveCurrentTab).mockRejectedValueOnce(new Error('write fail'));
+
+      await expect(store.saveCurrentTab('explore')).resolves.toBeUndefined();
+
+      expect(store.persistFailed).toBe(true);
+      expect(reportSpy).toHaveBeenCalledWith(expect.any(Error), 'manual', expect.objectContaining({
+        context: expect.stringContaining('当前标签页持久化失败'),
+      }));
+      reportSpy.mockRestore();
+    });
+
+    it('当前区域写库异常同样置标记（地图侧失败口径统一）', async () => {
+      vi.mocked(getLocationById).mockReturnValue(makeLocation({ id: 'zone-a' }));
+      mocks.gameStore.currentCharacterId = 'c1';
+      const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+      const store = useMapStore();
+      await store.initialize('c1');
+      vi.mocked(mapDbService.saveCurrentLocationId).mockRejectedValueOnce(new Error('write fail'));
+
+      expect(store.enterZone('zone-a')).toBe(true);
+      // fire-and-forget 的 catch 在微任务链末端执行，等一个宏任务确保已跑完
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(store.persistFailed).toBe(true);
+      reportSpy.mockRestore();
+    });
+  });
+
   // -------------------- Action: unlockNextTierZones（P17-015） --------------------
   describe('Action: unlockNextTierZones（P17-015）', () => {
     it('解锁目标写入 unlockedZones 并返回本次新解锁列表', async () => {
