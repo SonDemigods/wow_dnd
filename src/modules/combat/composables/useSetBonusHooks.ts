@@ -9,7 +9,7 @@
  * - onHit：combat/store.ts playerAction attack/skill 命中后
  * - onKill：usePlayerAction/usePlayerSkill/usePlayerItem/useInitiative 击杀路径
  * - onTurnStart：useInitiative 玩家回合开始
- * - passive（heal/crit/elemental_damage 修正）：本 composable 以 getter 形式暴露，
+ * - passive（heal/crit/magic_damage 修正）：本 composable 以 getter 形式暴露，
  *   由 usePlayerSkill/critCalc 消费（见 getSetBonusModifiers）
  *
  * 设计遵循 combatContext 模式：不直接 import useEquipmentStore 于 composable，
@@ -29,8 +29,8 @@ export interface SetBonusModifiers {
   readonly healBonus: number;
   /** 暴击率加成（加性小数，0.03 = +3%） */
   readonly critBonus: number;
-  /** 元素伤害加成（加性小数，0.05 = +5%） */
-  readonly elementalDamageBonus: number;
+  /** 魔法伤害加成（加性小数，0.05 = +5%，落地为管线阶段 1.5 的 `bonus_magic_damage_percent`） */
+  readonly magicDamageBonus: number;
 }
 
 /** 收集指定时机的所有已激活 triggerId 对应的效果意图 */
@@ -143,15 +143,15 @@ export function useSetBonusHooks(
   const setBonusModifiers = computed<SetBonusModifiers>(() => {
     let healBonus = 0;
     let critBonus = 0;
-    let elementalDamageBonus = 0;
+    let magicDamageBonus = 0;
     for (const intent of collectIntents(activeSetBonuses(), 'passive')) {
       if (intent.kind === 'modifier') {
         if (intent.modifier === 'heal') healBonus += intent.value;
         else if (intent.modifier === 'crit') critBonus += intent.value;
-        else if (intent.modifier === 'elemental_damage') elementalDamageBonus += intent.value;
+        else if (intent.modifier === 'magic_damage') magicDamageBonus += intent.value;
       }
     }
-    return { healBonus, critBonus, elementalDamageBonus };
+    return { healBonus, critBonus, magicDamageBonus };
   });
 
   /**
@@ -159,7 +159,7 @@ export function useSetBonusHooks(
    *
    * - crit → `crit_chance`（0~1 小数，如 0.03 = +3% 暴击率）。×100 换算百分点由唯一
    *   消费方 critCalc.extractCritModifiers 负责，此处不得提前放大（P16-003）
-   * - elemental_damage → `bonus_magic_damage_percent`（加性小数，pipeline
+   * - magic_damage → `bonus_magic_damage_percent`（加性小数，pipeline
    *   extractAttackerModifiers 的 bonusKey 口径，减伤后乘入预期伤害）
    * - heal 无 stat_modifier 管线字段，由 usePlayerSkill 直接读取 setBonusModifiers
    */
@@ -171,8 +171,8 @@ export function useSetBonusHooks(
       // （0.03 → 300 百分点），暴击率被钳到 100% 导致每击必暴
       result.push({ stat: 'crit_chance', value: m.critBonus });
     }
-    if (m.elementalDamageBonus > 0) {
-      result.push({ stat: 'bonus_magic_damage_percent', value: m.elementalDamageBonus });
+    if (m.magicDamageBonus > 0) {
+      result.push({ stat: 'bonus_magic_damage_percent', value: m.magicDamageBonus });
     }
     return result;
   }

@@ -530,7 +530,7 @@ export function usePlayerAction(
 
   // P16-002 修复：P14-307 的 setBonusHooks 必须逐层透传到技能/物品子 composable。
   // 原实现在此断链，子 composable 的 `setBonusHooks?.` 全部静默空转，
-  // 导致套装 on_kill（技能/AOE/物品击杀）、passive（治疗加成/暴击/元素伤害）整体失效。
+  // 导致套装 on_kill（技能/AOE/物品击杀）、passive（治疗加成/暴击/魔法伤害）整体失效。
   const skillComposable = usePlayerSkill(
     state,
     log,

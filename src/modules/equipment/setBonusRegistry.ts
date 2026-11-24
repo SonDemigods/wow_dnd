@@ -51,8 +51,23 @@ export type SetBonusSource = 'on_hit' | 'on_kill' | 'on_turn_start' | 'on_crit' 
 export type SetBonusIntent =
   | { kind: 'resource'; resource: string; amount: number }
   | { kind: 'percent_regen'; resource: string; percent: number }
-  | { kind: 'modifier'; modifier: string; value: number }
+  | { kind: 'modifier'; modifier: SetBonusModifier; value: number }
   | { kind: 'chance_grant'; resource: string; chance: number; amount: number };
+
+/**
+ * 百分比修正的种类（P21-044：由 `string` 收成联合）
+ *
+ * 原为自由字符串，消费侧（`useSetBonusHooks.setBonusModifiers`）用 if/else 链筛选，
+ * 未命中的种类**静默丢弃**——这正是 P21-044 的失效土壤：注册表下发
+ * `modifier:'elemental_damage'`（"元素伤害"），消费侧却把它映射到
+ * `bonus_magic_damage_percent`（全体魔法伤害），名字与实际口径分叉且无人报错。
+ * 收成联合后新增种类必须同时改两端才会编译通过，命名与实际生效范围由类型系统对齐。
+ *
+ * - `heal`：治疗效果加成
+ * - `crit`：暴击率加成
+ * - `magic_damage`：魔法伤害加成（管线阶段 1.5 的 `bonus_magic_damage_percent` 乘区）
+ */
+export type SetBonusModifier = 'heal' | 'crit' | 'magic_damage';
 
 // ============================================================================
 // 执行上下文
@@ -101,7 +116,7 @@ function regenPercent(ctx: SetBonusContext, resource: string, percent: number): 
 }
 
 /** 施加百分比修正（value 为加性小数，0.10 = +10%） */
-function applyModifier(ctx: SetBonusContext, modifier: string, value: number): void {
+function applyModifier(ctx: SetBonusContext, modifier: SetBonusModifier, value: number): void {
   ctx.emit({ kind: 'modifier', modifier, value });
 }
 
@@ -143,7 +158,7 @@ function maybeGrant(
  * 百分比修正（passive）：
  * - `heal_bonus_10/15/20_percent`：治疗效果 +10%/+15%/+20%（圣骑士+德鲁伊 T1/T2/T3）
  * - `crit_bonus_3/5/7_percent`：暴击率 +3%/+5%/+7%（猎人 T1/T2/T3）
- * - `elemental_damage_5/8/12_percent`：元素伤害 +5%/+8%/+12%（萨满 T1/T2/T3）
+ * - `magic_damage_bonus_5/8/12_percent`：魔法伤害 +5%/+8%/+12%（萨满 T1/T2/T3）
  *
  * 概率生成资源（on_kill）：
  * - `soul_shard_on_kill_20/30/40_percent`：击杀时 20%/30%/40% 概率 +1 灵魂碎片（术士 T1/T2/T3）
@@ -275,17 +290,20 @@ export const SET_BONUS_EXECUTORS: Record<string, SetBonusExecutorEntry> = {
     sources: ['passive']
   },
 
-  // ==================== 萨满：元素伤害百分比修正（passive） ====================
-  elemental_damage_5_percent: {
-    executor: ctx => applyModifier(ctx, 'elemental_damage', 0.05),
+  // ==================== 萨满：魔法伤害百分比修正（passive） ====================
+  // P21-044：原 triggerId / modifier 名为 `elemental_damage`，但落地乘区是
+  // `bonus_magic_damage_percent`（伤害管线阶段 1.5 只按物理/魔法分流，引擎无元素维度），
+  // 名实不符。统一改名为魔法伤害，与配置描述、落地词条同源。
+  magic_damage_bonus_5_percent: {
+    executor: ctx => applyModifier(ctx, 'magic_damage', 0.05),
     sources: ['passive']
   },
-  elemental_damage_8_percent: {
-    executor: ctx => applyModifier(ctx, 'elemental_damage', 0.08),
+  magic_damage_bonus_8_percent: {
+    executor: ctx => applyModifier(ctx, 'magic_damage', 0.08),
     sources: ['passive']
   },
-  elemental_damage_12_percent: {
-    executor: ctx => applyModifier(ctx, 'elemental_damage', 0.12),
+  magic_damage_bonus_12_percent: {
+    executor: ctx => applyModifier(ctx, 'magic_damage', 0.12),
     sources: ['passive']
   },
 

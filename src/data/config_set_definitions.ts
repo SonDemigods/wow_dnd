@@ -324,7 +324,7 @@ export const SET_DEFINITIONS: ItemSet[] = [
     classRestriction: 'shaman',
     bonusTiers: [
       { requiredPieces: 2, bonuses: [{ kind: 'stat', stat: 'wis', value: 5, description: '感知 +5' }] },
-      { requiredPieces: 4, bonuses: [{ kind: 'trigger', triggerId: 'elemental_damage_5_percent', description: '元素伤害 +5%' }] }
+      { requiredPieces: 4, bonuses: [{ kind: 'trigger', triggerId: 'magic_damage_bonus_5_percent', description: '魔法伤害 +5%' }] }
     ]
   },
   // ==================== 萨满 T2：风暴套装 ====================
@@ -342,7 +342,7 @@ export const SET_DEFINITIONS: ItemSet[] = [
     classRestriction: 'shaman',
     bonusTiers: [
       { requiredPieces: 2, bonuses: [{ kind: 'stat', stat: 'wis', value: 8, description: '感知 +8' }] },
-      { requiredPieces: 4, bonuses: [{ kind: 'trigger', triggerId: 'elemental_damage_8_percent', description: '元素伤害 +8%' }] }
+      { requiredPieces: 4, bonuses: [{ kind: 'trigger', triggerId: 'magic_damage_bonus_8_percent', description: '魔法伤害 +8%' }] }
     ]
   },
   // ==================== 萨满 T3：大地之怒套装 ====================
@@ -360,7 +360,7 @@ export const SET_DEFINITIONS: ItemSet[] = [
     classRestriction: 'shaman',
     bonusTiers: [
       { requiredPieces: 2, bonuses: [{ kind: 'stat', stat: 'wis', value: 12, description: '感知 +12' }] },
-      { requiredPieces: 4, bonuses: [{ kind: 'trigger', triggerId: 'elemental_damage_12_percent', description: '元素伤害 +12%' }] }
+      { requiredPieces: 4, bonuses: [{ kind: 'trigger', triggerId: 'magic_damage_bonus_12_percent', description: '魔法伤害 +12%' }] }
     ]
   },
 

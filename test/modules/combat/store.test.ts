@@ -85,7 +85,7 @@ const setBonusHooksMock = vi.hoisted(() => ({
   onHit: vi.fn(),
   onKill: vi.fn(),
   onTurnStart: vi.fn(),
-  setBonusModifiers: { value: { healBonus: 0, critBonus: 0, elementalDamageBonus: 0 } },
+  setBonusModifiers: { value: { healBonus: 0, critBonus: 0, magicDamageBonus: 0 } },
   getPassiveStatModifiers: vi.fn(() => []),
 }));
 vi.mock('@/modules/combat/composables/useSetBonusHooks', () => ({

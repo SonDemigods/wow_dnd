@@ -89,7 +89,7 @@ export function usePlayerSkill(
   passive: ReturnType<typeof usePassiveSkills>,
   // P3-156 M4-4：注入宠物行动层，用于狩猎指令宠物联动与召唤/解散技能
   pet: ReturnType<typeof usePetAction>,
-  // P14-307：套装触发效果钩子（可选，on_kill + 治疗加成/暴击/元素伤害修正）
+  // P14-307：套装触发效果钩子（可选，on_kill + 治疗加成/暴击/魔法伤害修正）
   setBonusHooks?: ReturnType<typeof useSetBonusHooks>,
 ) {
   const { addCombatLog, createPlayerEffectContext, createEnemyEffectContext } = log;

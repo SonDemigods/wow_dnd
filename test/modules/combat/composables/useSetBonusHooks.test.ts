@@ -129,7 +129,7 @@ describe('useSetBonusHooks 战斗侧套装钩子（P15-213）', () => {
     const modifiers = setBonusModifiers.value;
 
     // Assert：percent_stat 无 passive 修正产出，但触发一次上报
-    expect(modifiers).toEqual({ healBonus: 0, critBonus: 0, elementalDamageBonus: 0 });
+    expect(modifiers).toEqual({ healBonus: 0, critBonus: 0, magicDamageBonus: 0 });
     expect(mocks.errorReporter.report).toHaveBeenCalledTimes(1);
     const context = mocks.errorReporter.report.mock.calls[0][2] as { setId: string; effectKind: string };
     expect(context.setId).toBe('combat_p213_passive_percent');
@@ -170,6 +170,22 @@ describe('useSetBonusHooks 战斗侧套装钩子（P15-213）', () => {
     // Assert：百分点换算由唯一消费方 critCalc.extractCritModifiers 的 ×100 负责，
     // 此处若预乘会双次放大（0.03 → 300 百分点）导致暴击率钳到 100%
     expect(modifiers).toEqual([{ stat: 'crit_chance', value: 0.03 }]);
+  });
+
+  it('magic_damage 修正落到 bonus_magic_damage_percent 乘区（P21-044）', () => {
+    // Arrange：magic_damage_bonus_12_percent 为 passive 来源，产出 magic_damage 意图 0.12
+    // （P21-044 前该意图名为 elemental_damage，名字承诺"元素伤害"、实发"全体魔法伤害"）
+    const progress = makeProgress('combat_p21044_magic', [
+      { kind: 'trigger', triggerId: 'magic_damage_bonus_12_percent', description: '4件：魔法伤害 +12%' },
+    ]);
+    const { setBonusModifiers, getPassiveStatModifiers } = useSetBonusHooks(() => [progress], () => [], NO_MANA_GRANT);
+
+    // Act
+    const modifiers = getPassiveStatModifiers();
+
+    // Assert：聚合字段与落地词条同名同口径，均为「魔法伤害」
+    expect(setBonusModifiers.value.magicDamageBonus).toBe(0.12);
+    expect(modifiers).toEqual([{ stat: 'bonus_magic_damage_percent', value: 0.12 }]);
   });
 
   it('trigger 的 percent_regen(mp) 走法力授予通道 grantPercent 且不上报', () => {

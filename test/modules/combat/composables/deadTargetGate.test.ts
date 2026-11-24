@@ -187,7 +187,7 @@ function setup(enemies: EnemyInstance[] = [], inject: { corpseAsTarget?: EnemyIn
   } as never;
   const setBonusHooks = {
     onKill: vi.fn(), onHit: vi.fn(),
-    setBonusModifiers: { value: { healBonus: 0, critBonus: 0, elementalDamageBonus: 0 } },
+    setBonusModifiers: { value: { healBonus: 0, critBonus: 0, magicDamageBonus: 0 } },
     getPassiveStatModifiers: vi.fn(() => []),
   } as never;
   const petStore = {

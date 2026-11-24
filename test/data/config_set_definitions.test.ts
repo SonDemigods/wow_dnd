@@ -9,12 +9,13 @@
  * - triggerId 已在 setBonusRegistry 注册
  * - parts 中的 itemId 在 SET_PARTS 中存在
  * - classRestriction 与 setId 中的职业一致
+ * - 萨满套装描述用词与注册表落地口径同源（P21-044）
  * - getSetDefinitionById / getSetDefinitionsByClassId 查询函数
  */
 import { describe, it, expect } from 'vitest';
 import { SET_DEFINITIONS, getSetDefinitionById, getSetDefinitionsByClassId } from '@/data/config_set_definitions';
 import { SET_PARTS } from '@/data/config_set_parts';
-import { isTriggerRegistered } from '@/modules/equipment/setBonusRegistry';
+import { isTriggerRegistered, executeSetBonus, type SetBonusContext, type SetBonusIntent } from '@/modules/equipment/setBonusRegistry';
 
 // P3 扩展的 39 套 setId（13 职业 × 3 套）
 const P3_CLASS_IDS = [
@@ -152,6 +153,47 @@ describe('P3 套装 triggerId 注册校验', () => {
           `套装 ${set.id} 的 triggerId "${triggerBonus.triggerId}" 应在 setBonusRegistry 中注册`
         ).toBe(true);
       }
+    });
+  });
+});
+
+/**
+ * P21-044 闸：套装描述的**口径用词**必须与注册表实际落地的乘区同源
+ *
+ * 缺陷回顾：萨满三套的 4 件套描述写「元素伤害 +N%」，而注册表下发的修正落到
+ * `bonus_magic_damage_percent`（伤害管线阶段 1.5 只按物理/魔法分流，引擎无元素维度），
+ * 即「所有魔法伤害都吃加成」。文案与实现各说各话且无编译/测试拦截。
+ * 本用例把「描述用词 + 描述数值 + 注册表 modifier + 系数」四者钉在同一条断言链上，
+ * 任一侧单独改动即失败。
+ */
+describe('萨满套装描述与落地口径同源（P21-044）', () => {
+  const SHAMAN_TIER_PERCENT: Record<string, number> = { shaman_t1: 5, shaman_t2: 8, shaman_t3: 12 };
+
+  Object.keys(SHAMAN_TIER_PERCENT).forEach(setId => {
+    it(`套装 ${setId} 的描述用词、数值与注册表系数同源`, () => {
+      const set = getSetDefinitionById(setId);
+      expect(set, `套装 ${setId} 应存在`).toBeDefined();
+      const bonus = set!.bonusTiers[1].bonuses[0];
+      expect(bonus.kind).toBe('trigger');
+      if (bonus.kind !== 'trigger') return;
+
+      const percent = SHAMAN_TIER_PERCENT[setId];
+      // 1. 用词：描述承诺的是实际生效范围（魔法伤害），不是引擎里不存在的「元素伤害」
+      expect(bonus.description, `套装 ${setId} 描述应写明「魔法伤害」`).toContain('魔法伤害');
+      expect(bonus.description, `套装 ${setId} 描述不得出现引擎无对应的「元素」口径`).not.toContain('元素');
+      expect(bonus.description, `套装 ${setId} 描述数值应为 +${percent}%`).toContain(`${percent}%`);
+
+      // 2. 落地：注册表下发的必须是 magic_damage 修正，系数与描述数值同一来源
+      const intents: SetBonusIntent[] = [];
+      const ctx: SetBonusContext = {
+        characterId: 'c1',
+        piecesEquipped: 4,
+        source: 'passive',
+        emit: intent => intents.push(intent)
+      };
+      executeSetBonus(bonus.triggerId, ctx);
+      expect(intents).toHaveLength(1);
+      expect(intents[0]).toEqual({ kind: 'modifier', modifier: 'magic_damage', value: percent / 100 });
     });
   });
 });

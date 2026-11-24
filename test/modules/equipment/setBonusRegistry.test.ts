@@ -195,14 +195,15 @@ describe('内置执行器效果意图', () => {
     expect(intents[0]).toEqual({ kind: 'modifier', modifier: 'crit', value });
   });
 
+  // P21-044：triggerId 与 modifier 同名同口径（原 `elemental_damage`，落地乘区实为魔法伤害）
   it.each([
-    ['elemental_damage_5_percent', 0.05],
-    ['elemental_damage_8_percent', 0.08],
-    ['elemental_damage_12_percent', 0.12],
-  ] as const)('萨满 %s 在 passive 下发元素伤害修正 %d', (triggerId, value) => {
+    ['magic_damage_bonus_5_percent', 0.05],
+    ['magic_damage_bonus_8_percent', 0.08],
+    ['magic_damage_bonus_12_percent', 0.12],
+  ] as const)('萨满 %s 在 passive 下发魔法伤害修正 %d', (triggerId, value) => {
     const { ctx, intents } = makeCtx('passive');
     executeSetBonus(triggerId, ctx);
-    expect(intents[0]).toEqual({ kind: 'modifier', modifier: 'elemental_damage', value });
+    expect(intents[0]).toEqual({ kind: 'modifier', modifier: 'magic_damage', value });
   });
 
   it.each([
@@ -252,7 +253,7 @@ describe('isTriggerRegistered / getTriggerSources', () => {
     expect(Object.keys(SET_BONUS_EXECUTORS)).toContain('chi_regen_1');
     expect(Object.keys(SET_BONUS_EXECUTORS)).toContain('rune_regen_1');
     expect(Object.keys(SET_BONUS_EXECUTORS)).toContain('essence_regen_1');
-    expect(Object.keys(SET_BONUS_EXECUTORS)).toContain('elemental_damage_5_percent');
+    expect(Object.keys(SET_BONUS_EXECUTORS)).toContain('magic_damage_bonus_5_percent');
   });
 });
 
