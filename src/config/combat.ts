@@ -700,6 +700,23 @@ export const ENEMY_TTK_MAX_TURNS = 30;
 export const PLAYER_SURVIVAL_MIN_TURNS = 3;
 
 /**
+ * Boss 遭遇的玩家击杀回合数下限（P21-057 标定旋钮，仅供 DEV 数值回归测试使用）
+ *
+ * `ENEMY_TTK_MAX_TURNS` 只挡"打不死"，不挡"一回合秒"。两者必须成对：
+ * Boss 的价值在于阶段机制（`hpThreshold` 转阶段 + `intervalTurns` 机制节奏），
+ * 一场 2~3 回合结束的战斗根本来不及经历任何一次转阶段与机制触发，等于把 Boss
+ * 降级成血厚的普通怪。现网 Boss 遭遇的最扁记录是 4 回合（亡灵骑士 @ Lv17 寒冰荒原，
+ * 含技能交替口径），故下限取 3——低于 3 即说明面板被削到阶段机制失效的量级。
+ *
+ * 与 P21-056 的关系：幼龙面板由 22 个区域共用，Lv1 区是它的最差档（普攻 22 回合），
+ * 而 Lv10~Lv17 的 8 档只有 6~7 回合。为让 Lv1 区"更轻松"而下调面板，会把这些高档
+ * 继续推向本下限之下——本常量就是那条反向约束的载体。
+ *
+ * @see test/data/balance-invariants.test.ts 不变量 D
+ */
+export const BOSS_TTK_MIN_TURNS = 3;
+
+/**
  * 「阶段属性倍率 × 敌方技能 coefficient」的总倍率上限（P20-034）
  *
  * 缺陷：敌方技能伤害 = `round(攻击属性 × coefficient + value)`（`src/modules/enemy/store.ts`），
