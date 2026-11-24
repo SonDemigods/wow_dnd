@@ -342,10 +342,6 @@ export interface BossRuntimeState {
   invulnerable?: boolean;
   /** 蓄力标记（charge_attack 机制设置，由 useEnemyAction.enemyAction 消费：置位后下一次攻击倍率放大） */
   charging?: boolean;
-  /** 减益光环类型（debuff_aura 机制设置，如 'attack_down' 表示降低攻击力） */
-  debuffAura?: string;
-  /** 治疗区域每回合回复量（healing_zone 机制设置） */
-  healingZone?: number;
   /** 可复活标记（revive 机制设置，死亡后自动复活一次） */
   canRevive?: boolean;
   /** 反击姿态标记（counter_stance 机制设置，被攻击时反击） */

@@ -321,52 +321,27 @@ describe('executeBossMechanic', () => {
   });
 
   // ---- 玩家效果与场景类执行器 ----
-  describe('debuff_aura 减益光环', () => {
-    it('使用默认类型 attack_down', () => {
-      const boss = makeBoss();
-      const bossInstance = wrapAsBossInstance(boss);
-      executeBossMechanic(bossInstance, makeMechanic({ type: 'debuff_aura' }), 1);
-      expect(bossInstance.runtime.debuffAura).toBe('attack_down');
-    });
-
-    it('按 debuffType 参数设置光环类型', () => {
-      const boss = makeBoss();
-      const bossInstance = wrapAsBossInstance(boss);
-      executeBossMechanic(bossInstance, makeMechanic({
-        type: 'debuff_aura',
-        params: { debuffType: 'defense_down' }
-      }), 1);
-      expect(bossInstance.runtime.debuffAura).toBe('defense_down');
-    });
-  });
-
-  describe('healing_zone 治疗区域', () => {
-    it('按默认值 5 设置每回合回复量', () => {
-      const boss = makeBoss();
-      const bossInstance = wrapAsBossInstance(boss);
-      executeBossMechanic(bossInstance, makeMechanic({ type: 'healing_zone' }), 1);
-      expect(bossInstance.runtime.healingZone).toBe(5);
-    });
-
-    it('按 healPerTurn 参数设置回复量', () => {
-      const boss = makeBoss();
-      const bossInstance = wrapAsBossInstance(boss);
-      executeBossMechanic(bossInstance, makeMechanic({
-        type: 'healing_zone',
-        params: { healPerTurn: 20 }
-      }), 1);
-      expect(bossInstance.runtime.healingZone).toBe(20);
-    });
-
-    // 阶段二新增：falsy 边界测试，验证 ?? 不吞 0
-    it('healPerTurn 为 0 时设置为 0（合法值：不治疗）', () => {
-      const boss = makeBoss();
-      const bossInstance = wrapAsBossInstance(boss);
-      executeBossMechanic(bossInstance, makeMechanic({
-        type: 'healing_zone',
-        params: { healPerTurn: 0 }
-      }), 1);
-      expect(bossInstance.runtime.healingZone).toBe(0);
+  /**
+   * P21-045：debuff_aura / healing_zone 属「形态 B」机制——效果与其参数由
+   * useBossMechanics.applyMechanicEffect 按 mechanic.params 就地应用。
+   *
+   * 原两个执行器把参数副本写进 `runtime.debuffAura` / `runtime.healingZone`，全库零读取方
+   *（真实路径直读 params），且 runtime 字段无清除时机，任何按它做的驱散 / 阶段清理 /
+   * 状态面板实现都会拿到过期值 ⇒ 两字段与其写入点一并删除。
+   * 「参数是否真正生效」的断言归 useBossMechanics.test.ts（断言玩家身上的效果类型与
+   * Boss 的实际回血量），此处只钉住「执行器不再往 runtime 留痕」这一新契约。
+   */
+  describe('形态 B 机制不写 runtime 留痕（P21-045）', () => {
+    it.each([
+      ['debuff_aura', { debuffType: 'defense_down' }],
+      ['healing_zone', { healPerTurn: 20 }],
+    ] as const)('%s 带参数执行后 runtime 键集不变', (type, params) => {
+      const bossInstance = wrapAsBossInstance(makeBoss());
+      const keysBefore = Object.keys(bossInstance.runtime).sort();
+      expect(executeBossMechanic(bossInstance, makeMechanic({ type, params }), 1)).toBe(true);
+      expect(Object.keys(bossInstance.runtime).sort()).toEqual(keysBefore);
+      expect(bossInstance.runtime).not.toHaveProperty('debuffAura');
+      expect(bossInstance.runtime).not.toHaveProperty('healingZone');
     });
   });
 

@@ -208,8 +208,8 @@ export interface EnemyInstance extends EnemyData {
    */
   origin: EnemyOrigin;
   // 阶段三 3.5：Boss 运行时字段（shield/invulnerable/reflectDamage/counterStance/
-  // canRevive/charging/aoeNextAttack/pendingSummons/pendingEliteSummons/
-  // debuffAura/healingZone/enraged）已移除，收口到 BossInstance.runtime。
+  // canRevive/charging/aoeNextAttack/pendingSummons/pendingEliteSummons/enraged）
+  // 已移除，收口到 BossInstance.runtime。
   // combat 模块通过 state.bossInstances.get(id).runtime 访问运行时状态。
 }
 

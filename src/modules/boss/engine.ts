@@ -232,18 +232,12 @@ const playerEffectAndSceneExecutors: Record<PlayerEffectAndSceneMechanic, Mechan
   stun_player: () => { /* 实际效果在 applyMechanicEffect stun_player 分支应用 */ },
   /** 沉默玩家：效果由 applyMechanicEffect 施加 silence 效果到 playerEffects */
   silence_player: () => { /* 实际效果在 applyMechanicEffect silence_player 分支应用 */ },
-  /** 减益光环：效果由 applyMechanicEffect 施加减益效果到 playerEffects */
-  debuff_aura: (boss, params) => {
-    // debuffType 为字符串，空字符串回退到默认值是合理的（与数值 0 的语义不同）
-    boss.runtime.debuffAura = params?.debuffType || 'attack_down';
-  },
+  /** 减益光环：效果由 applyMechanicEffect 施加减益效果到 playerEffects（参数直读 mechanic.params） */
+  debuff_aura: () => { /* 实际效果在 applyMechanicEffect debuff_aura 分支应用 */ },
   /** 场地危险：效果由 applyMechanicEffect 对玩家造成环境伤害 */
   arena_hazard: () => { /* 实际效果在 applyMechanicEffect arena_hazard 分支应用 */ },
-  /** 治疗区域：效果由 applyMechanicEffect 恢复 Boss 生命 */
-  healing_zone: (boss, params) => {
-    // 阶段二修复：healPerTurn:0 是合法值（不治疗），不应被默认值覆盖
-    boss.runtime.healingZone = params?.healPerTurn ?? 5;
-  },
+  /** 治疗区域：效果由 applyMechanicEffect 恢复 Boss 生命（参数直读 mechanic.params） */
+  healing_zone: () => { /* 实际效果在 applyMechanicEffect healing_zone 分支应用 */ },
   /** 分裂：效果由 applyMechanicEffect 生成 Boss 复制体 */
   split: () => { /* 实际效果在 applyMechanicEffect split 分支应用 */ },
   /** 偷取增益：效果由 applyMechanicEffect 从玩家窃取增益并施加到 Boss */
@@ -256,15 +250,21 @@ const playerEffectAndSceneExecutors: Record<PlayerEffectAndSceneMechanic, Mechan
  * 由上述三组分类执行器合并而来，覆盖所有 BossMechanicType。
  * executeBossMechanic 通过此注册表查找并调用对应执行器。
  *
- * P15-023 说明——执行器实现现状（17 种机制）：
- *   已实现（runtime 标记有 combat 层消费方，实际生效）：
+ * P15-023 说明——执行器实现现状（17 种机制，两种实现形态）：
+ *   形态 A（写 runtime 标记，由 combat 层读取消费）：
  *     enrage / damage_shield / invulnerable / reflect_damage / counter_stance /
- *     summon_minions / aoe_attack / revive / summon_elite / charge_attack /
+ *     summon_minions / aoe_attack / revive / summon_elite / charge_attack
+ *   形态 B（执行器为空，效果与参数由 useBossMechanics.applyMechanicEffect 按
+ *   mechanic.params 就地应用，不在 runtime 留痕）：
  *     stun_player / silence_player / debuff_aura / arena_hazard /
  *     healing_zone / split / steal_buff
  *   2026-11 补齐：summon_elite / charge_attack / split / arena_hazard / steal_buff
  *   五种机制的 combat 层消费方（useBossMechanics.applyMechanicEffect 与
  *   useEnemyAction.enemyAction），全部 17 种机制均已实际生效。
+ *
+ * P21-045 约束：形态 B 的机制**不得**再往 runtime 写字段留痕。runtime 字段无清除时机
+ *（机制结束后仍驻留），一旦有实现按它做驱散 / 阶段清理 / 状态面板就会拿到过期值；
+ * 唯一口径是当轮触发的 `mechanic.params` 本体（P21-046 已把参数来源收口到机制本体）。
  */
 const mechanicExecutors: Record<BossMechanicType, MechanicExecutor> = {
   ...statAndDefenseExecutors,
