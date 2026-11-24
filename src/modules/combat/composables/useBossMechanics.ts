@@ -51,6 +51,14 @@ export interface IBossContext {
   getPlayerName(): string;
   /** 创建小怪（Boss 召唤机制） */
   createMinion(dataId: string, level: number): Promise<EnemyInstance | null>;
+  /**
+   * 回收小怪实例（P21-047：与 `createMinion` 成对的撤销入口）
+   *
+   * `createMinion` 一落地就把实例登记进 enemy Store 的 `activeEnemyIds` 与 `enemiesCache`，
+   * 而战斗侧的缓存回收（useCombatState.cleanup）只按 `state.enemyIds` 逐个删除。
+   * 因此"创建成功但放弃入场"的分支必须显式撤销，否则实例会跨战斗滞留在 enemy Store。
+   */
+  removeMinion(id: string): void;
   /** 重建先攻顺序（召唤小怪后调用，通过闭包延迟绑定 initiative） */
   rebuildInitiativeOrder(): void;
   /** 对玩家造成伤害（Boss 反弹/反击机制） */
@@ -192,6 +200,30 @@ export function useBossMechanics(
       });
     }
 
+    /**
+     * 撤销一只小怪（P21-047）
+     *
+     * `createMinion` 已经把实例登记进 enemy Store，而战斗的缓存回收只按 `state.enemyIds`
+     * 逐个删——未入场的实例永远不会被回收。故放弃入场时必须四处一并回滚：站位、
+     * `enemyIds`、本轮召唤名额、以及 enemy Store 的实例本体。
+     * 四处删除均按 id 幂等，未登记的分支调用等同只删 Store。
+     */
+    const discardMinion = (minionId: string): void => {
+      if (state.enemyPositions.value[minionId]) {
+        const newPos = { ...state.enemyPositions.value };
+        delete newPos[minionId];
+        state.enemyPositions.value = newPos;
+      }
+      const idx = state.enemyIds.value.indexOf(minionId);
+      if (idx >= 0) {
+        const newIds = [...state.enemyIds.value];
+        newIds.splice(idx, 1);
+        state.enemyIds.value = newIds;
+      }
+      runtime.summonedEnemyIds = (runtime.summonedEnemyIds ?? []).filter(id => id !== minionId);
+      bossCtx.removeMinion(minionId);
+    };
+
     // 异步批量创建小怪，一次性重建先攻顺序
     (async () => {
       const newMinions: { id: string; name: string }[] = [];
@@ -199,7 +231,11 @@ export function useBossMechanics(
         for (let i = 0; i < allowedCount; i++) {
           const minion = await bossCtx.createMinion(minionId, base.level);
           // P3-173：战斗在 createMinion 期间可能已结束（玩家逃跑/死亡），guard 防止写入已清理的状态
-          if (state.state.value !== 'fighting') return;
+          // P21-047：guard 命中时实例已在 enemy Store 落地，须撤销后再退出
+          if (state.state.value !== 'fighting') {
+            if (minion) discardMinion(minion.id);
+            return;
+          }
           if (minion) {
             // P20-014：`createMinion` 走 enemy Store 的通用创建口，默认标 native；
             // 此处改写为机制来源，胜利结算据此折算 exp/gold、跳过区域掉落、
@@ -207,8 +243,13 @@ export function useBossMechanics(
             minion.origin = origin;
             enhance?.(minion);
             // P20-013②：与开战布阵共用 pickEnemySlot（小怪优先前排），名额已预先按空格数钳制
+            // P21-047：钳制之后仍有 await 间隙，双 Boss 同回合交错召唤可把空格吃光，
+            // 此时已创建实例必须撤销，否则成为"在 enemy Store 里、不在战斗里"的孤儿
             const slot = pickEnemySlot(Object.values(state.enemyPositions.value), ['front', 'back']);
-            if (!slot) break;
+            if (!slot) {
+              discardMinion(minion.id);
+              break;
+            }
             state.enemyPositions.value = {
               ...state.enemyPositions.value,
               [minion.id]: slot
@@ -234,23 +275,10 @@ export function useBossMechanics(
         // P2-32 修复：优雅降级 —— 清理已创建的小怪避免半成品状态污染战斗，
         // 并通过战斗日志和错误上报记录失败原因（替代原仅 console.warn 的吞异常行为）
         console.error(`[BossMechanics] ${base.name} 召唤${label}失败，清理已创建的 ${newMinions.length} 个小怪:`, err);
-        for (const m of newMinions) {
-          const pos = state.enemyPositions.value[m.id];
-          if (pos) {
-            const newPos = { ...state.enemyPositions.value };
-            delete newPos[m.id];
-            state.enemyPositions.value = newPos;
-          }
-          const idx = state.enemyIds.value.indexOf(m.id);
-          if (idx >= 0) {
-            const newIds = [...state.enemyIds.value];
-            newIds.splice(idx, 1);
-            state.enemyIds.value = newIds;
-          }
-        }
-        // P20-013①：回滚本轮登记的召唤物名额，避免失败的小怪永久占用上限
-        const failedIds = new Set(newMinions.map(m => m.id));
-        runtime.summonedEnemyIds = (runtime.summonedEnemyIds ?? []).filter(id => !failedIds.has(id));
+        // P20-013①：回滚本轮登记的召唤物名额，避免失败的小怪永久占用上限；
+        // P21-047：同一处回滚顺带撤销 enemy Store 的实例本体（原实现只摘站位与 enemyIds，
+        // 实例仍留在缓存与 activeEnemyIds 里，而战斗结束按 enemyIds 回收，永远删不到它）
+        for (const m of newMinions) discardMinion(m.id);
         log.addCombatLog({
           actorType: 'system', actorId: 'system', actorName: '系统',
           eventType: 'combat_event', targetType: 'enemy', targetId: base.id,

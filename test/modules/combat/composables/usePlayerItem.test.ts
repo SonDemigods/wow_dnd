@@ -336,7 +336,7 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
       const onKill = vi.fn();
       const hooks = {
         onKill,
-        setBonusModifiers: { value: { healBonus: 0, critBonus: 0, elementalDamageBonus: 0 } },
+        setBonusModifiers: { value: { healBonus: 0, critBonus: 0, magicDamageBonus: 0 } },
         getPassiveStatModifiers: vi.fn((): [] => []),
       } as never;
 
@@ -359,7 +359,7 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
       const onKill = vi.fn();
       const hooks = {
         onKill,
-        setBonusModifiers: { value: { healBonus: 0, critBonus: 0, elementalDamageBonus: 0 } },
+        setBonusModifiers: { value: { healBonus: 0, critBonus: 0, magicDamageBonus: 0 } },
         getPassiveStatModifiers: vi.fn((): [] => []),
       } as never;
 
@@ -376,7 +376,7 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
       const getPassiveStatModifiers = vi.fn((): [] => []);
       const hooks = {
         onKill: vi.fn(),
-        setBonusModifiers: { value: { healBonus: 0, critBonus: 0, elementalDamageBonus: 0 } },
+        setBonusModifiers: { value: { healBonus: 0, critBonus: 0, magicDamageBonus: 0 } },
         getPassiveStatModifiers,
       } as never;
 
@@ -501,6 +501,8 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
       const bossCtx: IBossContext = {
         getPlayerName: () => ctx.character.name,
         createMinion: async () => null,
+        // P21-047：撤销入口（本文件不覆盖召唤放弃入场的分支）
+        removeMinion: () => {},
         rebuildInitiativeOrder: () => {},
         applyDamageToPlayer: (amount) => ctx.character.takeDamage(amount),
         // P19-014：本文件不覆盖 healing_zone，回血入口按无副作用实现
@@ -584,7 +586,7 @@ describe('usePlayerItem - 玩家物品 Composable（QA-9）', () => {
       const hooks = {
         onKill: vi.fn(),
         // 套装 heal_bonus_20：加性小数 0.20，转百分点后与面板 healBonus 同口径
-        setBonusModifiers: { value: { healBonus: 0.2, critBonus: 0, elementalDamageBonus: 0 } },
+        setBonusModifiers: { value: { healBonus: 0.2, critBonus: 0, magicDamageBonus: 0 } },
         getPassiveStatModifiers: vi.fn((): [] => []),
       } as never;
 

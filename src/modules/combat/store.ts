@@ -81,6 +81,8 @@ export const useCombatStore = defineStore('combat', () => {
   const bossCtx: IBossContext = {
     getPlayerName: () => ctx.character.name,
     createMinion: (dataId, level) => ctx.enemy.createEnemy(dataId, level),
+    // P21-047：与 createMinion 成对的撤销入口（放弃入场的小怪不得滞留在 enemy Store）
+    removeMinion: (id) => ctx.enemy.deleteEnemy(id),
     rebuildInitiativeOrder: () => initiativeHolder.current?.buildInitiativeOrder(),
     applyDamageToPlayer: (amount) => ctx.character.takeDamage(amount),
     // P19-014：healing_zone 改走敌人 Store 的回血入口，不再直改 Boss HP
@@ -395,7 +397,7 @@ export const useCombatStore = defineStore('combat', () => {
   // 阶段九：注入 boss 以便调用 Boss 防御/反击/复活机制（已从 usePlayerAction 迁出到 useBossMechanics）
   // P3-156 M4-4：注入 pet 以便 usePlayerSkill 处理狩猎指令宠物联动与召唤/解散技能
   // P16-002 修复：注入 setBonusHooks，否则套装 on_kill（普攻/技能/AOE/物品）与
-  // passive（治疗加成/暴击加成/元素伤害加成）在整条玩家行动链路上静默失效
+  // passive（治疗加成/暴击加成/魔法伤害加成）在整条玩家行动链路上静默失效
   const player = usePlayerAction(state, log, ctx, initiative, endCombat, passive, boss, pet, setBonusHooks);
 
   // P2-36 修复：player 已就位，绑定到 playerHolder 供 endCombat.handleLoot 使用

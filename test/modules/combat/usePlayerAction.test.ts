@@ -316,6 +316,8 @@ function makeBossMock(
     const bossCtx: IBossContext = {
       getPlayerName: () => ctx.character.name,
       createMinion: async () => null,
+      // P21-047：撤销入口（本文件不覆盖召唤放弃入场的分支）
+      removeMinion: () => {},
       rebuildInitiativeOrder: () => {},
       applyDamageToPlayer: (amount) => ctx.character.takeDamage(amount),
       // P19-014：本文件不覆盖 healing_zone，回血入口按无副作用实现
@@ -603,7 +605,7 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       const getPassiveStatModifiers = vi.fn((): [] => []);
       const hooks = {
         onKill: vi.fn(),
-        setBonusModifiers: { value: { healBonus: 0, critBonus: 0, elementalDamageBonus: 0 } },
+        setBonusModifiers: { value: { healBonus: 0, critBonus: 0, magicDamageBonus: 0 } },
         getPassiveStatModifiers,
       } as never;
 

@@ -82,6 +82,8 @@ function makeBossCtxMock(overrides: Partial<IBossContext> = {}): IBossContext {
   return {
     getPlayerName: vi.fn(() => '英雄'),
     createMinion: vi.fn().mockResolvedValue(null),
+    // P21-047：createMinion 的成对撤销入口（放弃入场的小怪由此从 enemy Store 摘除）
+    removeMinion: vi.fn(),
     rebuildInitiativeOrder: vi.fn(),
     applyDamageToPlayer: vi.fn(),
     // P19-014：healing_zone 的回血入口（默认不改 HP，需要验证增量的用例自行覆盖）
@@ -422,6 +424,29 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
     });
 
     /**
+     * P21-045：`debuffType` 的唯一口径是 mechanic.params 本体。
+     * 原 boss/engine 执行器会把参数副本另存一份到 `runtime.debuffAura`（零读取方），
+     * 本用例把「参数 → 玩家身上效果类型」钉住，删除 runtime 字段后覆盖不降级。
+     */
+    it('debuff_aura：debuffType 参数决定施加到玩家身上的效果类型', () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const boss = useBossMechanics(state, log, makeBossCtxMock());
+
+      const bossInstance = wrapAsBossInstance(makeBossEnemy({ name: '光环Boss', level: 1 }));
+      const phase = makePhase({
+        mechanics: [{ type: 'debuff_aura', intervalTurns: 3, params: { debuffType: 'defense_down', value: 10, turns: 2 } }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'debuff_aura'));
+
+      expect(state.playerEffects.value.effects[0].type).toBe('defense_down');
+      expect(state.playerEffects.value.effects[0].remainingTurns).toBe(2);
+      // runtime 不再有参数副本，第二次触发换类型时也不受影响
+      expect(bossInstance.runtime).not.toHaveProperty('debuffAura');
+    });
+
+    /**
      * P19-014：healing_zone 改走 bossCtx.healEnemy，并按实际增量写日志。
      * 下列用例的 healEnemy 复刻 enemyStore.receiveHeal 的钳制语义（就地改 hp、上限 maxHp）。
      */
@@ -517,6 +542,34 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
 
       expect(healEnemy).toHaveBeenCalledWith(enemy.id, 5);
       expect(enemy.hp).toBe(105);
+    });
+
+    /**
+     * P21-045：`healPerTurn: 0` 是合法配置（该阶段不治疗），必须不被默认值 5 顶掉。
+     * 原 boss/engine 执行器把参数副本写进 `runtime.healingZone`（零读取方），
+     * 删除后这条 falsy 边界只能在真实生效路径上钉住。
+     */
+    it('healing_zone：healPerTurn 为 0 时不回血也不写治疗日志（合法值，不被默认 5 顶掉）', () => {
+      const state = makeStateMock();
+      const log = makeLogMock();
+      const enemy = makeBossEnemy({ name: 'Boss', hp: 100, maxHp: 1000 });
+      const healEnemy = vi.fn((id: string, amount: number) => {
+        if (id !== enemy.id) return;
+        enemy.hp = Math.min(enemy.maxHp, enemy.hp + amount);
+      });
+      const boss = useBossMechanics(state, log, makeBossCtxMock({ healEnemy }));
+
+      const bossInstance = wrapAsBossInstance(enemy);
+      const phase = makePhase({
+        mechanics: [{ type: 'healing_zone', intervalTurns: 2, params: { healPerTurn: 0 } }],
+      });
+
+      boss.applyMechanicEffect(bossInstance, mechOf(phase, 'healing_zone'));
+
+      expect(healEnemy).toHaveBeenCalledWith(enemy.id, 0);
+      expect(enemy.hp).toBe(100);
+      expect(log.addCombatLog).not.toHaveBeenCalled();
+      expect(bossInstance.runtime).not.toHaveProperty('healingZone');
     });
 
     it('aoe_attack：不修改 playerEffects，不记录日志（标记由 engine 设置）', () => {
@@ -815,6 +868,87 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
         expect(state.enemyPositions.value['m1']).toBeUndefined();
         expect(state.enemyIds.value).not.toContain('m1');
         expect(bossInstance.runtime.summonedEnemyIds).toEqual([]);
+        // P21-047：回滚必须同时撤销 enemy Store 的实例本体，否则它跨战斗滞留在缓存里
+        expect(bossCtx.removeMinion).toHaveBeenCalledTimes(1);
+        expect(bossCtx.removeMinion).toHaveBeenCalledWith('m1');
+      });
+
+      /**
+       * P21-047：召唤名额是在同步阶段按当时的空格数钳制的，钳制之后仍有 `await` 间隙。
+       * 双 Boss 同回合各自发起异步召唤时，后落地的一方会把空格吃光——
+       * `createMinion` 已把实例登记进 enemy Store（activeEnemyIds + enemiesCache），
+       * 而战斗的缓存回收只按 `state.enemyIds` 逐个删，未入场的实例永远删不到 ⇒ 孤儿。
+       */
+      it('钳制后空格被并发召唤吃光时，撤销已创建的小怪，不留孤儿实例', async () => {
+        const state = makeStateMock();
+        const log = makeLogMock();
+        const bossCtx = makeBossCtxMock({
+          createMinion: vi.fn()
+            .mockResolvedValueOnce({ id: 'm1', name: '骷髅A' })
+            .mockImplementationOnce(async () => {
+              // 模拟另一只 Boss 的召唤在本次 await 期间落位，占掉最后一个空格
+              state.enemyPositions.value = {
+                ...state.enemyPositions.value,
+                other: { row: 'back', col: 2 },
+              };
+              return { id: 'm2', name: '骷髅B' };
+            })
+        });
+        const boss = useBossMechanics(state, log, bossCtx);
+
+        // 开战格局：Boss + 3 只原生小怪占满前排，剩后排 2 格（钳制时允许召唤 2 只）
+        state.enemyPositions.value = {
+          b0: { row: 'back', col: 0 },
+          f0: { row: 'front', col: 0 },
+          f1: { row: 'front', col: 1 },
+          f2: { row: 'front', col: 2 },
+        };
+        const bossInstance = wrapAsBossInstance(makeBossEnemy({ name: '亡者领主' }));
+        bossInstance.runtime.pendingSummons = 2;
+        const phase = makePhase({ mechanics: [{ type: 'summon_minions', intervalTurns: 3 }] });
+
+        boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
+        await flushPromises();
+
+        // m1 正常入场
+        expect(state.enemyPositions.value['m1']).toEqual({ row: 'back', col: 1 });
+        expect(state.enemyIds.value).toContain('m1');
+        // m2 无位可入：既不登记战斗，也不留在 enemy Store 里
+        expect(state.enemyPositions.value['m2']).toBeUndefined();
+        expect(state.enemyIds.value).not.toContain('m2');
+        expect(bossInstance.runtime.summonedEnemyIds).toEqual(['m1']);
+        expect(bossCtx.removeMinion).toHaveBeenCalledTimes(1);
+        expect(bossCtx.removeMinion).toHaveBeenCalledWith('m2');
+        expect(bossCtx.rebuildInitiativeOrder).toHaveBeenCalledTimes(1);
+        const messages = log.addCombatLog.mock.calls.map(c => (c[0] as { message: string }).message);
+        expect(messages.some(m => m.includes('骷髅A'))).toBe(true);
+        expect(messages.some(m => m.includes('骷髅B'))).toBe(false);
+      });
+
+      it('战斗在 createMinion 期间结束时，撤销已创建的小怪再退出', async () => {
+        const state = makeStateMock();
+        const log = makeLogMock();
+        const bossCtx = makeBossCtxMock({
+          createMinion: vi.fn().mockImplementation(async () => {
+            // 玩家在 createMinion 期间逃跑 / 阵亡，战斗已不在 fighting
+            state.state.value = 'ended';
+            return { id: 'm1', name: '骷髅' };
+          })
+        });
+        const boss = useBossMechanics(state, log, bossCtx);
+
+        const bossInstance = wrapAsBossInstance(makeBossEnemy({ name: '亡者领主' }));
+        bossInstance.runtime.pendingSummons = 1;
+        const phase = makePhase({ mechanics: [{ type: 'summon_minions', intervalTurns: 3 }] });
+
+        boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
+        await flushPromises();
+
+        expect(bossCtx.removeMinion).toHaveBeenCalledTimes(1);
+        expect(bossCtx.removeMinion).toHaveBeenCalledWith('m1');
+        expect(state.enemyIds.value).toEqual([]);
+        expect(state.enemyPositions.value['m1']).toBeUndefined();
+        expect(bossCtx.rebuildInitiativeOrder).not.toHaveBeenCalled();
       });
     });
 
