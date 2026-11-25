@@ -27,6 +27,22 @@ import { createStubPinia } from '../../utils/setup';
 import type { Character } from '@/modules/character/types';
 import type { EquipmentItem } from '@/modules/equipment/types';
 
+// 概览段（CharacterOverview）在 onMounted 里加载被动配置（P21-012：面板要在战斗外复现
+// 结算词条列表）。组件测试环境无 IndexedDB，真实 configCache.loadPassives() 必然 reject，
+// 每个用例都会刷一条 error 日志。此处只替换面板用到的两个入口：Object.create 派生保留
+// 原型上的全部真实方法，装备侧 configCache.getSetDefinitions() 等口径不受影响。
+vi.mock('@/modules/config', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/modules/config')>();
+  const cache = Object.create(actual.configCache) as typeof actual.configCache & {
+    loadPassives: () => Promise<unknown>;
+    getPassivesByClassId: (classId: string) => unknown[];
+  };
+  cache.loadPassives = () => Promise.resolve([]);
+  cache.getPassivesByClassId = () => [];
+  return { ...actual, configCache: cache };
+});
+
+
 vi.mock('@iconify/vue', async () => {
   const { defineComponent, h } = await import('vue');
   return {
