@@ -64,6 +64,8 @@ export {
   STAT_MOD_UNWIRED,
   STAT_MOD_ALIAS,
   normalizeStatModKey,
+  STAT_MOD_DISPLAY_NAMES,
+  getStatModDisplayName,
   SUPPORTED_STAT_MOD_KEYS,
   isSupportedStatModKey,
   isModifierListStatModKey,

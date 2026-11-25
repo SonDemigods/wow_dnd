@@ -40,6 +40,7 @@ import {
   // P21-005：stat_modifier 词条 key 单源登记表（瞬时型分流）
   STAT_MOD_KEY,
   normalizeStatModKey,
+  getStatModDisplayName,
   type Effect,
   type EffectType,
 } from '../effects';
@@ -400,7 +401,7 @@ export function usePassiveSkills(
         eventType: 'passive_effect',
         isCrit: false,
         isDodge: false,
-        message: `属性修正：${effect.stat} +${Math.round(effect.value * 100)}%`,
+        message: `属性修正：${getStatModDisplayName(effect.stat)} +${Math.round(effect.value * 100)}%`,
       });
     }
   }
@@ -457,7 +458,7 @@ export function usePassiveSkills(
         addCombatLog({
           actorType: 'system', actorId: 'player', actorName: ctx.character.name,
           eventType: 'passive_effect', isCrit: false, isDodge: false,
-          message: `附加效果失败：未指定目标敌人（${effect.stat || '未知'}）`,
+          message: `附加效果失败：未指定目标敌人（${getStatModDisplayName(effect.stat)}）`,
         });
         return;
       }
@@ -477,7 +478,7 @@ export function usePassiveSkills(
         addCombatLog({
           actorType: 'system', actorId: 'player', actorName: ctx.character.name,
           eventType: 'passive_effect', isCrit: false, isDodge: false,
-          message: `附加效果未识别：${effect.stat || '未知'}`,
+          message: `附加效果未识别：${getStatModDisplayName(effect.stat)}`,
         });
         return;
       }
@@ -503,7 +504,7 @@ export function usePassiveSkills(
         actorType: 'system', actorId: 'player', actorName: ctx.character.name,
         eventType: 'passive_effect', isCrit: false, isDodge: false,
         targetType: 'enemy', targetId, targetName: enemy.name,
-        message: `附加效果：${effect.stat} 对 ${enemy.name} 造成持续伤害（${dotValue}/回合）`,
+        message: `附加效果：${getStatModDisplayName(effect.stat)} 对 ${enemy.name} 造成持续伤害（${dotValue}/回合）`,
       });
       return;
     }
@@ -512,7 +513,7 @@ export function usePassiveSkills(
     addCombatLog({
       actorType: 'system', actorId: 'player', actorName: ctx.character.name,
       eventType: 'passive_effect', isCrit: false, isDodge: false,
-      message: `附加效果：${effect.stat || '未知'} ${Math.round(effect.value * 100)}%`,
+      message: `附加效果：${getStatModDisplayName(effect.stat)} ${Math.round(effect.value * 100)}%`,
     });
   }
 

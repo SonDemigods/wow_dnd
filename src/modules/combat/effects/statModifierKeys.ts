@@ -91,6 +91,42 @@ export const STAT_MOD_UNWIRED: Readonly<Record<string, string>> = {
 export const SUPPORTED_STAT_MOD_KEYS: readonly string[] = Object.keys(STAT_MOD_CONSUMER);
 
 /**
+ * 词条 key → 中文名（战斗日志 / UI 文案的单源词表）
+ *
+ * 「战斗日志有英文变量」修复：被动 `stat_modifier` / `buff` 词条此前把
+ * `dodge_chance`、`corruption_dot` 等配置 key 直接拼进玩家可见日志。
+ * 键集必须覆盖 `STAT_MOD_CONSUMER` ∪ `STAT_MOD_UNWIRED` 全部 key 及
+ * buff 类词条 key（`corruption_dot`），由测试逐 key 断言，防新增词条漏登记。
+ * 别名无需登记：查表前先过 `normalizeStatModKey` 归一。
+ */
+export const STAT_MOD_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  [STAT_MOD_KEY.PHYSICAL_ATTACK_MULTIPLIER]: '物理攻击',
+  [STAT_MOD_KEY.MAGIC_ATTACK_MULTIPLIER]: '魔法攻击',
+  [STAT_MOD_KEY.BONUS_PHYSICAL_DAMAGE_PERCENT]: '物理额外伤害',
+  [STAT_MOD_KEY.BONUS_MAGIC_DAMAGE_PERCENT]: '魔法额外伤害',
+  [STAT_MOD_KEY.CRIT_CHANCE]: '暴击率',
+  [STAT_MOD_KEY.CRIT_DAMAGE_MULTIPLIER]: '暴击伤害',
+  [STAT_MOD_KEY.PHYSICAL_DEFENSE_MULTIPLIER]: '物理防御',
+  [STAT_MOD_KEY.MAGIC_DEFENSE_MULTIPLIER]: '魔法防御',
+  [STAT_MOD_KEY.DODGE_CHANCE]: '闪避率',
+  [STAT_MOD_KEY.HEAL_BONUS_MULTIPLIER]: '治疗加成',
+  [STAT_MOD_KEY.MANA_REGEN_PERCENT]: '法力回复',
+  max_mana_multiplier: '最大法力',
+  corruption_dot: '腐蚀',
+};
+
+/**
+ * 词条 key → 玩家可见中文名
+ *
+ * 未登记 key 兜底为「未知属性」而非回显英文原文——配置漏登记最多损失可读性，
+ * 不得把 `xxx_chance` 这类内部 key 漏进玩家日志。
+ */
+export function getStatModDisplayName(stat: string | undefined): string {
+  if (!stat) return '未知属性';
+  return STAT_MOD_DISPLAY_NAMES[normalizeStatModKey(stat)!] ?? '未知属性';
+}
+
+/**
  * 历史别名 → 规范 key（P21-005）
  *
  * 为什么必须有：被动表在首次启动时被**整行 seed 进 IndexedDB**（`config_class_passives`），

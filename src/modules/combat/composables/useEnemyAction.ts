@@ -186,7 +186,8 @@ export function useEnemyAction(
     }
 
     const healSkillData = availableSkills.find(s => s.id === decisionSkillId);
-    const healSkillName = healSkillData?.name || decisionSkillId;
+    // 兜底不回显技能 ID（英文内部键不得进玩家日志）
+    const healSkillName = healSkillData?.name || '未知技能';
 
     // P9-042 修复：result.damage 为负值（enemy store 返回 -healAmount），clamp 为非负治疗量
     const heal = Math.max(0, -result.damage);
@@ -227,7 +228,8 @@ export function useEnemyAction(
     availableSkills: Array<{ id: string; name: string; isHeal?: boolean; isBuff?: boolean }>,
   ): CombatActionResult {
     const skillData = availableSkills.find(s => s.id === decisionSkillId);
-    const skillName = skillData?.name || decisionSkillId;
+    // 兜底不回显技能 ID（英文内部键不得进玩家日志）
+    const skillName = skillData?.name || '未知技能';
     const fullSkill = ctx.skill.getSkill(decisionSkillId);
     const isDebuff = fullSkill?.type === 'debuff';
 
@@ -949,7 +951,7 @@ export function useEnemyAction(
               result.damage,
               {
                 id: decision.skillId,
-                name: skillData?.name || decision.skillId,
+                name: skillData?.name || '未知技能',
                 type: cachedFullSkill?.type,
                 // P20-033②：透传 targetType，'all_enemies' 技能改走玩家方全体结算
                 targetType: cachedFullSkill?.targetType,

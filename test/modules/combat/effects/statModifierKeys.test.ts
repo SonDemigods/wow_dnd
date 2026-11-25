@@ -26,6 +26,8 @@ import {
   extractDefenseStatMultiplier,
   extractDodgeChancePoints,
   extractHealBonusPoints,
+  STAT_MOD_DISPLAY_NAMES,
+  getStatModDisplayName,
 } from '@/modules/combat/effects/statModifierKeys';
 import type { StatModifierEntry } from '@/modules/combat/effects/pipeline';
 import { resolvePlayerDodgeChance } from '@/modules/combat/composables/helpers/dodgeCalc';
@@ -208,5 +210,38 @@ describe('validatePassiveStatKeys：词条必须有消费方（P21-005 防回归
     } finally {
       CLASS_PASSIVES.pop();
     }
+  });
+});
+
+// ============================================================================
+// 「战斗日志有英文变量」修复：词条中文名单源词表
+// ============================================================================
+
+describe('getStatModDisplayName 词条中文名单源', () => {
+  it('中文名词表覆盖「已接线 ∪ 已登记未接线」全部 key 及 buff 词条 corruption_dot', () => {
+    const requiredKeys = [
+      ...Object.keys(STAT_MOD_CONSUMER),
+      ...Object.keys(STAT_MOD_UNWIRED),
+      'corruption_dot',
+    ];
+    const missing = requiredKeys.filter(k => STAT_MOD_DISPLAY_NAMES[k] === undefined);
+    // 新增词条必须同步登记中文名，否则战斗日志会兜底显示「未知属性」丢可读性
+    expect(missing).toEqual([]);
+  });
+
+  it('全部中文名不含英文字母（内部 key 不得借词表漏进日志）', () => {
+    for (const [key, name] of Object.entries(STAT_MOD_DISPLAY_NAMES)) {
+      expect(/[A-Za-z]/.test(name), `${key} 的中文名「${name}」含英文`).toBe(false);
+    }
+  });
+
+  it('历史别名归一后同样取到中文名', () => {
+    expect(getStatModDisplayName('physical_attack')).toBe('物理攻击');
+    expect(getStatModDisplayName(STAT_MOD_KEY.PHYSICAL_ATTACK_MULTIPLIER)).toBe('物理攻击');
+  });
+
+  it('未登记 key / 缺省 stat 兜底「未知属性」，不回显英文原文', () => {
+    expect(getStatModDisplayName('attack_power')).toBe('未知属性');
+    expect(getStatModDisplayName(undefined)).toBe('未知属性');
   });
 });

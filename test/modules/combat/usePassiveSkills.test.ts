@@ -637,7 +637,7 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
         id: 'bp',
         name: '附加效果被动',
         trigger: 'on_combat_start',
-        effect: { type: 'buff', target: 'self', stat: 'poison', value: 0.3 },
+        effect: { type: 'buff', target: 'self', stat: 'corruption_dot', value: 0.3 },
       });
       getPassivesByClassIdMock.mockReturnValue([buffPassive]);
 
@@ -651,7 +651,9 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
       const effectLogs = log.addCombatLog.mock.calls.filter(c => c[0].eventType === 'passive_effect');
       expect(effectLogs).toHaveLength(1);
       expect(effectLogs[0][0].message).toContain('附加效果');
-      expect(effectLogs[0][0].message).toContain('poison');
+      // 「战斗日志有英文变量」修复：词条 key 必须显示登记的中文名，不回显英文原文
+      expect(effectLogs[0][0].message).toContain('腐蚀');
+      expect(effectLogs[0][0].message).not.toContain('corruption_dot');
     });
 
     it('buff 效果 stat 缺失时日志显示未知', async () => {

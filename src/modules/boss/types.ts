@@ -93,6 +93,43 @@ export const BOSS_MECHANIC_TYPES = [
 export type BossMechanicType = typeof BOSS_MECHANIC_TYPES[number];
 
 /**
+ * 机制类型 → 玩家可见中文名（战斗日志 / UI 文案单源）
+ *
+ * 「战斗日志有英文变量」修复：机制触发日志曾有本地私有表 + `|| mechType`
+ * 英文兜底，新增机制漏配中文名就会把 `charge_attack` 直接漏进日志。
+ * 键型取 `BossMechanicType`，由编译期强制覆盖 `BOSS_MECHANIC_TYPES` 全集，
+ * 与 P21-018「配置枚举校验白名单」同源同闸。
+ */
+export const BOSS_MECHANIC_NAMES: Readonly<Record<BossMechanicType, string>> = {
+  summon_minions: '召唤小怪',
+  summon_elite: '召唤精英',
+  damage_shield: '伤害护盾',
+  invulnerable: '无敌',
+  reflect_damage: '反弹伤害',
+  enrage: '狂暴',
+  aoe_attack: '范围攻击',
+  charge_attack: '蓄力攻击',
+  stun_player: '眩晕玩家',
+  silence_player: '沉默玩家',
+  debuff_aura: '减益光环',
+  arena_hazard: '场地危险',
+  healing_zone: '治疗区域',
+  split: '分裂',
+  revive: '复活',
+  steal_buff: '偷取增益',
+  counter_stance: '反击姿态',
+};
+
+/**
+ * 机制类型 → 中文名；未登记类型兜底「未知机制」，不回显英文原文
+ *
+ * @param type - 机制类型（配置里的 `mechanics[].type`，理论上已被枚举闸约束）
+ */
+export function getBossMechanicName(type: string): string {
+  return (BOSS_MECHANIC_NAMES as Readonly<Record<string, string>>)[type] ?? '未知机制';
+}
+
+/**
  * Boss 出场配置接口
  *
  * 定义 Boss 登场时的演出序列，包含特效、台词和动画时长。

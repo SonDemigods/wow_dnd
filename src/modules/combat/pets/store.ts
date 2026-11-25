@@ -289,7 +289,7 @@ export const usePetStore = defineStore('warlock-pets', () => {
     if (skillId) {
       const pet = state.value.activePet;
       const skill = pet?.skills.find(s => s.id === skillId);
-      log(`宠物指令：准备使用${skill?.name ?? skillId}`);
+      log(`宠物指令：准备使用${skill?.name ?? '未知技能'}`);
     } else {
       log('宠物指令：取消技能指令');
     }
@@ -396,7 +396,9 @@ export const usePetStore = defineStore('warlock-pets', () => {
   function unlockPet(petType: PetType, owner?: PetOwner | null): boolean {
     const petOwner = getPetOwnerOf(petType);
     if (petOwner === null) {
-      log(`解锁失败：不存在的宠物 ${petType}`);
+      // 玩家侧只回中文；宠物类型 ID 是英文内部键，挪到 DEV 告警供排障
+      log('解锁失败：不存在的宠物类型');
+      if (import.meta.env.DEV) console.warn(`[宠物解锁] 不存在的宠物类型 ${petType}`);
       return false;
     }
     if (owner !== undefined && owner !== petOwner) {

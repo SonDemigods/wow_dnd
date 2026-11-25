@@ -10,6 +10,7 @@ import type { EnemyInstance } from '@/modules/enemy';
 import type { ICombatContext } from '../combatContext';
 import { eventBus, GameEvents } from '../../bus';
 import { processBossPhaseMechanics, applyPhaseStats } from '@/modules/boss';
+import { getBossMechanicName } from '@/modules/boss/types';
 import { INITIATIVE_DEFAULT_SPEED } from '@/config/combat';
 import { pickEnemySlot, resolveCombatOutcome, type EnemySlot } from '../service';
 import { createEmptyContainer } from '../effects';
@@ -613,20 +614,11 @@ export function useInitiative(
         if (currentPhase) {
           const triggered = processBossPhaseMechanics(bossInstance, currentPhase, state.turnCount.value);
           for (const mechanic of triggered) {
-            const mechType = mechanic.type;
-            const mechNames: Record<string, string> = {
-              enrage: '狂暴', damage_shield: '伤害护盾', aoe_attack: '范围攻击',
-              summon_minions: '召唤小怪', summon_elite: '召唤精英', stun_player: '眩晕玩家',
-              silence_player: '沉默玩家', debuff_aura: '减益光环', charge_attack: '蓄力攻击',
-              arena_hazard: '场地危险', healing_zone: '治疗区域', split: '分裂',
-              steal_buff: '偷取增益', invulnerable: '无敌', reflect_damage: '反弹伤害',
-              revive: '复活', counter_stance: '反击姿态'
-            };
             log.addCombatLog({
               actorType: 'system', actorId: 'system', actorName: '系统',
               eventType: 'combat_event', targetType: 'enemy', targetId: e.id,
               targetName: e.name, isCrit: false, isDodge: false,
-              message: `${e.name} 触发了【${mechNames[mechType] || mechType}】机制！`
+              message: `${e.name} 触发了【${getBossMechanicName(mechanic.type)}】机制！`
             });
 
             // 实际应用机制效果（P21-046：直接传触发的机制本体，参数不再按类型反查）

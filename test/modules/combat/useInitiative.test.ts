@@ -1483,8 +1483,8 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
       }));
     });
 
-    it('机制触发未知 mechType 时日志回退为原始 mechType', () => {
-      // 覆盖 useInitiative.ts 第 340 行：mechNames[mechType] || mechType falsy 分支
+    it('机制触发未知 mechType 时日志兜底「未知机制」，不回显英文原文', () => {
+      // 覆盖 getBossMechanicName 未知类型兜底分支
       const state = makeStateMock();
       const bossEnemy = makeEnemy({ id: 'boss1', isBoss: true, hp: 30, maxHp: 100 });
       const phase = makeBossPhase();
@@ -1507,9 +1507,9 @@ describe('useInitiative - 先攻排序与回合推进 Composable', () => {
 
       init.singleEnemyTurn('boss1');
 
-      // 未知机制类型回退为原始字符串
+      // 未知机制类型兜底为中文，日志不得出现英文 mechType
       expect(log.addCombatLog).toHaveBeenCalledWith(expect.objectContaining({
-        message: expect.stringContaining('unknown_mech'),
+        message: expect.stringContaining('未知机制'),
       }));
       expect(boss.applyMechanicEffect).toHaveBeenCalledWith(
         expect.objectContaining({ base: bossEnemy }),

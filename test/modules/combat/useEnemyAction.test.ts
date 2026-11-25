@@ -1039,8 +1039,8 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
 
   // -------------------- 边界分支补充：技能名称回退 --------------------
 
-  describe('边界分支补充：技能名称缺失时回退为 skillId', () => {
-    it('skill 决策 isHeal 路径：技能名称缺失时日志 skillName 回退为 skillId', () => {
+  describe('边界分支补充：技能名称缺失时回退中文「未知技能」（不回显英文 skillId）', () => {
+    it('skill 决策 isHeal 路径：技能名称缺失时日志 skillName 回退为「未知技能」', () => {
       // 覆盖 useEnemyAction.ts 第 342 行：healSkillData?.name || decision.skillId falsy 分支
       const mathSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
       const state = makeStateMock();
@@ -1055,13 +1055,13 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
       const enemy = makeEnemy({ id: 'e1', name: '法师', aiStrategy: 'aggressive' });
       action.enemyAction(enemy);
 
-      // 日志 skillName 回退为 decision.skillId
+      // 日志 skillName 回退为中文兜底，不回显英文 skillId
       const healLog = log.addCombatLog.mock.calls[0][0] as { skillName: string };
-      expect(healLog.skillName).toBe('sk1');
+      expect(healLog.skillName).toBe('未知技能');
       mathSpy.mockRestore();
     });
 
-    it('skill 决策 isBuff 路径：技能名称缺失时 skillName 回退为 skillId', () => {
+    it('skill 决策 isBuff 路径：技能名称缺失时 skillName 回退为「未知技能」', () => {
       // 覆盖 useEnemyAction.ts 第 366 行：skillData?.name || decision.skillId falsy 分支
       const mathSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
       const state = makeStateMock();
@@ -1079,13 +1079,14 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
       const enemy = makeEnemy({ id: 'e1', name: '巫师', aiStrategy: 'aggressive' });
       const result = action.enemyAction(enemy);
 
-      // 验证日志 message 中包含 skillId（回退）
+      // 日志回退中文兜底，不得出现英文 skillId
       const buffLog = log.addCombatLog.mock.calls[0][0] as { message: string };
-      expect(buffLog.message).toContain('sk1');
+      expect(buffLog.message).toContain('未知技能');
+      expect(buffLog.message).not.toContain('sk1');
       mathSpy.mockRestore();
     });
 
-    it('skill 决策攻击路径：技能名称缺失时 skillName 回退为 skillId', () => {
+    it('skill 决策攻击路径：技能名称缺失时 skillName 回退为「未知技能」', () => {
       // 覆盖 useEnemyAction.ts 第 449 行：skillData?.name || decision.skillId falsy 分支
       const mathSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
       const state = makeStateMock();
@@ -1104,7 +1105,7 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
       mathSpy.mockRestore();
     });
 
-    it('heal 决策路径：技能名称缺失时日志 skillName 回退为 skillId', () => {
+    it('heal 决策路径：技能名称缺失时日志 skillName 回退为「未知技能」', () => {
       // 覆盖 useEnemyAction.ts 第 466 行：healSkillData?.name || decision.skillId falsy 分支
       const state = makeStateMock();
       const log = makeLogMock();
@@ -1118,9 +1119,9 @@ describe('useEnemyAction - 敌人行动 Composable', () => {
       const enemy = makeEnemy({ id: 'e1', name: '牧师', aiStrategy: 'defensive', hp: 20, maxHp: 100 });
       action.enemyAction(enemy);
 
-      // 日志 skillName 回退为 decision.skillId
+      // 日志 skillName 回退为中文兜底，不回显英文 skillId
       const healLog = log.addCombatLog.mock.calls[0][0] as { skillName: string };
-      expect(healLog.skillName).toBe('heal1');
+      expect(healLog.skillName).toBe('未知技能');
     });
   });
 
