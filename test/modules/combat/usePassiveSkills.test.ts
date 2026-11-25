@@ -27,6 +27,8 @@ import { createRngFromFn } from '@/utils/rng';
 import { errorReporter } from '@/utils/errorReport';
 import type { PassiveSkill, PassiveEffect } from '@/modules/character/types';
 import type { ICombatContext } from '@/modules/combat/combatContext';
+// P21-012：面板侧共用的构造函数（用于断言战斗内外两条路径产出同一份词条列表）
+import { evaluatePassiveCondition, passiveStatModifiers } from '@/modules/combat/composables/helpers/playerStatModifiers';
 
 // mock characterStore
 const characterMock = {
@@ -1405,6 +1407,42 @@ describe('usePassiveSkills - 职业被动技能 Composable', () => {
         { stat: 'physical_defense_multiplier', value: 0.1 },
         { stat: 'dodge_chance', value: 0.1 },
         { stat: 'heal_bonus_multiplier', value: 0.15 },
+      ]);
+    });
+  });
+
+  // -------------------- P21-012：战斗内外共用构造函数 --------------------
+
+  describe('P21-012：getStatModifiers 与战斗外面板侧共用 passiveStatModifiers', () => {
+    /** 面板侧调用（无目标、血量取 characterMock，与面板 computed 逐字同式） */
+    const panelSide = (list: PassiveSkill[]) => passiveStatModifiers(
+      list,
+      condition => evaluatePassiveCondition(condition, {
+        hpRatio: characterMock.hp / characterMock.maxHp,
+        mpRatio: 1,
+      }),
+    );
+
+    it('同一份被动、同一血量下，两侧列表逐条相等（含满血与低血两档）', async () => {
+      const list = [
+        makePassive({ id: 'crit', effect: { type: 'stat_modifier', target: 'self', stat: 'crit_chance', value: 0.08 } }),
+        makePassive({ id: 'dodge', effect: { type: 'stat_modifier', target: 'self', stat: 'dodge_chance', value: 0.15, condition: 'hp < 0.3' } }),
+        makePassive({ id: 'exec', effect: { type: 'stat_modifier', target: 'self', stat: 'physical_attack_multiplier', value: 0.15, condition: 'target_hp < 0.2' } }),
+      ];
+      getPassivesByClassIdMock.mockReturnValue(list);
+      const p = usePassiveSkills(makeStateMock(), makeLogMock(), makeMockCtx());
+      await p.loadPassives();
+
+      // 满血且无目标：低血与斩杀两档都不进列表，两侧同为只剩常驻暴击
+      expect(p.getStatModifiers()).toEqual([{ stat: 'crit_chance', value: 0.08 }]);
+      expect(p.getStatModifiers()).toEqual(panelSide(list));
+
+      // 低血：低血闪避词条进两侧（斩杀档仍不进——战斗外没有目标）
+      characterMock.hp = 20;
+      expect(p.getStatModifiers()).toEqual(panelSide(list));
+      expect(p.getStatModifiers()).toEqual([
+        { stat: 'crit_chance', value: 0.08 },
+        { stat: 'dodge_chance', value: 0.15 },
       ]);
     });
   });

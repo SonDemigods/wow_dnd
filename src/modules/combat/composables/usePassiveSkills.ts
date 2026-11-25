@@ -37,14 +37,15 @@ import {
   addEffectToContainer,
   createEmptyContainer,
   generateEffectId,
-  // P21-005：stat_modifier 词条 key 单源登记表（列表过滤 + 瞬时型分流）
+  // P21-005：stat_modifier 词条 key 单源登记表（瞬时型分流）
   STAT_MOD_KEY,
-  isModifierListStatModKey,
   normalizeStatModKey,
   type Effect,
   type EffectType,
 } from '../effects';
 import { reportUnlandableResourceGrant, type IManaGrantChannel } from './helpers/resourceGrant';
+// P21-012：词条列表构造与条件求值算式单源化，战斗内外共用
+import { evaluatePassiveCondition, passiveStatModifiers } from './helpers/playerStatModifiers';
 
 /**
  * 被动触发上下文
@@ -534,40 +535,29 @@ export function usePassiveSkills(
    * 支持简单格式如 'hp < 0.3'，比较角色当前 HP 百分比与阈值。
    * 扩展支持 'target_hp < 0.2'，比较目标敌人 HP 百分比（需传入 targetId）。
    *
+   * P21-012：求值算式抽到 `helpers/playerStatModifiers.evaluatePassiveCondition`（纯函数），
+   * 本函数退化为「战斗态 → 快照」的适配器，使战斗外的属性面板能用同一算式过滤词条。
+   * 快照各分量的口径与原实现逐字一致：
+   * - `mp`：maxMana ≤ 0 时按 0 处理（P1-9）；
+   * - `target_hp`：未传 targetId / 目标已不存在 / maxHp ≤ 0 三种情况一律不给快照值，
+   *   由求值器判为不成立（等价于原实现的三处 `return false`）。
+   *
    * @param condition - 条件表达式字符串
    * @param targetId  - 可选目标敌人 ID（用于 target_hp 条件评估）
    * @returns 是否满足条件
    */
   function evaluateCondition(condition: string, targetId?: string): boolean {
-    const match = condition.match(/(\w+)\s*([<>=!]+)\s*([\d.]+)/);
-    if (!match) return true;
-    const [, stat, op, valueStr] = match;
-    const value = parseFloat(valueStr);
-    let currentValue = 0;
-    if (stat === 'hp') {
-      currentValue = ctx.character.hp / ctx.character.maxHp;
-    } else if (stat === 'mp') {
-      // P1-9 修复：扩展支持 mp 属性条件判断
-      currentValue = ctx.character.maxMana > 0 ? ctx.character.mana / ctx.character.maxMana : 0;
-    } else if (stat === 'target_hp') {
-      // 目标敌人生命百分比条件（如 'target_hp < 0.2' 用于战士斩杀本能）
-      if (!targetId) return false;
+    let targetHpRatio: number | undefined;
+    if (targetId) {
       const target = ctx.enemy.getEnemyById(targetId);
-      if (!target || target.maxHp <= 0) return false;
-      currentValue = target.hp / target.maxHp;
-    } else {
-      // P1-9 修复：未知 stat 返回 false，避免基于初始值 0 误判（如 mp < 0.3 变成 0 < 0.3 = true）
-      return false;
+      if (target && target.maxHp > 0) targetHpRatio = target.hp / target.maxHp;
     }
-    switch (op) {
-      case '<': return currentValue < value;
-      case '<=': return currentValue <= value;
-      case '>': return currentValue > value;
-      case '>=': return currentValue >= value;
-      case '==': return currentValue === value;
-      case '!=': return currentValue !== value;
-      default: return true;
-    }
+    return evaluatePassiveCondition(condition, {
+      hpRatio: ctx.character.hp / ctx.character.maxHp,
+      // P1-9 修复：扩展支持 mp 属性条件判断
+      mpRatio: ctx.character.maxMana > 0 ? ctx.character.mana / ctx.character.maxMana : 0,
+      targetHpRatio,
+    });
   }
 
   /**
@@ -600,21 +590,14 @@ export function usePassiveSkills(
    * 留在列表里只会让四个消费方各拿到一个自己看不懂的条目。
    * 配置里出现新的死词条时由 `validatePassiveStatKeys`（DEV）点名，不靠本函数兜沉默。
    *
+   * P21-012：列表构造本体抽到 `helpers/playerStatModifiers.passiveStatModifiers`，
+   * 战斗外的属性面板用同一函数（只换条件求值器）复现本列表，杜绝口径分叉。
+   *
    * @param targetId - 可选目标敌人 ID（用于 target_hp 条件评估，AOE 场景应按每个目标传入）
    * @returns 属性修正数组（含 stat 和 value）
    */
   function getStatModifiers(targetId?: string): Array<{ stat: string; value: number }> {
-    const result: Array<{ stat: string; value: number }> = [];
-    for (const p of passives) {
-      if (p.effect.type !== 'stat_modifier') continue;
-      if (!isModifierListStatModKey(p.effect.stat)) continue;
-      if (p.effect.condition && !evaluateCondition(p.effect.condition, targetId)) continue;
-      if (p.effect.stat) {
-        // P21-005：以规范 key 下发（存档里的历史别名在此归一），消费方只认一种写法
-        result.push({ stat: normalizeStatModKey(p.effect.stat)!, value: p.effect.value });
-      }
-    }
-    return result;
+    return passiveStatModifiers(passives, evaluateCondition, targetId);
   }
 
   return {

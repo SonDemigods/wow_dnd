@@ -18,49 +18,20 @@
  * @module combat/composables/useSetBonusHooks
  */
 import { computed } from 'vue';
-import { reportUnownedSetBonusKind, type SetProgress } from '@/modules/equipment';
-import { executeSetBonus, type SetBonusIntent } from '@/modules/equipment';
+import type { SetProgress } from '@/modules/equipment';
+import type { SetBonusIntent } from '@/modules/equipment';
 import type { ResourceSystem } from '../resources';
 import { reportUnlandableResourceGrant, type IManaGrantChannel } from './helpers/resourceGrant';
+// P21-012：套装意图收集与 passive 聚合单源化，战斗内外共用同一构造函数
+import {
+  collectSetBonusIntents,
+  setPassiveModifiers,
+  setPassiveStatModifiers,
+  type SetPassiveModifiers,
+} from './helpers/playerStatModifiers';
 
 /** 套装修正系数聚合（passive 时机效果的消费接口） */
-export interface SetBonusModifiers {
-  /** 治疗效果加成（加性小数，0.10 = +10%） */
-  readonly healBonus: number;
-  /** 暴击率加成（加性小数，0.03 = +3%） */
-  readonly critBonus: number;
-  /** 魔法伤害加成（加性小数，0.05 = +5%，落地为管线阶段 1.5 的 `bonus_magic_damage_percent`） */
-  readonly magicDamageBonus: number;
-}
-
-/** 收集指定时机的所有已激活 triggerId 对应的效果意图 */
-function collectIntents(
-  activeSetBonuses: ReadonlyArray<SetProgress>,
-  source: 'on_hit' | 'on_kill' | 'on_turn_start' | 'passive',
-): SetBonusIntent[] {
-  const intents: SetBonusIntent[] = [];
-  const emit = (intent: SetBonusIntent): void => { intents.push(intent); };
-  for (const progress of activeSetBonuses) {
-    for (const tier of progress.activeTiers) {
-      for (const bonus of tier.bonuses) {
-        if (bonus.kind === 'trigger') {
-          executeSetBonus(bonus.triggerId, {
-            characterId: '',
-            piecesEquipped: progress.equippedPieces,
-            source,
-            emit,
-          });
-        } else if (bonus.kind === 'percent_stat' || bonus.kind === 'resource') {
-          // P15-213 修复：战斗侧只执行 trigger，percent_stat / resource 在此同样无归属方，
-          // 配置出现即静默失效 → 复用 equipment 侧按 setId+kind 的去重上报，使问题可观测
-          reportUnownedSetBonusKind(progress.setId, bonus.kind);
-        }
-        // kind === 'stat' 由 equipment/useSetBonus 计入 bonusStats，此处不处理
-      }
-    }
-  }
-  return intents;
-}
+export type SetBonusModifiers = SetPassiveModifiers;
 
 export function useSetBonusHooks(
   activeSetBonuses: () => ReadonlyArray<SetProgress>,
@@ -123,40 +94,27 @@ export function useSetBonusHooks(
 
   /** on_hit：玩家攻击/技能命中后触发（与资源系统 onAttack 钩子同步） */
   function onHit(rngBool: (p: number) => boolean): void {
-    const intents = collectIntents(activeSetBonuses(), 'on_hit');
-    applyResourceIntents(intents, rngBool);
+    applyResourceIntents(collectSetBonusIntents(activeSetBonuses(), 'on_hit'), rngBool);
   }
 
   /** on_kill：击杀敌人后触发（与资源系统 onKill 钩子同步） */
   function onKill(rngBool: (p: number) => boolean): void {
-    const intents = collectIntents(activeSetBonuses(), 'on_kill');
-    applyResourceIntents(intents, rngBool);
+    applyResourceIntents(collectSetBonusIntents(activeSetBonuses(), 'on_kill'), rngBool);
   }
 
   /** on_turn_start：玩家回合开始时触发（与资源系统 onTurnStart 钩子同步） */
   function onTurnStart(): void {
-    const intents = collectIntents(activeSetBonuses(), 'on_turn_start');
-    applyResourceIntents(intents, () => true);
+    applyResourceIntents(collectSetBonusIntents(activeSetBonuses(), 'on_turn_start'), () => true);
   }
 
   /** passive 修正系数聚合（computed 缓存，装备变更时自动重算） */
-  const setBonusModifiers = computed<SetBonusModifiers>(() => {
-    let healBonus = 0;
-    let critBonus = 0;
-    let magicDamageBonus = 0;
-    for (const intent of collectIntents(activeSetBonuses(), 'passive')) {
-      if (intent.kind === 'modifier') {
-        if (intent.modifier === 'heal') healBonus += intent.value;
-        else if (intent.modifier === 'crit') critBonus += intent.value;
-        else if (intent.modifier === 'magic_damage') magicDamageBonus += intent.value;
-      }
-    }
-    return { healBonus, critBonus, magicDamageBonus };
-  });
+  const setBonusModifiers = computed<SetBonusModifiers>(() => setPassiveModifiers(activeSetBonuses()));
 
   /**
    * 以 passive stat_modifier 口径返回修正条目（P14-307）
    *
+   * 改写字段与换算口径见 `playerStatModifiers.setPassiveStatModifiers`（P21-012 抽为共用函数，
+   * 战斗外的属性面板用同一函数取同一批词条）：
    * - crit → `crit_chance`（0~1 小数，如 0.03 = +3% 暴击率）。×100 换算百分点由唯一
    *   消费方 critCalc.extractCritModifiers 负责，此处不得提前放大（P16-003）
    * - magic_damage → `bonus_magic_damage_percent`（加性小数，pipeline
@@ -164,17 +122,7 @@ export function useSetBonusHooks(
    * - heal 无 stat_modifier 管线字段，由 usePlayerSkill 直接读取 setBonusModifiers
    */
   function getPassiveStatModifiers(): Array<{ stat: string; value: number }> {
-    const m = setBonusModifiers.value;
-    const result: Array<{ stat: string; value: number }> = [];
-    if (m.critBonus > 0) {
-      // P16-003 修复：原 `m.critBonus * 100` 与 critCalc 内部的 ×100 叠加成双次放大
-      // （0.03 → 300 百分点），暴击率被钳到 100% 导致每击必暴
-      result.push({ stat: 'crit_chance', value: m.critBonus });
-    }
-    if (m.magicDamageBonus > 0) {
-      result.push({ stat: 'bonus_magic_damage_percent', value: m.magicDamageBonus });
-    }
-    return result;
+    return setPassiveStatModifiers(setBonusModifiers.value);
   }
 
   return {

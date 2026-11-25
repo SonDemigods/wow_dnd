@@ -39,11 +39,33 @@ export interface PlayerCritResult {
 }
 
 /**
+ * 从 stat_modifier 列表中提取暴击率加成（百分点）
+ *
+ * `crit_chance` 的 value 是 0~1 小数（如 0.05 = +5% 暴击率），转换为百分点（+5）后
+ * 与 `attrs.critChance` 同口径相加。P21-012 起对外导出，供属性面板按来源分组算出
+ * 「被动 +8% / 天赋 +6%」这类分解说明——换算只有这一处，面板不自造第二套乘法。
+ *
+ * 非法值处理：非有限值（NaN / Infinity）逐条丢弃，与原 `extractCritModifiers` 一致。
+ */
+export function extractCritChancePoints(
+  modifiers: ReadonlyArray<StatModifierEntry> | undefined,
+): number {
+  let critChanceBonus = 0;
+  for (const m of modifiers ?? []) {
+    if (!Number.isFinite(m.value)) continue;
+    if (m.stat === STAT_MOD_KEY.CRIT_CHANCE) {
+      // value 是 0~1 小数，乘 100 转换为百分点（与 attrs.critChance 同口径）
+      critChanceBonus += m.value * 100;
+    }
+  }
+  return critChanceBonus;
+}
+
+/**
  * 从 stat_modifier 列表中提取暴击相关加成
  *
  * P3-146：将 passive 的 crit_chance / crit_damage_multiplier 转换为暴击判定可用参数。
- * - `crit_chance`：value 为 0~1 小数（如 0.05 = +5% 暴击率），转换为百分比点数（+5）
- * - `crit_damage_multiplier`：value 为 0~1 小数（如 0.5 = +50% 暴击伤害），直接作为倍率增量
+ * 暴击率部分复用 `extractCritChancePoints`，避免同一条词条有两份换算式。
  *
  * @returns { critChanceBonus, critDamageMultiplierBonus } — 暴击率百分点加成与暴击伤害倍率加成
  */
@@ -53,18 +75,12 @@ function extractCritModifiers(
   if (!modifiers || modifiers.length === 0) {
     return { critChanceBonus: 0, critDamageMultiplierBonus: 0 };
   }
-  let critChanceBonus = 0;
   let critDamageMultiplierBonus = 0;
   for (const m of modifiers) {
     if (!Number.isFinite(m.value)) continue;
-    if (m.stat === STAT_MOD_KEY.CRIT_CHANCE) {
-      // value 是 0~1 小数，乘 100 转换为百分点（与 attrs.critChance 同口径）
-      critChanceBonus += m.value * 100;
-    } else if (m.stat === STAT_MOD_KEY.CRIT_DAMAGE_MULTIPLIER) {
-      critDamageMultiplierBonus += m.value;
-    }
+    if (m.stat === STAT_MOD_KEY.CRIT_DAMAGE_MULTIPLIER) critDamageMultiplierBonus += m.value;
   }
-  return { critChanceBonus, critDamageMultiplierBonus };
+  return { critChanceBonus: extractCritChancePoints(modifiers), critDamageMultiplierBonus };
 }
 
 /**
@@ -88,6 +104,32 @@ export function resolveCritMultiplier(
 }
 
 /**
+ * 解析玩家的最终暴击率（百分点，已钳制）
+ *
+ * P21-012：原先这行算式只存在于 `rollPlayerCrit` 内部，属性面板拿不到，只能显示
+ * `attributes.critChance`（基础属性派生值），于是面板与结算分叉成两个数——
+ * 面板 18%、结算按 24% 判定，玩家据此以为天赋/被动没生效。
+ *
+ * 把它抽成导出函数后，**面板显示的数与判定用的数是同一次调用的结果**，
+ * 连 `[0, 100]` 钳制与「非有限值归 0」两条防御都不需要在展示侧重写一遍。
+ *
+ * 口径：`面板基础值 + Σ(crit_chance 词条 ×100)`，钳制 [0,100]。
+ * 战斗内传完整词条列表，战斗外面板传 `playerStatModifiers` 合成的三源列表。
+ *
+ * @param attrs - 角色属性（读取 `critChance` 百分点）
+ * @param statModifiers - 玩家的 `stat_modifier` 词条列表，可缺省（等价于只取基础值）
+ * @returns 最终暴击率百分点（0 ~ 100）
+ */
+export function resolvePlayerCritChance(
+  attrs: Pick<Attributes, 'critChance'>,
+  statModifiers?: ReadonlyArray<StatModifierEntry>,
+): number {
+  const rawChance = attrs.critChance + extractCritChancePoints(statModifiers);
+  // P14-008 修复：钳制 [0, 100]，防止 NaN/负值传入 rng.bool
+  return Math.max(0, Math.min(100, Number.isFinite(rawChance) ? rawChance : 0));
+}
+
+/**
  * 玩家暴击判定
  *
  * 内部将角色 attrs.critChance（百分比，如 5 表示 5%）归一化为 0~1 小数后调用 rng.bool。
@@ -105,11 +147,7 @@ export function rollPlayerCrit(
   rng: Rng = defaultRng,
   statModifiers?: ReadonlyArray<StatModifierEntry>,
 ): PlayerCritResult {
-  const { critChanceBonus } = extractCritModifiers(statModifiers);
-  // P14-008 修复：critChance 钳制 [0, 100]，防止 NaN/负值传入 rng.bool
-  const rawChance = attrs.critChance + critChanceBonus;
-  const critChance = Math.max(0, Math.min(100, Number.isFinite(rawChance) ? rawChance : 0)) / 100;
-  const isCrit = rng.bool(critChance);
+  const isCrit = rng.bool(resolvePlayerCritChance(attrs, statModifiers) / 100);
   // P14-008 修复：暴击倍率上限钳制，防止极端 crit_damage_multiplier 叠加导致一击必杀
   return { isCrit, multiplier: resolveCritMultiplier(isCrit, statModifiers) };
 }
