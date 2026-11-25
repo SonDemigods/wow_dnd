@@ -18,6 +18,7 @@ import {
   passiveStatModifiers,
   playerStatModifierGroups,
   playerStatModifiers,
+  resolvePlayerHealBonusPercent,
   setPassiveModifiers,
   setPassiveStatModifiers,
 } from '@/modules/combat/composables/helpers/playerStatModifiers';
@@ -256,5 +257,37 @@ describe('面板暴击率与战斗结算同源（P21-012 回归闸）', () => {
     expect(resolvePlayerCritChance(makeAttrs(18), [
       { stat: STAT_MOD_KEY.CRIT_CHANCE, value: Number.NaN },
     ])).toBe(18);
+  });
+});
+
+describe('resolvePlayerHealBonusPercent 治疗乘区三源合计（P21-059）', () => {
+  it('面板 + 词条（×100）+ 套装（加性小数 ×100）三项相加，与两处结算式逐字同式', () => {
+    expect(resolvePlayerHealBonusPercent(
+      { healBonus: 12 },
+      [{ stat: STAT_MOD_KEY.HEAL_BONUS_MULTIPLIER, value: 0.15 }],
+      0.1,
+    )).toBeCloseTo(12 + 15 + 10, 10);
+  });
+
+  it('套装参数缺省为 0；非治疗词条与其他乘区词条一律不计入', () => {
+    expect(resolvePlayerHealBonusPercent({ healBonus: 12 }, [
+      { stat: STAT_MOD_KEY.HEAL_BONUS_MULTIPLIER, value: 0.15 },
+      { stat: STAT_MOD_KEY.CRIT_CHANCE, value: 0.05 },
+      { stat: STAT_MOD_KEY.DODGE_CHANCE, value: 0.1 },
+    ])).toBeCloseTo(27, 10);
+    expect(resolvePlayerHealBonusPercent({ healBonus: 12 })).toBe(12);
+  });
+
+  it('不做上限钳制：治疗乘区本就没有上限，除法（HEAL_BONUS_DIVISOR）留在调用方', () => {
+    expect(resolvePlayerHealBonusPercent(
+      { healBonus: 90 },
+      [{ stat: STAT_MOD_KEY.HEAL_BONUS_MULTIPLIER, value: 0.5 }],
+      0.2,
+    )).toBeCloseTo(160, 10);
+  });
+
+  it('面板值或套装加成为非有限值时逐源归 0，不把治疗量污染成 NaN', () => {
+    expect(resolvePlayerHealBonusPercent({ healBonus: Number.NaN }, [], 0.1)).toBe(10);
+    expect(resolvePlayerHealBonusPercent({ healBonus: 12 }, [], Number.NaN)).toBe(12);
   });
 });

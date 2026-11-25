@@ -32,7 +32,8 @@ import {
 } from '../effects';
 import { rollPlayerCrit } from './helpers/critCalc';
 // P21-005：被动治疗加成词条（heal_bonus_multiplier）并入治疗乘区
-import { extractHealBonusPoints } from '../effects';
+// P21-059：三项合计（面板 + 套装 + 词条）改走与属性面板同一个共用函数
+import { resolvePlayerHealBonusPercent } from './helpers/playerStatModifiers';
 // P14-010 修复：使用共享资源检查/消耗辅助函数，消除与 combat/store.ts 的重复实现
 import { hasEnoughSkillResource, consumeSkillResourceBySystems } from '../resources';
 // P15-411 修复：施放前向 skill 层注入资源判定，使 canCastSkill 的资源校验不再是生产死分支
@@ -784,19 +785,21 @@ export function usePlayerSkill(
         ...(ctx.talent.statModifiers ?? []),
         ...setBonusHooks?.getPassiveStatModifiers() ?? [],
       ];
-      const healBonus = ctx.character.attributes.healBonus ?? 0;
-      // P14-307：套装治疗加成（加性小数 0.10 = +10%，转换为百分点与 healBonus 同口径）
-      const setHealBonus = (setBonusHooks?.setBonusModifiers.value.healBonus ?? 0) * 100;
-      // P21-005：被动治疗加成词条（heal_bonus_multiplier，牧师「信仰」+15%）
-      // 换算与套装侧同口径（×100 转百分点），三者并入同一治疗乘区，修复前该词条零消费方
-      const passiveHealBonus = extractHealBonusPoints(statModifiers);
+      // P14-307 / P21-005 / P21-059：治疗乘区三源合计（面板 healBonus + 套装 heal
+      // 加性小数 + heal_bonus_multiplier 词条），式子收在 resolvePlayerHealBonusPercent
+      // 单点，属性面板显示的就是这里的返回值，不再有第二份写法
+      const healBonusPercent = resolvePlayerHealBonusPercent(
+        ctx.character.attributes,
+        statModifiers,
+        setBonusHooks?.setBonusModifiers.value.healBonus ?? 0,
+      );
       const { isCrit: healCrit, multiplier: healCritMultiplier } = rollPlayerCrit(ctx.character.attributes, undefined, statModifiers);
       // T1-1（升级方案）：回退 P4-017 —— 治疗不再吃天赋伤害倍率，
       // 治疗加成走 healing_multiplier 专乘区（castSkill 的 health_restore 分支已应用）；
       // P12-006：形态 damageMultiplier 仍对治疗生效（德鲁伊树形态）
       const formDmgMult = ctx.form.damageMultiplier;
       const preHeal = Math.floor(result.heal * formDmgMult);
-      const finalHeal = Math.floor(preHeal * (1 + (healBonus + setHealBonus + passiveHealBonus) / HEAL_BONUS_DIVISOR) * healCritMultiplier);
+      const finalHeal = Math.floor(preHeal * (1 + healBonusPercent / HEAL_BONUS_DIVISOR) * healCritMultiplier);
       // mana_restore 的 MP 已在 castSkill 中恢复，此处仅对 health_restore 调用 receiveHeal
       if (!isManaRestore) {
         ctx.character.receiveHeal(finalHeal);

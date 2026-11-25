@@ -17,6 +17,28 @@ import type { StatModifierEntry } from '../../effects/pipeline';
 import { extractDodgeChancePoints } from '../../effects/statModifierKeys';
 
 /**
+ * 合成玩家的闪避率（百分点，已钳制到 [0, 100]）
+ *
+ * P21-059：属性面板此前只能显示 `attrs.dodgeChance`（dex 派生），被动
+ * 「闪避率 +10% / +12% / +15%」不进面板——与本模块存在的理由（把这些词条接进结算）
+ * 正好是同一件事的另一面。把百分点版本导出后，面板显示的就是判定用的那个数，
+ * 且不必对概率做 `× 100` 反算（`29 / 100 = 0.29`，而 `0.29 × 100` 落到
+ * 28.999999999999996，向下取整就少一个百分点），展示侧因此无需自造取整规则来对抗浮点尾数。
+ *
+ * @param attrs - 角色属性（读取百分点口径的 `dodgeChance`）
+ * @param statModifiers - 被动 / 天赋 / 套装合并后的 `stat_modifier` 列表，可缺省
+ * @returns 闪避率百分点（0 ~ 100）
+ */
+export function resolvePlayerDodgeChancePoints(
+  attrs: Pick<Attributes, 'dodgeChance'>,
+  statModifiers?: ReadonlyArray<StatModifierEntry>,
+): number {
+  const base = Number.isFinite(attrs.dodgeChance) ? attrs.dodgeChance : 0;
+  const points = base + extractDodgeChancePoints(statModifiers);
+  return Math.max(0, Math.min(100, points));
+}
+
+/**
  * 合成玩家本次受击的闪避概率
  *
  * 钳制到 [0,1]（P14-008 同族判据）：面板值与词条叠加后理论上可越界，
@@ -30,7 +52,5 @@ export function resolvePlayerDodgeChance(
   attrs: Attributes,
   statModifiers?: ReadonlyArray<StatModifierEntry>,
 ): number {
-  const base = Number.isFinite(attrs.dodgeChance) ? attrs.dodgeChance : 0;
-  const points = base + extractDodgeChancePoints(statModifiers);
-  return Math.max(0, Math.min(1, points / 100));
+  return resolvePlayerDodgeChancePoints(attrs, statModifiers) / 100;
 }

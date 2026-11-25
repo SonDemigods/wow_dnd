@@ -22,11 +22,11 @@
  *
  * @module combat/composables/helpers/playerStatModifiers
  */
-import type { PassiveSkill } from '@/modules/character';
+import type { Attributes, PassiveSkill } from '@/modules/character';
 import { reportUnownedSetBonusKind, type SetProgress } from '@/modules/equipment/setService';
 import { executeSetBonus, type SetBonusIntent, type SetBonusSource } from '@/modules/equipment/setBonusRegistry';
 import type { StatModifierEntry } from '../../effects/pipeline';
-import { isModifierListStatModKey, normalizeStatModKey } from '../../effects/statModifierKeys';
+import { extractHealBonusPoints, isModifierListStatModKey, normalizeStatModKey } from '../../effects/statModifierKeys';
 
 // ==================== 被动条件求值 ====================
 
@@ -284,4 +284,44 @@ export function flattenStatModifierGroups(groups: PlayerStatModifierGroups): Sta
  */
 export function playerStatModifiers(sources: PlayerStatModifierSources): StatModifierEntry[] {
   return flattenStatModifierGroups(playerStatModifierGroups(sources));
+}
+
+// ==================== 治疗乘区合成（P21-059） ====================
+
+/**
+ * 合成玩家的治疗加成合计（百分点）
+ *
+ * 治疗乘区在库里由**三个来源**汇入同一个百分点口径：
+ *
+ * | 来源 | 口径 | 取法 |
+ * |------|------|------|
+ * | 面板基础值 | 百分点（wis/cha 派生） | `attrs.healBonus` |
+ * | 已穿套装 | 加性小数（0.10 = +10%） | `setPassiveModifiers(...).healBonus`，本函数内 ×100 |
+ * | 被动 / 天赋词条 | 0~1 小数 | `extractHealBonusPoints`（×100 单点在 `statModifierKeys`） |
+ *
+ * P21-005 接线后这条算式在 `usePlayerSkill`（治疗技能）与 `usePlayerItem`（恢复物品，
+ * 经 `computeItemHeal` 透传）各写了一份；属性面板要显示同一口径就是第三份。
+ * 收成一个函数后三处调用同一式，展示侧不再自造乘法。
+ *
+ * 返回的是**未钳制的百分点合计**（与两处既有结算式逐字一致：治疗乘区没有上限，
+ * `HEAL_BONUS_DIVISOR` 的除法留在调用方，因为恢复量与技能治疗量的公式不同）。
+ * 非有限值逐源归 0——既有写法在 `healBonus` 为 NaN 时会把治疗量整体污染成 NaN，
+ * 现网无该取值路径，此处只是把防御收回单点。
+ *
+ * 不含的两项（不是遗漏）：① 治疗**暴击倍率**（`healCritMultiplier`）是独立乘区，
+ * 不属于「治疗加成」；② 德鲁伊形态 `damageMultiplier` 是战斗态乘区。两者都不进面板。
+ *
+ * @param attrs - 角色属性（读取 `healBonus` 百分点）
+ * @param statModifiers - 被动 / 天赋词条列表（套装 heal 不走词条，见 `setHealBonusRatio`）
+ * @param setHealBonusRatio - 套装 `passive` 的治疗加成（加性小数，缺省 0）
+ * @returns 治疗加成合计（百分点）
+ */
+export function resolvePlayerHealBonusPercent(
+  attrs: Pick<Attributes, 'healBonus'>,
+  statModifiers?: ReadonlyArray<StatModifierEntry>,
+  setHealBonusRatio = 0,
+): number {
+  const base = Number.isFinite(attrs.healBonus) ? attrs.healBonus : 0;
+  const setPoints = Number.isFinite(setHealBonusRatio) ? setHealBonusRatio * 100 : 0;
+  return base + setPoints + extractHealBonusPoints(statModifiers);
 }

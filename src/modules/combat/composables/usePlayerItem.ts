@@ -17,7 +17,8 @@ import {
   createEmptyContainer,
   type DamageType,
 } from '../effects';
-import { extractHealBonusPoints } from '../effects'; // P21-005：被动治疗加成词条
+// P21-005：被动治疗加成词条并入治疗乘区；P21-059 起三源合计改走与属性面板同一个共用函数
+import { resolvePlayerHealBonusPercent } from './helpers/playerStatModifiers';
 import { rollPlayerCrit } from './helpers/critCalc';
 import { resolveCombatOutcome } from '../service';
 import { hasCapability } from '@/modules/item/capabilityRegistry';
@@ -106,13 +107,14 @@ export function usePlayerItem(
     // P20-017 修复：套装治疗加成（加性小数 0.10 = +10%，转百分点与面板 healBonus 同口径，
     // 取值口径照抄 usePlayerSkill 的 `setHealBonus`）随调用下发给背包侧，
     // 使「实际入血量」与本地事件量/返回值同源；否则背包侧算不出同一套公式。
-    const healBonus = ctx.character.attributes.healBonus ?? 0;
-    const setHealBonus = (setBonusHooks?.setBonusModifiers.value.healBonus ?? 0) * 100;
-    // P21-005：被动治疗加成词条（heal_bonus_multiplier）同区并入，
-    // 与 usePlayerSkill 治疗分支同一口径；不传 targetId——恢复型物品不构成指向性命中，
+    // P21-059：治疗乘区三源合计（面板 + 套装 + 词条）走单源函数，与 usePlayerSkill
+    // 治疗分支、属性面板同一个式。不传 targetId——恢复型物品不构成指向性命中，
     // 含 target_hp 条件的词条本就不该在此生效
-    const passiveHealBonus = extractHealBonusPoints(passive.getStatModifiers());
-    const healBonusPercent = healBonus + setHealBonus + passiveHealBonus;
+    const healBonusPercent = resolvePlayerHealBonusPercent(
+      ctx.character.attributes,
+      passive.getStatModifiers(),
+      setBonusHooks?.setBonusModifiers.value.healBonus ?? 0,
+    );
     let consumed: boolean;
     if (index !== undefined && index >= 0) {
       consumed = await ctx.inventory.useItemByIndex(index, healBonusPercent);
