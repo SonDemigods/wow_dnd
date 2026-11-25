@@ -56,18 +56,18 @@
             <div class="secondary-value">{{ critChance }}<span class="pct-suffix">%</span></div>
           </div>
         </div>
-        <div class="secondary-item dodge">
+        <div class="secondary-item dodge" :title="dodgeTooltip">
           <BaseIcon name="dodge" gradient="dodge" :size="14" />
           <div class="secondary-info">
             <div class="secondary-label">闪避率</div>
-            <div class="secondary-value">{{ attributes.dodgeChance }}<span class="pct-suffix">%</span></div>
+            <div class="secondary-value">{{ dodgeChance }}<span class="pct-suffix">%</span></div>
           </div>
         </div>
-        <div class="secondary-item heal">
+        <div class="secondary-item heal" :title="healTooltip">
           <BaseIcon name="healing" gradient="heal" :size="14" />
           <div class="secondary-info">
             <div class="secondary-label">治疗增效</div>
-            <div class="secondary-value">{{ attributes.healBonus }}<span class="pct-suffix">%</span></div>
+            <div class="secondary-value">{{ healBonus }}<span class="pct-suffix">%</span></div>
           </div>
         </div>
       </div>
@@ -93,10 +93,12 @@
  * @description 展示角色基本信息（头像/名/等级/阵营种族职业 Tag）与次级属性网格。
  *              资源条（HP/MP/经验）已删除——与 GameMain 顶部 HUD 重复。
  *
- *              P21-012：暴击率不再直接显示 `attributes.critChance`（只由基础属性派生），
- *              改为与战斗结算同源的 `resolvePlayerCritChance`——面板显示的数就是
- *              `rollPlayerCrit` 判定用的数，职业被动 / 已选天赋 / 已穿套装三类词条
- *              不再只进结算不进面板。悬浮提示给出各来源的贡献值。
+ *              P21-012 / P21-059：次级属性里的暴击率、闪避率、治疗增效不再直接显示
+ *              `attributes.*`（只由主属性派生），改为各走战斗结算的同一个合成函数
+ *              （`resolvePlayerCritChance` / `resolvePlayerDodgeChancePoints` /
+ *              `resolvePlayerHealBonusPercent`）——面板显示的数就是判定与结算用的数，
+ *              职业被动 / 已选天赋 / 已穿套装三类词条不再只进结算不进面板。
+ *              三项均带悬浮提示，给出各来源的贡献值。
  */
 import { computed, onMounted, ref } from 'vue';
 import { useCharacterStore } from '@/modules/character';
@@ -106,8 +108,16 @@ import { useBaseStore } from '@/modules/base';
 import { useEquipmentStore } from '@/modules/equipment';
 import { configCache } from '@/modules/config';
 import { ResourceSystemFactory } from '@/modules/combat/resources';
-import { playerStatModifierGroups, flattenStatModifierGroups } from '@/modules/combat/composables/helpers/playerStatModifiers';
+import {
+  flattenStatModifierGroups,
+  playerStatModifierGroups,
+  resolvePlayerHealBonusPercent,
+  setPassiveModifiers,
+} from '@/modules/combat/composables/helpers/playerStatModifiers';
 import { extractCritChancePoints, resolvePlayerCritChance } from '@/modules/combat/composables/helpers/critCalc';
+import { resolvePlayerDodgeChancePoints } from '@/modules/combat/composables/helpers/dodgeCalc';
+// 深路径 import：不经 `effects` 桶文件，避免把整个效果层拉进面板的依赖图
+import { extractDodgeChancePoints, extractHealBonusPoints } from '@/modules/combat/effects/statModifierKeys';
 import { errorHandler } from '@/services/ErrorHandler';
 import { useToast } from '@/composables/useToast';
 import Tag from '../../common/Tag.vue';
@@ -143,36 +153,76 @@ const statModifierGroups = computed(() => playerStatModifierGroups({
   },
 }));
 
+/** 词条扁平列表（顺序：被动 → 天赋 → 套装，由共用函数负责） */
+const statModifiers = computed(() => flattenStatModifierGroups(statModifierGroups.value));
+
+/** 套装 `passive` 聚合：治疗加成只在这里拿得到（它不进 `stat_modifier` 词条） */
+const setAggregates = computed(() => setPassiveModifiers(equipmentStore.activeSetBonuses));
+
 /**
- * 面板暴击率 = 战斗结算的暴击率
+ * 展示侧取整统一用四舍五入
  *
- * 取整口径沿用基础属性侧的向下取整（`calculateCritChance` 亦为 `Math.floor`）：
- * 词条换算出来的百分点是浮点乘积（0.08 × 100 = 8.000000000000002），
- * 不取整会把浮点尾数直接印到界面上。钳制 [0,100] 由 `resolvePlayerCritChance` 负责，
- * 展示侧不重写。
+ * 三个来源都是整数百分点（基础值由 `Math.floor` 派生，词条与套装配置都是两位小数×100），
+ * 但 `0.29 × 100 = 28.999999999999996` 这类浮点尾数用向下取整会少显示一个百分点，
+ * 而钳制（`[0,100]` / 治疗乘区无上限）由各自的同源函数负责，此处只做显示格式化。
  */
-const critChance = computed(() =>
-  Math.floor(resolvePlayerCritChance(attributes.value, flattenStatModifierGroups(statModifierGroups.value))),
-);
+
+/** 面板暴击率 = 战斗结算的暴击率（同一个 `resolvePlayerCritChance`） */
+const critChance = computed(() => Math.round(resolvePlayerCritChance(attributes.value, statModifiers.value)));
+
+/** 面板闪避率 = 受击判定的闪避率（P21-059，同一个 `resolvePlayerDodgeChancePoints`） */
+const dodgeChance = computed(() => Math.round(resolvePlayerDodgeChancePoints(attributes.value, statModifiers.value)));
+
+/** 面板治疗增效 = 治疗量乘区（P21-059，同一个 `resolvePlayerHealBonusPercent`） */
+const healBonus = computed(() => Math.round(
+  resolvePlayerHealBonusPercent(attributes.value, statModifiers.value, setAggregates.value.healBonus),
+));
 
 /** 百分点文案（去掉浮点尾数，如 8.000000000000002 → 8） */
 function pointsText(points: number): string {
   return String(Math.round(points * 100) / 100);
 }
 
-/** 暴击率来源分解（悬浮提示）：只列非零来源，合计不做第二次加法 */
-const critTooltip = computed(() => {
-  const groups = statModifierGroups.value;
-  const parts = [`基础 ${attributes.value.critChance}%`];
-  const contributed: Array<[string, number]> = [
-    ['被动', extractCritChancePoints(groups.passive)],
-    ['天赋', extractCritChancePoints(groups.talent)],
-    ['套装', extractCritChancePoints(groups.set)],
-  ];
+/**
+ * 来源分解提示：只列非零来源
+ *
+ * 合计行刻意不写——把「基础 + 各来源」再自己加一遍就等于在展示侧复制一次合成算式，
+ * 那正是本文件要消灭的东西。合计只由同源函数产出。
+ */
+function sourceTooltip(title: string, base: number, contributed: Array<[string, number]>): string {
+  const parts = [`基础 ${base}%`];
   for (const [label, points] of contributed) {
     if (points !== 0) parts.push(`${label} +${pointsText(points)}%`);
   }
-  return `暴击率（与战斗结算同源）：${parts.join(' ｜ ')}`;
+  return `${title}：${parts.join(' ｜ ')}`;
+}
+
+const critTooltip = computed(() => {
+  const g = statModifierGroups.value;
+  return sourceTooltip('暴击率（与战斗结算同源）', attributes.value.critChance, [
+    ['被动', extractCritChancePoints(g.passive)],
+    ['天赋', extractCritChancePoints(g.talent)],
+    ['套装', extractCritChancePoints(g.set)],
+  ]);
+});
+
+const dodgeTooltip = computed(() => {
+  const g = statModifierGroups.value;
+  return sourceTooltip('闪避率（与受击判定同源）', attributes.value.dodgeChance, [
+    ['被动', extractDodgeChancePoints(g.passive)],
+    ['天赋', extractDodgeChancePoints(g.talent)],
+    ['套装', extractDodgeChancePoints(g.set)],
+  ]);
+});
+
+/** 治疗加成三源：面板 / 词条 / 套装（套装是加性小数，×100 与同源函数同式） */
+const healTooltip = computed(() => {
+  const g = statModifierGroups.value;
+  return sourceTooltip('治疗增效（与治疗量乘区同源）', attributes.value.healBonus, [
+    ['被动', extractHealBonusPoints(g.passive)],
+    ['天赋', extractHealBonusPoints(g.talent)],
+    ['套装', setAggregates.value.healBonus * 100],
+  ]);
 });
 
 const factions = computed(() => baseStore.factions);

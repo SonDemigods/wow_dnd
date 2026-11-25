@@ -1,8 +1,8 @@
 /**
- * @fileoverview CharacterOverview 角色概览面板组件单元测试（P21-012）
+ * @fileoverview CharacterOverview 角色概览面板组件单元测试（P21-012 / P21-059）
  *
- * 覆盖 P21-012 的展示侧接线：暴击率不再直接显示 `attributes.critChance`，而是走
- * `resolvePlayerCritChance(面板属性, 战斗外三源词条)`——即战斗结算用的同一个函数。
+ * 覆盖展示侧接线：暴击率（P21-012）、闪避率与治疗增效（P21-059）不再直接显示
+ * `attributes.*`，而是各走战斗结算的同一个合成函数。
  * 本文件是这条链路唯一的「组件级」证据：单元层只证明函数同源，这里证明面板**读对了 store**
  * （被动来自 configCache、天赋来自 talentStore、套装来自 equipmentStore）并渲染出合计值。
  *
@@ -70,14 +70,19 @@ function buildCharacter(): Character {
 
 /** 一条常驻暴击词条（与 config_class_passives.ts 的法师/猎手/恶魔猎手同形态） */
 function critPassive(value: number) {
+  return statPassive('crit_chance', value, 'test_crit_passive');
+}
+
+/** 一条常驻属性词条（P21-059 用闪避与治疗两档验证面板三项同源） */
+function statPassive(stat: string, value: number, id: string) {
   return {
-    id: 'test_crit_passive',
-    name: '测试暴击被动',
+    id,
+    name: `测试_${stat}`,
     description: '',
     icon: 'icon',
     classId: 'warrior',
     trigger: 'passive',
-    effect: { type: 'stat_modifier', target: 'self', stat: 'crit_chance', value },
+    effect: { type: 'stat_modifier', target: 'self', stat, value },
   };
 }
 
@@ -129,5 +134,47 @@ describe('CharacterOverview 概览面板暴击率同源（P21-012）', () => {
     const { wrapper, characterStore } = await mountPanel();
     expect(wrapper.find('.secondary-item.crit .secondary-value').text())
       .toBe(`${characterStore.attributes.critChance}%`);
+  });
+
+  it('闪避率与治疗增效一并计入词条（P21-059），三项共用同一批三源词条', async () => {
+    passiveHolder.passives = [
+      statPassive('dodge_chance', 0.1, 'test_dodge'),
+      statPassive('heal_bonus_multiplier', 0.15, 'test_heal'),
+      // 暴击词条同时在场，验证三项互不串台
+      critPassive(0.05),
+    ];
+    const { wrapper, characterStore } = await mountPanel();
+
+    expect(wrapper.find('.secondary-item.dodge .secondary-value').text())
+      .toBe(`${characterStore.attributes.dodgeChance + 10}%`);
+    expect(wrapper.find('.secondary-item.heal .secondary-value').text())
+      .toBe(`${characterStore.attributes.healBonus + 15}%`);
+    expect(wrapper.find('.secondary-item.crit .secondary-value').text())
+      .toBe(`${characterStore.attributes.critChance + 5}%`);
+
+    const dodgeTip = wrapper.find('.secondary-item.dodge').attributes('title');
+    expect(dodgeTip).toContain('与受击判定同源');
+    expect(dodgeTip).toContain('被动 +10%');
+    expect(dodgeTip).not.toContain('治疗');
+
+    const healTip = wrapper.find('.secondary-item.heal').attributes('title');
+    expect(healTip).toContain('与治疗量乘区同源');
+    expect(healTip).toContain('被动 +15%');
+  });
+
+  it('目标血量类条件词条不计入面板（战斗外无目标，与战斗内同口径）', async () => {
+    passiveHolder.passives = [{
+      id: 'test_cond_dodge',
+      name: '测试条件闪避',
+      description: '',
+      icon: 'icon',
+      classId: 'warrior',
+      trigger: 'passive',
+      effect: { type: 'stat_modifier', target: 'self', stat: 'dodge_chance', value: 0.15, condition: 'target_hp < 0.2' },
+    }];
+    const { wrapper, characterStore } = await mountPanel();
+
+    expect(wrapper.find('.secondary-item.dodge .secondary-value').text())
+      .toBe(`${characterStore.attributes.dodgeChance}%`);
   });
 });
