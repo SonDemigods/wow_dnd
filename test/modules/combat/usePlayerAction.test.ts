@@ -1960,7 +1960,7 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       expect(result.message).toContain('卷轴');
     });
 
-    it('handleLoot 中 itemInfo.name 为空时记录日志回退为 itemId', () => {
+    it('handleLoot 中 itemInfo.name 为空时日志兜底「未知物品」，不回显英文 itemId', () => {
       // 覆盖 usePlayerAction.ts 第 973 行：itemInfo?.name || drop.itemId 的 falsy 路径
       const enemy = makeEnemy({
         id: 'e1', name: '史莱姆',
@@ -1975,10 +1975,10 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
 
       action.handleLoot(enemy);
 
-      // 冒险日志记录中应回退使用 drop.itemId
+      // 冒险日志回退中文兜底，不回显英文 itemId
       expect(logStoreMock.addLogEntry).toHaveBeenCalledWith(expect.objectContaining({
         type: 'item',
-        message: expect.stringContaining('mat1'),
+        message: expect.stringContaining('未知物品'),
       }));
     });
   });

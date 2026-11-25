@@ -53,7 +53,7 @@ export const BOSSES: BossTemplate[] = [
     intro: { effect: 'flame', lines: ['幼龙拦住了去路！', '它的双翼遮蔽了天空...'], duration: 2000 },
     drops: [
       { itemId: 'dragon_scale', minAmount: 1, maxAmount: 2, dropRate: 1.0 },
-      { itemId: 'mithril_sword', minAmount: 1, maxAmount: 1, dropRate: 0.15 },
+      { itemId: 'steel_sword', minAmount: 1, maxAmount: 1, dropRate: 0.15 },
       { itemId: 'large_health_potion', minAmount: 1, maxAmount: 2, dropRate: 0.5 },
     ]
   },
@@ -142,7 +142,7 @@ export const BOSSES: BossTemplate[] = [
     intro: { effect: 'darken', lines: ['亡灵骑士缓缓拔出咒文剑...', '冰冷的死亡气息笼罩了战场'], duration: 2200 },
     drops: [
       { itemId: 'primal_earth', minAmount: 1, maxAmount: 2, dropRate: 1.0 },
-      { itemId: 'rune_carved_sword', minAmount: 1, maxAmount: 1, dropRate: 0.15 },
+      { itemId: 'knight_longsword', minAmount: 1, maxAmount: 1, dropRate: 0.15 },
       { itemId: 'large_health_potion', minAmount: 1, maxAmount: 2, dropRate: 0.5 },
     ]
   },
@@ -488,7 +488,7 @@ export const BOSSES: BossTemplate[] = [
     intro: { effect: 'lightning', lines: ['亡者领主端坐于枯骨王座...', '它的目光穿透了你的灵魂！'], duration: 2800 },
     drops: [
       { itemId: 'void_crystal', minAmount: 1, maxAmount: 2, dropRate: 1.0 },
-      { itemId: 'rune_carved_sword', minAmount: 1, maxAmount: 1, dropRate: 0.15 },
+      { itemId: 'ashkandi', minAmount: 1, maxAmount: 1, dropRate: 0.15 },
       { itemId: 'super_health_potion', minAmount: 2, maxAmount: 3, dropRate: 0.60 },
     ]
   },

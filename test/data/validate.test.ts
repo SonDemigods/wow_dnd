@@ -9,7 +9,7 @@
  * 2. validateItemSets —— 套装 ID 唯一性 + parts 槽位不重复 + bonusTiers 门槛严格递增（P15-219）
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { validateLocationData, validateQuestData, validateItemSets, validateItemRefs, validateTalentAndClassRefs, validateQuestLocationRefs, validateSpecialActionSkillCost, validateEnemyDamageCoefficients, validateNumericBands, validateBossMechanicTypes, validateBossPhasesOrder } from '@/data/validate';
+import { validateLocationData, validateQuestData, validateItemSets, validateItemRefs, validateTalentAndClassRefs, validateQuestLocationRefs, validateSpecialActionSkillCost, validateEnemyDamageCoefficients, validateNumericBands, validateBossMechanicTypes, validateBossPhasesOrder, validateBossDropLevels } from '@/data/validate';
 import { TALENT_EFFECT_TYPES } from '@/modules/character/talents/types';
 import { MONSTER_ABILITIES } from '@/data/config_skills';
 import type { Skill } from '@/modules/skill/types';
@@ -19,6 +19,7 @@ import { MOBS } from '@/data/config_mobs';
 import { BOSSES } from '@/data/config_bosses';
 import { QUESTS } from '@/data/config_quests';
 import { LOOT_ITEMS } from '@/data/config_items';
+import { EQUIPMENT_ITEMS } from '@/data/config_equipment_items';
 import { SET_DEFINITIONS } from '@/data/config_set_definitions';
 
 // P21-010：召唤 / 解散这类特殊动作技能自身不定价（价格由宠物表 cost 单源决定），
@@ -949,6 +950,79 @@ describe('validateBossPhasesOrder 基础阶段死配置判据（P21-048）', () 
     expect(messages).not.toContain('基础阶段');
     errSpy.mockRestore();
     logSpy.mockRestore();
+  });
+});
+
+// ============================================================================
+// 2026-11-25 口径：装备掉落等级只跟地图等级绑定 —— Boss 固定掉落不得越出出现地图等级
+// ============================================================================
+
+describe('validateBossDropLevels Boss 掉落装备不得高出地图最高等级', () => {
+  it('真实配置：全部 Boss 的掉落装备都在其出现地图的等级带内', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const count = validateBossDropLevels();
+      expect(count).toBeGreaterThan(0);
+      expect(errSpy).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
+  it('低级图散布 Boss 掉出高出地图等级的装备会被点名（回归防线：幼龙 lr10 秘银之刃挂进 [1,5] 赤岩谷）', () => {
+    // Arrange：合成「只出现在 [1,2] 地点、掉 lr10 装备」的 Boss（形状够用即可，校验只读三个字段）
+    const probeBoss = {
+      id: '__probe_over_level_boss', name: '测试越级掉落',
+      drops: [{ itemId: 'mithril_sword', minAmount: 1, maxAmount: 1, dropRate: 1.0 }],
+    } as unknown as (typeof BOSSES)[number];
+    const probeLoc = {
+      id: '__probe_low_level_loc', name: '测试低图', levelRange: [1, 2], bosses: ['__probe_over_level_boss'],
+    } as unknown as (typeof LOCATIONS)[number];
+    const mithril = EQUIPMENT_ITEMS.find(e => e.id === 'mithril_sword');
+    expect(mithril?.levelRequirement).toBe(10); // 前提：夹具依赖穿戴等级 10
+    BOSSES.push(probeBoss);
+    LOCATIONS.push(probeLoc);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      // Act
+      validateBossDropLevels();
+      // Assert：越级掉落被点名（同掉落的反向容差判定见真实配置用例）
+      const messages = errSpy.mock.calls.map(c => String(c[0])).join('\n');
+      expect(messages).toContain('__probe_over_level_boss');
+      expect(messages).toContain('mithril_sword');
+    } finally {
+      BOSSES.splice(BOSSES.length - 1, 1);
+      LOCATIONS.splice(LOCATIONS.length - 1, 1);
+      errSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
+  it('非装备掉落（材料/消耗品）不参与装备掉落等级口径', () => {
+    const probeBoss = {
+      id: '__probe_non_equip_boss', name: '测试非装备掉落',
+      drops: [{ itemId: 'small_health_potion', minAmount: 1, maxAmount: 1, dropRate: 1.0 }],
+    } as unknown as (typeof BOSSES)[number];
+    const probeLoc = {
+      id: '__probe_non_equip_loc', name: '测试小图', levelRange: [1, 2], bosses: ['__probe_non_equip_boss'],
+    } as unknown as (typeof LOCATIONS)[number];
+    BOSSES.push(probeBoss);
+    LOCATIONS.push(probeLoc);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      validateBossDropLevels();
+      const messages = errSpy.mock.calls.map(c => String(c[0])).join('\n');
+      expect(messages).not.toContain('__probe_non_equip_boss');
+    } finally {
+      BOSSES.splice(BOSSES.length - 1, 1);
+      LOCATIONS.splice(LOCATIONS.length - 1, 1);
+      errSpy.mockRestore();
+      logSpy.mockRestore();
+    }
   });
 });
 

@@ -157,7 +157,8 @@ export function useLootHandler(
     if (itemInfo) {
       // P2-2：检查 addItem 返回值，背包满时提示玩家
       const actualAmount = ctx.inventory.addItem(itemId, amount);
-      const itemName = itemInfo.name || itemId;
+      // 兜底不回显物品 ID（英文内部键不得进玩家日志）
+      const itemName = itemInfo.name || '未知物品';
 
       // BIZ-11：使用物品名称而非 itemId，与冒险日志保持一致
       // P20-030：一件也没入包时不再写「获得物品 x0！」
@@ -239,12 +240,15 @@ export function useLootHandler(
   }
 
   /**
-   * P21-013 / 015：入袋前门禁 —— 玩家当前穿不上的装备不进背包
+   * P21-013 / 015：入袋前门禁 —— 本职业永久穿不上的装备不进背包
    *
    * 判据走 `equipment.checkEquipWearable` 单源，与穿戴门禁、区域取池三处同口径。
-   * 修复前的两条缺口：① Boss inline `drops` 完全不读 `levelRequirement`，Lv1 玩家
-   * 每场 15% 拿到需 Lv10 的 `mithril_sword`（占一个不可堆叠背包格、点穿戴被拒）；
-   * ② 套装件带 `classRestriction` 却进任何职业的掉落池。
+   *
+   * 口径（2026-11-25 决策）：**掉落等级只跟地图等级绑定，与角色等级无关**，
+   * 故本门禁刻意只判职业、不传 `level`。玩家越级挑战高级区域时掉到高出自己穿戴
+   * 等级的装备是越级收益（留着等升级或卖店），穿戴侧仍会逐条拒绝并回传中文原因。
+   * 保留的部分：职业限制（全库 221 件带 `classRestriction`）——猎人拿战士套装件
+   * 在任何等级都穿不上，属纯垃圾而非收益。
    *
    * 门禁在**掷骰之后**生效：被挡下的掉落不产生任何玩家可见声明（与 P20-030
    * 「不谎报」一致），同时保持既有 RNG 调用序列不变，不打乱确定性回放与既有单测。
@@ -253,10 +257,7 @@ export function useLootHandler(
     const info = ctx.inventory.getItemInfo(itemId);
     // 模板缺失不在此判定：addItemToInventory 已有「掉落物品模板缺失」告警分支
     if (!info) return true;
-    return checkEquipWearable(info, {
-      level: ctx.character.level,
-      classId: ctx.character.classId,
-    }) === null;
+    return checkEquipWearable(info, { classId: ctx.character.classId }) === null;
   }
 
   /**

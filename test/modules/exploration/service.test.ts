@@ -282,27 +282,31 @@ describe('buildItemPool 物品池构建', () => {
     expect(pool).not.toContain('high_potion');
   });
 
-  it('装备掉落钳制到角色可穿戴等级，不掉穿不上的装备（P17-011）', () => {
-    // Arrange：宽段区域 [15,20] 窗口为 [14,22]，角色仅 15 级
+  it('装备只按地图等级入池且不得高出区域最高等级（2026-11-25 口径，取代 P17-011 钳制）', () => {
+    // Arrange：区域 [15,20] —— 装备上限严格取 maxLevel（无 +2 容差），下限保留 minLevel-1
     const items = [
+      { id: 'equip_below', kind: 'equipment', rarity: 'common', levelRequirement: 13 },
       { id: 'equip_wearable', kind: 'equipment', rarity: 'rare', levelRequirement: 15 },
-      { id: 'equip_too_high', kind: 'equipment', rarity: 'epic', levelRequirement: 20 },
+      { id: 'equip_top', kind: 'equipment', rarity: 'epic', levelRequirement: 20 },
+      { id: 'equip_over_map', kind: 'equipment', rarity: 'legendary', levelRequirement: 22 },
     ];
-    // Act
-    const pool = buildItemPool(items, 15, 20, undefined, undefined, 15);
-    // Assert：超角色等级的装备不入池（原 +2 容差可掉出高出 5 级的装备）
+    // Act：签名已无角色等级参数——越级挑战时低级角色同样取到整段地图等级带的装备
+    const pool = buildItemPool(items, 15, 20);
+    // Assert：地图等级带内（含高出角色穿戴等级的越级收益）入池，超地图等级不入池
     expect(pool).toContain('equip_wearable');
-    expect(pool).not.toContain('equip_too_high');
+    expect(pool).toContain('equip_top');
+    expect(pool).not.toContain('equip_below');
+    expect(pool).not.toContain('equip_over_map');
   });
 
-  it('角色等级钳制不影响消耗品/材料入池（P17-011）', () => {
+  it('消耗品/材料按区域等级带上限正常入池（上限保留 +2 容差）', () => {
     // Arrange
     const items = [
       { id: 'potion', kind: 'consumable', rarity: 'common', level: 18 },
       { id: 'mat', kind: 'material', rarity: 'common', level: 18 },
     ];
-    // Act：角色 15 级进入 [15,20] 区域
-    const pool = buildItemPool(items, 15, 20, undefined, undefined, 15);
+    // Act：区域 [15,20]
+    const pool = buildItemPool(items, 15, 20);
     // Assert
     expect(pool).toContain('potion');
     expect(pool).toContain('mat');
@@ -361,16 +365,26 @@ describe('buildLootPool 区域掉落池构建', () => {
     expect(pool.equipmentByRarity.common).toBeUndefined();
   });
 
-  it('掉落装备钳制到角色可穿戴等级（P17-011）', () => {
-    // Arrange：宽段区域 [15,20]，角色 15 级，20 级传说装备穿不上
+  it('掉落池只按地图等级取装备，与角色等级无关（2026-11-25 口径，取代 P17-011 钳制）', () => {
+    // Arrange：区域 [15,20]，两件装备穿戴等级都在地图等级带内
     const items = [
       { id: 'equip_ok', kind: 'equipment', rarity: 'epic', levelRequirement: 15 },
-      { id: 'equip_too_high', kind: 'equipment', rarity: 'legendary', levelRequirement: 20 },
+      { id: 'equip_high', kind: 'equipment', rarity: 'legendary', levelRequirement: 20 },
     ];
-    // Act
-    const pool = buildLootPool(items as never[], 15, 20, 15);
-    // Assert：超角色穿戴等级的装备不进掉落池
+    // Act：签名已无角色等级参数
+    const pool = buildLootPool(items as never[], 15, 20);
+    // Assert：越级挑战可捡到高出自己穿戴等级的装（穿戴侧另行拒绝），两件都在池内
     expect(pool.equipmentByRarity.epic).toContain('equip_ok');
+    expect(pool.equipmentByRarity.legendary).toContain('equip_high');
+  });
+
+  it('装备不得高出地图最高等级（去掉 +2 容差）', () => {
+    const items = [
+      { id: 'in_band', kind: 'equipment', rarity: 'epic', levelRequirement: 18 },
+      { id: 'over_map', kind: 'equipment', rarity: 'legendary', levelRequirement: 20 },
+    ];
+    const pool = buildLootPool(items as never[], 14, 18);
+    expect(pool.equipmentByRarity.epic).toContain('in_band');
     expect(pool.equipmentByRarity.legendary).toBeUndefined();
   });
 
@@ -382,17 +396,17 @@ describe('buildLootPool 区域掉落池构建', () => {
       { id: 'any_helm', kind: 'equipment', rarity: 'rare', levelRequirement: 8 },
     ];
     // Act：猎人不属于任何一件的限定职业
-    const hunterPool = buildLootPool(items as never[], 5, 10, 10, 'hunter');
+    const hunterPool = buildLootPool(items as never[], 5, 10, 'hunter');
     // Assert：只有无职业限制的通用件留在池中
     expect(hunterPool.equipmentByRarity.rare).toEqual(['any_helm']);
 
     // 反向对照：传 warrior 时战士件回到池中，证明过滤依据是职业而非等级
-    const warriorPool = buildLootPool(items as never[], 5, 10, 10, 'warrior');
+    const warriorPool = buildLootPool(items as never[], 5, 10, 'warrior');
     expect(warriorPool.equipmentByRarity.rare).toContain('warrior_helm_t1');
     expect(warriorPool.equipmentByRarity.rare).not.toContain('mage_helm_t1');
 
     // 不传 classId 保持原口径（不做职业过滤），避免影响非角色语境的调用方
-    const unclassified = buildLootPool(items as never[], 5, 10, 10);
+    const unclassified = buildLootPool(items as never[], 5, 10);
     expect(unclassified.equipmentByRarity.rare).toHaveLength(3);
   });
 
@@ -401,7 +415,7 @@ describe('buildLootPool 区域掉落池构建', () => {
       { id: 'warrior_helm_t1', kind: 'equipment', rarity: 'rare', levelRequirement: 8, classRestriction: ['warrior'] },
       { id: 'any_helm', kind: 'equipment', rarity: 'rare', levelRequirement: 8 },
     ];
-    const pool = buildItemPool(items as never[], 5, 10, undefined, undefined, 10, 'hunter');
+    const pool = buildItemPool(items as never[], 5, 10, undefined, undefined, 'hunter');
     expect(pool).toEqual(['any_helm']);
   });
 
@@ -410,7 +424,7 @@ describe('buildLootPool 区域掉落池构建', () => {
       { id: 'potion', kind: 'consumable', rarity: 'common', level: 8 },
       { id: 'mat', kind: 'material', rarity: 'common', level: 8 },
     ];
-    const pool = buildLootPool(items as never[], 5, 10, 10, 'hunter');
+    const pool = buildLootPool(items as never[], 5, 10, 'hunter');
     expect(pool.consumables).toContain('potion');
     expect(pool.materials).toContain('mat');
   });

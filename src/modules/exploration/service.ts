@@ -139,34 +139,37 @@ function getItemLevelForFilter(item: { level?: number; levelRequirement?: number
 /**
  * 判断物品是否进入指定区域的物品/掉落池（P17-001）
  *
- * - 装备：按 `[minLevel-1, maxLevel+2]` 窗口过滤，保证掉落装备与区域等级匹配
- * - 消耗品/材料：仅按上限过滤——低级药水/材料是通用补给与任务收集物，
- *   不应因"等级过低"在高级区绝迹（否则高级区宝箱/掉落池空转、收集任务不可完成）
+ * **口径（2026-11-25 决策）：装备掉落等级只跟地图等级绑定，与角色等级无关。**
+ * 玩家可越级挑战高级区域，掉到高出自己穿戴等级的装备属于越级收益（留着或卖店），
+ * 因此取池阶段不再读角色等级；穿戴侧仍由 `equipment/store.equipItem` 拒绝并回传原因。
+ * 于是「刚达到进区等级却因穿戴等级阶梯有缝隙而整段时间不掉装备」的问题也随之消失
+ * （实测 `lr` 阶梯为 1/3/5/8/10/12/13/14/15/18/20，原先按角色等级钳制时
+ * `stonetalon`/`duskwood`/`wetlands` 在 Lv7、`hyjal`/`icecrown` 在 Lv17 装备池为 0）。
  *
- * P17-011 修复：装备上限不再仅锚定区域等级——宽段区域（如 [15,20]）加 +2 容差
- * 会掉出高出角色 5 级的装备（拿到穿不上，TODO「装备掉落不合理」残留体感）。
- * 传入 `characterLevel` 时额外钳制装备穿戴等级（levelRequirement ≤ 角色等级）；
- * 不传保持纯区域口径（向后兼容，供不涉及角色语境的调用方使用）。
+ * 三条分支口径：
+ * - 消耗品 / 材料：仅按上限过滤，保留 `maxLevel + 2` 容差——低级补给与任务收集物
+ *   不应因"等级过低"在高级区绝迹（否则高级区宝箱/掉落池空转、收集任务不可完成）；
+ * - 装备上限：`levelRequirement ≤ 区域最高等级`，**不再给 +2 容差**——原容差会让
+ *   宽段区域（如 `[14,18]`）掉出 Lv20 传说装，即"掉落超出地图等级的装备"；
+ * - 装备下限：`≥ minLevel - 1`（P17-001 的相邻区域衔接容差，刻意保留）。
  *
- * P21-015 修复：装备分支的「玩家可穿戴」判定（穿戴等级 + 职业限制）统一委托
- * `equipment.checkEquipWearable`，与穿戴门禁、Boss inline drops 共用同一份判据。
- * 传入给门禁的等级是 `getItemLevelForFilter` 的**推算等级**（装备无 `level` 时取
- * `levelRequirement`，两者都缺时按稀有度推算），故 P17-011 的稀有度兜底口径不变。
+ * 职业限制仍生效：与本职业不符的装备（全库 221 件带 `classRestriction`）是
+ * **永久**穿不上，不是越级收益，故不进池。判据仍走 `checkEquipWearable` 单源，
+ * 与穿戴侧共用；本处刻意不传 `level`，使该门禁只判职业。
  */
 function isItemInAreaWindow(
   item: { kind?: string; level?: number; levelRequirement?: number | null; rarity: string; classRestriction?: readonly string[] },
   minLevel: number,
   maxLevel: number,
-  characterLevel?: number,
   classId?: string
 ): boolean {
   const itemLevel = getItemLevelForFilter(item);
-  if (itemLevel > maxLevel + 2) return false;
-  if (item.kind === 'consumable' || item.kind === 'material') return true;
+  if (item.kind === 'consumable' || item.kind === 'material') return itemLevel <= maxLevel + 2;
+  if (itemLevel > maxLevel) return false;
   if (itemLevel < minLevel - 1) return false;
   return checkEquipWearable(
     { levelRequirement: itemLevel, classRestriction: item.classRestriction },
-    { level: characterLevel, classId }
+    { classId }
   ) === null;
 }
 
@@ -177,8 +180,7 @@ function isItemInAreaWindow(
  * @param maxLevel - 区域最高等级
  * @param maxPoolSize - 物品池最大数量
  * @param rng - 随机数生成器，默认使用基于 Math.random 的 defaultRng
- * @param characterLevel - 角色等级（P17-011：装备掉落钳制到可穿戴等级），缺省仅按区域口径
- * @param classId - 角色职业（P21-015：排除本职业穿不上的装备），缺省不做职业过滤
+ * @param classId - 角色职业（排除本职业永久穿不上的装备），缺省不做职业过滤
  * @returns 筛选后的物品ID列表
  */
 export function buildItemPool(
@@ -187,10 +189,9 @@ export function buildItemPool(
   maxLevel: number,
   maxPoolSize: number = ITEM_POOL_DEFAULT_MAX_SIZE,
   rng: Rng = defaultRng,
-  characterLevel?: number,
   classId?: string
 ): string[] {
-  const suitableItems = allItems.filter(item => isItemInAreaWindow(item, minLevel, maxLevel, characterLevel, classId));
+  const suitableItems = allItems.filter(item => isItemInAreaWindow(item, minLevel, maxLevel, classId));
   // BIZ-8：使用 Fisher-Yates 洗牌算法，避免 sort(random) 分布不均匀
   // rng.shuffle 返回新数组，不修改原数组，与原手动洗牌行为一致
   const shuffled = rng.shuffle(suitableItems);
@@ -216,15 +217,13 @@ export function buildItemPool(
  * @param allItems - 所有物品模板
  * @param minLevel - 区域最低等级
  * @param maxLevel - 区域最高等级
- * @param characterLevel - 角色等级（P17-011：装备掉落钳制到可穿戴等级），缺省仅按区域口径
- * @param classId - 角色职业（P21-015：排除本职业穿不上的装备），缺省不做职业过滤
+ * @param classId - 角色职业（排除本职业永久穿不上的装备），缺省不做职业过滤
  * @returns 分类后的区域掉落池
  */
 export function buildLootPool(
   allItems: Item[],
   minLevel: number,
   maxLevel: number,
-  characterLevel?: number,
   classId?: string,
 ): AreaLootPool {
   const consumables: string[] = [];
@@ -232,7 +231,7 @@ export function buildLootPool(
   const equipmentByRarity: Record<string, string[]> = {};
 
   for (const item of allItems) {
-    if (!isItemInAreaWindow(item, minLevel, maxLevel, characterLevel, classId)) continue;
+    if (!isItemInAreaWindow(item, minLevel, maxLevel, classId)) continue;
 
     if (item.kind === 'consumable') {
       consumables.push(item.id);

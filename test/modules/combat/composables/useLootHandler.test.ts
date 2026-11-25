@@ -10,7 +10,7 @@
  *   - getItemInfo 返回 null 时不调用 addItem
  *   - 多个 drops 逐个处理
  *   - DB-4：注入确定性 RNG 可复现掉落结果
- *   - itemInfo.name 为空时回退到 itemId
+ *   - itemInfo.name 为空时回退中文「未知物品」（不回显英文 itemId）
  *   - P20-014：Boss 机制召唤物 / 分裂体不参与任何掉落结算
  *   - P20-030：满包差额按物品价值折现，且一件未入时不写「获得物品 x0！」
  *   - P20-027：入袋结果记入 combatLoot 明细（全额/部分/一件未入/模板缺失不记）
@@ -239,9 +239,9 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
       expect(inventoryStoreMock.addItem).not.toHaveBeenCalled();
     });
 
-    // ==================== P21-013：Boss inline drops 的可穿戴门禁 ====================
+    // ==================== P21-013 / 2026-11-25 口径：Boss inline drops 的入袋门禁只判职业 ====================
 
-    it('Boss 掉落中穿戴等级不足的装备被挡下：不入包、不写「获得物品」日志（P21-013）', () => {
+    it('Boss 掉落高出角色穿戴等级的装备照常入包（2026-11-25 口径：掉落等级与角色等级无关）', () => {
       const enemy = makeEnemy({
         isBoss: true,
         drops: [{ itemId: 'mithril_sword', dropRate: 1, minAmount: 1, maxAmount: 1 }],
@@ -249,6 +249,23 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
       // 夹具语境等级 5，`mithril_sword` 需 Lv10（对应 config_bosses 的 dragon_whelp 掉落）
       inventoryStoreMock.getItemInfo.mockReturnValue({
         name: '秘银之剑', kind: 'equipment', levelRequirement: 10,
+      });
+      inventoryStoreMock.addItem.mockReturnValue(1);
+
+      useLootHandler(makeLogMock(), makeMockCtx()).handleLoot(enemy);
+
+      // 越级挑战掉到暂时穿不上的装备是收益（留着等升级或卖店），穿戴侧另行拒绝
+      expect(inventoryStoreMock.addItem).toHaveBeenCalledWith('mithril_sword', 1);
+    });
+
+    it('Boss 掉落本职业永久穿不上的装备被挡下：不入包、不写「获得物品」日志（P21-013）', () => {
+      const enemy = makeEnemy({
+        isBoss: true,
+        drops: [{ itemId: 'mage_robe', dropRate: 1, minAmount: 1, maxAmount: 1 }],
+      } as Partial<EnemyInstance>);
+      // 夹具语境职业 warrior，法师生装在任何等级都穿不上，属纯垃圾而非越级收益
+      inventoryStoreMock.getItemInfo.mockReturnValue({
+        name: '奥术长袍', kind: 'equipment', levelRequirement: 5, classRestriction: ['mage'],
       });
       const log = makeLogMock();
 
@@ -424,7 +441,7 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
   });
 
   describe('名称回退', () => {
-    it('itemInfo.name 为空时冒险日志回退到 itemId', () => {
+    it('itemInfo.name 为空时日志回退中文「未知物品」，不回显英文 itemId', () => {
       const enemy = makeEnemy({
         isBoss: true,
         drops: [{ itemId: 'mat1', dropRate: 1, minAmount: 1, maxAmount: 1 }],
@@ -437,8 +454,12 @@ describe('useLootHandler - 战利品处理 Composable（QA-9）', () => {
 
       expect(logStoreMock.addLogEntry).toHaveBeenCalledWith(expect.objectContaining({
         type: 'item',
-        message: expect.stringContaining('mat1'),
+        message: expect.stringContaining('未知物品'),
       }));
+      const messages = [
+        ...logStoreMock.addLogEntry.mock.calls.map(c => String((c[0] as { message?: string })?.message ?? '')),
+      ].join('\n');
+      expect(messages).not.toContain('mat1');
     });
   });
 

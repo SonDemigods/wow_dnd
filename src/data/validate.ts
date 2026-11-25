@@ -754,6 +754,68 @@ export function validateBossLevelRanges(): number {
 }
 
 /**
+ * 校验 Boss 固定掉落中的装备不高出其出现地图的最高等级（2026-11-25 口径）
+ *
+ * 口径：**装备掉落等级只跟地图等级绑定**——区域池侧已由
+ * `exploration/service.isItemInAreaWindow` 按 `levelRequirement ≤ 区域 maxLevel` 过滤，
+ * 但 Boss 的 `drops` 挂在 Boss 模板上、跨区复用（如幼龙被 22 个区域共用），
+ * 不经区域池过滤，缺一道同口径的静态校验就会出现"低级图刷出的 Boss 掉出超出
+ * 地图等级的装备"（修复前实测：幼龙在赤岩谷 [1,5] 可掉 lr10 的 `mithril_sword`）。
+ *
+ * 校验规则：
+ * - Boss 出现在至少一个地点 → 其 drops 中装备的 `levelRequirement` 不得超过该 Boss
+ *   出现地点的**最小 maxLevel**（最严地图），否则低级图必然越级掉落；
+ * - 非装备掉落（材料/消耗品）不参与装备掉落等级口径，跳过；
+ * - 未出现在任何地点的 Boss 不参与本校验（引用完整性由 validateLocationData 负责）。
+ *
+ * @returns 校验通过的 Boss 数量；若存在越级掉落，会在控制台输出错误日志
+ */
+export function validateBossDropLevels(): number {
+  // 每个 Boss 出现地点中的最小 maxLevel（"最严地图"），掉落必须容得下所有出现地
+  const strictestMaxByBoss = new Map<string, number>();
+  for (const loc of LOCATIONS) {
+    // 测试夹具可能只提供 id/bosses 的窄化形状，缺 levelRange 的地点不参与本口径
+    const maxLevel = loc.levelRange?.[1];
+    if (maxLevel === undefined) continue;
+    for (const bossId of loc.bosses ?? []) {
+      const current = strictestMaxByBoss.get(bossId);
+      if (current === undefined || maxLevel < current) strictestMaxByBoss.set(bossId, maxLevel);
+    }
+  }
+
+  const equipById = new Map(EQUIPMENT_ITEMS.map(e => [e.id, e] as const));
+  const errors: string[] = [];
+  let validCount = 0;
+
+  for (const boss of BOSSES) {
+    const strictestMax = strictestMaxByBoss.get(boss.id);
+    if (strictestMax === undefined || !boss.drops?.length) continue;
+    let bossValid = true;
+    for (const drop of boss.drops) {
+      const equip = equipById.get(drop.itemId);
+      const required = equip?.levelRequirement;
+      // 非装备掉落（材料/消耗品）或穿戴等级未声明 → 不参与装备掉落等级口径
+      if (required === undefined || required === null) continue;
+      if (required > strictestMax) {
+        errors.push(
+          `Boss ${boss.id} (${boss.name}) 的掉落装备 ${drop.itemId} (${equip?.name}) 穿戴等级 ${required} 高出其出现地点的最小 maxLevel ${strictestMax}`
+        );
+        bossValid = false;
+      }
+    }
+    if (bossValid) validCount++;
+  }
+
+  if (errors.length > 0) {
+    console.error(`[数据校验] Boss 掉落存在 ${errors.length} 处装备高出地图等级:`);
+    errors.forEach(e => console.error(`  - ${e}`));
+  } else {
+    console.log(`[数据校验] Boss 掉落等级校验通过：${validCount} 个 Boss 的掉落装备均不高出其出现地图的最高等级`);
+  }
+  return validCount;
+}
+
+/**
  * 校验 Boss 同阶段的「眩晕 + 回盾」机制组合（P20-003 修复③）
  *
  * 缺陷：`damage_shield` 原实现无上限累加，与 `stun_player` 同阶段共存时，
@@ -1312,6 +1374,8 @@ if (import.meta.env.DEV) {
   // P20-003：Boss 越级配置（硬校验）与「眩晕 + 回盾」高危组合（仅告警）
   validateBossLevelRanges();
   validateBossMechanicCombos();
+  // 2026-11-25 口径：装备掉落等级只跟地图等级绑定，Boss 固定掉落不得越出出现地图等级
+  validateBossDropLevels();
   // P20-033①：敌方治疗技能的配置与治疗口径一致性
   validateEnemyHealSkills();
   // P21-005：被动词条 key 必须被引擎消费（曾有 15 条词条静默无效）
