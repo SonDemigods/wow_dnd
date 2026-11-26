@@ -30,6 +30,42 @@
         </button>
       </div>
 
+      <!-- 高级：自建 TURN 中继（公网对称 NAT 打洞失败时的兜底，设计稿 2.1） -->
+      <div class="net-block">
+        <button class="popup-footer-btn" @click="advancedOpen = !advancedOpen">
+          {{ advancedOpen ? '收起高级设置' : '高级：自建 TURN 中继' }}
+        </button>
+        <template v-if="advancedOpen">
+          <p class="net-hint">
+            局域网或能直连的公网无需设置。只有在「双方都能出码却连不通」时才需要自建 TURN，
+            把地址与凭据填在这里；配置只存本机浏览器，且在下次建房 / 加房时生效。
+          </p>
+          <textarea
+            v-model="turnForm.urls"
+            class="net-code-area"
+            placeholder="turn:turn.example.org:3478（可多行）"
+          ></textarea>
+          <div class="net-row">
+            <span class="net-label">用户名</span>
+            <input v-model="turnForm.username" class="net-input" maxlength="64" placeholder="匿名中继可留空" />
+          </div>
+          <div class="net-row">
+            <span class="net-label">凭据</span>
+            <input v-model="turnForm.credential" class="net-input" maxlength="128" type="password" />
+          </div>
+          <div class="net-row">
+            <span class="net-label">STUN</span>
+            <input v-model="turnForm.stuns" class="net-input" maxlength="160" :placeholder="NET_DEFAULT_STUN" />
+          </div>
+          <p class="net-hint">生效中的 STUN：{{ activeStuns.join('、') }}</p>
+          <div class="net-actions">
+            <button class="popup-footer-btn confirm" @click="onSaveTurn">保存并启用</button>
+            <button v-if="hasTurn" class="popup-footer-btn" @click="onClearTurn">停用中继</button>
+          </div>
+          <p v-if="turnError" class="net-error">{{ turnError }}</p>
+        </template>
+      </div>
+
       <p class="net-note">
         全程无需服务器：连接码里带着建链所需的信息，你们手动互发即可完成连接。
       </p>
@@ -140,13 +176,16 @@
 <script setup lang="ts">
 /**
  * @fileoverview 联机房间面板
- * @description 建房 / 加房、连接码复制与应答、成员表与连接灯、队伍聊天、离房。
+ * @description 建房 / 加房、连接码复制与应答、成员表与连接灯、队伍聊天、离房，
+ *              以及「高级」区的自建 TURN 中继配置（读写走 `useNetTurnConfig`）。
  *              UI 只读写 `useNetRoomStore` 与 `buildCharacterSnapshot`，不直接触传输层
  *              （eslint 约束：组件只允许从 `@/modules/net` 入口导入）。
  */
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import BasePopup from '../common/BasePopup.vue';
+import { useNetTurnConfig } from '@/composables/useNetTurnConfig';
 import {
+  NET_DEFAULT_STUN,
   NET_MAX_MEMBERS,
   buildCharacterSnapshot,
   useNetRoomStore,
@@ -168,6 +207,25 @@ const busy = ref(false);
 /** 每条邀请对应的应答码输入 */
 const answers = reactive<Record<string, string>>({});
 const chatListRef = ref<HTMLElement | null>(null);
+
+/** 「高级」区展开状态与保存反馈 */
+const advancedOpen = ref(false);
+const turnError = ref('');
+// 解构成顶层绑定：模板只对顶层 ref 自动解包，挂在对象里的 `ComputedRef` 取不到值
+const { form: turnForm, hasTurn, activeStuns, restore: restoreTurn, save: saveTurn, clearTurn } = useNetTurnConfig();
+
+// 面板打开即把本地中继配置应用到房间 Store：建房 / 加房只读这两项，
+// 而 `setTurn` / `setIceServers` 入房后不再生效，因此必须在未入房的这一屏完成
+restoreTurn();
+
+function onSaveTurn(): void {
+  turnError.value = saveTurn() ?? '';
+}
+
+function onClearTurn(): void {
+  turnError.value = '';
+  clearTurn();
+}
 
 const PHASE_LABELS: Record<string, string> = {
   idle: '未在房间',
