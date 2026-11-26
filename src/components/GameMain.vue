@@ -136,6 +136,20 @@
       @close="showSystem = false; popupMounted.system = false; onPanelClose('system')"
       @exit="handleExit"
       @open-audio="openAudioFromSystem"
+      @open-net="openNetFromSystem"
+    />
+
+    <NetRoomPopup
+      v-if="popupMounted.net"
+      :visible="showNet"
+      @close="showNet = false; popupMounted.net = false; onPanelClose('net')"
+    />
+
+    <!-- 队友侧远程战斗镜像：数值跑在房主浏览器，本机只有日志流 + 快照 -->
+    <NetCombatMirrorPopup
+      v-if="showNetCombat"
+      :visible="showNetCombat"
+      @close="showNetCombat = false"
     />
 
     <MultiOptionEventPopup
@@ -237,6 +251,20 @@ const AudioSettingsPopup = defineAsyncComponent({
   delay: 200,
   timeout: 10000,
 });
+const NetRoomPopup = defineAsyncComponent({
+  loader: () => import('./popup/NetRoomPopup.vue'),
+  loadingComponent: AsyncPopupLoading,
+  errorComponent: AsyncPopupError,
+  delay: 200,
+  timeout: 10000,
+});
+const NetCombatMirrorPopup = defineAsyncComponent({
+  loader: () => import('./popup/NetCombatMirrorPopup.vue'),
+  loadingComponent: AsyncPopupLoading,
+  errorComponent: AsyncPopupError,
+  delay: 200,
+  timeout: 10000,
+});
 const SystemPopup = defineAsyncComponent({
   loader: () => import('./popup/SystemPopup.vue'),
   loadingComponent: AsyncPopupLoading,
@@ -260,6 +288,7 @@ const {
   currentContentTab, loading, initError,
   showCharacterInfo, showInventory, showBuild, showProgress,
   showShop, showQuestBoard, showCombat, showAudioSettings, showSystem,
+  showNet, showNetCombat,
   showMultiOptionEvent, currentMultiOptionEvent,
   popupMounted, levelUpTriggered,
   character, currentHp, maxHp, currentMp, maxMp, hpPercent, mpPercent,
@@ -267,7 +296,7 @@ const {
   currentArea, hasCurrentLocation, raceIcon,
   characterBadge, inventoryBadge, buildBadge, progressBadge,
   showNotif, handleExit, onClickPanel, onPanelOpen, onPanelClose,
-  openAudioFromSystem, handleMapTabClick, handleExploreTabClick,
+  openAudioFromSystem, openNetFromSystem, handleMapTabClick, handleExploreTabClick,
   handleCombatClose, handleCombatLoadFailure, handleShopClose,
   handleEventChoice, handleMultiOptionEventClose,
   init, cleanup,

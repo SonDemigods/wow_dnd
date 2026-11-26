@@ -11,6 +11,10 @@
         <BaseIcon name="sound-on" gradient="gold" :size="20" />
         <span class="system-btn-label">音量设置</span>
       </button>
+      <button class="system-btn audio-btn" @click="openNetRoom">
+        <BaseIcon name="globe" gradient="gold" :size="20" />
+        <span class="system-btn-label">联机房间</span>
+      </button>
       <button v-if="showExitButton" class="system-btn exit-btn" @click="handleExit">
         <BaseIcon name="exit-door" gradient="blood" :size="20" />
         <span class="system-btn-label">返回主菜单</span>
@@ -68,6 +72,7 @@ const emit = defineEmits<{
   (e: 'close'): void;
   (e: 'exit'): void;
   (e: 'open-audio'): void;
+  (e: 'open-net'): void;
 }>();
 
 /** 关于区块显示的版本号（来源于 version.ts 统一版本源） */
@@ -79,6 +84,12 @@ function openAudioSettings() {
   eventBus.emit(GameEvents.UI_CLICK, { source: 'system_audio' });
   emit('close');
   emit('open-audio');
+}
+
+function openNetRoom() {
+  eventBus.emit(GameEvents.UI_CLICK, { source: 'system_net' });
+  emit('close');
+  emit('open-net');
 }
 
 function handleExit() {

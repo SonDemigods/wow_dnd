@@ -3,7 +3,7 @@
  * @description 封装游戏主界面的面板管理、探索回调、战斗触发、升级动画等业务逻辑。
  * @module composables
  */
-import { ref, reactive, computed } from 'vue';
+import { ref, reactive, computed, watch } from 'vue';
 import { useCharacterStore } from '@/modules/character';
 import { useTalentStore } from '@/modules/character/talents';
 import { useMapStore } from '@/modules/map';
@@ -21,6 +21,15 @@ import { useLogStore } from '@/modules/log';
 import { INVENTORY_SIZE } from '@/modules/inventory/service';
 import { useInventoryStore } from '@/modules/inventory';
 import type { CombatResult } from '@/modules/combat';
+// N0/N1：联机（房间状态机 + 双端运行时 + 远程战斗镜像）
+import {
+  createNetGuestRuntime,
+  createNetHostRuntime,
+  useNetMirrorStore,
+  useNetRoomStore,
+  type NetGuestRuntime,
+  type NetHostRuntime
+} from '@/modules/net';
 
 export function useGameActions(onExit: () => void) {
   const characterStore = useCharacterStore();
@@ -46,6 +55,15 @@ export function useGameActions(onExit: () => void) {
   const showCombat = ref(false);
   const showAudioSettings = ref(false);
   const showSystem = ref(false);
+  /** 联机面板 */
+  const showNet = ref(false);
+  /**
+   * 队友侧远程战斗镜像遮罩
+   *
+   * 队友本机 combatStore 全程 idle，`showCombat` 不会亮起；镜像 Store 一旦收到
+   * 快照即置 active，这里据此开遮罩，是「联机期间战斗视图切远程数据源」的落点。
+   */
+  const showNetCombat = ref(false);
   const showMultiOptionEvent = ref(false);
   const currentMultiOptionEvent = ref<MultiOptionEventResult | null>(null);
   /**
@@ -65,8 +83,17 @@ export function useGameActions(onExit: () => void) {
   const popupMounted = reactive({
     characterInfo: false, inventory: false, build: false, progress: false,
     shop: false, questBoard: false,
-    audioSettings: false, system: false,
+    audioSettings: false, system: false, net: false,
   });
+  /**
+   * 联机运行时（房主侧 / 队友侧二选一，随房间角色切换）
+   *
+   * 持有在 useGameActions 而非弹窗内：弹窗遵循「关闭即卸载」，而运行时必须跨越
+   * 弹窗开关一直活着，否则关掉面板就等于断线。
+   */
+  let netRuntime: NetHostRuntime | NetGuestRuntime | null = null;
+  const netRoom = useNetRoomStore();
+  const netMirror = useNetMirrorStore();
   const levelUpTriggered = ref(false);
   let levelUpTimerId: ReturnType<typeof setTimeout> | null = null;
 
@@ -137,6 +164,45 @@ export function useGameActions(onExit: () => void) {
     showAudioSettings.value = true;
     onPanelOpen('audio_settings');
   }
+
+  function openNetFromSystem() {
+    popupMounted.net = true;
+    showNet.value = true;
+    onPanelOpen('net');
+  }
+
+  // ==================== 联机运行时生命周期 ====================
+
+  /**
+   * 房间角色 → 运行时的唯一绑定点
+   *
+   * 房主起 `hostRuntime`（收意图、跑引擎、广播日志与快照、下发结算），队友起
+   * `guestRuntime`（发意图、写镜像、结算落本地档）；离房（role 回 null）即销毁。
+   * 两者都只创建一次，重复的 role 变化（同值）不重建。
+   */
+  let netRoleBound: 'host' | 'guest' | null = null;
+  watch(
+    () => netRoom.role,
+    role => {
+      if (netRoleBound === role) return;
+      netRuntime?.dispose();
+      netRuntime = null;
+      netRoleBound = role;
+      if (role === 'host') netRuntime = createNetHostRuntime();
+      else if (role === 'guest') netRuntime = createNetGuestRuntime();
+      else netMirror.reset();
+    }
+  );
+
+  // 镜像有内容就亮遮罩；结算面板留在遮罩内展示，故以 active||settlement 而非 active 作判据
+  watch(
+    () => netMirror.active || netMirror.settlement !== null,
+    visible => {
+      showNetCombat.value = visible;
+      if (visible) onPanelOpen('net_combat_mirror');
+      else onPanelClose('net_combat_mirror');
+    }
+  );
 
   function handleMapTabClick() {
     currentContentTab.value = 'map';
@@ -419,6 +485,11 @@ export function useGameActions(onExit: () => void) {
     // P10-044 修复：显式解除探索模块注册的 UI 回调，
     // 不再依赖 gameBootstrap.dispose()（其内部调用 explorationStore.dispose）间接清理。
     useExplorationStore().unregisterUICallbacks();
+    // 联机：先销毁运行时（取消报文订阅与回合定时器），再关链路并清 'net' 事件组
+    netRuntime?.dispose();
+    netRuntime = null;
+    netRoom.dispose();
+    netMirror.reset();
     gameBootstrap.dispose();
   }
 
@@ -427,6 +498,7 @@ export function useGameActions(onExit: () => void) {
     currentContentTab, loading, initError,
     showCharacterInfo, showInventory, showBuild, showProgress,
     showShop, showQuestBoard, showCombat, showAudioSettings, showSystem,
+    showNet, showNetCombat,
     showMultiOptionEvent, currentMultiOptionEvent,
     popupMounted, levelUpTriggered,
     // 计算属性
@@ -439,7 +511,7 @@ export function useGameActions(onExit: () => void) {
     // P12-034：面板"打开"侧埋点需与 onPanelClose 成对暴露，
     // 供非底部导航入口（如角色面板跳背包）补发 UI_PANEL_OPENED
     showNotif, handleExit, onClickPanel, onPanelOpen, onPanelClose,
-    openAudioFromSystem, handleMapTabClick, handleExploreTabClick,
+    openAudioFromSystem, openNetFromSystem, handleMapTabClick, handleExploreTabClick,
     handleCombatClose, handleCombatLoadFailure, handleShopClose,
     handleEventChoice, handleMultiOptionEventClose, handleBattleTriggered,
     // 生命周期

@@ -1,0 +1,463 @@
+<template>
+  <BasePopup
+    :visible="visible"
+    title="联机房间"
+    max-width="640px"
+    :show-footer-close="false"
+    @close="$emit('close')"
+  >
+    <!-- ==================== 未入房：建房 / 加房入口 ==================== -->
+    <div v-if="!room.isActive" class="net-body">
+      <div class="net-row">
+        <span class="net-label">联机昵称</span>
+        <input v-model="nickInput" class="net-input" maxlength="12" placeholder="给旅伴看的名字" />
+      </div>
+
+      <div class="net-actions">
+        <button class="popup-footer-btn confirm" :disabled="busy" @click="onCreateRoom">
+          创建房间
+        </button>
+        <button class="popup-footer-btn" :disabled="busy" @click="joinPanelOpen = !joinPanelOpen">
+          {{ joinPanelOpen ? '收起' : '加入房间' }}
+        </button>
+      </div>
+
+      <div v-if="joinPanelOpen" class="net-block">
+        <p class="net-hint">粘贴房主给你的「邀请连接码」，生成应答码后再发回给房主。</p>
+        <textarea v-model="offerInput" class="net-code-area" placeholder="粘贴邀请连接码"></textarea>
+        <button class="popup-footer-btn confirm" :disabled="busy || !offerInput.trim()" @click="onJoinRoom">
+          生成应答码
+        </button>
+      </div>
+
+      <p class="net-note">
+        全程无需服务器：连接码里带着建链所需的信息，你们手动互发即可完成连接。
+      </p>
+    </div>
+
+    <!-- ==================== 房间内 ==================== -->
+    <div v-else class="net-body">
+      <div class="net-row net-status">
+        <span class="net-tag">{{ room.isHost ? '房主' : '队友' }}</span>
+        <span class="net-tag">{{ phaseLabel }}</span>
+        <span class="net-tag">{{ room.mode === 'coop' ? '协作副本' : '对战' }}</span>
+        <span class="net-tag">房间号 {{ room.roomId }}</span>
+      </div>
+
+      <!-- 成员表 -->
+      <div class="net-block">
+        <h3 class="net-section-title">成员（{{ room.memberCount }} / {{ NET_MAX_MEMBERS }}）</h3>
+        <ul class="net-members">
+          <li v-for="m in room.members" :key="m.peerId" class="net-member">
+            <span :class="['net-lamp', `lamp-${m.connectionState}`]"></span>
+            <span class="net-member-name">{{ m.nick }}</span>
+            <span v-if="m.isHost" class="net-badge">房主</span>
+            <span v-if="m.isSelf" class="net-badge net-badge-self">我</span>
+            <span v-if="m.character" class="net-member-sub">Lv.{{ m.character.level }} {{ m.character.className }}</span>
+            <span class="net-member-latency">{{ latencyLabel(m) }}</span>
+          </li>
+        </ul>
+      </div>
+
+      <!-- 房主：邀请码 -->
+      <div v-if="room.isHost" class="net-block">
+        <h3 class="net-section-title">邀请</h3>
+        <p v-if="!room.canInvite" class="net-hint">房间已满（上限 {{ NET_MAX_MEMBERS }} 人）。</p>
+        <button v-else class="popup-footer-btn confirm" :disabled="busy" @click="onCreateInvite">
+          新建邀请码
+        </button>
+        <div v-for="invite in room.invites" :key="invite.id" class="net-invite">
+          <div class="net-invite-head">
+            <span :class="['net-tag', `state-${invite.state}`]">{{ inviteStateLabel(invite) }}</span>
+            <button
+              v-if="invite.state !== 'connected'"
+              class="popup-footer-btn"
+              @click="copyText(invite.code)"
+            >
+              复制邀请码
+            </button>
+          </div>
+          <textarea v-if="invite.state !== 'connected'" class="net-code-area" readonly :value="invite.code"></textarea>
+          <div v-if="invite.state === 'pending'" class="net-row">
+            <input v-model="answers[invite.id]" class="net-input" placeholder="粘贴对方的应答码" />
+            <button
+              class="popup-footer-btn confirm"
+              :disabled="busy || !(answers[invite.id] || '').trim()"
+              @click="onAcceptAnswer(invite.id)"
+            >
+              接受
+            </button>
+          </div>
+          <p v-if="invite.error" class="net-error">{{ invite.error }}</p>
+        </div>
+      </div>
+
+      <!-- 队友：应答码 -->
+      <div v-else class="net-block">
+        <h3 class="net-section-title">你的应答码</h3>
+        <p class="net-hint">把下面这段发给房主，等房主点「接受」后即可入房。</p>
+        <textarea class="net-code-area" readonly :value="room.localAnswerCode"></textarea>
+        <button class="popup-footer-btn confirm" @click="copyText(room.localAnswerCode)">复制应答码</button>
+      </div>
+
+      <!-- 聊天 -->
+      <div class="net-block">
+        <h3 class="net-section-title">队伍频道</h3>
+        <ul ref="chatListRef" class="net-chat">
+          <li v-for="entry in room.chat" :key="entry.id" :class="['net-chat-item', { self: entry.self }]">
+            <span class="net-chat-nick">{{ entry.nick }}：</span>{{ entry.text }}
+          </li>
+          <li v-if="room.chat.length === 0" class="net-hint">还没有消息。</li>
+        </ul>
+        <div class="net-row">
+          <input
+            v-model="chatInput"
+            class="net-input"
+            maxlength="120"
+            placeholder="说点什么"
+            @keyup.enter="onSendChat"
+          />
+          <button class="popup-footer-btn confirm" @click="onSendChat">发送</button>
+        </div>
+      </div>
+
+      <div v-if="room.lastError" class="net-error">{{ room.lastError.message }}</div>
+
+      <div class="net-actions">
+        <button class="popup-footer-btn danger" @click="onLeave">离开房间</button>
+      </div>
+    </div>
+  </BasePopup>
+</template>
+
+<script setup lang="ts">
+/**
+ * @fileoverview 联机房间面板
+ * @description 建房 / 加房、连接码复制与应答、成员表与连接灯、队伍聊天、离房。
+ *              UI 只读写 `useNetRoomStore` 与 `buildCharacterSnapshot`，不直接触传输层
+ *              （eslint 约束：组件只允许从 `@/modules/net` 入口导入）。
+ */
+import { computed, nextTick, reactive, ref, watch } from 'vue';
+import BasePopup from '../common/BasePopup.vue';
+import {
+  NET_MAX_MEMBERS,
+  buildCharacterSnapshot,
+  useNetRoomStore,
+  type NetInvite,
+  type NetMember
+} from '@/modules/net';
+
+defineProps<{ visible: boolean }>();
+defineEmits<{ (e: 'close'): void }>();
+
+const room = useNetRoomStore();
+
+const nickInput = ref('');
+const offerInput = ref('');
+const chatInput = ref('');
+const joinPanelOpen = ref(false);
+/** 异步动作进行中（建房 / 加房 / 生成信令都要 await，期间禁用按钮防重复触发） */
+const busy = ref(false);
+/** 每条邀请对应的应答码输入 */
+const answers = reactive<Record<string, string>>({});
+const chatListRef = ref<HTMLElement | null>(null);
+
+const PHASE_LABELS: Record<string, string> = {
+  idle: '未在房间',
+  hosting: '等待队友',
+  joining: '连接中',
+  lobby: '大厅',
+  dungeon: '副本中',
+  closing: '关闭中'
+};
+const phaseLabel = computed(() => PHASE_LABELS[room.phase] ?? room.phase);
+
+function inviteStateLabel(invite: NetInvite): string {
+  if (invite.state === 'connected') return '已连接';
+  if (invite.state === 'failed') return '失败';
+  return '等待应答';
+}
+
+function latencyLabel(member: NetMember): string {
+  if (member.isSelf) return '本机';
+  if (member.connectionState !== 'connected') return member.connectionState === 'connecting' ? '连接中' : '离线';
+  return member.latency >= 0 ? `${member.latency}ms` : '延迟测量中';
+}
+
+// 聊天新消息自动滚到底
+watch(
+  () => room.chat.length,
+  async () => {
+    await nextTick();
+    const el = chatListRef.value;
+    if (el) el.scrollTop = el.scrollHeight;
+  }
+);
+
+async function copyText(text: string): Promise<void> {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // 非安全上下文（http://192.168.x.x 局域网访问）没有 clipboard API，退化为选中让用户手动复制
+    const el = document.createElement('textarea');
+    el.value = text;
+    document.body.appendChild(el);
+    el.select();
+    document.execCommand?.('copy');
+    document.body.removeChild(el);
+  }
+}
+
+async function runGuarded(action: () => Promise<void>): Promise<void> {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    await action();
+  } finally {
+    busy.value = false;
+  }
+}
+
+function onCreateRoom(): void {
+  void runGuarded(async () => {
+    const snapshot = buildCharacterSnapshot(nickInput.value.trim());
+    if (!snapshot) {
+      room.leaveRoom();
+      return;
+    }
+    room.setSelfCharacter(snapshot);
+    await room.createRoom({ nick: nickInput.value.trim() || snapshot.name });
+  });
+}
+
+function onJoinRoom(): void {
+  void runGuarded(async () => {
+    const snapshot = buildCharacterSnapshot(nickInput.value.trim());
+    if (!snapshot) return;
+    room.setSelfCharacter(snapshot);
+    await room.joinRoom(offerInput.value, nickInput.value.trim() || snapshot.name);
+    joinPanelOpen.value = false;
+  });
+}
+
+function onCreateInvite(): void {
+  void runGuarded(async () => {
+    await room.createInvite();
+  });
+}
+
+function onAcceptAnswer(inviteId: string): void {
+  void runGuarded(async () => {
+    await room.acceptAnswer(inviteId, answers[inviteId] ?? '');
+    answers[inviteId] = '';
+  });
+}
+
+function onSendChat(): void {
+  const text = chatInput.value.trim();
+  if (!text) return;
+  room.sendChat(text);
+  chatInput.value = '';
+}
+
+function onLeave(): void {
+  room.leaveRoom();
+  joinPanelOpen.value = false;
+  offerInput.value = '';
+}
+</script>
+
+<style lang="less" scoped>
+.net-body {
+  .flex-col();
+  gap: @spacing-md;
+}
+
+.net-row {
+  display: flex;
+  align-items: center;
+  gap: @spacing-sm;
+}
+
+.net-label {
+  min-width: 76px;
+  color: @text-primary;
+  font-size: @font-small;
+}
+
+.net-input {
+  flex: 1;
+  padding: @spacing-xs @spacing-sm;
+  border: @border-card;
+  border-radius: 4px;
+  background: @primary-bg;
+  color: @text-primary;
+}
+
+.net-actions {
+  display: flex;
+  gap: @spacing-sm;
+}
+
+.net-block {
+  .flex-col();
+  gap: @spacing-xs;
+  padding: @spacing-sm;
+  border: @border-card;
+  border-radius: 6px;
+}
+
+.net-section-title {
+  margin: 0;
+  font-size: @font-small;
+  color: @accent-color;
+}
+
+.net-hint {
+  margin: 0;
+  font-size: @font-small;
+  color: @text-primary;
+  opacity: 0.7;
+}
+
+.net-note {
+  margin: 0;
+  font-size: @font-small;
+  opacity: 0.6;
+}
+
+.net-code-area {
+  width: 100%;
+  min-height: 68px;
+  padding: @spacing-xs;
+  border: @border-card;
+  border-radius: 4px;
+  background: @primary-bg;
+  color: @text-primary;
+  font-family: monospace;
+  font-size: @font-tiny;
+  resize: vertical;
+}
+
+.net-status {
+  flex-wrap: wrap;
+}
+
+.net-tag {
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: @primary-bg;
+  border: @border-card;
+  font-size: @font-tiny;
+  color: @text-primary;
+
+  &.state-connected {
+    border-color: @accent-color;
+    color: @accent-color;
+  }
+
+  &.state-failed {
+    border-color: @danger-color;
+    color: @danger-color;
+  }
+}
+
+.net-members {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  .flex-col();
+  gap: 2px;
+}
+
+.net-member {
+  display: flex;
+  align-items: center;
+  gap: @spacing-xs;
+  font-size: @font-small;
+  color: @text-primary;
+}
+
+.net-lamp {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: @text-primary;
+  opacity: 0.4;
+
+  &.lamp-connected {
+    background: @accent-color;
+    opacity: 1;
+  }
+
+  &.lamp-disconnected,
+  &.lamp-closed {
+    background: @danger-color;
+    opacity: 1;
+  }
+}
+
+.net-member-name {
+  font-weight: bold;
+}
+
+.net-member-sub,
+.net-member-latency {
+  font-size: @font-tiny;
+  opacity: 0.7;
+}
+
+.net-badge {
+  padding: 0 4px;
+  border-radius: 3px;
+  border: @border-card;
+  font-size: @font-tiny;
+  color: @accent-color;
+}
+
+.net-badge-self {
+  color: @text-primary;
+}
+
+.net-invite {
+  .flex-col();
+  gap: @spacing-xs;
+  padding-top: @spacing-xs;
+  border-top: @border-card;
+}
+
+.net-invite-head {
+  display: flex;
+  align-items: center;
+  gap: @spacing-sm;
+}
+
+.net-chat {
+  max-height: 140px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  .flex-col();
+  gap: 2px;
+  font-size: @font-small;
+  color: @text-primary;
+}
+
+.net-chat-item.self {
+  opacity: 0.75;
+}
+
+.net-chat-nick {
+  color: @accent-color;
+}
+
+.net-error {
+  padding: @spacing-xs @spacing-sm;
+  border: 1px solid @danger-color;
+  border-radius: 4px;
+  color: @danger-color;
+  font-size: @font-small;
+}
+</style>
