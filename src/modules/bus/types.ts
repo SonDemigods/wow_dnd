@@ -49,6 +49,7 @@ export type EventCallback = (...args: unknown[]) => void;
  * - 物品：物品掉落
  * - 音频：音频设置变更通知
  * - 存档：数据导出、数据导入
+ * - 联机：对等上下线、房间状态、远程快照与结算
  *
  * @see GameEventPayloadMap 每个事件的载荷类型定义
  * @see EventBus.emit 触发事件时以此枚举值为 key 索引载荷类型
@@ -156,6 +157,35 @@ export enum GameEvents {
   COMBAT_BOSS_INTRO = 'combat_boss_intro',
   COMBAT_BOSS_PHASE = 'combat_boss_phase',
 
+  // ==================== 联机（N0 骨架 / N1 战斗协作） ====================
+  /**
+   * 对端上线（首次收到该成员的握手确认并完成建链）
+   * 载荷最小信号：成员详情由 UI 自行查 `roomStore.members`
+   */
+  NET_PEER_CONNECTED = 'net_peer_connected',
+  /** 对端离线（主动离房或心跳超时） */
+  NET_PEER_LEFT = 'net_peer_left',
+  /** 房间状态机变化（阶段 / 人数），UI 据此刷新联机面板 */
+  NET_ROOM_STATE = 'net_room_state',
+  /** 收到队友聊天消息（文本本体在 mirrorStore / roomStore 的聊天区，不进载荷） */
+  NET_CHAT = 'net_chat',
+  /** 意图被房主拒绝（回合归属 / 规则 / 成员校验不通过） */
+  NET_INTENT_REJECTED = 'net_intent_rejected',
+  /** 远程战斗快照刷新（队友侧只读镜像有新数据） */
+  NET_COMBAT_SNAPSHOT = 'net_combat_snapshot',
+  /** 队友侧收到战斗结算并已尝试落本地账（结果与是否到账由 store 透出） */
+  NET_SETTLEMENT_APPLIED = 'net_settlement_applied',
+  /** 联机层错误（连接码无效 / 版本不符 / 链路断开），载荷仅带错误码，文案走 net 模块单源表 */
+  NET_ERROR = 'net_error',
+  /**
+   * 轮到联机队友行动（房主侧战斗引擎 → net 房主运行时）
+   *
+   * 与其余 NET_* 不同，本事件方向是 **combat → net**：战斗模块不能反向依赖 net
+   * （依赖方向上→下），因此按 code_rule「跨模块业务通知例外」只发最小信号
+   * `{ unitId }`，意图收集与回合超时代打全部由 net 侧自行完成。
+   */
+  NET_PARTY_TURN = 'net_party_turn',
+
   // ==================== 音频 ====================
   /**
    * 音频设置变更（P15-960）
@@ -261,6 +291,16 @@ export interface GameEventPayloadMap {
   [GameEvents.COMBAT_SKIP_TURN]: null;
   [GameEvents.COMBAT_BOSS_INTRO]: { enemyId: string; enemyName: string; icon: string; effect: string; lines: string[]; duration: number };
   [GameEvents.COMBAT_BOSS_PHASE]: { enemyId: string; enemyName: string; phaseName: string; effect: string };
+  // ==================== 联机（全部最小信号，详情由 UI 查 net store） ====================
+  [GameEvents.NET_PEER_CONNECTED]: { peerId: string };
+  [GameEvents.NET_PEER_LEFT]: { peerId: string; reason: string };
+  [GameEvents.NET_ROOM_STATE]: { phase: string; memberCount: number };
+  [GameEvents.NET_CHAT]: { peerId: string; nick: string };
+  [GameEvents.NET_INTENT_REJECTED]: { code: string };
+  [GameEvents.NET_COMBAT_SNAPSHOT]: { turnCount: number };
+  [GameEvents.NET_SETTLEMENT_APPLIED]: { result: string; persisted: boolean };
+  [GameEvents.NET_ERROR]: { code: string };
+  [GameEvents.NET_PARTY_TURN]: { unitId: string };
   /**
    * 音频设置变更（P15-960）
    * - patch：本次变更的音频设置片段（音量服务以 store 最新值为准，patch 供订阅方参考/断言）
