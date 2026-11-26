@@ -3,6 +3,7 @@
  *
  * 覆盖范围：
  * 1. `resolveRuntime`：无注入且环境无 `RTCPeerConnection` 时显式抛错
+ * 2. `toRtcIceServers`：STUN 回落、TURN 凭据与多地址展开（N3 TURN 配置入口）
  * 2. ICE 服务器配置转换与默认值
  * 3. 发起方出码：创建 ctl / snap 两条 DataChannel、offer 与 setLocalDescription 调用序列、
  *    ICE 候选收集（含「已完成」「事件完成」「超时兜底」三条等待分支）与幂等
@@ -16,6 +17,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   createRtcSession,
   createRtcSessionFactory,
+  toRtcIceServers,
   type RtcDataChannelLike,
   type RtcPeerLike,
   type RtcRuntime
@@ -188,6 +190,29 @@ describe('net/rtcTransport 运行环境', () => {
       { urls: 'turn:b.example.org' }
     ]);
     expect(pool[1]?.config.iceServers).toEqual([{ urls: 'stun:stun.l.google.com:19302' }]);
+  });
+
+  it('TURN 中继带用户名与凭据一起下发，多条地址逐条展开', () => {
+    createRtcSession({
+      runtime: RTC_RUNTIME,
+      iceServers: ['stun:a.example.org'],
+      turn: { urls: 'turn:a.example.org:3478,turn:b.example.org:5349', username: 'wow', credential: 'secret' }
+    });
+
+    expect(pool[0]?.config.iceServers).toEqual([
+      { urls: 'stun:a.example.org' },
+      { urls: 'turn:a.example.org:3478', username: 'wow', credential: 'secret' },
+      { urls: 'turn:b.example.org:5349', username: 'wow', credential: 'secret' }
+    ]);
+  });
+
+  it('匿名 TURN（无凭据）不带空字段，空地址与未配置等价', () => {
+    expect(toRtcIceServers([], { urls: ' turn:a.example.org ', username: '', credential: '' })).toEqual([
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'turn:a.example.org' }
+    ]);
+    expect(toRtcIceServers(['stun:a'], { urls: '  ', username: 'wow', credential: 'x' })).toEqual([{ urls: 'stun:a' }]);
+    expect(toRtcIceServers(['stun:a'], null)).toEqual([{ urls: 'stun:a' }]);
   });
 
   it('工厂透传默认配置并区分发起方 / 应答方', async () => {

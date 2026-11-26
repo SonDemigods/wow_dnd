@@ -12,6 +12,7 @@
  * 8. 聊天：trim 后为空不发送；非空回显为 self 条目并清空输入
  * 9. 离开房间回到入口态；关闭按钮透出 close
  * 10. 复制邀请码走 clipboard
+ * 11. 「高级」区：保存 / 停用 TURN 中继（写本地存储 + 应用到房间 Store + 中文校验提示）
  *
  * 遵循 code_rule：
  *  - 不断言计算后 CSS 样式值（红线），仅断言 class、文本、store 状态与调用参数。
@@ -37,6 +38,9 @@ import {
 
 /** 角色快照替身（避免组件测试牵入 character / skill store 与配置缓存） */
 const snapshotMock = vi.hoisted(() => vi.fn());
+
+/** 中继配置的本地存储键（与 `useNetTurnConfig` 保持一致） */
+const STORAGE_KEY = 'wow_dnd_net_ice';
 
 vi.mock('@/modules/net/snapshot', () => ({
   buildCharacterSnapshot: (nick: string) => snapshotMock(nick),
@@ -106,6 +110,7 @@ describe('NetRoomPopup 联机房间面板', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
+    localStorage.clear();
     snapshotMock.mockReturnValue(SNAPSHOT);
     pinia = createPinia();
     setActivePinia(pinia);
@@ -114,6 +119,7 @@ describe('NetRoomPopup 联机房间面板', () => {
   afterEach(() => {
     useNetRoomStore().dispose();
     vi.useRealTimers();
+    localStorage.clear();
   });
 
   it('未建房时展示入口态，加房面板默认收起且空码禁用生成', async () => {
@@ -326,6 +332,54 @@ describe('NetRoomPopup 联机房间面板', () => {
     await clickButton(wrapper, '复制邀请码');
 
     expect(writeText).toHaveBeenCalledWith(room.invites[0].code);
+  });
+
+  it('高级区：保存 TURN 中继即写盘并生效，非法地址只给中文提示', async () => {
+    const room = prepareRoomStore();
+    const wrapper = mountPopup();
+
+    await clickButton(wrapper, '高级：自建 TURN 中继');
+    expect(wrapper.find('textarea.net-code-area').exists()).toBe(true);
+
+    const inputs = wrapper.findAll('input.net-input');
+    await inputs[1].setValue('wow');
+    await inputs[2].setValue('secret');
+    await wrapper.find('textarea.net-code-area').setValue('turn:relay.example.org:3478');
+    await clickButton(wrapper, '保存并启用');
+
+    expect(room.turn).toEqual({ urls: 'turn:relay.example.org:3478', username: 'wow', credential: 'secret' });
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}').turn.urls).toBe('turn:relay.example.org:3478');
+    expect(wrapper.findAll('button').some(item => item.text() === '停用中继')).toBe(true);
+
+    await wrapper.find('textarea.net-code-area').setValue('relay.example.org');
+    await clickButton(wrapper, '保存并启用');
+
+    expect(wrapper.find('.net-error').text()).toContain('turn:');
+    expect(room.turn?.urls).toBe('turn:relay.example.org:3478');
+
+    await clickButton(wrapper, '停用中继');
+
+    expect(room.turn).toBeNull();
+    expect(wrapper.findAll('button').some(item => item.text() === '停用中继')).toBe(false);
+  });
+
+  it('高级区默认收起，本地已有配置时展开即回填', async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ stuns: ['stun:relay.example.org'], turn: { urls: 'turn:relay.example.org', username: 'wow', credential: '' } })
+    );
+    const room = prepareRoomStore();
+    const wrapper = mountPopup();
+
+    // 未展开时不该把中继配置藏起来误导玩家：入房前的这一屏就已把它应用到房间 Store
+    expect(room.turn?.urls).toBe('turn:relay.example.org');
+    expect(room.iceServers).toEqual(['stun:relay.example.org']);
+
+    await clickButton(wrapper, '高级：自建 TURN 中继');
+
+    expect(wrapper.find('textarea.net-code-area').element.value).toBe('turn:relay.example.org');
+    expect(wrapper.findAll('input.net-input')[1].element.value).toBe('wow');
+    expect(wrapper.text()).toContain('生效中的 STUN：stun:relay.example.org');
   });
 
   it('离开房间回到入口态，关闭按钮透出 close', async () => {

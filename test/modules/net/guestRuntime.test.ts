@@ -3,7 +3,8 @@
  *
  * 覆盖范围：
  * 1. 下行快照：首帧自动 `begin` 并绑定本端单位 ID，后续快照不清日志
- * 2. 下行日志：写入只读镜像并按 battleLogId 去重
+ * 2. 下行日志：写入只读镜像并按 battleLogId 去重；快照不吞已到达的日志
+ * 3. 快照乱序（N3）：`snap` 通道旧帧晚到时镜像仍停在最新一帧
  * 3. 下行结算：经验 / 金币 / 战利品落本机，`persistCharacter` 为 false 时按「未到账」口径处理；
  *    非房主下发的结算一律不采信
  * 4. 上行意图：只在轮到自己时发，四种动作的载荷口径
@@ -17,7 +18,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { createNetGuestRuntime, getActiveGuestRuntime } from '@/modules/net/guestRuntime';
 import { useNetRoomStore } from '@/modules/net/roomStore';
 import { useNetMirrorStore } from '@/modules/net/mirrorStore';
-import { createLoopbackPair, type NetSessionFactory } from '@/modules/net/transport';
+import { createLoopbackPair, type NetLoopbackPair, type NetSessionFactory } from '@/modules/net/transport';
 import { buildEnvelope, decodeConnectCode, encodeConnectCode, encodeEnvelope, parseEnvelope } from '@/modules/net/protocol';
 import { eventBus, GameEvents } from '@/modules/bus';
 import {
@@ -180,7 +181,7 @@ describe('net/guestRuntime 下行镜像', () => {
     expect(runtime).toBeDefined();
   });
 
-  it('日志按 battleLogId 去重；首帧快照清尾巴，之后的快照保留日志', async () => {
+  it('日志按 battleLogId 去重；快照不吞已到达的日志，后续快照只覆盖状态', async () => {
     const { mirror, sendDown } = await createGuestHarness();
     createNetGuestRuntime();
     const first = { battleLogId: 'log-1', turn: 1, type: 'damage' as const, message: '造成 10 点伤害', timestamp: EPOCH };
@@ -189,14 +190,16 @@ describe('net/guestRuntime 下行镜像', () => {
     sendDown('combat_log', first);
     expect(mirror.logs.map(item => item.battleLogId)).toEqual(['log-1']);
 
-    // 首帧快照视为新一场：上一场的日志尾巴被清掉
+    // 快照与日志走两条通道，迟入补发的尾巴完全可能比快照先落地；
+    // 此时快照只负责覆盖战局，不能把刚补到的日志清空（N3：迟入者追平画面）
     sendDown('combat_snapshot', snapshot({ turnCount: 3 }));
-    expect(mirror.logs).toEqual([]);
+    expect(mirror.logs.map(item => item.battleLogId)).toEqual(['log-1']);
+    expect(mirror.active).toBe(true);
 
     sendDown('combat_log', { battleLogId: 'log-2', turn: 3, type: 'heal', message: '治疗 5 点', timestamp: EPOCH });
     sendDown('combat_snapshot', snapshot({ turnCount: 4 }));
 
-    expect(mirror.logs.map(item => item.battleLogId)).toEqual(['log-2']);
+    expect(mirror.logs.map(item => item.battleLogId)).toEqual(['log-1', 'log-2']);
     expect(mirror.snapshot?.turnCount).toBe(4);
   });
 
@@ -206,6 +209,44 @@ describe('net/guestRuntime 下行镜像', () => {
 
     expect(mirror.active).toBe(false);
     expect(mirror.hasContent).toBe(false);
+  });
+});
+
+// ============================================================================
+// 快照乱序（N3 弱网）
+// ============================================================================
+
+describe('net/guestRuntime 快照乱序', () => {
+  /** 以 `snap` 通道下行一帧快照（该通道允许乱序 / 缺失，序号由用例控制） */
+  function sendSnap(pair: NetLoopbackPair, seq: number, turnCount: number): void {
+    pair.initiator.send(
+      'snap',
+      encodeEnvelope(
+        buildEnvelope({
+          room: ROOM_ID,
+          ch: 'snap',
+          from: HOST_ID,
+          seq,
+          type: 'combat_snapshot',
+          payload: snapshot({ turnCount })
+        })
+      )
+    );
+  }
+
+  it('旧快照晚到时不覆盖新快照（乱序即取最新）', async () => {
+    const { mirror, pair } = await createGuestHarness();
+    createNetGuestRuntime();
+
+    sendSnap(pair, 51, 6);
+    expect(mirror.snapshot?.turnCount).toBe(6);
+
+    // 序号更小 = 更早发出 = 更旧的战局，晚到也只能被丢弃
+    sendSnap(pair, 50, 5);
+    expect(mirror.snapshot?.turnCount).toBe(6);
+
+    sendSnap(pair, 52, 7);
+    expect(mirror.snapshot?.turnCount).toBe(7);
   });
 });
 

@@ -8,11 +8,13 @@
  * 4. `validateHello`：四类拒绝分支与固定判定顺序
  * 5. `validateIntent`：单位归属 / 动作枚举 / 目标必填 / 技能白名单
  * 6. `createSequencer` / `createDeduper`：单调递增与按发送方分桶的严格递增去重
+ * 7. `asByeErrorCode`：协议拒绝原因与自由离房文案的区分（N3 文案透出）
  *
  * 零副作用：本文件只跑纯函数，不建链路、不碰 Pinia、不发网络。
  */
 import { describe, it, expect } from 'vitest';
 import {
+  asByeErrorCode,
   buildEnvelope,
   createDeduper,
   createPeerId,
@@ -26,6 +28,7 @@ import {
   validateIntent
 } from '@/modules/net/protocol';
 import {
+  NET_ERROR_MESSAGES,
   NET_MAX_MEMBERS,
   NET_PROTOCOL_VERSION,
   type NetConnectCodePayload,
@@ -478,5 +481,26 @@ describe('net/protocol 序号与去重', () => {
 
     expect(deduper.lastSeq('peer-1')).toBe(-1);
     expect(deduper.shouldProcess('peer-1', 1)).toBe(true);
+  });
+});
+
+// ============================================================================
+// bye 原因还原
+// ============================================================================
+
+describe('net/protocol asByeErrorCode', () => {
+  it('协议拒绝原因还原为错误码，自由文案返回 null', () => {
+    expect(asByeErrorCode('unsupported_version')).toBe('unsupported_version');
+    expect(asByeErrorCode('room_full')).toBe('room_full');
+    expect(asByeErrorCode('房主关闭房间')).toBeNull();
+    expect(asByeErrorCode('leave')).toBeNull();
+    expect(asByeErrorCode('')).toBeNull();
+  });
+
+  it('还原出的错误码一定能翻出中文文案（与文案表单源同步）', () => {
+    const code = asByeErrorCode('duplicate_peer');
+
+    expect(code).not.toBeNull();
+    expect(code ? NET_ERROR_MESSAGES[code] : '').toBe('该访客已在房间内，请勿重复接受');
   });
 });

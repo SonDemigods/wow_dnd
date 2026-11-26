@@ -9,6 +9,10 @@
  *    用来精确驱动握手校验、去重、心跳计时、超时与裁撤等时间与异常分支。
  *
  * 时间：统一使用假定时器（心跳 2s / 超时 10s / 裁撤 30s），严禁真实等待与真实网络。
+ *
+ * N3 追加覆盖：链路抖动后的恢复（流量回来 / 链路事件回来 / 重新握手三条路）、星型拓扑下
+ * 无链路队友条目不被误判掉线、成员表连接状态的权威与还原、`bye` 携带协议拒绝时的中文文案
+ * 与状态复位、序号去重按通道分桶（snap 抢跑不吞 ctl 帧、旧快照乱序自动取最新）。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
@@ -29,6 +33,7 @@ import {
 import { eventBus, GameEvents } from '@/modules/bus';
 import {
   NET_DEFAULT_RULES,
+  NET_ERROR_MESSAGES,
   NET_HEARTBEAT_INTERVAL_MS,
   NET_MAX_MEMBERS,
   NET_PEER_EVICT_MS,
@@ -36,6 +41,7 @@ import {
   NET_PROTOCOL_VERSION,
   type NetCharacterSnapshot,
   type NetCombatSnapshot,
+  type NetConnectionState,
   type NetEnvelope,
   type NetHelloPayload,
   type NetMessageKind,
@@ -142,11 +148,12 @@ async function createPairedRoom() {
 }
 
 /** 可控对端夹具：房主为真实 Store，对端报文由测试手工投递 */
-async function createHostWithPeer(mode: NetRoomMode = 'coop') {
+async function createHostWithPeer(mode: NetRoomMode = 'coop', wrap?: (link: NetPeerSession) => NetPeerSession) {
   const pair = createLoopbackPair();
+  const initiator = wrap ? wrap(pair.initiator) : pair.initiator;
   const host = newStore();
   host.setTransportFactory({
-    createInitiator: () => pair.initiator,
+    createInitiator: () => initiator,
     createResponder: () => pair.responder
   });
   host.setSelfCharacter(character('房主'));
@@ -215,6 +222,86 @@ async function createHostWithPeer(mode: NetRoomMode = 'coop') {
 function lastFrame<K extends NetMessageKind>(down: NetEnvelope[], type: K) {
   const matched = down.filter((env): env is Extract<NetEnvelope, { type: K }> => env.type === type);
   return matched[matched.length - 1];
+}
+
+/**
+ * 可手动驱动链路状态的委托
+ *
+ * 真实 WebRTC 的 `connectionState` 会自己从 `disconnected` 回到 `connected`（抖动），
+ * 内存回环没有这个能力，因此把状态回调截下来由测试直接触发，用来复现「抖一下又回来」。
+ */
+function controllable(target: NetPeerSession) {
+  let stateHandler: ((state: NetConnectionState) => void) | null = null;
+  const session: NetPeerSession = {
+    linkId: target.linkId,
+    get state(): NetPeerSession['state'] {
+      return target.state;
+    },
+    send: (channel, text) => target.send(channel, text),
+    close: () => target.close(),
+    onMessage: handler => target.onMessage(handler),
+    onStateChange: handler => {
+      stateHandler = handler;
+      target.onStateChange(handler);
+    },
+    createInitiatorSignal: () => target.createInitiatorSignal(),
+    createResponderSignal: signal => target.createResponderSignal(signal),
+    acceptResponderSignal: signal => target.acceptResponderSignal(signal)
+  };
+  return { session, flap: (state: NetConnectionState) => stateHandler?.(state) };
+}
+
+/** 队友侧夹具：真实 Store + 手工扮演的房主链路（可直接下行 bye 等报文） */
+async function createGuestWithManualHost(reasonRoom = 'room-guest-side') {
+  const pair = createLoopbackPair();
+  const guest = newStore();
+  guest.setTransportFactory({
+    createInitiator: () => pair.initiator,
+    createResponder: () => pair.responder
+  });
+  guest.setSelfCharacter(character('队友'));
+  const offer = encodeConnectCode({
+    k: 'offer',
+    v: NET_PROTOCOL_VERSION,
+    room: reasonRoom,
+    mode: 'coop',
+    nick: '手工房主',
+    peerId: 'peer-host-manual',
+    sdp: 'sdp-host-manual',
+    ice: [],
+    rules: { ...NET_DEFAULT_RULES }
+  });
+  const joined = await guest.joinRoom(offer, '队友');
+  if (!joined.ok) throw new Error(`加房失败：${joined.message}`);
+  await pair.initiator.createInitiatorSignal();
+  const answer = decodeConnectCode(joined.data);
+  if (!answer.ok) throw new Error('应答码无法解码');
+  await pair.initiator.acceptResponderSignal({ sdp: answer.data.sdp, ice: [] });
+
+  let seq = 0;
+  /** 手工房主下行一帧（通道与序号由用例指定，便于复现乱序） */
+  const sendDown = <K extends NetMessageKind>(
+    type: K,
+    payload: NetMessagePayloadMap[K],
+    options: { from?: string; seq?: number; ch?: 'ctl' | 'snap' } = {}
+  ): void => {
+    seq += 1;
+    pair.initiator.send(
+      options.ch ?? 'ctl',
+      encodeEnvelope(
+        buildEnvelope({
+          room: reasonRoom,
+          ch: options.ch ?? 'ctl',
+          from: options.from ?? 'peer-host-manual',
+          seq: options.seq ?? seq,
+          type,
+          payload
+        })
+      )
+    );
+  };
+
+  return { guest, pair, sendDown };
 }
 
 beforeEach(() => {
@@ -621,6 +708,251 @@ describe('net/roomStore 心跳与掉线', () => {
 
     expect(host.members[1]?.connectionState).toBe('disconnected');
     expect(left).toHaveBeenCalledWith({ peerId: PEER_ID, reason: 'disconnected' });
+  });
+});
+
+// ============================================================================
+// 链路恢复与星型拓扑（N3）
+// ============================================================================
+
+describe('net/roomStore 链路恢复', () => {
+  it('静默判掉线后重新收到该对端报文即恢复在线并补发连接信号', async () => {
+    const { host, sendUp, admit } = await createHostWithPeer();
+    const connected = vi.fn();
+    eventBus.onGroup(GROUP, GameEvents.NET_PEER_CONNECTED, connected);
+    admit();
+    connected.mockClear();
+
+    vi.advanceTimersByTime(NET_PEER_TIMEOUT_MS + NET_HEARTBEAT_INTERVAL_MS);
+    expect(host.members[1]?.connectionState).toBe('disconnected');
+
+    sendUp('heartbeat', { sentAt: EPOCH + NET_PEER_TIMEOUT_MS, echoAt: null });
+
+    expect(host.members[1]?.connectionState).toBe('connected');
+    // 上层运行时靠这一次信号决定「给归队的人补发快照 / 全量网格」
+    expect(connected).toHaveBeenCalledTimes(1);
+    expect(connected).toHaveBeenCalledWith({ peerId: PEER_ID });
+  });
+
+  it('链路抖一下又回来时重新握手，成员状态恢复且成员表连它一起补发', async () => {
+    let flap: ((state: NetConnectionState) => void) | null = null;
+    const { host, down, admit } = await createHostWithPeer('coop', link => {
+      const box = controllable(link);
+      flap = box.flap;
+      return box.session;
+    });
+    const connected = vi.fn();
+    eventBus.onGroup(GROUP, GameEvents.NET_PEER_CONNECTED, connected);
+    admit();
+    connected.mockClear();
+
+    flap?.('disconnected');
+    expect(host.members[1]?.connectionState).toBe('disconnected');
+
+    // 链路自己回到 connected：房主重新发起握手，访客回 hello 即完成归队
+    flap?.('connected');
+    admit({ seq: 99 });
+
+    expect(host.members[1]?.connectionState).toBe('connected');
+    expect(connected).toHaveBeenCalledTimes(1);
+    // 新人只从 hello_ack 拿成员表（广播时排除它），归队者没有 ack，必须能在广播里收到
+    expect(lastFrame(down, 'room_state')).toBeDefined();
+  });
+
+  it('同一时刻既恢复链路又恢复流量也只广播一次连接信号', async () => {
+    let flap: ((state: NetConnectionState) => void) | null = null;
+    const { host, sendUp, admit } = await createHostWithPeer('coop', link => {
+      const box = controllable(link);
+      flap = box.flap;
+      return box.session;
+    });
+    const connected = vi.fn();
+    eventBus.onGroup(GROUP, GameEvents.NET_PEER_CONNECTED, connected);
+    admit();
+    connected.mockClear();
+    flap?.('disconnected');
+
+    flap?.('connected');
+    sendUp('heartbeat', { sentAt: EPOCH, echoAt: null });
+
+    expect(host.members[1]?.connectionState).toBe('connected');
+    expect(connected).toHaveBeenCalledTimes(1);
+  });
+
+  it('星型拓扑下无链路的队友条目不会被误判掉线', async () => {
+    const { host, admit } = await createHostWithPeer();
+    const left = vi.fn();
+    eventBus.onGroup(GROUP, GameEvents.NET_PEER_LEFT, left);
+    admit();
+    // 队友之间不直连：这条目只可能由房主的 room_state 带出来，本端压根没有链路
+    host.members.push(member('peer-三'));
+    left.mockClear();
+
+    vi.advanceTimersByTime(NET_PEER_TIMEOUT_MS + NET_HEARTBEAT_INTERVAL_MS);
+
+    expect(host.members.find(m => m.peerId === 'peer-三')?.connectionState).toBe('connected');
+    expect(left).not.toHaveBeenCalledWith({ peerId: 'peer-三', reason: 'timeout' });
+    // 有链路的那位仍按静默阈值正常判掉线
+    expect(host.members.find(m => m.peerId === PEER_ID)?.connectionState).toBe('disconnected');
+  });
+});
+
+// ============================================================================
+// 成员表连接状态的权威与还原（N3）
+// ============================================================================
+
+describe('net/roomStore 成员表连接状态', () => {
+  it('无链路的队友条目：成员灯跟着房主下发的状态走', async () => {
+    const { guest, sendDown } = await createGuestWithManualHost();
+
+    // 星型拓扑：队友之间不直连，它的在线与否只能照抄房主下发的这一位
+    sendDown('room_state', {
+      phase: 'dungeon',
+      rules: { ...NET_DEFAULT_RULES },
+      members: [
+        { peerId: 'peer-host-manual', nick: '手工房主', isHost: true, character: null, connectionState: 'disconnected' },
+        { peerId: guest.selfId, nick: '队友', isHost: false, character: null, connectionState: 'connected' }
+      ]
+    });
+
+    expect(guest.members.find(m => m.peerId === 'peer-host-manual')?.connectionState).toBe('disconnected');
+    expect(guest.members.find(m => m.peerId === guest.selfId)?.connectionState).toBe('connected');
+  });
+
+  it('静默判掉线时把成员表重发一遍，队友侧成员灯才会跟着变', async () => {
+    const { host, down, admit } = await createHostWithPeer();
+    admit();
+
+    vi.advanceTimersByTime(NET_PEER_TIMEOUT_MS + NET_HEARTBEAT_INTERVAL_MS);
+
+    const states = lastFrame(down, 'room_state')?.payload.members.map(m => [m.peerId, m.connectionState]);
+    expect(states).toEqual([
+      [host.selfId, 'connected'],
+      [PEER_ID, 'disconnected']
+    ]);
+  });
+
+  it('成员表下行缺少连接状态时按在线处理（不因旧版本一律显示掉线）', async () => {
+    const { guest, sendDown } = await createGuestWithManualHost();
+
+    sendDown('room_state', {
+      phase: 'lobby',
+      rules: { ...NET_DEFAULT_RULES },
+      members: [{ peerId: 'peer-old', nick: '老版本队友', isHost: false, character: null }]
+    });
+
+    expect(guest.members.find(m => m.peerId === 'peer-old')?.connectionState).toBe('connected');
+  });
+});
+
+describe('net/roomStore 收到 bye', () => {
+  it.each([
+    ['双方版本不一致', 'unsupported_version'],
+    ['邀请不属于本房间', 'room_mismatch'],
+    ['房间类型不匹配', 'mode_mismatch'],
+    ['房间人数已满', 'room_full'],
+    ['重复入房', 'duplicate_peer']
+  ] as const)('%s：复位到未入房并留下中文错误文案', async (_label, reason) => {
+    const { guest, sendDown } = await createGuestWithManualHost();
+    const left = vi.fn();
+    const errored = vi.fn();
+    eventBus.onGroup(GROUP, GameEvents.NET_PEER_LEFT, left);
+    eventBus.onGroup(GROUP, GameEvents.NET_ERROR, errored);
+
+    sendDown('bye', { reason });
+
+    expect(errored).toHaveBeenCalledTimes(1);
+    expect(errored).toHaveBeenCalledWith({ code: reason });
+    expect(left).toHaveBeenCalledWith({ peerId: 'peer-host-manual', reason });
+    expect(guest.isActive).toBe(false);
+    expect(guest.members).toEqual([]);
+    // 关键验收项：访客端看得见「为什么被拒」，而不是只看见「对方离开了」
+    expect(guest.lastError?.code).toBe(reason);
+    expect(guest.lastError?.message).toBe(NET_ERROR_MESSAGES[reason]);
+  });
+
+  it('自由文案的离房原因不当作错误，只移除成员', async () => {
+    const { guest, sendDown } = await createGuestWithManualHost();
+
+    sendDown('bye', { reason: '房主关闭房间' });
+
+    expect(guest.lastError).toBeNull();
+    expect(guest.members.map(m => m.nick)).toEqual(['队友']);
+    expect(guest.isActive).toBe(true);
+  });
+});
+
+// ============================================================================
+// 序号去重按通道分桶（N3 弱网）
+// ============================================================================
+
+describe('net/roomStore 跨通道序号', () => {
+  it('快照抢在日志之前到达时不会把 ctl 日志判成回退帧丢弃', async () => {
+    const { host, pair, admit } = await createHostWithPeer();
+    const seen: NetMessageKind[] = [];
+    host.subscribe(env => {
+      seen.push(env.type);
+    });
+    admit();
+
+    // snap 通道允许乱序：它可能比 ctl 上更早发出的那条日志先落地
+    pair.responder.send(
+      'snap',
+      encodeEnvelope(
+        buildEnvelope({
+          room: host.roomId,
+          ch: 'snap',
+          from: PEER_ID,
+          seq: 11,
+          type: 'combat_snapshot',
+          payload: combatSnapshot()
+        })
+      )
+    );
+    pair.responder.send(
+      'ctl',
+      encodeEnvelope(
+        buildEnvelope({
+          room: host.roomId,
+          ch: 'ctl',
+          from: PEER_ID,
+          seq: 10,
+          type: 'combat_log',
+          payload: { battleLogId: 'log-1', turn: 1, type: 'damage', message: '造成 10 点伤害', timestamp: EPOCH }
+        })
+      )
+    );
+
+    expect(seen).toEqual(['combat_snapshot', 'combat_log']);
+  });
+
+  it('snap 通道里序号更小的旧快照被丢弃（乱序即取最新）', async () => {
+    const { host, pair, admit } = await createHostWithPeer();
+    const turns: number[] = [];
+    host.subscribe(env => {
+      if (env.type === 'combat_snapshot') turns.push(env.payload.turnCount);
+    });
+    admit();
+
+    const pushSnap = (seq: number, turnCount: number): void => {
+      pair.responder.send(
+        'snap',
+        encodeEnvelope(
+          buildEnvelope({
+            room: host.roomId,
+            ch: 'snap',
+            from: PEER_ID,
+            seq,
+            type: 'combat_snapshot',
+            payload: { ...combatSnapshot(), turnCount }
+          })
+        )
+      );
+    };
+    pushSnap(21, 5);
+    pushSnap(20, 4);
+
+    expect(turns).toEqual([5]);
   });
 });
 

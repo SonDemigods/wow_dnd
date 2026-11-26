@@ -155,6 +155,29 @@ describe('net/transport 回环链路收发', () => {
     expect(passPair.initiator.send('ctl', '正常送达')).toBe(true);
     expect(onPass).toHaveBeenCalledWith('ctl', '正常送达');
   });
+
+  it('snapDropRate 只丢快照通道，控制通道同等随机数下照常送达', async () => {
+    const pair = createLoopbackPair({ snapDropRate: 0.5, rng: () => 0.1 });
+    await handshake(pair);
+    const onFrame = vi.fn();
+    pair.responder.onMessage(onFrame);
+
+    // 真实链路上 ctl 由 SCTP 重传保证可靠，弱网用例必须能表达「只有 snap 会丢」这一形状
+    expect(pair.initiator.send('ctl', '控制帧')).toBe(true);
+    expect(pair.initiator.send('snap', '快照帧')).toBe(true);
+    expect(onFrame.mock.calls).toEqual([['ctl', '控制帧']]);
+  });
+
+  it('未设 snapDropRate 时快照通道沿用 dropRate（保持原有语义）', async () => {
+    const pair = createLoopbackPair({ dropRate: 0.5, rng: () => 0.1 });
+    await handshake(pair);
+    const onFrame = vi.fn();
+    pair.responder.onMessage(onFrame);
+
+    pair.initiator.send('snap', '快照帧');
+
+    expect(onFrame).not.toHaveBeenCalled();
+  });
 });
 
 describe('net/transport 回环链路关闭', () => {
