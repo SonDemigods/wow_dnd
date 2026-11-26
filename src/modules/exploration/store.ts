@@ -36,6 +36,7 @@ import {
 import { VISION_RANGE, BOSS_SEAL_REQUIRED_CELLS } from '@/config/exploration';
 import { getAreaEventTemplates } from '@/data/config_area_events';
 import { dispatchCellEvent, applyEventEffect, type ExplorationContext } from './events';
+import { resolveExplorationRewardStores } from './rewardSink';
 
 /** P5-014 修复：新区域默认已访问格子数（起点+商店+任务板+营地） */
 /** P14-501 修复：placeFixedEvents 标记 4 格 visited=true，此处须与之一致 */
@@ -752,10 +753,15 @@ export const useExplorationStore = defineStore('exploration', () => {
     // 通过事件处理器注册表分发格子事件（ARCH-11 修复）
     // 处理逻辑迁移至 events.ts 的 cellEventHandlers，store.ts 不再硬编码每个 cell 类型。
     // 必须在 updateAccessibleCells 之前完成，否则 completed 状态无法通过浅拷贝同步到新网格中。
+    //
+    // N2：联机副本里队友触发的格子由房主执行，但收益要落在触发者身上——
+    // `resolveExplorationRewardStores` 在结算作用域内把两个 Store 换成记录代理，
+    // 未设代理（单人路径）时原样返回真实 Store，行为与数值零变化。
+    const rewardStores = resolveExplorationRewardStores({ characterStore, inventoryStore });
     const cellResult = await dispatchCellEvent(cell.type, {
       cell,
-      characterStore,
-      inventoryStore,
+      characterStore: rewardStores.characterStore,
+      inventoryStore: rewardStores.inventoryStore,
       areaConfig: getAreaConfig(),
       uiCallbacks: uiCallbacks.value,
       characterId: currentCharacterId.value,
@@ -1149,10 +1155,13 @@ export const useExplorationStore = defineStore('exploration', () => {
     const characterStore = useCharacterStore();
     // 通过事件处理器注册表分发营地事件（ARCH-11 修复）
     // 传入最小 cell 对象（rest handler 不依赖坐标等字段）
+    // N2：与 revealGrid 同一收益代理口径——营地既可由揭示路径进入，也可由本入口进入，
+    // 两条路径都要能在联机副本里把恢复落到触发者身上。
+    const rewardStores = resolveExplorationRewardStores({ characterStore, inventoryStore: useInventoryStore() });
     const result = await dispatchCellEvent('rest', {
       cell: { x: 0, y: 0, type: 'rest', explored: true, accessible: false, visited: true },
-      characterStore,
-      inventoryStore: useInventoryStore(),
+      characterStore: rewardStores.characterStore,
+      inventoryStore: rewardStores.inventoryStore,
       areaConfig: getAreaConfig(),
       uiCallbacks: uiCallbacks.value,
       characterId: currentCharacterId.value,

@@ -46,3 +46,11 @@ export {
 } from './service';
 
 export { useExplorationStore } from './store';
+
+// N2 联机：探索收益归属代理（net 侧在结算窗口内替换收益去向）
+export {
+  getExplorationRewardSink,
+  withExplorationRewardSink,
+  resolveExplorationRewardStores
+} from './rewardSink';
+export type { ExplorationRewardSink } from './rewardSink';
