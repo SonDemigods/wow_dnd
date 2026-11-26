@@ -66,6 +66,40 @@
         </template>
       </div>
 
+      <!-- 自动信令（可选）：自选运行本地小工具后，两边填同一会议号即可免复制粘贴 -->
+      <div class="net-block">
+        <div class="net-row">
+          <span class="net-label">信令中继</span>
+          <input
+            v-model="relayForm.baseUrl"
+            class="net-input"
+            maxlength="120"
+            placeholder="http://192.168.1.10:5360（不用则留空）"
+          />
+        </div>
+        <div class="net-row">
+          <span class="net-label">会议号</span>
+          <input v-model="relayForm.room" class="net-input" maxlength="12" placeholder="双方填同一个" />
+          <button class="popup-footer-btn" @click="rollRelayRoom">换一个</button>
+        </div>
+        <div class="net-actions">
+          <button
+            class="popup-footer-btn"
+            :disabled="busy || relayBusy || !relayReady"
+            :title="relayReady ? '' : '先填中继地址与会议号'"
+            @click="onRelayJoin"
+          >
+            用信令加入
+          </button>
+          <button v-if="relayState !== 'idle'" class="popup-footer-btn" @click="onRelayStop">断开信令</button>
+        </div>
+        <p v-if="relayHint" class="net-hint">{{ relayHint }}</p>
+        <p class="net-hint">
+          跑法：在一台双方都连得上的机器上执行 npm run net-relay，照它打印的地址与会议号填两边即可；
+          不跑它时，上面的手工粘贴连接码照常可用。
+        </p>
+      </div>
+
       <p class="net-note">
         全程无需服务器：连接码里带着建链所需的信息，你们手动互发即可完成连接。
       </p>
@@ -136,6 +170,37 @@
         <button class="popup-footer-btn confirm" @click="copyText(room.localAnswerCode)">复制应答码</button>
       </div>
 
+      <!-- 房主：把待应答的邀请码投进会议号，队友的应答码自动回来 -->
+      <div v-if="room.isHost" class="net-block">
+        <h3 class="net-section-title">自动信令（可选）</h3>
+        <div class="net-row">
+          <span class="net-label">信令中继</span>
+          <input
+            v-model="relayForm.baseUrl"
+            class="net-input"
+            maxlength="120"
+            placeholder="http://192.168.1.10:5360（不用则留空）"
+          />
+        </div>
+        <div class="net-row">
+          <span class="net-label">会议号</span>
+          <input v-model="relayForm.room" class="net-input" maxlength="12" placeholder="队友填同一个" />
+          <button class="popup-footer-btn" @click="rollRelayRoom">换一个</button>
+        </div>
+        <div class="net-actions">
+          <button
+            class="popup-footer-btn"
+            :disabled="busy || relayBusy || !relayReady"
+            :title="relayReady ? '' : '先填中继地址与会议号'"
+            @click="onRelayHost"
+          >
+            用信令送达邀请
+          </button>
+          <button v-if="relayState !== 'idle'" class="popup-footer-btn" @click="onRelayStop">断开信令</button>
+        </div>
+        <p v-if="relayHint" class="net-hint">{{ relayHint }}</p>
+      </div>
+
       <!-- 聊天 -->
       <div class="net-block">
         <h3 class="net-section-title">队伍频道</h3>
@@ -177,14 +242,17 @@
 /**
  * @fileoverview 联机房间面板
  * @description 建房 / 加房、连接码复制与应答、成员表与连接灯、队伍聊天、离房，
- *              以及「高级」区的自建 TURN 中继配置（读写走 `useNetTurnConfig`）。
+ *              「高级」区的自建 TURN 中继配置（`useNetTurnConfig`），以及可选的
+ *              「自动信令」区（`useNetRelaySignaling`：配合本地小工具免掉复制粘贴）。
  *              UI 只读写 `useNetRoomStore` 与 `buildCharacterSnapshot`，不直接触传输层
  *              （eslint 约束：组件只允许从 `@/modules/net` 入口导入）。
  */
-import { computed, nextTick, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import BasePopup from '../common/BasePopup.vue';
 import { useNetTurnConfig } from '@/composables/useNetTurnConfig';
+import { useNetRelaySignaling } from '@/composables/useNetRelaySignaling';
 import {
+  createNetRelayRoomCode,
   NET_DEFAULT_STUN,
   NET_MAX_MEMBERS,
   buildCharacterSnapshot,
@@ -225,6 +293,40 @@ function onSaveTurn(): void {
 function onClearTurn(): void {
   turnError.value = '';
   clearTurn();
+}
+
+/** 自动信令（N4 可选通路）：与人工粘贴共用同一套连接码，中继不可达就退回人工 */
+const {
+  form: relayForm,
+  state: relayState,
+  hint: relayHint,
+  busy: relayBusy,
+  ready: relayReady,
+  restore: restoreRelay,
+  hostPendingInvite,
+  joinFromRelay,
+  stop: stopRelay
+} = useNetRelaySignaling();
+restoreRelay();
+// 面板卸载即断开信令接入，不留长连接（人工粘贴那条路不受影响）
+onBeforeUnmount(stopRelay);
+
+function rollRelayRoom(): void {
+  relayForm.room = createNetRelayRoomCode();
+  relayHint.value = '';
+}
+
+function onRelayJoin(): void {
+  void joinFromRelay(nickInput.value.trim());
+}
+
+function onRelayHost(): void {
+  void hostPendingInvite();
+}
+
+function onRelayStop(): void {
+  stopRelay();
+  relayHint.value = '';
 }
 
 const PHASE_LABELS: Record<string, string> = {
