@@ -124,5 +124,29 @@ export type { NetGridHostRuntime } from './gridHostRuntime';
 export { createNetGridGuestRuntime, getActiveNetGridGuestRuntime } from './gridGuestRuntime';
 export type { NetGridGuestRuntime } from './gridGuestRuntime';
 
+// ==================== 自动信令（N4 可选：本地一键信令小工具的前端一侧） ====================
+export {
+  NET_RELAY_ROOM_MAX,
+  NET_RELAY_ROOM_MIN,
+  createNetRelayClient,
+  createNetRelayRoomCode,
+  netRelayPublishUrl,
+  netRelayStreamUrl,
+  normalizeNetRelayBaseUrl,
+  normalizeNetRelayRoom
+} from './relaySignal';
+export type {
+  NetRelayBaseUrlResult,
+  NetRelayClient,
+  NetRelayDeps,
+  NetRelayDraft,
+  NetRelayEnvelope,
+  NetRelayEventSourceLike,
+  NetRelayKind,
+  NetRelayResult,
+  NetRelaySourceEvent,
+  NetRelayState
+} from './relaySignal';
+
 // ==================== 本机快照 ====================
 export { buildCharacterSnapshot, collectCombatSkillIds } from './snapshot';
