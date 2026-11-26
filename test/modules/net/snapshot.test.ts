@@ -28,6 +28,8 @@ const characterView = {
   level: 12,
   className: '法师',
   raceName: '人类',
+  /** N2：陷阱减伤判据取自「是否已选坐骑档位」，替身需带上这一项 */
+  character: { mountChoices: [null, null] as (string | null)[] },
   effectiveStats: { str: 8, dex: 14, con: 10, int: 18, wis: 12, cha: 9 },
   attributes: {
     maxHp: 60,
@@ -48,6 +50,7 @@ beforeEach(() => {
   setActivePinia(createTestPinia());
   skillView.skills = [...ALL_SKILLS];
   characterView.isLoggedIn = true;
+  characterView.character.mountChoices = [null, null];
 });
 
 describe('net/snapshot 可上报技能', () => {
@@ -93,7 +96,17 @@ describe('net/snapshot 角色快照', () => {
         critChance: 0.1,
         dodgeChance: 0.05
       },
-      skillIds: ['skill-smite', 'skill-fireball']
+      skillIds: ['skill-smite', 'skill-fireball'],
+      mounted: false
     });
+  });
+
+  it('已选坐骑档位时透出 mounted，供房主替队友复刻陷阱减伤', () => {
+    characterView.character.mountChoices = ['mount_wolf', null];
+
+    expect(buildCharacterSnapshot('旅伴')?.mounted).toBe(true);
+
+    characterView.character.mountChoices = [null, null];
+    expect(buildCharacterSnapshot('旅伴')?.mounted).toBe(false);
   });
 });
