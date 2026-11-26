@@ -5,7 +5,7 @@
  * 作为战斗模块的单一状态持有者，供其他 composable 和 store 使用。
  */
 import { ref, computed, shallowRef, watch } from 'vue';
-import type { CombatState, CombatResult, CombatLog, CombatLootEntry } from '../types';
+import type { CombatState, CombatResult, CombatLog, CombatLootEntry, CombatPartyUnit, CombatTurn } from '../types';
 import type { EnemyInstance } from '@/modules/enemy';
 import type { BossIntro, BossInstance } from '@/modules/boss';
 import type { Effect, EffectContainer, DamageType } from '../effects';
@@ -49,8 +49,8 @@ export function useCombatState(ctx: ICombatContext) {
   /** 敌人位置映射（enemyId -> { row: 'front'|'back', col: 0-2 }），3×2 网格布局 */
   const enemyPositions = ref<Record<string, EnemySlot>>({});
 
-  /** 当前回合（'pet' 为召唤物回合，玩家不可操作） */
-  const turn = ref<'player' | 'enemy' | 'pet'>('player');
+  /** 当前回合（'pet' 为召唤物回合，玩家不可操作；'remote' 为联机队友回合） */
+  const turn = ref<CombatTurn>('player');
 
   /** 当前回合数 */
   const turnCount = ref(0);
@@ -121,6 +121,17 @@ export function useCombatState(ctx: ICombatContext) {
    */
   const lootPool = shallowRef<AreaLootPool | null>(null);
 
+  /**
+   * 联机队友单位（N1 战斗协作，房主侧）
+   *
+   * 空数组是本字段唯一的"单人模式"判据：先攻序、速度、回合推进三处的队友分支
+   * 全部由它守卫，因此不联机时战斗引擎行为与改造前逐帧一致。
+   *
+   * 生命周期归属「房间」而非「单场战斗」：由 net 模块按队友快照经 `setPartyUnits`
+   * 注入，成员变化时同步、离房时清空，`resetState` 不动它（理由见该处注释）。
+   */
+  const partyUnits = ref<CombatPartyUnit[]>([]);
+
   // ==================== 计算属性 ====================
 
   /** 是否正在战斗中 */
@@ -136,6 +147,9 @@ export function useCombatState(ctx: ICombatContext) {
 
   /** 存活敌人列表 */
   const aliveEnemies = computed(() => enemies.value.filter(e => e.hp > 0));
+
+  /** 存活队友单位（进先攻序的集合） */
+  const alivePartyUnits = computed(() => partyUnits.value.filter(u => u.alive && u.hp > 0));
 
   /** 是否存在 Boss 敌人 */
   const hasBossEnemy = computed(() => enemies.value.some(e => isBossCombat(e)));
@@ -212,6 +226,9 @@ export function useCombatState(ctx: ICombatContext) {
     // 清理资源系统（释放引用，便于 GC）
     resourceSystems.value = [];
     lootPool.value = null;
+    // 注意：**不清空 partyUnits**。队友集合的生命周期属「房间」而非「单场战斗」，
+    // 由 net 模块在成员变化时同步、在离房 / dispose 时清空。
+    // 若在此清空，探索触发的下一场战斗会在 net 来得及重同步之前以纯单人阵容开局。
     // P2 BIZ-1 修复：重置战斗速度，避免上一场 2x 速度残留到新战斗
     combatSpeed.value = 1;
   }
@@ -305,6 +322,23 @@ export function useCombatState(ctx: ICombatContext) {
     return stale.length;
   }
 
+  // ==================== Action：联机队友 ====================
+
+  /**
+   * 注入队友单位（开战前由 net 模块调用）
+   *
+   * 深拷贝入参：调用方（net）持有的数组会随成员上下线变化，战斗内的队友必须是
+   * 开战那一刻的快照，否则成员中途掉线会把先攻序里的单位连带抽掉。
+   */
+  function setPartyUnits(units: readonly CombatPartyUnit[]): void {
+    partyUnits.value = units.map(u => ({ ...u, skillIds: [...u.skillIds] }));
+  }
+
+  /** 按单位 ID 取队友（含已阵亡，先攻位保留） */
+  function findPartyUnit(unitId: string): CombatPartyUnit | undefined {
+    return partyUnits.value.find(u => u.id === unitId);
+  }
+
   return {
     // 响应式状态
     state,
@@ -327,6 +361,7 @@ export function useCombatState(ctx: ICombatContext) {
     enemyEffects,
     resourceSystems,
     lootPool,
+    partyUnits,
 
     // 普通变量
     bossPhaseManagers,
@@ -339,6 +374,7 @@ export function useCombatState(ctx: ICombatContext) {
     isInCombat,
     enemies,
     aliveEnemies,
+    alivePartyUnits,
     hasBossEnemy,
     currentTarget,
 
@@ -348,5 +384,7 @@ export function useCombatState(ctx: ICombatContext) {
     addEffectToPlayer,
     getPositionDamageMultiplier,
     pruneEnemyPositions,
+    setPartyUnits,
+    findPartyUnit,
   };
 }

@@ -329,3 +329,69 @@ export type CombatLogStorage = Omit<CombatLog, 'actorType' | 'eventType' | 'targ
   eventType: string;
   targetType?: string;
 };
+
+// ============================================================================
+// 联机队友单位（N1 战斗协作）
+// ============================================================================
+
+/**
+ * 回合归属（`remote` 为联机新增）
+ *
+ * 队友单位的回合既不是玩家回合（本机输入必须禁用），也不是敌人回合（不该出敌方行动演出），
+ * 因此单列一个取值。全库 UI 判定一律是 `turn === 'player'` 的正向门禁，
+ * 新增取值天然落入"输入禁用"分支，无需逐处改造。
+ */
+export type CombatTurn = 'player' | 'enemy' | 'pet' | 'remote';
+
+/** 队友行动意图类型（v1 支持面：普攻 / 伤害型技能 / 防御 / 跳过） */
+export type CombatPartyIntentKind = 'attack' | 'skill' | 'defend' | 'skip';
+
+/** 队友行动意图 */
+export interface CombatPartyIntent {
+  kind: CombatPartyIntentKind;
+  /** 目标敌人实例 ID（attack / skill 必需） */
+  targetId?: string;
+  /** 技能 id（skill 必需） */
+  skillId?: string;
+}
+
+/**
+ * 联机队友战斗单位
+ *
+ * 由房主按队友上报的 `NetCharacterSnapshot` 构造，作为**玩家侧**单位进先攻序，
+ * 而不是塞进敌人列表——敌人列表同时是"可被玩家攻击的目标集合"，混入会让房主
+ * 一拳打在自己队友身上。
+ *
+ * v1 限制（明确写出，不做隐式兜底）：
+ * - 敌方 AI 不会选中队友单位，因此队友 HP 不因受击变化；
+ * - 队友只能用伤害型技能，不能用消耗品 / 治疗辅助型技能；
+ * - 队友阵亡不影响房主胜负判定（胜负仍只看房主 HP 与敌人集合）。
+ */
+export interface CombatPartyUnit {
+  /** 单位 ID，固定 `party:<peerId>` */
+  id: string;
+  /** 对等标识 */
+  peerId: string;
+  name: string;
+  /** 等级（技能系数分层用） */
+  level: number;
+  /** 六维属性（队友侧面板产出，房主信任；技能伤害计算走 `calculateSkillDamage` 需要） */
+  stats: { str: number; dex: number; con: number; int: number; wis: number; cha: number };
+  hp: number;
+  maxHp: number;
+  mana: number;
+  maxMana: number;
+  physicalAttack: number;
+  magicAttack: number;
+  physicalDefense: number;
+  magicDefense: number;
+  /** 先攻速度（由队友侧 dex 面板换算） */
+  speed: number;
+  /** 暴击率（百分比，如 5 表示 5%） */
+  critChance: number;
+  /** 闪避率（百分比） */
+  dodgeChance: number;
+  /** 可用技能 id 白名单（房主按此裁决技能意图） */
+  skillIds: string[];
+  alive: boolean;
+}

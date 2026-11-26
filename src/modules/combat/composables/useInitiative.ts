@@ -37,6 +37,10 @@ export function useInitiative(
   pet?: ReturnType<typeof usePetAction>,
   // P14-307：套装触发效果钩子（可选，装备套装后激活）
   setBonusHooks?: ReturnType<typeof useSetBonusHooks>,
+  // N1：联机队友回合执行器（可选，仅房主侧且房间内注入）。
+  // 收 holder 而非直接对象：队友执行层要用本层的 advanceToNextUnit 推进回合，
+  // 二者互相引用，与 initiativeHolder / playerHolder 同一手法延迟绑定。
+  remoteParty?: { current: { runUnitTurn: (unitId: string) => void } | null },
 ) {
   // ==================== 内部辅助：先攻排序 ====================
 
@@ -103,9 +107,13 @@ export function useInitiative(
       );
       return petInstance.speed + petSpeedMod;
     }
+    // N1：联机队友单位速度取开战快照的 speed（由队友侧 dex 面板换算）。
+    // 不吃敌方减速：v1 敌方 AI 不会选中队友单位，也就没有对队友施加减速的路径。
+    if (unitId.startsWith('party:')) {
+      return state.findPartyUnit(unitId)?.speed ?? 0;
+    }
     const enemy = state.enemies.value.find(e => e.id === unitId);
-    if (!enemy) return 0;
-    const enemyCtx = log.createEnemyEffectContext(enemy);
+    if (!enemy) return 0;    const enemyCtx = log.createEnemyEffectContext(enemy);
     const enemySpeedMod = state.effectRegistry.reduceSum(
       state.enemyEffects.value[enemy.id] || createEmptyContainer(),
       'getSpeedMod',
@@ -151,6 +159,11 @@ export function useInitiative(
     // 与 P20-001 的 currentTarget 同一口径——身份判定一律走 aliveEnemies。
     for (const e of state.aliveEnemies.value) {
       units.push({ id: e.id, speed: getUnitSpeed(e.id) });
+    }
+
+    // N1：联机队友单位（玩家侧）。`partyUnits` 为空时本循环零次迭代——单人路径逐帧不变。
+    for (const unit of state.alivePartyUnits.value) {
+      units.push({ id: unit.id, speed: getUnitSpeed(unit.id) });
     }
 
     // P19-001 修复：先攻序的不变量是「索引 ≤ currentInitiativeIndex 的单位本轮不再行动」
@@ -276,6 +289,20 @@ export function useInitiative(
         return;
       }
       eventBus.emit(GameEvents.COMBAT_PLAYER_TURN, null);
+    } else if (next.unitId.startsWith('party:')) {
+      // N1：联机队友回合。既不是玩家回合（本机输入必须禁用），也不是敌人回合
+      // （不该播敌方行动演出），故单列 `'remote'`；实际执行交由房主侧 net 运行时
+      // （收集远程意图 / 回合超时按防御代打），执行完成后由该运行时推进到下一顺位。
+      state.turn.value = 'remote';
+      const runner = remoteParty?.current;
+      if (runner) {
+        runner.runUnitTurn(next.unitId);
+      } else {
+        // 队友单位存在于先攻序却没有人执行它（运行时未注入）会永久卡住回合，
+        // 这里显式跳过该顺位；正常情况下不会出现，出现即说明接线漏了。
+        console.warn('[Combat] 队友回合无执行器，跳过顺位:', next.unitId);
+        advanceToNextUnit();
+      }
     } else if (next.unitId === 'pet') {
       // P3-156：宠物回合
       state.turn.value = 'pet';

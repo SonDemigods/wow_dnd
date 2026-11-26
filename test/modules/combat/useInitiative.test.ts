@@ -24,7 +24,7 @@ import { createEmptyContainer, type EffectContainer } from '@/modules/combat/eff
 import { processBossPhaseMechanics, applyPhaseStats } from '@/modules/boss/engine';
 import { wrapAsBossInstance } from '@/modules/boss/service';
 import type { EnemyInstance, BossPhase } from '@/modules/enemy/types';
-import type { CombatResult } from '@/modules/combat/types';
+import type { CombatResult, CombatPartyUnit } from '@/modules/combat/types';
 import type { Stats } from '@/modules/character/types';
 import type { ICombatContext } from '@/modules/combat/combatContext';
 
@@ -118,7 +118,17 @@ function makeStateMock() {
     enemies: computed<EnemyInstance[]>(() => []),
     hasBossEnemy: computed(() => false),
     turnTimerId: ref<number | null>(null),
+    // N1：联机队友单位。单人 mock 恒为空数组——真实 store 里先攻序 / 速度 / 回合推进
+    // 三处的队友分支全部由 `partyUnits` 守卫，空数组即逐帧复现单人路径。
+    partyUnits: ref<CombatPartyUnit[]>([]),
+    findPartyUnit: (unitId: string) =>
+      (mock.partyUnits as { value: CombatPartyUnit[] }).value.find(u => u.id === unitId)
   };
+  // N1：与真实 store 同源派生（= partyUnits.filter(alive && hp > 0)），
+  // 用例覆盖 mock.partyUnits 后本派生自动跟随，避免两份队友列表各自维护而失真。
+  mock.alivePartyUnits = computed(() =>
+    (mock.partyUnits as { value: CombatPartyUnit[] }).value.filter(u => u.alive && u.hp > 0)
+  );
   // P21-032：aliveEnemies 与真实 store 保持同源派生（= enemies.filter(hp > 0)）。
   // 用惰性 computed 读取 mock.enemies，用例覆盖 state.enemies 后本派生自动跟随，
   // 避免 mock 内两份敌人列表各自维护而失真（真实 store 从不允许二者不一致）。

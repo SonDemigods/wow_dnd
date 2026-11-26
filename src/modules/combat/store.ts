@@ -39,6 +39,8 @@ import { defaultRng } from '@/utils/rng';
 import type { AreaLootPool } from '@/modules/exploration';
 import { useInitiative } from './composables/useInitiative';
 import { usePlayerAction } from './composables/usePlayerAction';
+// N1：联机队友行动执行层
+import { useRemotePartyAction } from './composables/useRemotePartyAction';
 import { usePassiveSkills } from './composables/usePassiveSkills';
 import { usePetAction, type PetSummonResult } from './composables/usePetAction';
 import { useSetBonusHooks } from './composables/useSetBonusHooks';
@@ -70,6 +72,12 @@ export const useCombatStore = defineStore('combat', () => {
   // - 避免裸 let 变量被误用为可变状态
   // - 调用方通过 holder.current?.fn() 安全访问
   const initiativeHolder: { current: { buildInitiativeOrder: () => void } | null } = { current: null };
+
+  // N1：联机队友回合执行器的延迟绑定容器
+  // 结构性循环依赖：useInitiative 需要在轮到队友时把回合交给队友执行层，
+  // 而队友执行层又要用 useInitiative 的 advanceToNextUnit 推进下一顺位。
+  // 与 initiativeHolder / playerHolder 同一手法，避免 let + null。
+  const remotePartyHolder: { current: { runUnitTurn: (unitId: string) => void } | null } = { current: null };
 
   // 1. 状态层（ref/conputed/生命周期）
   const state = useCombatState(ctx);
@@ -378,10 +386,22 @@ export const useCombatStore = defineStore('combat', () => {
   // 7. 先攻/调度层（依赖 endCombat）
   // P16-002 修复：注入 setBonusHooks，否则 on_turn_start（回合开始回资源）与
   // DOT/宠物击杀路径上的套装触发效果全部静默失效
-  const initiative = useInitiative(state, log, ctx, enemy, boss, endCombat, passive, pet, setBonusHooks);
+  const initiative = useInitiative(state, log, ctx, enemy, boss, endCombat, passive, pet, setBonusHooks, remotePartyHolder);
 
   // P2-35 修复：initiative 已就位，绑定到 initiativeHolder 供 bossCtx.rebuildInitiativeOrder 使用
   initiativeHolder.current = initiative;
+
+  // N1：联机队友行动执行层（房主侧）。
+  // `partyUnits` 为空时本层没有任何调用方（先攻序里不会出现 `party:` 顺位），单人路径零开销。
+  const remoteParty = useRemotePartyAction(
+    state,
+    log,
+    ctx,
+    boss,
+    endCombat,
+    () => initiative.advanceToNextUnit()
+  );
+  remotePartyHolder.current = remoteParty;
 
   // P14-001 修复：玩家行动重入锁，防止 await 期间快速双击导致双倍消耗/伤害
   // P15-003 修复：skipTurn / summonPet / dismissPet 同样持有此锁，避免 await 窗口内二次结束回合
@@ -977,6 +997,7 @@ export const useCombatStore = defineStore('combat', () => {
     targetEnemyId: state.targetEnemyId,
     turn: state.turn,
     turnCount: state.turnCount,
+    combatId: state.combatId,
     combatLogs: state.combatLogs,
     combatResult: state.combatResult,
     expGained: state.expGained,
@@ -1041,6 +1062,17 @@ export const useCombatStore = defineStore('combat', () => {
     dismissPet,
     // P15-991：设置攻击目标（供 UI 经公开 action 修改，替代直写 targetEnemyId）
     setTargetEnemy,
+    // ==================== N1 联机队友 ====================
+    // 队友单位集合与注入口（net 模块在开战前按成员快照注入；空数组即单人模式）
+    partyUnits: state.partyUnits,
+    alivePartyUnits: state.alivePartyUnits,
+    setPartyUnits: state.setPartyUnits,
+    /** 执行一条远程队友意图（net 房主运行时唯一入口） */
+    applyRemotePartyAction: remoteParty.applyRemotePartyAction,
+    /** 当前顺位的行动单位 ID（net 运行时校验回合归属用） */
+    currentTurnUnitId: computed(
+      () => state.initiativeOrder.value[state.currentInitiativeIndex.value] ?? ''
+    ),
     // 资源释放
     dispose,
   };
