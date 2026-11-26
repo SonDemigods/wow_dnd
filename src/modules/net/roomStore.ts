@@ -30,10 +30,14 @@ import {
   type NetCombatIntent,
   type NetCombatLogEntry,
   type NetCombatSnapshot,
+  type NetCellOutcomePayload,
   type NetConnectionState,
   type NetEnvelope,
   type NetEnvelopeBase,
   type NetErrorCode,
+  type NetExploreDeltaPayload,
+  type NetExploreIntent,
+  type NetExploreStatePayload,
   type NetHelloAckPayload,
   type NetHelloPayload,
   type NetHeartbeatPayload,
@@ -127,12 +131,16 @@ const CHAT_LIMIT = 100;
 /** EventBus 分组名（dispose 一次性清空） */
 const GROUP = 'net';
 
-/** 战斗类报文类型（不入 Store 状态，只透传给订阅者） */
+/** 战斗与探索类报文类型（不入 Store 状态，只透传给订阅者） */
 const PASSTHROUGH_TYPES: readonly NetMessageKind[] = [
   'intent',
   'combat_log',
   'combat_snapshot',
-  'combat_settlement'
+  'combat_settlement',
+  'explore_intent',
+  'explore_state',
+  'explore_delta',
+  'explore_event'
 ];
 
 // ============================================================================
@@ -922,6 +930,35 @@ export const useNetRoomStore = defineStore('net', () => {
     return sendTo(peerId, 'combat_settlement', payload);
   }
 
+  // ==================== 动作：探索协作（N2） ====================
+
+  /** 队友 → 房主上报探索意图（揭示相邻格） */
+  function sendExploreIntent(intent: NetExploreIntent): boolean {
+    const host = members.value.find(m => m.isHost);
+    if (!host) return false;
+    return sendTo(host.peerId, 'explore_intent', intent);
+  }
+
+  /** 房主 → 指定成员下发共享网格全量帧（入房 / 归队追平） */
+  function sendExploreState(peerId: string, payload: NetExploreStatePayload): boolean {
+    return sendTo(peerId, 'explore_state', payload);
+  }
+
+  /** 房主 → 全员下发共享网格全量帧 */
+  function broadcastExploreState(payload: NetExploreStatePayload, exceptPeerId?: string): void {
+    broadcast('explore_state', payload, exceptPeerId);
+  }
+
+  /** 房主 → 全员下发共享网格增量帧 */
+  function broadcastExploreDelta(payload: NetExploreDeltaPayload): void {
+    broadcast('explore_delta', payload);
+  }
+
+  /** 房主 → 指定成员下发格子事件归属结果 */
+  function sendExploreEvent(peerId: string, payload: NetCellOutcomePayload): boolean {
+    return sendTo(peerId, 'explore_event', payload);
+  }
+
   /** 通用订阅（hostRuntime / guestRuntime 的接入点），返回取消订阅函数 */
   function subscribe(handler: NetMessageHandler): () => void {
     handlers.add(handler);
@@ -986,6 +1023,11 @@ export const useNetRoomStore = defineStore('net', () => {
     broadcastCombatLog,
     broadcastSnapshot,
     sendSettlement,
+    sendExploreIntent,
+    sendExploreState,
+    broadcastExploreState,
+    broadcastExploreDelta,
+    sendExploreEvent,
     subscribe,
     leaveRoom,
     dispose,

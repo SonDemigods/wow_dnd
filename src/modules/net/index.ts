@@ -22,6 +22,8 @@ export {
 } from './types';
 export type {
   NetByePayload,
+  NetCellOutcomePayload,
+  NetCellType,
   NetChannel,
   NetCharacterSnapshot,
   NetChatPayload,
@@ -38,6 +40,11 @@ export type {
   NetEnvelopeBase,
   NetEnvelopeInput,
   NetErrorCode,
+  NetExploreDeltaPayload,
+  NetExploreIntent,
+  NetExploreStatePayload,
+  NetGridCellWire,
+  NetGridPositionWire,
   NetHelloAckPayload,
   NetHelloPayload,
   NetHeartbeatPayload,
@@ -70,9 +77,10 @@ export {
   encodeEnvelope,
   parseEnvelope,
   validateHello,
+  validateExploreIntent,
   validateIntent
 } from './protocol';
-export type { NetDeduper, NetHandshakeCheck, NetIntentCheck, NetSequencer } from './protocol';
+export type { NetDeduper, NetExploreCheck, NetHandshakeCheck, NetIntentCheck, NetSequencer } from './protocol';
 
 // ==================== 传输层（契约 + 内存回环） ====================
 export { createLoopbackPair, createLoopbackSessionFactory } from './transport';
@@ -104,6 +112,14 @@ export { createNetHostRuntime, toPartyUnit } from './hostRuntime';
 export type { NetHostRuntime } from './hostRuntime';
 export { createNetGuestRuntime, getActiveGuestRuntime } from './guestRuntime';
 export type { NetGuestRuntime } from './guestRuntime';
+
+// ==================== 共享网格（N2 探索协作） ====================
+export { NET_SELF_UNIT_ID, gridCellKey, useNetGridStore } from './gridStore';
+export type { NetGridFeedEntry, NetGridStoreInstance } from './gridStore';
+export { createNetGridHostRuntime, getActiveNetGridHostRuntime } from './gridHostRuntime';
+export type { NetGridHostRuntime } from './gridHostRuntime';
+export { createNetGridGuestRuntime, getActiveNetGridGuestRuntime } from './gridGuestRuntime';
+export type { NetGridGuestRuntime } from './gridGuestRuntime';
 
 // ==================== 本机快照 ====================
 export { buildCharacterSnapshot, collectCombatSkillIds } from './snapshot';

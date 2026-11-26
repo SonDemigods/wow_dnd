@@ -71,7 +71,11 @@ export type NetMessageKind =
   | 'combat_log'
   | 'combat_snapshot'
   | 'combat_settlement'
-  | 'room_state';
+  | 'room_state'
+  | 'explore_intent'
+  | 'explore_state'
+  | 'explore_delta'
+  | 'explore_event';
 
 /** 连接码方向：房主出offer / 访客回应答 */
 export type NetConnectCodeKind = 'offer' | 'answer';
@@ -99,6 +103,7 @@ export type NetErrorCode =
   | 'not_member'
   | 'not_your_turn'
   | 'illegal_intent'
+  | 'not_in_dungeon'
   | 'peer_gone'
   | 'transport_closed';
 
@@ -115,6 +120,7 @@ export const NET_ERROR_MESSAGES: Record<NetErrorCode, string> = {
   not_member: '对方不是本房间成员，意图已丢弃',
   not_your_turn: '现在不是该单位的行动回合，意图已丢弃',
   illegal_intent: '该行动在当前规则下不被允许',
+  not_in_dungeon: '房主当前不在副本中，操作已忽略',
   peer_gone: '对方连接已断开',
   transport_closed: '连接已关闭'
 };
@@ -180,6 +186,13 @@ export interface NetCharacterSnapshot {
   attributes: NetAttributes;
   /** 队友可用技能 id 列表，房主按此白名单裁决技能意图 */
   skillIds: string[];
+  /**
+   * 是否已选坐骑档位（N2：陷阱减伤判据）
+   *
+   * 房主替队友结算陷阱时要用「任一坐骑档位已选中」做减伤，而坐骑选择属角色存档字段，
+   * 不整份透传，只透出这一个影响数值的布尔位。
+   */
+  mounted?: boolean;
 }
 
 /** 成员在线状态（房间广播用） */
@@ -352,6 +365,114 @@ export interface NetRoomStatePayload {
 }
 
 // ============================================================================
+// 探索协作（N2）
+// ============================================================================
+
+/**
+ * 共享网格的格子类型（线格式）
+ *
+ * 取 exploration 模块 `CellType` 的字符串子集并额外允许 `unknown`：视野内**尚未揭示**的格子
+ * 只透出「可达」不透出真实内容（隐藏房间、未踏入的事件格都不该提前过网），
+ * 用 `unknown` 承载比再发一个布尔标记更省字段。
+ */
+export type NetCellType =
+  | 'unknown'
+  | 'empty'
+  | 'start'
+  | 'monster'
+  | 'boss'
+  | 'treasure'
+  | 'trap'
+  | 'event'
+  | 'rest'
+  | 'shop'
+  | 'board';
+
+/** 共享网格单格线格式（只带渲染与落点判定所需字段，墙体与隐藏内容不过网） */
+export interface NetGridCellWire {
+  x: number;
+  y: number;
+  type: NetCellType;
+  /** 是否已揭示（决定格子里显示什么内容） */
+  explored: boolean;
+  /** 是否可达（房主视野内的可走格，队友据此判断能点哪一格） */
+  accessible: boolean;
+  /** 是否已被踩过（进度展示用） */
+  visited: boolean;
+  /** 是否已结算完成（宝箱已开、怪已清等，UI 置灰） */
+  completed: boolean;
+  /** Boss 是否仍封印 */
+  sealed: boolean;
+}
+
+/** 共享网格上的单位位置（`player` = 房主，`party:<peerId>` = 队友） */
+export interface NetGridPositionWire {
+  unitId: string;
+  x: number;
+  y: number;
+}
+
+/** 队友上行的探索意图（v1 只有「揭示相邻格」，移动由房主代执行并回推位置） */
+export interface NetExploreIntent {
+  kind: 'reveal';
+  x: number;
+  y: number;
+}
+
+/** 共享网格全量帧（进副本、队友入房/归队时下发，接收侧整体覆盖） */
+export interface NetExploreStatePayload {
+  areaId: string;
+  areaName: string;
+  width: number;
+  height: number;
+  /** 仅「已揭示或视野内可达」的格子；整幅地图与隐藏格内容不外泄 */
+  cells: NetGridCellWire[];
+  positions: NetGridPositionWire[];
+  visitedCells: number;
+  /** 房主是否仍在副本中（false 时接收侧清空镜像） */
+  exploring: boolean;
+}
+
+/** 共享网格增量帧（每次揭示/移动后下发，接收侧按坐标合并） */
+export interface NetExploreDeltaPayload {
+  /** 本帧发生变化的格子（新揭示或状态变化） */
+  cells: NetGridCellWire[];
+  positions: NetGridPositionWire[];
+  visitedCells: number;
+  /** true 表示房主已离开副本，接收侧清空镜像 */
+  cleared: boolean;
+}
+
+/**
+ * 格子事件的归属结果（房主 → 相关成员）
+ *
+ * 一份载荷按收件人逐个下发：物品与伤害只作用于触发者，经验金币按在场人数均分
+ * （口径与 N1 战斗结算同构）。接收侧 `owned` 为真才写自己的档，否则只做播报；
+ * 「是否真正落库」由接收侧自己 persist 后判定，不经本协议回传。
+ */
+export interface NetCellOutcomePayload {
+  /** 触发该格的成员对等标识（房主触发时为房主自己的 peerId） */
+  triggerPeerId: string;
+  /** 收益归属人是否为收件人本人（false 表示「队友触发了什么」，只播报不落库） */
+  owned: boolean;
+  /** 营地休整：收件人按「恢复至满」处理，不复用 `hpDelta`（跨机血量不同步） */
+  restore: boolean;
+  x: number;
+  y: number;
+  cellType: NetCellType;
+  /** 面向玩家的中文文案（房主侧生成，双端看同一句话） */
+  message: string;
+  exp: number;
+  gold: number;
+  items: NetLootWire[];
+  /** 正为恢复、负为受伤（陷阱只扣触发者本人） */
+  hpDelta: number;
+  manaDelta: number;
+  /** 该格是否触发战斗（队友据此知道「下一帧是战斗」） */
+  battle: boolean;
+}
+
+// ============================================================================
 // 报文信封
 // ============================================================================
 
@@ -379,6 +500,10 @@ export interface NetMessagePayloadMap {
   combat_snapshot: NetCombatSnapshot;
   combat_settlement: NetSettlementPayload;
   room_state: NetRoomStatePayload;
+  explore_intent: NetExploreIntent;
+  explore_state: NetExploreStatePayload;
+  explore_delta: NetExploreDeltaPayload;
+  explore_event: NetCellOutcomePayload;
 }
 
 /** 指定类型的信封 */
