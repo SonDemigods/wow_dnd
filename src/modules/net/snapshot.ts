@@ -59,6 +59,8 @@ export function buildCharacterSnapshot(nick: string): NetCharacterSnapshot | nul
       critChance: attrs.critChance,
       dodgeChance: attrs.dodgeChance
     },
-    skillIds: collectCombatSkillIds()
+    skillIds: collectCombatSkillIds(),
+    // N2：陷阱减伤判据（房主替队友结算陷阱时要用），只透出一个布尔位
+    mounted: (character.character?.mountChoices ?? []).some(choice => choice !== null)
   };
 }

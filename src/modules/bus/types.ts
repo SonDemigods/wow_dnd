@@ -175,6 +175,10 @@ export enum GameEvents {
   NET_COMBAT_SNAPSHOT = 'net_combat_snapshot',
   /** 队友侧收到战斗结算并已尝试落本地账（结果与是否到账由 store 透出） */
   NET_SETTLEMENT_APPLIED = 'net_settlement_applied',
+  /** 队友侧收到共享网格的格子归属结果（是否本人触发由载荷给出，明细走 store） */
+  NET_CELL_OUTCOME = 'net_cell_outcome',
+  /** 队友侧战利品未全额入包（背包余量不足，未入包部分 v1 不折现） */
+  NET_OUTCOME_PARTIAL = 'net_outcome_partial',
   /** 联机层错误（连接码无效 / 版本不符 / 链路断开），载荷仅带错误码，文案走 net 模块单源表 */
   NET_ERROR = 'net_error',
   /**
@@ -299,6 +303,8 @@ export interface GameEventPayloadMap {
   [GameEvents.NET_INTENT_REJECTED]: { code: string };
   [GameEvents.NET_COMBAT_SNAPSHOT]: { turnCount: number };
   [GameEvents.NET_SETTLEMENT_APPLIED]: { result: string; persisted: boolean };
+  [GameEvents.NET_CELL_OUTCOME]: { cellType: string; owned: boolean };
+  [GameEvents.NET_OUTCOME_PARTIAL]: { itemName: string; added: number; expected: number };
   [GameEvents.NET_ERROR]: { code: string };
   [GameEvents.NET_PARTY_TURN]: { unitId: string };
   /**

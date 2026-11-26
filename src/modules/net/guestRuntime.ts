@@ -16,6 +16,7 @@ import { eventBus, GameEvents } from '../bus';
 import { useCharacterStore } from '../character';
 import { useInventoryStore } from '../inventory';
 import { useNetMirrorStore } from './mirrorStore';
+import { createNetGridGuestRuntime, type NetGridGuestRuntime } from './gridGuestRuntime';
 import { useNetRoomStore } from './roomStore';
 import type {
   NetCombatIntentKind,
@@ -111,6 +112,9 @@ export function createNetGuestRuntime(): NetGuestRuntime {
 
   const unsubscribe = room.subscribe(handleMessage);
 
+  // N2：共享网格运行时与战斗运行时同生命周期（入房即两份镜像同时开始接收）
+  const gridRuntime: NetGridGuestRuntime = createNetGridGuestRuntime();
+
   // ==================== 上行意图 ====================
 
   function sendIntent(kind: NetCombatIntentKind, extra?: { targetId?: string; skillId?: string }): boolean {
@@ -123,6 +127,7 @@ export function createNetGuestRuntime(): NetGuestRuntime {
       if (disposed) return;
       disposed = true;
       unsubscribe();
+      gridRuntime.dispose();
       mirror.reset();
       if (activeGuestRuntime === runtime) activeGuestRuntime = null;
     },

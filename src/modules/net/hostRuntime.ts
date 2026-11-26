@@ -17,6 +17,7 @@ import { useCombatStore } from '../combat';
 import type { CombatPartyUnit } from '../combat/types';
 import { useCharacterStore } from '../character';
 import { validateIntent } from './protocol';
+import { createNetGridHostRuntime, type NetGridHostRuntime } from './gridHostRuntime';
 import type {
   NetCombatSnapshot,
   NetCombatOutcome,
@@ -302,6 +303,14 @@ export function createNetHostRuntime(): NetHostRuntime {
 
   syncPartyUnits();
 
+  /**
+   * N2 探索协作运行时（共享网格）
+   *
+   * 与战斗运行时同一生命周期、同一创建点：房主建房即同时持有「战斗裁决」与
+   * 「网格裁决」两份权威，销毁房间时一起收口，避免「战斗运行时已销毁而网格仍在广播」。
+   */
+  const gridRuntime: NetGridHostRuntime = createNetGridHostRuntime();
+
   return {
     dispose(): void {
       if (disposed) return;
@@ -309,6 +318,7 @@ export function createNetHostRuntime(): NetHostRuntime {
       clearTurnTimer();
       awaitingUnitId = '';
       unsubscribe();
+      gridRuntime.dispose();
       // 监听器随运行时一并清理：同一房间生命周期内若只靠 roomStore.dispose 清空本组，
       // 「运行时销毁但房间仍在」的窗口里重复创建运行时就会累积监听（回合双份代打）
       eventBus.clearGroup(GROUP);
