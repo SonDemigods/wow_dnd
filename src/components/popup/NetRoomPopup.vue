@@ -124,6 +124,13 @@
       <div v-if="room.lastError" class="net-error">{{ room.lastError.message }}</div>
 
       <div class="net-actions">
+        <button
+          v-if="!room.isHost && room.phase === 'dungeon'"
+          class="popup-footer-btn confirm"
+          @click="$emit('openGrid')"
+        >
+          查看共享地图
+        </button>
         <button class="popup-footer-btn danger" @click="onLeave">离开房间</button>
       </div>
     </div>
@@ -148,7 +155,7 @@ import {
 } from '@/modules/net';
 
 defineProps<{ visible: boolean }>();
-defineEmits<{ (e: 'close'): void }>();
+defineEmits<{ (e: 'close'): void; (e: 'openGrid'): void }>();
 
 const room = useNetRoomStore();
 

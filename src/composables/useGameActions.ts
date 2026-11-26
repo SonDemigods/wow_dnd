@@ -25,6 +25,7 @@ import type { CombatResult } from '@/modules/combat';
 import {
   createNetGuestRuntime,
   createNetHostRuntime,
+  useNetGridStore,
   useNetMirrorStore,
   useNetRoomStore,
   type NetGuestRuntime,
@@ -64,6 +65,12 @@ export function useGameActions(onExit: () => void) {
    * 快照即置 active，这里据此开遮罩，是「联机期间战斗视图切远程数据源」的落点。
    */
   const showNetCombat = ref(false);
+  /**
+   * 队友侧共享地图遮罩（N2）
+   *
+   * 与战斗镜像不同：地图不抢焦点，进副本时只 toast 提示，由队友自己决定何时打开。
+   */
+  const showNetGrid = ref(false);
   const showMultiOptionEvent = ref(false);
   const currentMultiOptionEvent = ref<MultiOptionEventResult | null>(null);
   /**
@@ -83,7 +90,7 @@ export function useGameActions(onExit: () => void) {
   const popupMounted = reactive({
     characterInfo: false, inventory: false, build: false, progress: false,
     shop: false, questBoard: false,
-    audioSettings: false, system: false, net: false,
+    audioSettings: false, system: false, net: false, netGrid: false,
   });
   /**
    * 联机运行时（房主侧 / 队友侧二选一，随房间角色切换）
@@ -94,6 +101,7 @@ export function useGameActions(onExit: () => void) {
   let netRuntime: NetHostRuntime | NetGuestRuntime | null = null;
   const netRoom = useNetRoomStore();
   const netMirror = useNetMirrorStore();
+  const netGrid = useNetGridStore();
   const levelUpTriggered = ref(false);
   let levelUpTimerId: ReturnType<typeof setTimeout> | null = null;
 
@@ -171,6 +179,13 @@ export function useGameActions(onExit: () => void) {
     onPanelOpen('net');
   }
 
+  /** N2：打开共享地图（由联机面板的「查看共享地图」按钮触发） */
+  function openNetGrid() {
+    popupMounted.netGrid = true;
+    showNetGrid.value = true;
+    onPanelOpen('net_grid');
+  }
+
   // ==================== 联机运行时生命周期 ====================
 
   /**
@@ -201,6 +216,15 @@ export function useGameActions(onExit: () => void) {
       showNetCombat.value = visible;
       if (visible) onPanelOpen('net_combat_mirror');
       else onPanelClose('net_combat_mirror');
+    }
+  );
+
+  // N2：房主进副本时提示队友去看共享地图（不自动弹窗，避免打断队友自己的操作）
+  watch(
+    () => netGrid.exploring,
+    exploring => {
+      if (!exploring || netRoom.isHost) return;
+      showNotif(`房主已进入${netGrid.areaName || '副本'}，可在联机面板打开共享地图`, 'info');
     }
   );
 
@@ -498,7 +522,7 @@ export function useGameActions(onExit: () => void) {
     currentContentTab, loading, initError,
     showCharacterInfo, showInventory, showBuild, showProgress,
     showShop, showQuestBoard, showCombat, showAudioSettings, showSystem,
-    showNet, showNetCombat,
+    showNet, showNetCombat, showNetGrid,
     showMultiOptionEvent, currentMultiOptionEvent,
     popupMounted, levelUpTriggered,
     // 计算属性
@@ -511,7 +535,7 @@ export function useGameActions(onExit: () => void) {
     // P12-034：面板"打开"侧埋点需与 onPanelClose 成对暴露，
     // 供非底部导航入口（如角色面板跳背包）补发 UI_PANEL_OPENED
     showNotif, handleExit, onClickPanel, onPanelOpen, onPanelClose,
-    openAudioFromSystem, openNetFromSystem, handleMapTabClick, handleExploreTabClick,
+    openAudioFromSystem, openNetFromSystem, openNetGrid, handleMapTabClick, handleExploreTabClick,
     handleCombatClose, handleCombatLoadFailure, handleShopClose,
     handleEventChoice, handleMultiOptionEventClose, handleBattleTriggered,
     // 生命周期

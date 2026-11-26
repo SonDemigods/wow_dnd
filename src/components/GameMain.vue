@@ -143,6 +143,14 @@
       v-if="popupMounted.net"
       :visible="showNet"
       @close="showNet = false; popupMounted.net = false; onPanelClose('net')"
+      @open-grid="openNetGrid"
+    />
+
+    <!-- 队友侧共享地图：网格跑在房主浏览器，本机只有格子增量 + 意图上行 -->
+    <NetGridMirrorPopup
+      v-if="popupMounted.netGrid"
+      :visible="showNetGrid"
+      @close="showNetGrid = false; popupMounted.netGrid = false; onPanelClose('net_grid')"
     />
 
     <!-- 队友侧远程战斗镜像：数值跑在房主浏览器，本机只有日志流 + 快照 -->
@@ -265,6 +273,13 @@ const NetCombatMirrorPopup = defineAsyncComponent({
   delay: 200,
   timeout: 10000,
 });
+const NetGridMirrorPopup = defineAsyncComponent({
+  loader: () => import('./popup/NetGridMirrorPopup.vue'),
+  loadingComponent: AsyncPopupLoading,
+  errorComponent: AsyncPopupError,
+  delay: 200,
+  timeout: 10000,
+});
 const SystemPopup = defineAsyncComponent({
   loader: () => import('./popup/SystemPopup.vue'),
   loadingComponent: AsyncPopupLoading,
@@ -288,7 +303,7 @@ const {
   currentContentTab, loading, initError,
   showCharacterInfo, showInventory, showBuild, showProgress,
   showShop, showQuestBoard, showCombat, showAudioSettings, showSystem,
-  showNet, showNetCombat,
+  showNet, showNetCombat, showNetGrid,
   showMultiOptionEvent, currentMultiOptionEvent,
   popupMounted, levelUpTriggered,
   character, currentHp, maxHp, currentMp, maxMp, hpPercent, mpPercent,
@@ -296,7 +311,7 @@ const {
   currentArea, hasCurrentLocation, raceIcon,
   characterBadge, inventoryBadge, buildBadge, progressBadge,
   showNotif, handleExit, onClickPanel, onPanelOpen, onPanelClose,
-  openAudioFromSystem, openNetFromSystem, handleMapTabClick, handleExploreTabClick,
+  openAudioFromSystem, openNetFromSystem, openNetGrid, handleMapTabClick, handleExploreTabClick,
   handleCombatClose, handleCombatLoadFailure, handleShopClose,
   handleEventChoice, handleMultiOptionEventClose,
   init, cleanup,

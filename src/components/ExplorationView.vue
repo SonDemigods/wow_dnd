@@ -40,6 +40,8 @@
                 <div v-if="cell.walls?.left" class="wall-face wall-left"></div>
                 <!-- 瓦片顶面内容 -->
                 <div class="cell-surface">
+                  <!-- N2 联机：队友落点角标（同房主自己的金色标记区分，只显示昵称） -->
+                  <span v-if="cellRenderData[y][x].peerLabel" class="peer-marker">{{ cellRenderData[y][x].peerLabel }}</span>
                   <!-- 玩家位置标记（金色人物图标） -->
                   <BaseIcon v-if="isPlayerPosition(x, y)" name="position-marker" gradient="gold" :size="20" class="player-marker" />
                   <!-- 可通行格：无图标，仅绿色呼吸背景 -->
@@ -95,11 +97,33 @@ import { CELL_ICONS, CELL_ICON_FALLBACK, COMMON_ICONS } from '@/config/icons';
 import { AREA_THEME_MAP, DEFAULT_AREA_THEME, type AreaTheme } from '@/config/exploration';
 import { ISO_TILE_W, ISO_TILE_H } from '@/config/exploration';
 import type { ExplorationCell } from '@/modules/exploration';
+// N2 联机：共享网格的队友落点角标 + 联机副本内改走房主侧统一移动入口（收益均分代理）
+import { getActiveNetGridHostRuntime, useNetGridStore, useNetRoomStore } from '@/modules/net';
 
 const explorationStore = useExplorationStore();
 const characterStore = useCharacterStore();
 const mapStore = useMapStore();
+const netRoom = useNetRoomStore();
+const netGrid = useNetGridStore();
 const toast = useToast();
+
+/**
+ * N2：队友在共享网格上的落点角标（键 `x,y`，值为昵称）
+ *
+ * 未联机 / 未在副本时为空表，渲染层因此零成本；昵称取房间成员表而非单位 ID，
+ * 避免把 `party:xxxx` 这种内部标识漏到界面上。
+ */
+const netPeerLabels = computed<Map<string, string>>(() => {
+  const labels = new Map<string, string>();
+  if (!netRoom.isActive || !netGrid.exploring) return labels;
+  for (const entry of netGrid.partyPositions) {
+    const peerId = entry.unitId.startsWith('party:') ? entry.unitId.slice('party:'.length) : entry.unitId;
+    const nick = netRoom.members.find(member => member.peerId === peerId)?.nick ?? '队友';
+    const key = `${entry.x},${entry.y}`;
+    labels.set(key, labels.has(key) ? `${labels.get(key)}、${nick}` : nick);
+  }
+  return labels;
+});
 
 /** 探索网格，直接从 Store 响应式数据派生 */
 const grid = computed(() => {
@@ -315,6 +339,8 @@ function getCellClasses(cell: ExplorationCell, x: number, y: number) {
 interface CellRenderInfo {
   classes: string[];
   style: Record<string, string>;
+  /** N2：该格上的队友昵称角标（空串表示无队友落点） */
+  peerLabel: string;
 }
 
 /**
@@ -327,6 +353,7 @@ const cellRenderData = computed<CellRenderInfo[][]>(() =>
     row.map((cell, x) => ({
       classes: [...getCellClasses(cell, x, y), ...getWallClasses(cell)],
       style: getIsoStyle(x, y),
+      peerLabel: netPeerLabels.value.get(`${x},${y}`) ?? '',
     }))
   )
 );
@@ -536,7 +563,11 @@ async function handleCellClick(cell: ExplorationCell) {
     }
     // 阶段二：改为移动式交互，由 movePlayer 校验 4 邻域 + isPassable
     try {
-      await explorationStore.movePlayer(cell.x, cell.y);
+      // N2：联机副本内改走房主侧运行时（同一套 movePlayer 校验，额外把本格收益按在场人数
+      // 均分给队友）；未建房时该入口为空，行为与单机完全一致。
+      const hostGrid = getActiveNetGridHostRuntime();
+      if (hostGrid) await hostGrid.moveAsHost(cell.x, cell.y);
+      else await explorationStore.movePlayer(cell.x, cell.y);
     } catch (err) {
       console.error('[ExplorationView] handleCellClick 失败:', err);
       toast.show({ message: '移动失败，请重试', type: 'danger' });
@@ -940,6 +971,23 @@ onUnmounted(() => {
 @keyframes player-bob {
   0%, 100% { opacity: 0.9; }
   50% { opacity: 1; }
+}
+
+/* N2 联机：队友落点角标（昵称气泡，压在格子右上角，不遮挡瓦片图标） */
+.peer-marker {
+  position: absolute;
+  top: -2px;
+  right: 0;
+  z-index: 4;
+  padding: 0 3px;
+  border: 1px solid @accent-color;
+  border-radius: 3px;
+  background: @primary-bg;
+  color: @accent-color;
+  font-size: @font-tiny;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .cell.movable .cell-surface {
