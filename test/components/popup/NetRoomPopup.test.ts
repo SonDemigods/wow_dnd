@@ -13,6 +13,8 @@
  * 9. 离开房间回到入口态；关闭按钮透出 close
  * 10. 复制邀请码走 clipboard
  * 11. 「高级」区：保存 / 停用 TURN 中继（写本地存储 + 应用到房间 Store + 中文校验提示）
+ * 12. 「自动信令」区：入口态输入与跑法提示、换一个会议号、房主的送达按钮与回信提示、
+ *     卸载即断开（组合式函数整体替身，绝不去真连中继）
  *
  * 遵循 code_rule：
  *  - 不断言计算后 CSS 样式值（红线），仅断言 class、文本、store 状态与调用参数。
@@ -38,6 +40,40 @@ import {
 
 /** 角色快照替身（避免组件测试牵入 character / skill store 与配置缓存） */
 const snapshotMock = vi.hoisted(() => vi.fn());
+
+/** 自动信令组合式函数替身：组件测试里绝不能真去连中继 */
+const relaySpy = vi.hoisted(() => ({
+  restore: vi.fn(),
+  save: vi.fn(),
+  hostPendingInvite: vi.fn(),
+  joinFromRelay: vi.fn(),
+  stop: vi.fn(),
+  /** 每次挂载重建的状态，测试借此改提示与链路状态 */
+  box: {} as { hint: { value: string }; state: { value: string } }
+}));
+
+vi.mock('@/composables/useNetRelaySignaling', async () => {
+  const { reactive, ref } = await import('vue');
+  return {
+    useNetRelaySignaling: () => {
+      const hint = ref('');
+      const state = ref('idle');
+      relaySpy.box = { hint, state };
+      return {
+        form: reactive({ baseUrl: 'http://127.0.0.1:5360', room: 'AB2CDE' }),
+        state,
+        hint,
+        busy: ref(false),
+        ready: ref(true),
+        restore: relaySpy.restore,
+        save: relaySpy.save,
+        hostPendingInvite: relaySpy.hostPendingInvite,
+        joinFromRelay: relaySpy.joinFromRelay,
+        stop: relaySpy.stop
+      };
+    }
+  };
+});
 
 /** 中继配置的本地存储键（与 `useNetTurnConfig` 保持一致） */
 const STORAGE_KEY = 'wow_dnd_net_ice';
@@ -129,7 +165,7 @@ describe('NetRoomPopup 联机房间面板', () => {
     expect(wrapper.find('.net-note').exists()).toBe(true);
     expect(wrapper.find('.net-code-area').exists()).toBe(false);
     const entry = wrapper.findAll('.net-actions button').map(item => item.text());
-    expect(entry).toEqual(['创建房间', '加入房间']);
+    expect(entry).toEqual(['创建房间', '加入房间', '用信令加入']);
 
     const findGenerate = () => wrapper.findAll('button').find(item => item.text() === '生成应答码');
 
@@ -380,6 +416,45 @@ describe('NetRoomPopup 联机房间面板', () => {
     expect(wrapper.find('textarea.net-code-area').element.value).toBe('turn:relay.example.org');
     expect(wrapper.findAll('input.net-input')[1].element.value).toBe('wow');
     expect(wrapper.text()).toContain('生效中的 STUN：stun:relay.example.org');
+  });
+
+  it('自动信令区：入口态给出地址与会议号输入、跑法提示，卸载即断开', async () => {
+    const wrapper = mountPopup();
+
+    expect(relaySpy.restore).toHaveBeenCalledTimes(1);
+    const inputs = wrapper.findAll('input.net-input');
+    expect(inputs[1].element.value).toBe('http://127.0.0.1:5360');
+    expect(inputs[2].element.value).toBe('AB2CDE');
+    expect(wrapper.text()).toContain('npm run net-relay');
+
+    await wrapper.find('input.net-input').setValue('队友');
+    await clickButton(wrapper, '用信令加入');
+    expect(relaySpy.joinFromRelay).toHaveBeenCalledWith('队友');
+
+    await clickButton(wrapper, '换一个');
+    expect(wrapper.findAll('input.net-input')[2].element.value).toHaveLength(6);
+
+    wrapper.unmount();
+    expect(relaySpy.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('房主视图提供「用信令送达邀请」，回信提示直接回显', async () => {
+    prepareRoomStore();
+    const wrapper = mountPopup();
+    await createHostRoom(wrapper);
+
+    expect(wrapper.findAll('button').some(item => item.text() === '用信令送达邀请')).toBe(true);
+    await clickButton(wrapper, '用信令送达邀请');
+    expect(relaySpy.hostPendingInvite).toHaveBeenCalledTimes(1);
+
+    relaySpy.box.hint.value = '邀请已投到会议号 AB2CDE，等队友点「用信令加入」';
+    await flushPromises();
+    expect(wrapper.text()).toContain('邀请已投到会议号 AB2CDE');
+
+    relaySpy.box.state.value = 'open';
+    await flushPromises();
+    await clickButton(wrapper, '断开信令');
+    expect(relaySpy.stop).toHaveBeenCalled();
   });
 
   it('离开房间回到入口态，关闭按钮透出 close', async () => {
