@@ -12,7 +12,7 @@
  *              真实实现见 `rtcTransport.ts`，由 roomStore 懒加载（不联机时零开销）。
  * @module net
  */
-import type { NetChannel, NetConnectionState, NetIceCandidateWire } from './types';
+import type { NetChannel, NetConnectionState, NetIceCandidateWire, NetTurnConfig } from './types';
 
 // ============================================================================
 // 契约
@@ -74,6 +74,8 @@ export interface NetPeerSession extends NetTransport {
 export interface NetSessionOptions {
   /** ICE 服务器地址列表（回环实现忽略，真实实现转成 RTCIceServer[]） */
   iceServers?: string[];
+  /** TURN 中继（仅真实实现使用；回环实现忽略） */
+  turn?: NetTurnConfig | null;
 }
 
 /**
@@ -97,6 +99,13 @@ export interface NetLoopbackOptions {
   latencyMs?: number;
   /** 丢包率（0~1），默认 0 */
   dropRate?: number;
+  /**
+   * 仅作用于 `snap` 通道的丢包率（0~1）
+   *
+   * 真实链路上 `ctl` 是有序可靠通道（丢帧由 SCTP 重传），只有 `snap` 会乱序 / 缺失，
+   * 因此弱网用例用本项还原真实形状；未设置时退化为 `dropRate`（两通道同等丢包）。
+   */
+  snapDropRate?: number;
   /** 随机源（注入后丢包可复现），默认 Math.random */
   rng?: () => number;
 }
@@ -121,6 +130,7 @@ class LoopbackSession implements NetPeerSession {
   private stateHandler: ((state: NetConnectionState) => void) | null = null;
   private readonly latencyMs: number;
   private readonly dropRate: number;
+  private readonly snapDropRate: number;
   private readonly rng: () => number;
 
   constructor(role: 'init' | 'resp', options: NetLoopbackOptions) {
@@ -128,6 +138,7 @@ class LoopbackSession implements NetPeerSession {
     this.linkId = `loop-${role}-${loopbackSeq}`;
     this.latencyMs = options.latencyMs ?? 0;
     this.dropRate = options.dropRate ?? 0;
+    this.snapDropRate = options.snapDropRate ?? this.dropRate;
     this.rng = options.rng ?? Math.random;
   }
 
@@ -154,8 +165,9 @@ class LoopbackSession implements NetPeerSession {
   send(channel: NetChannel, text: string): boolean {
     const peer = this.peer;
     if (this.state !== 'connected' || peer === null) return false;
+    const rate = channel === 'snap' ? this.snapDropRate : this.dropRate;
     // 丢包按「已成功入队」处理：链路正常但帧丢失，与真实弱网一致（上层靠 seq 幂等兜底）
-    if (this.dropRate > 0 && this.rng() < this.dropRate) return true;
+    if (rate > 0 && this.rng() < rate) return true;
     if (this.latencyMs > 0) {
       setTimeout(() => peer.push(channel, text), this.latencyMs);
     } else {

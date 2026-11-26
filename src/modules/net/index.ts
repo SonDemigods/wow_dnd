@@ -12,6 +12,7 @@
 // ==================== 协议常量与类型 ====================
 export {
   NET_DEFAULT_RULES,
+  NET_DEFAULT_STUN,
   NET_ERROR_MESSAGES,
   NET_HEARTBEAT_INTERVAL_MS,
   NET_MAX_MEMBERS,
@@ -62,11 +63,13 @@ export type {
   NetSettlementPayload,
   NetStats,
   NetAttributes,
+  NetTurnConfig,
   NetTypedEnvelope
 } from './types';
 
 // ==================== 协议层（纯函数） ====================
 export {
+  asByeErrorCode,
   buildEnvelope,
   createDeduper,
   createPeerId,

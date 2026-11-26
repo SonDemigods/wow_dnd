@@ -15,7 +15,8 @@
  *              只断言调用序列与状态投影。
  * @module net
  */
-import type { NetChannel, NetConnectionState, NetIceCandidateWire } from './types';
+import { NET_DEFAULT_STUN } from './types';
+import type { NetChannel, NetConnectionState, NetIceCandidateWire, NetTurnConfig } from './types';
 import type {
   NetPeerSession,
   NetSessionOptions,
@@ -63,9 +64,35 @@ export interface RtcDataChannelLike {
 /** `RTPOfferAnswerType` 的字面量兜底（无 DOM lib 环境也能编译） */
 type RTPOfferAnswerType = 'offer' | 'answer' | 'pranswer' | 'rollback';
 
+/** 传给 `RTCPeerConnection` 的一条 ICE 服务器（TURN 需额外带用户名与凭据） */
+export interface RtcIceServerLike {
+  urls: string;
+  username?: string;
+  credential?: string;
+}
+
 /** 运行时构造器注入点（默认取全局，测试可替换） */
 export interface RtcRuntime {
-  PeerConnection: new (config: { iceServers: Array<{ urls: string }> }) => RtcPeerLike;
+  PeerConnection: new (config: { iceServers: RtcIceServerLike[] }) => RtcPeerLike;
+}
+
+/**
+ * 组装 `RTCPeerConnection` 的 iceServers
+ *
+ * TURN 只在 `urls` 非空时追加，且用户名/凭据任一为空就不附加对应字段：
+ * 匿名 TURN（允许空用户名）与「只填了地址还没填凭据」的半成品配置都能按原样交给浏览器，
+ * 由浏览器给出真实的 ICE 失败，而不是在本模块里悄悄丢弃。
+ */
+export function toRtcIceServers(urls: readonly string[], turn?: NetTurnConfig | null): RtcIceServerLike[] {
+  const list: RtcIceServerLike[] = (urls.length > 0 ? urls : [NET_DEFAULT_STUN]).map(url => ({ urls: url }));
+  const turnUrls = (turn?.urls ?? '').trim();
+  if (!turnUrls) return list;
+  for (const url of turnUrls.split(',').map(item => item.trim()).filter(item => item.length > 0)) {
+    const username = turn?.username ?? '';
+    const credential = turn?.credential ?? '';
+    list.push({ urls: url, ...(username ? { username } : {}), ...(credential ? { credential } : {}) });
+  }
+  return list;
 }
 
 function resolveRuntime(injected?: RtcRuntime): RtcRuntime {
@@ -112,7 +139,7 @@ function toChannel(label: string): NetChannel | null {
 export function createRtcSession(options: NetSessionOptions & { runtime?: RtcRuntime } = {}): NetPeerSession {
   const runtime = resolveRuntime(options.runtime);
   const pc = new runtime.PeerConnection({
-    iceServers: (options.iceServers ?? ['stun:stun.l.google.com:19302']).map(urls => ({ urls }))
+    iceServers: toRtcIceServers(options.iceServers ?? [], options.turn)
   });
 
   const linkId = `rtc-${Math.random().toString(36).slice(2, 10)}`;

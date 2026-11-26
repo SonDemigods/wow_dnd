@@ -93,8 +93,10 @@ export function createNetGuestRuntime(): NetGuestRuntime {
         mirror.appendLog(envelope.payload);
         return;
       case 'combat_snapshot': {
-        // 快照先到（新一场战斗）时重置镜像，避免上一场的日志尾巴混进来
-        if (!mirror.active && mirror.snapshot === null) mirror.begin();
+        // 只在「本机从未收到任何下行」时重置镜像。不能再用「没有快照」当判据：
+        // 战斗中迟入时房主先发快照、再补日志尾巴，两条通道各自独立，尾巴完全可能先落地，
+        // 那时 begin() 会把刚补到的尾巴清空，迟入者反而少看了几行日志
+        if (!mirror.hasContent) mirror.begin();
         mirror.setMyUnitId(room.partyUnitId(room.selfId));
         mirror.applySnapshot(envelope.payload);
         eventBus.emit(GameEvents.NET_COMBAT_SNAPSHOT, { turnCount: envelope.payload.turnCount });

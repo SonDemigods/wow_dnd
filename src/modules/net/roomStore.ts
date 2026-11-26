@@ -17,6 +17,7 @@ import { defineStore } from 'pinia';
 import { eventBus, GameEvents } from '../bus';
 import {
   NET_DEFAULT_RULES,
+  NET_DEFAULT_STUN,
   NET_ERROR_MESSAGES,
   NET_HEARTBEAT_INTERVAL_MS,
   NET_MAX_MEMBERS,
@@ -49,9 +50,11 @@ import {
   type NetRoomPhase,
   type NetRoomRules,
   type NetRoomStatePayload,
-  type NetSettlementPayload
+  type NetSettlementPayload,
+  type NetTurnConfig
 } from './types';
 import {
+  asByeErrorCode,
   createDeduper,
   createPeerId,
   createRoomId,
@@ -165,7 +168,9 @@ export const useNetRoomStore = defineStore('net', () => {
   /** 房间规则 */
   const rules = ref<NetRoomRules>({ ...NET_DEFAULT_RULES });
   /** ICE 服务器地址列表 */
-  const iceServers = ref<string[]>(['stun:stun.l.google.com:19302']);
+  const iceServers = ref<string[]>([NET_DEFAULT_STUN]);
+  /** TURN 中继（null 表示只用 STUN 直连；由联机面板「高级」区配置） */
+  const turn = ref<NetTurnConfig | null>(null);
   /** 房主侧邀请列表 */
   const invites = ref<NetInvite[]>([]);
   /** 成员表（含本机自己） */
@@ -232,7 +237,10 @@ export const useNetRoomStore = defineStore('net', () => {
     if (injectedFactory) return injectedFactory;
     if (!rtcFactoryPromise) {
       rtcFactoryPromise = import('./rtcTransport').then(module =>
-        module.createRtcSessionFactory({ iceServers: [...iceServers.value] })
+        module.createRtcSessionFactory({
+          iceServers: [...iceServers.value],
+          turn: turn.value ? { ...turn.value } : null
+        })
       );
     }
     return rtcFactoryPromise;
@@ -274,7 +282,13 @@ export const useNetRoomStore = defineStore('net', () => {
   }
 
   function toWire(member: NetMember): NetMemberWire {
-    return { peerId: member.peerId, nick: member.nick, isHost: member.isHost, character: member.character };
+    return {
+      peerId: member.peerId,
+      nick: member.nick,
+      isHost: member.isHost,
+      character: member.character,
+      connectionState: member.connectionState
+    };
   }
 
   function emitRoomState(): void {
@@ -355,6 +369,8 @@ export const useNetRoomStore = defineStore('net', () => {
     const link = sessions.get(linkId);
     if (!link) return;
     if (state === 'connected') {
+      // 链路重新就绪（抖动后恢复同样走这里）：重新握手即可，成员状态与画面补发由
+      // `applyHello` 那条通路统一收口，此处不另开一条恢复分支
       announce(link);
       return;
     }
@@ -363,6 +379,8 @@ export const useNetRoomStore = defineStore('net', () => {
     upsertMember(peerId, { connectionState: state });
     eventBus.emit(GameEvents.NET_PEER_LEFT, { peerId, reason: state });
     emitRoomState();
+    // 队友侧成员灯只能跟着房主走，状态变了就得把成员表重发一遍
+    broadcastRoomState();
   }
 
   function closeLinkByPeer(peerId: string): void {
@@ -385,9 +403,37 @@ export const useNetRoomStore = defineStore('net', () => {
 
   // ==================== 内部：心跳与掉线 ====================
 
-  function touch(peerId: string): void {
+  /**
+   * 把一名已判掉的成员拉回在线
+   *
+   * 静默阈值只能证明「那一段时间没收到东西」，链路本身很可能只是抖了一下（WebRTC 的
+   * `disconnected` 会自己回到 `connected`）。因此一旦重新收到该对端的帧 / 链路重新就绪，
+   * 就把状态改回在线并补发一次 `NET_PEER_CONNECTED`：上层运行时走的是与「新人入房」完全
+   * 相同的一条补发路径（战斗快照 + 日志尾巴 / 共享网格全量帧），否则一次抖动之后队友画面
+   * 会永久停在掉线态。返回是否真的发生了「掉线 → 在线」的跃迁，避免重复广播。
+   *
+   * 星型拓扑下队友之间没有链路（其状态一律由房主 `room_state` 权威下发），本端无链路的
+   * 条目在此一律不处理——否则会把「本来就不该收到东西」的队友误判成恢复。
+   */
+  function resumePeer(peerId: string): boolean {
     const member = findMember(peerId);
-    if (member) member.lastSeen = now();
+    if (!member || member.isSelf || member.connectionState === 'connected') return false;
+    if (!peerToLink.has(peerId)) return false;
+    member.connectionState = 'connected';
+    eventBus.emit(GameEvents.NET_PEER_CONNECTED, { peerId });
+    emitRoomState();
+    broadcastRoomState();
+    return true;
+  }
+
+  function touch(peerId: string, type: NetMessageKind): void {
+    const member = findMember(peerId);
+    if (!member) return;
+    member.lastSeen = now();
+    // 握手报文有各自的恢复通路（`applyHello` / `applyHelloAck` 本就会发 NET_PEER_CONNECTED），
+    // 这里只负责「链路事件没被观测到、但流量又回来了」这一类抖动恢复，避免同一跃迁广播两次
+    if (type === 'hello' || type === 'hello_ack') return;
+    resumePeer(peerId);
   }
 
   function startHeartbeat(): void {
@@ -405,12 +451,16 @@ export const useNetRoomStore = defineStore('net', () => {
     const stamp = now();
     for (const member of [...members.value]) {
       if (member.isSelf) continue;
+      // 星型拓扑：队友成员表里有、链路却没有（只连房主）。对本端无链路的条目做心跳与
+      // 静默判定必然会把「压根不该收到东西」判成掉线，因此整条判定只作用于本机直连成员。
+      if (!peerToLink.has(member.peerId)) continue;
       const payload: NetHeartbeatPayload = { sentAt: stamp, echoAt: member.lastSeen };
       sendTo(member.peerId, 'heartbeat', payload);
       const silent = stamp - member.lastSeen;
       if (member.connectionState === 'connected' && silent > NET_PEER_TIMEOUT_MS) {
         upsertMember(member.peerId, { connectionState: 'disconnected' });
         eventBus.emit(GameEvents.NET_PEER_LEFT, { peerId: member.peerId, reason: 'timeout' });
+        broadcastRoomState();
       }
       // 只有房主有裁撤权威；队友侧成员表由 room_state 覆盖
       if (isHost.value && silent > NET_PEER_EVICT_MS) {
@@ -480,6 +530,7 @@ export const useNetRoomStore = defineStore('net', () => {
 
   function applyHello(from: string, linkId: string, payload: NetHelloPayload): void {
     bindLink(linkId, from);
+    const known = !!findMember(from);
     const others = members.value.filter(m => m.peerId !== from && !m.isSelf).map(m => m.peerId);
     // 房主裁决：版本 / 类型 / 重复 / 容量（容量按「不含新成员」的人数判定，避免第 N 个被误拒）
     if (isHost.value) {
@@ -506,7 +557,9 @@ export const useNetRoomStore = defineStore('net', () => {
       });
       markInviteConnected(linkId);
       sendAck(from);
-      broadcastRoomState(from);
+      // 新人入房：成员表已随 `hello_ack` 一起给到它，广播时把它排除；
+      // 同 peerId 的重新握手 = 链路恢复，`hello_ack` 不会重发，成员表必须连它一起补发
+      broadcastRoomState(known ? undefined : from);
     } else {
       upsertMember(from, {
         nick: payload.nick,
@@ -549,7 +602,7 @@ export const useNetRoomStore = defineStore('net', () => {
         nick: wire.nick,
         isHost: wire.isHost,
         isSelf: self,
-        connectionState: self ? 'connected' : (prev?.connectionState ?? 'connected'),
+        connectionState: self ? 'connected' : (wire.connectionState ?? prev?.connectionState ?? 'connected'),
         lastSeen: prev?.lastSeen ?? now(),
         latency: prev?.latency ?? -1,
         character: wire.character
@@ -570,11 +623,25 @@ export const useNetRoomStore = defineStore('net', () => {
     members.value = merged;
   }
 
+  /**
+   * 收到对端离房
+   *
+   * `reason` 有两种：房主的协议拒绝（值就是错误码）与玩家自由填写的原因。前者意味着
+   * 「本机不可能再留在这个房间里」，因此除了发 `NET_PEER_LEFT`，还要复位到未入房状态、
+   * 并把 `NET_ERROR_MESSAGES` 的中文文案留在 `lastError` 上给联机面板显示——否则访客端
+   * 只会看到「对方离开了」，永远不知道自己是因为「双方版本不一致」被踢的（N3 验收项）。
+   */
   function applyBye(from: string, payload: NetByePayload): void {
+    const code = asByeErrorCode(payload.reason);
     closeLinkByPeer(from);
     dropMember(from);
     eventBus.emit(GameEvents.NET_PEER_LEFT, { peerId: from, reason: payload.reason });
     emitRoomState();
+    if (!code) return;
+    // 复位到未入房之后再置错误：`leaveRoom` 会清 `lastError`（那是「主动离房后干净重来」的口径），
+    // 而被拒的玩家必须看得见自己被拒的中文原因，所以文案要留在清理之后
+    leaveRoom(payload.reason);
+    setError(code);
   }
 
   function applyHeartbeat(from: string, payload: NetHeartbeatPayload): void {
@@ -611,8 +678,12 @@ export const useNetRoomStore = defineStore('net', () => {
       setError('room_mismatch');
       return;
     }
-    if (!deduper.shouldProcess(env.from, env.seq)) return;
-    touch(env.from);
+    // 序号去重**按通道分桶**：两条通道共用一个发送序号，但 `snap` 允许乱序，
+    // 混在一个桶里会让「快照抢在日志之前到」把那条 ctl 日志当成回退帧丢弃。
+    // 分桶后 ctl 仍是严格的有序可靠幂等，snap 则天然变成「只采信序号更大的那一帧」
+    // ——即弱网下乱序快照自动「取最新」，无需在镜像层再加时间戳字段。
+    if (!deduper.shouldProcess(`${env.from}|${env.ch}`, env.seq)) return;
+    touch(env.from, env.type);
 
     switch (env.type) {
       case 'hello':
@@ -656,6 +727,19 @@ export const useNetRoomStore = defineStore('net', () => {
   function setIceServers(servers: string[]): void {
     if (isActive.value) return;
     iceServers.value = [...servers];
+    rtcFactoryPromise = null;
+  }
+
+  /**
+   * 设置 TURN 中继（建房 / 加房之后调用不生效）
+   *
+   * 传 `null` 或地址为空即回到「只用 STUN 直连」。设计稿 2.1：TURN 由玩家自建，
+   * 本模块只负责把地址与凭据交给 `RTCPeerConnection`，不含任何部署逻辑。
+   */
+  function setTurn(config: NetTurnConfig | null): void {
+    if (isActive.value) return;
+    const urls = (config?.urls ?? '').trim();
+    turn.value = urls ? { urls, username: config?.username ?? '', credential: config?.credential ?? '' } : null;
     rtcFactoryPromise = null;
   }
 
@@ -925,6 +1009,20 @@ export const useNetRoomStore = defineStore('net', () => {
     broadcast('combat_snapshot', snapshot, undefined, 'snap');
   }
 
+  /**
+   * 房主 → 指定队友补发一帧快照
+   *
+   * 与广播同一通道同一报文类型，只是收点是一个人：战斗中迟入的队友按这一帧追平画面。
+   */
+  function sendSnapshot(peerId: string, snapshot: NetCombatSnapshot): boolean {
+    return sendTo(peerId, 'combat_snapshot', snapshot, 'snap');
+  }
+
+  /** 房主 → 指定队友补发一条战斗日志（迟入者补齐日志尾巴） */
+  function sendCombatLog(peerId: string, entry: NetCombatLogEntry): boolean {
+    return sendTo(peerId, 'combat_log', entry);
+  }
+
   /** 房主 → 指定队友下发结算 */
   function sendSettlement(peerId: string, payload: NetSettlementPayload): boolean {
     return sendTo(peerId, 'combat_settlement', payload);
@@ -996,6 +1094,7 @@ export const useNetRoomStore = defineStore('net', () => {
     role,
     rules,
     iceServers,
+    turn,
     invites,
     members,
     chat,
@@ -1011,6 +1110,7 @@ export const useNetRoomStore = defineStore('net', () => {
     // 动作
     setTransportFactory,
     setIceServers,
+    setTurn,
     setSelfCharacter,
     setPhase,
     createRoom,
@@ -1022,6 +1122,8 @@ export const useNetRoomStore = defineStore('net', () => {
     sendIntentReject,
     broadcastCombatLog,
     broadcastSnapshot,
+    sendSnapshot,
+    sendCombatLog,
     sendSettlement,
     sendExploreIntent,
     sendExploreState,

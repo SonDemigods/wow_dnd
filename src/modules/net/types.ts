@@ -24,11 +24,26 @@ export const NET_MAX_MEMBERS = 4;
 /** 心跳发送间隔（毫秒） */
 export const NET_HEARTBEAT_INTERVAL_MS = 2000;
 
+/**
+ * 判定掉线所需的连续心跳缺失次数
+ *
+ * 阈值按「次数 × 间隔」表达而不是写死毫秒：`ctl` 是有序可靠通道，真丢一次心跳
+ * 只会延后一帧，因此单次网络抖动（几十毫秒级）绝不该被判掉线；连续 5 拍（10 秒）
+ * 全静默才认为链路断了。调这个常量即可整体调灵敏度，超时与裁撤会同步跟随。
+ */
+export const NET_PEER_MISSED_BEATS = 5;
+
+/** 掉线成员从成员表清除所需的连续心跳缺失次数（= 3 倍掉线阈值，留出重连窗口） */
+export const NET_PEER_EVICT_BEATS = NET_PEER_MISSED_BEATS * 3;
+
 /** 判定成员掉线的静默时长（毫秒） */
-export const NET_PEER_TIMEOUT_MS = 10000;
+export const NET_PEER_TIMEOUT_MS = NET_HEARTBEAT_INTERVAL_MS * NET_PEER_MISSED_BEATS;
 
 /** 掉线成员从成员表清除的静默时长（毫秒） */
-export const NET_PEER_EVICT_MS = 30000;
+export const NET_PEER_EVICT_MS = NET_HEARTBEAT_INTERVAL_MS * NET_PEER_EVICT_BEATS;
+
+/** 默认 STUN（无任何自建中继时的公网直连兜底；玩家可在联机面板「高级」区改） */
+export const NET_DEFAULT_STUN = 'stun:stun.l.google.com:19302';
 
 /** 队友回合超时（毫秒），超时按「防御」自动代打 */
 export const NET_PARTY_TURN_TIMEOUT_MS = 30000;
@@ -201,6 +216,28 @@ export interface NetMemberWire {
   nick: string;
   isHost: boolean;
   character: NetCharacterSnapshot | null;
+  /**
+   * 房主视角的连接状态
+   *
+   * 星型拓扑下队友之间没有链路，队友无法自行观测队友的存活，只能靠房主下发的这一位
+   * 还原成员灯；缺省（旧版本 / 缺字段）按「在线」处理，避免把队友一律显示成掉线。
+   */
+  connectionState?: NetConnectionState;
+}
+
+/**
+ * TURN 中继配置（公网对称 NAT 打洞失败时由玩家自建 TURN 后在联机面板「高级」填入）
+ *
+ * 设计稿 2.1 的「静态部署红线」：本模块只搬运这几个字段，不含任何部署逻辑，
+ * 服务器由玩家自行架设与运维。
+ */
+export interface NetTurnConfig {
+  /** 形如 `turn:turn.example.org:3478`（可逗号分隔多条） */
+  urls: string;
+  /** TURN 用户名 */
+  username: string;
+  /** TURN 凭据 */
+  credential: string;
 }
 
 // ============================================================================

@@ -353,6 +353,17 @@ export function validateHello(check: NetHandshakeCheck): NetResult<null> {
   return { ok: true, data: null };
 }
 
+/**
+ * 把 `bye` 的 reason 还原为错误码
+ *
+ * `reason` 有两种来源：房主的协议拒绝（值就是 `NetErrorCode`）与玩家自由填写的离房原因
+ * （如「玩家退出」）。只有前者能被 `NET_ERROR_MESSAGES` 翻成中文，后者返回 null 由 UI
+ * 原样播报。判定直接查文案表本身，避免再维护一份错误码清单而与表走偏。
+ */
+export function asByeErrorCode(reason: string): NetErrorCode | null {
+  return Object.prototype.hasOwnProperty.call(NET_ERROR_MESSAGES, reason) ? (reason as NetErrorCode) : null;
+}
+
 /** 意图校验入参 */
 export interface NetIntentCheck {
   /** 原始载荷（来自网络，未信任） */
