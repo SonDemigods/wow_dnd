@@ -1,0 +1,998 @@
+/**
+ * @fileoverview 联机房间 Store（房主权威状态机 + 报文收发中枢）
+ * @description 承载房间阶段、成员表、邀请连接码、心跳与掉线判定，并完成信封的解析、
+ *              去重、成员绑定，再分发给订阅者（`hostRuntime` / `guestRuntime`）与 EventBus。
+ *
+ *              拓扑与权威（设计稿 3.1 / 3.3）：
+ *              - 星型：只有「房主 ↔ 队友」链路，队友之间不直连；成员表由房主广播
+ *              - 房主是成员表与规则的唯一权威，队友侧按 `room_state` 覆盖本地视图
+ *              - 对等身份 `peerId` 由 `hello` / `hello_ack` 报文携带并与本地链路绑定
+ *
+ *              零侵入：不建房 / 不加房时本 Store 只有若干 ref 初值，
+ *              **不建任何链路、不起任何定时器、不加载 WebRTC 代码**（第六章验收 1）。
+ * @module net
+ */
+import { computed, ref } from 'vue';
+import { defineStore } from 'pinia';
+import { eventBus, GameEvents } from '../bus';
+import {
+  NET_DEFAULT_RULES,
+  NET_ERROR_MESSAGES,
+  NET_HEARTBEAT_INTERVAL_MS,
+  NET_MAX_MEMBERS,
+  NET_PEER_EVICT_MS,
+  NET_PEER_TIMEOUT_MS,
+  NET_PROTOCOL_VERSION,
+  type NetByePayload,
+  type NetChannel,
+  type NetCharacterSnapshot,
+  type NetChatPayload,
+  type NetCombatIntent,
+  type NetCombatLogEntry,
+  type NetCombatSnapshot,
+  type NetConnectionState,
+  type NetEnvelope,
+  type NetEnvelopeBase,
+  type NetErrorCode,
+  type NetHelloAckPayload,
+  type NetHelloPayload,
+  type NetHeartbeatPayload,
+  type NetMemberWire,
+  type NetMessageKind,
+  type NetMessagePayloadMap,
+  type NetResult,
+  type NetRoomMode,
+  type NetRoomPhase,
+  type NetRoomRules,
+  type NetRoomStatePayload,
+  type NetSettlementPayload
+} from './types';
+import {
+  createDeduper,
+  createPeerId,
+  createRoomId,
+  createSequencer,
+  decodeConnectCode,
+  encodeConnectCode,
+  encodeEnvelope,
+  parseEnvelope,
+  validateHello,
+  type NetDeduper,
+  type NetSequencer
+} from './protocol';
+import type { NetPeerSession, NetSessionFactory, NetSessionOptions, NetSignal } from './transport';
+
+// ============================================================================
+// 对外数据结构
+// ============================================================================
+
+/** 房主侧的一条访客邀请（每个访客一条独立 offer 码，各自粘贴应答） */
+export interface NetInvite {
+  /** 邀请标识（房主本地生成） */
+  id: string;
+  /** 待复制给对方的连接码（offer） */
+  code: string;
+  /** 邀请状态 */
+  state: 'pending' | 'connected' | 'failed';
+  /** 失败原因文案（`failed` 时有值） */
+  error: string | null;
+  /** 创建时间戳 */
+  createdAt: number;
+}
+
+/** 成员在线状态（UI 投影） */
+export interface NetMember {
+  peerId: string;
+  nick: string;
+  isHost: boolean;
+  isSelf: boolean;
+  connectionState: NetConnectionState;
+  /** 最近一次收到该成员任意报文的时间戳（心跳超时判定的唯一依据） */
+  lastSeen: number;
+  /** 估算往返延迟（毫秒），-1 表示尚未测得 */
+  latency: number;
+  character: NetCharacterSnapshot | null;
+}
+
+/** 联机聊天记录 */
+export interface NetChatEntry {
+  id: string;
+  peerId: string;
+  nick: string;
+  text: string;
+  /** 是否本机发出 */
+  self: boolean;
+  timestamp: number;
+}
+
+/** 面向 UI 的错误提示（文案单源来自 `NET_ERROR_MESSAGES`） */
+export interface NetErrorNotice {
+  code: NetErrorCode;
+  message: string;
+  at: number;
+}
+
+/**
+ * 报文订阅回调
+ *
+ * net 模块**内部**通路：EventBus 载荷按项目口径只带最小信号，而运行时（房主侧要执行
+ * 意图、队友侧要写镜像）必须拿到完整载荷，因此在本 Store 上开一条订阅口，
+ * 不走 EventBus，避免把业务对象塞进事件载荷（P17-029 口径）。
+ */
+export type NetMessageHandler = (envelope: NetEnvelope, peerId: string) => void;
+
+/** 聊天区上限（超出丢弃最早的，避免长会话内存无界增长） */
+const CHAT_LIMIT = 100;
+
+/** EventBus 分组名（dispose 一次性清空） */
+const GROUP = 'net';
+
+/** 战斗类报文类型（不入 Store 状态，只透传给订阅者） */
+const PASSTHROUGH_TYPES: readonly NetMessageKind[] = [
+  'intent',
+  'combat_log',
+  'combat_snapshot',
+  'combat_settlement'
+];
+
+// ============================================================================
+// Store
+// ============================================================================
+
+export const useNetRoomStore = defineStore('net', () => {
+  // ==================== 状态 ====================
+
+  /** 本机对等标识（Store 生命周期内稳定） */
+  const selfId = ref<string>(createPeerId());
+  /** 昵称 */
+  const nick = ref('');
+  /** 房间标识（空串表示未在房间内） */
+  const roomId = ref('');
+  /** 房间类型 */
+  const mode = ref<NetRoomMode>('coop');
+  /** 房间阶段 */
+  const phase = ref<NetRoomPhase>('idle');
+  /** 本机角色（null 表示未在房间内） */
+  const role = ref<'host' | 'guest' | null>(null);
+  /** 房间规则 */
+  const rules = ref<NetRoomRules>({ ...NET_DEFAULT_RULES });
+  /** ICE 服务器地址列表 */
+  const iceServers = ref<string[]>(['stun:stun.l.google.com:19302']);
+  /** 房主侧邀请列表 */
+  const invites = ref<NetInvite[]>([]);
+  /** 成员表（含本机自己） */
+  const members = ref<NetMember[]>([]);
+  /** 聊天记录 */
+  const chat = ref<NetChatEntry[]>([]);
+  /** 最近一次错误 */
+  const lastError = ref<NetErrorNotice | null>(null);
+  /** 队友侧需回传给房主的应答码 */
+  const localAnswerCode = ref('');
+
+  // ==================== 计算属性 ====================
+
+  /** 是否处于联机会话中 */
+  const isActive = computed(() => phase.value !== 'idle');
+  /** 本机是否房主 */
+  const isHost = computed(() => role.value === 'host');
+  /** 成员数 */
+  const memberCount = computed(() => members.value.length);
+  /** 是否还能邀请新访客 */
+  const canInvite = computed(() => isHost.value && members.value.length < NET_MAX_MEMBERS);
+  /** 在线成员 */
+  const onlineMembers = computed(() => members.value.filter(m => m.connectionState === 'connected'));
+  /** 除房主外的队友（结算下发对象） */
+  const guestMembers = computed(() => members.value.filter(m => !m.isHost));
+
+  // ==================== 内部非响应式资源 ====================
+
+  const sessions = new Map<string, NetPeerSession>();
+  const linkToPeer = new Map<string, string>();
+  const peerToLink = new Map<string, string>();
+  const inviteToLink = new Map<string, string>();
+  /** 已向其发过 hello_ack 的对端 */
+  const ackedPeers = new Set<string>();
+  const handlers = new Set<NetMessageHandler>();
+
+  let sendSeq: NetSequencer = createSequencer();
+  let deduper: NetDeduper = createDeduper();
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  /** 注入的会话工厂（测试替身入口）；null 表示懒加载真实 WebRTC 实现 */
+  let injectedFactory: NetSessionFactory | null = null;
+  let rtcFactoryPromise: Promise<NetSessionFactory> | null = null;
+  /** 自身角色快照（入房前由 runtime 注入，随 hello 上报） */
+  let selfCharacter: NetCharacterSnapshot | null = null;
+
+  // ==================== 内部：工具 ====================
+
+  function now(): number {
+    return Date.now();
+  }
+
+  function setError(code: NetErrorCode): void {
+    lastError.value = { code, message: NET_ERROR_MESSAGES[code], at: now() };
+    eventBus.emit(GameEvents.NET_ERROR, { code });
+  }
+
+  function failWith(code: NetErrorCode): { ok: false; code: NetErrorCode; message: string } {
+    setError(code);
+    return { ok: false, code, message: NET_ERROR_MESSAGES[code] };
+  }
+
+  /** 懒加载真实会话工厂：只有真正建房 / 加房才会触到 WebRTC */
+  async function resolveFactory(): Promise<NetSessionFactory> {
+    if (injectedFactory) return injectedFactory;
+    if (!rtcFactoryPromise) {
+      rtcFactoryPromise = import('./rtcTransport').then(module =>
+        module.createRtcSessionFactory({ iceServers: [...iceServers.value] })
+      );
+    }
+    return rtcFactoryPromise;
+  }
+
+  /** 队友单位 ID 口径（战斗侧与协议侧共用，避免两处各拼一次字符串） */
+  function partyUnitId(peerId: string): string {
+    return `party:${peerId}`;
+  }
+
+  // ==================== 内部：成员表 ====================
+
+  function findMember(peerId: string): NetMember | undefined {
+    return members.value.find(m => m.peerId === peerId);
+  }
+
+  function upsertMember(peerId: string, patch: Partial<Omit<NetMember, 'peerId'>>): NetMember {
+    const existing = findMember(peerId);
+    if (existing) {
+      Object.assign(existing, patch);
+      return existing;
+    }
+    const created: NetMember = {
+      peerId,
+      nick: patch.nick ?? '旅伴',
+      isHost: patch.isHost ?? false,
+      isSelf: patch.isSelf ?? false,
+      connectionState: patch.connectionState ?? 'connecting',
+      lastSeen: patch.lastSeen ?? now(),
+      latency: patch.latency ?? -1,
+      character: patch.character ?? null
+    };
+    members.value = [...members.value, created];
+    return created;
+  }
+
+  function dropMember(peerId: string): void {
+    members.value = members.value.filter(m => m.peerId !== peerId);
+  }
+
+  function toWire(member: NetMember): NetMemberWire {
+    return { peerId: member.peerId, nick: member.nick, isHost: member.isHost, character: member.character };
+  }
+
+  function emitRoomState(): void {
+    eventBus.emit(GameEvents.NET_ROOM_STATE, { phase: phase.value, memberCount: memberCount.value });
+  }
+
+  // ==================== 内部：发送 ====================
+
+  /**
+   * 在指定链路上发一帧
+   *
+   * 信封的判别联合无法在泛型下由 TS 证明（同 `protocol.ts` 的 `assembleEnvelope` 收口点），
+   * 因此这里只组装「基础字段 + 类型 + 载荷」，由 `encodeEnvelope` 负责序列化。
+   */
+  function deliverOn(
+    link: NetPeerSession,
+    type: NetMessageKind,
+    payload: unknown,
+    channel: NetChannel
+  ): boolean {
+    if (!roomId.value) return false;
+    const base: NetEnvelopeBase = {
+      v: NET_PROTOCOL_VERSION,
+      room: roomId.value,
+      ch: channel,
+      seq: sendSeq.next(),
+      from: selfId.value
+    };
+    // 与 protocol.ts 同一口径：信封判别联合的类型收口集中在此，载荷由已类型化的调用方保证
+    const env = { ...base, type, payload } as unknown as NetEnvelope;
+    return link.send(channel, encodeEnvelope(env));
+  }
+
+  function sendTo<K extends NetMessageKind>(
+    peerId: string,
+    type: K,
+    payload: NetMessagePayloadMap[K],
+    channel: NetChannel = 'ctl'
+  ): boolean {
+    const linkId = peerToLink.get(peerId);
+    const link = linkId ? sessions.get(linkId) : undefined;
+    if (!link) return false;
+    return deliverOn(link, type, payload, channel);
+  }
+
+  function broadcast<K extends NetMessageKind>(
+    type: K,
+    payload: NetMessagePayloadMap[K],
+    exceptPeerId?: string,
+    channel: NetChannel = 'ctl'
+  ): void {
+    for (const member of members.value) {
+      if (member.isSelf || member.peerId === exceptPeerId) continue;
+      sendTo(member.peerId, type, payload, channel);
+    }
+  }
+
+  // ==================== 内部：链路生命周期 ====================
+
+  function registerSession(link: NetPeerSession): void {
+    sessions.set(link.linkId, link);
+    link.onMessage((channel, text) => handleFrame(link.linkId, channel, text));
+    link.onStateChange(state => handleLinkState(link.linkId, state));
+  }
+
+  /**
+   * 发起握手
+   *
+   * 双端各自在链路就绪时发一次 hello：房主据此拿到访客的昵称与角色快照，
+   * 队友据此把房主登记进本机成员表。回环实现与真实 DataChannel 一致——只有
+   * 房主接受应答后双方才真正可收发，因此两侧 hello 必然在链路就绪后才出发。
+   */
+  function announce(link: NetPeerSession): void {
+    deliverOn(link, 'hello', buildHelloPayload(), 'ctl');
+  }
+
+  function handleLinkState(linkId: string, state: NetConnectionState): void {
+    const link = sessions.get(linkId);
+    if (!link) return;
+    if (state === 'connected') {
+      announce(link);
+      return;
+    }
+    const peerId = linkToPeer.get(linkId);
+    if (!peerId) return;
+    upsertMember(peerId, { connectionState: state });
+    eventBus.emit(GameEvents.NET_PEER_LEFT, { peerId, reason: state });
+    emitRoomState();
+  }
+
+  function closeLinkByPeer(peerId: string): void {
+    const linkId = peerToLink.get(peerId);
+    if (!linkId) return;
+    const link = sessions.get(linkId);
+    peerToLink.delete(peerId);
+    linkToPeer.delete(linkId);
+    inviteToLink.forEach((value, key) => {
+      if (value === linkId) inviteToLink.delete(key);
+    });
+    sessions.delete(linkId);
+    ackedPeers.delete(peerId);
+    if (link) {
+      link.onMessage(null);
+      link.onStateChange(null);
+      link.close();
+    }
+  }
+
+  // ==================== 内部：心跳与掉线 ====================
+
+  function touch(peerId: string): void {
+    const member = findMember(peerId);
+    if (member) member.lastSeen = now();
+  }
+
+  function startHeartbeat(): void {
+    if (heartbeatTimer !== null) return;
+    heartbeatTimer = setInterval(() => tickHeartbeat(), NET_HEARTBEAT_INTERVAL_MS);
+  }
+
+  function stopHeartbeat(): void {
+    if (heartbeatTimer === null) return;
+    clearInterval(heartbeatTimer);
+    heartbeatTimer = null;
+  }
+
+  function tickHeartbeat(): void {
+    const stamp = now();
+    for (const member of [...members.value]) {
+      if (member.isSelf) continue;
+      const payload: NetHeartbeatPayload = { sentAt: stamp, echoAt: member.lastSeen };
+      sendTo(member.peerId, 'heartbeat', payload);
+      const silent = stamp - member.lastSeen;
+      if (member.connectionState === 'connected' && silent > NET_PEER_TIMEOUT_MS) {
+        upsertMember(member.peerId, { connectionState: 'disconnected' });
+        eventBus.emit(GameEvents.NET_PEER_LEFT, { peerId: member.peerId, reason: 'timeout' });
+      }
+      // 只有房主有裁撤权威；队友侧成员表由 room_state 覆盖
+      if (isHost.value && silent > NET_PEER_EVICT_MS) {
+        closeLinkByPeer(member.peerId);
+        dropMember(member.peerId);
+        broadcastRoomState();
+        emitRoomState();
+      }
+    }
+  }
+
+  function broadcastRoomState(exceptPeerId?: string): void {
+    if (!isHost.value) return;
+    const payload: NetRoomStatePayload = { phase: phase.value, members: members.value.map(toWire) };
+    broadcast('room_state', payload, exceptPeerId);
+  }
+
+  // ==================== 内部：入站处理 ====================
+
+  function buildHelloPayload(): NetHelloPayload {
+    return {
+      v: NET_PROTOCOL_VERSION,
+      mode: mode.value,
+      peerId: selfId.value,
+      nick: nick.value,
+      maxMembers: NET_MAX_MEMBERS,
+      rules: { ...rules.value },
+      character: selfCharacter
+    };
+  }
+
+  function dispatch(envelope: NetEnvelope, peerId: string): void {
+    for (const handler of [...handlers]) handler(envelope, peerId);
+  }
+
+  function hostPeerId(): string {
+    return members.value.find(m => m.isHost)?.peerId ?? selfId.value;
+  }
+
+  function markInviteConnected(linkId: string): void {
+    inviteToLink.forEach((value, key) => {
+      if (value !== linkId) return;
+      const invite = invites.value.find(item => item.id === key);
+      if (invite) invite.state = 'connected';
+    });
+  }
+
+  function bindLink(linkId: string, peerId: string): void {
+    linkToPeer.set(linkId, peerId);
+    peerToLink.set(peerId, linkId);
+  }
+
+  function sendAck(linkPeerId: string): void {
+    if (ackedPeers.has(linkPeerId)) return;
+    ackedPeers.add(linkPeerId);
+    const ack: NetHelloAckPayload = {
+      v: NET_PROTOCOL_VERSION,
+      mode: mode.value,
+      peerId: selfId.value,
+      nick: nick.value,
+      hostPeerId: isHost.value ? selfId.value : hostPeerId(),
+      rules: { ...rules.value },
+      members: isHost.value ? members.value.map(toWire) : []
+    };
+    sendTo(linkPeerId, 'hello_ack', ack);
+  }
+
+  function applyHello(from: string, linkId: string, payload: NetHelloPayload): void {
+    bindLink(linkId, from);
+    const others = members.value.filter(m => m.peerId !== from && !m.isSelf).map(m => m.peerId);
+    // 房主裁决：版本 / 类型 / 重复 / 容量（容量按「不含新成员」的人数判定，避免第 N 个被误拒）
+    if (isHost.value) {
+      const check = validateHello({
+        version: payload.v,
+        mode: payload.mode,
+        expectedMode: mode.value,
+        peerId: from,
+        knownPeerIds: [selfId.value, ...others],
+        memberCount: others.length + 1,
+        maxMembers: NET_MAX_MEMBERS
+      });
+      if (!check.ok) {
+        sendTo(from, 'bye', { reason: check.code });
+        closeLinkByPeer(from);
+        setError(check.code);
+        return;
+      }
+      upsertMember(from, {
+        nick: payload.nick,
+        connectionState: 'connected',
+        lastSeen: now(),
+        character: payload.character
+      });
+      markInviteConnected(linkId);
+      sendAck(from);
+      broadcastRoomState(from);
+    } else {
+      upsertMember(from, {
+        nick: payload.nick,
+        isHost: true,
+        connectionState: 'connected',
+        lastSeen: now()
+      });
+      sendAck(from);
+    }
+    eventBus.emit(GameEvents.NET_PEER_CONNECTED, { peerId: from });
+    emitRoomState();
+  }
+
+  function applyHelloAck(from: string, linkId: string, payload: NetHelloAckPayload): void {
+    bindLink(linkId, from);
+    if (isHost.value) {
+      // 房主只把 ack 当作「链路已可收发」的活性信号：成员身份与角色快照一律以访客的
+      // hello 为准，否则会把访客误标成房主，导致结算 / 队友阵容漏人
+      return;
+    }
+    upsertMember(from, {
+      nick: payload.nick,
+      isHost: true,
+      connectionState: 'connected',
+      lastSeen: now()
+    });
+    applyRoomMembers(payload.members);
+    eventBus.emit(GameEvents.NET_PEER_CONNECTED, { peerId: from });
+    emitRoomState();
+  }
+
+  /** 队友侧：以房主下发的成员表覆盖本地视图（保留自己的条目与延迟观测） */
+  function applyRoomMembers(list: readonly NetMemberWire[]): void {
+    if (isHost.value || list.length === 0) return;
+    const merged: NetMember[] = list.map(wire => {
+      const prev = findMember(wire.peerId);
+      const self = wire.peerId === selfId.value;
+      return {
+        peerId: wire.peerId,
+        nick: wire.nick,
+        isHost: wire.isHost,
+        isSelf: self,
+        connectionState: self ? 'connected' : (prev?.connectionState ?? 'connected'),
+        lastSeen: prev?.lastSeen ?? now(),
+        latency: prev?.latency ?? -1,
+        character: wire.character
+      };
+    });
+    if (!merged.some(m => m.isSelf)) {
+      merged.unshift({
+        peerId: selfId.value,
+        nick: nick.value,
+        isHost: false,
+        isSelf: true,
+        connectionState: 'connected',
+        lastSeen: now(),
+        latency: -1,
+        character: selfCharacter
+      });
+    }
+    members.value = merged;
+  }
+
+  function applyBye(from: string, payload: NetByePayload): void {
+    closeLinkByPeer(from);
+    dropMember(from);
+    eventBus.emit(GameEvents.NET_PEER_LEFT, { peerId: from, reason: payload.reason });
+    emitRoomState();
+  }
+
+  function applyHeartbeat(from: string, payload: NetHeartbeatPayload): void {
+    const member = findMember(from);
+    if (!member) return;
+    member.lastSeen = now();
+    if (payload.echoAt !== null) {
+      const rtt = now() - payload.echoAt;
+      // 双端时钟不完全同步，只采信合理区间，避免延迟显示出现负数或荒谬值
+      member.latency = rtt >= 0 && rtt < 10000 ? rtt : member.latency;
+    }
+  }
+
+  function applyChat(from: string, payload: NetChatPayload): void {
+    pushChat({ peerId: from, nick: payload.nick, text: payload.text, self: false });
+    eventBus.emit(GameEvents.NET_CHAT, { peerId: from, nick: payload.nick });
+  }
+
+  function pushChat(entry: Omit<NetChatEntry, 'id' | 'timestamp'>): void {
+    chat.value = [
+      ...chat.value,
+      { ...entry, id: `${entry.peerId}-${now()}-${chat.value.length}`, timestamp: now() }
+    ].slice(-CHAT_LIMIT);
+  }
+
+  function handleFrame(linkId: string, _channel: NetChannel, text: string): void {
+    const parsed = parseEnvelope(text);
+    if (!parsed.ok) {
+      setError(parsed.code);
+      return;
+    }
+    const env = parsed.data;
+    if (env.room !== roomId.value) {
+      setError('room_mismatch');
+      return;
+    }
+    if (!deduper.shouldProcess(env.from, env.seq)) return;
+    touch(env.from);
+
+    switch (env.type) {
+      case 'hello':
+        applyHello(env.from, linkId, env.payload);
+        return;
+      case 'hello_ack':
+        applyHelloAck(env.from, linkId, env.payload);
+        return;
+      case 'bye':
+        applyBye(env.from, env.payload);
+        return;
+      case 'heartbeat':
+        applyHeartbeat(env.from, env.payload);
+        return;
+      case 'chat':
+        applyChat(env.from, env.payload);
+        return;
+      case 'intent_reject':
+        setError(env.payload.code);
+        eventBus.emit(GameEvents.NET_INTENT_REJECTED, { code: env.payload.code });
+        return;
+      case 'room_state':
+        applyRoomMembers(env.payload.members);
+        if (!isHost.value) phase.value = env.payload.phase;
+        emitRoomState();
+        return;
+      default:
+        if (PASSTHROUGH_TYPES.includes(env.type)) dispatch(env, env.from);
+    }
+  }
+
+  // ==================== 动作：配置 ====================
+
+  /** 注入会话工厂（测试注入回环实现；传 null 恢复真实实现） */
+  function setTransportFactory(factory: NetSessionFactory | null): void {
+    injectedFactory = factory;
+    rtcFactoryPromise = null;
+  }
+
+  /** 设置 ICE 服务器（建房 / 加房之后调用不生效） */
+  function setIceServers(servers: string[]): void {
+    if (isActive.value) return;
+    iceServers.value = [...servers];
+    rtcFactoryPromise = null;
+  }
+
+  /** 注入自身角色快照（入房前由 runtime 调用） */
+  function setSelfCharacter(snapshot: NetCharacterSnapshot | null): void {
+    selfCharacter = snapshot;
+    const self = findMember(selfId.value);
+    if (self) self.character = snapshot;
+  }
+
+  function setPhase(next: NetRoomPhase): void {
+    if (phase.value === next) return;
+    phase.value = next;
+    emitRoomState();
+    broadcastRoomState();
+  }
+
+  // ==================== 动作：建房与加房 ====================
+
+  function closeAllSessions(): void {
+    for (const link of sessions.values()) {
+      link.onMessage(null);
+      link.onStateChange(null);
+      link.close();
+    }
+    sessions.clear();
+  }
+
+  function resetLocal(): void {
+    stopHeartbeat();
+    closeAllSessions();
+    linkToPeer.clear();
+    peerToLink.clear();
+    inviteToLink.clear();
+    ackedPeers.clear();
+    handlers.clear();
+    sendSeq = createSequencer();
+    deduper = createDeduper();
+    invites.value = [];
+    members.value = [];
+    chat.value = [];
+    localAnswerCode.value = '';
+    roomId.value = '';
+    role.value = null;
+    phase.value = 'idle';
+  }
+
+  /** 内部实现：始终产出一条邀请记录（失败时 state='failed'） */
+  async function makeInvite(): Promise<NetInvite> {
+    const factory = await resolveFactory();
+    const link = factory.createInitiator({ iceServers: [...iceServers.value] } satisfies NetSessionOptions);
+    registerSession(link);
+    const invite: NetInvite = {
+      id: `inv-${link.linkId}`,
+      code: '',
+      state: 'pending',
+      error: null,
+      createdAt: now()
+    };
+    inviteToLink.set(invite.id, link.linkId);
+    invites.value = [...invites.value, invite];
+
+    try {
+      const signal = await link.createInitiatorSignal();
+      invite.code = encodeConnectCode({
+        k: 'offer',
+        v: NET_PROTOCOL_VERSION,
+        room: roomId.value,
+        mode: mode.value,
+        nick: nick.value,
+        peerId: selfId.value,
+        sdp: signal.sdp,
+        ice: signal.ice,
+        rules: { ...rules.value }
+      });
+    } catch (error) {
+      link.onMessage(null);
+      link.onStateChange(null);
+      link.close();
+      sessions.delete(link.linkId);
+      inviteToLink.delete(invite.id);
+      invite.state = 'failed';
+      invite.error = error instanceof Error ? error.message : String(error);
+    }
+    return invite;
+  }
+
+  /**
+   * 创建房间（成为房主）
+   *
+   * 建房本身不建立任何链路：房主逐个「邀请」访客，每访客一条独立 PC 与独立 offer 码，
+   * 「粘贴应答码」这一步因此不需要任何信令服务。
+   */
+  async function createRoom(input: {
+    nick: string;
+    mode?: NetRoomMode;
+    rules?: Partial<NetRoomRules>;
+  }): Promise<NetInvite> {
+    resetLocal();
+    nick.value = input.nick;
+    mode.value = input.mode ?? 'coop';
+    rules.value = { ...NET_DEFAULT_RULES, ...input.rules };
+    roomId.value = createRoomId();
+    role.value = 'host';
+    phase.value = 'hosting';
+    members.value = [
+      {
+        peerId: selfId.value,
+        nick: input.nick,
+        isHost: true,
+        isSelf: true,
+        connectionState: 'connected',
+        lastSeen: now(),
+        latency: 0,
+        character: selfCharacter
+      }
+    ];
+    emitRoomState();
+    return makeInvite();
+  }
+
+  /** 生成一条新的访客邀请（offer 连接码） */
+  async function createInvite(): Promise<NetResult<NetInvite>> {
+    if (!isHost.value) return failWith('bad_payload');
+    if (members.value.length >= NET_MAX_MEMBERS) return failWith('room_full');
+    const invite = await makeInvite();
+    if (invite.state === 'failed') return failWith('transport_closed');
+    return { ok: true, data: invite };
+  }
+
+  /**
+   * 接受访客应答码
+   *
+   * 校验顺序：连接码可解码 → 同房间 → 同类型 → 未重复入房 → 容量。
+   */
+  async function acceptAnswer(inviteId: string, answerCode: string): Promise<NetResult<null>> {
+    if (!isHost.value) return failWith('bad_payload');
+    const invite = invites.value.find(item => item.id === inviteId);
+    if (!invite) return failWith('bad_payload');
+
+    const decoded = decodeConnectCode(answerCode);
+    if (!decoded.ok) {
+      setError(decoded.code);
+      return { ok: false, code: decoded.code, message: decoded.message };
+    }
+    const payload = decoded.data;
+    if (payload.room !== roomId.value) return failWith('room_mismatch');
+    if (payload.mode !== mode.value) return failWith('mode_mismatch');
+    if (findMember(payload.peerId)) return failWith('duplicate_peer');
+    if (members.value.length >= NET_MAX_MEMBERS) return failWith('room_full');
+
+    const linkId = inviteToLink.get(inviteId);
+    const link = linkId ? sessions.get(linkId) : undefined;
+    if (!link) return failWith('transport_closed');
+
+    try {
+      await link.acceptResponderSignal({ sdp: payload.sdp, ice: payload.ice } satisfies NetSignal);
+    } catch (error) {
+      invite.state = 'failed';
+      invite.error = error instanceof Error ? error.message : String(error);
+      return failWith('transport_closed');
+    }
+    // 链路先归属到对端，成员表等 hello 到达后再建，避免「有成员无链路」的中间态
+    bindLink(link.linkId, payload.peerId);
+    startHeartbeat();
+    return { ok: true, data: null };
+  }
+
+  /**
+   * 加入房间（成为队友）
+   * @returns 需回传给房主的应答连接码
+   */
+  async function joinRoom(offerCode: string, joinerNick: string): Promise<NetResult<string>> {
+    const decoded = decodeConnectCode(offerCode);
+    if (!decoded.ok) {
+      setError(decoded.code);
+      return { ok: false, code: decoded.code, message: decoded.message };
+    }
+    const offer = decoded.data;
+    if (offer.k !== 'offer') return failWith('bad_payload');
+
+    resetLocal();
+    nick.value = joinerNick;
+    mode.value = offer.mode;
+    rules.value = offer.rules;
+    roomId.value = offer.room;
+    role.value = 'guest';
+    phase.value = 'joining';
+    members.value = [
+      {
+        peerId: selfId.value,
+        nick: joinerNick,
+        isHost: false,
+        isSelf: true,
+        connectionState: 'connecting',
+        lastSeen: now(),
+        latency: -1,
+        character: selfCharacter
+      }
+    ];
+
+    const factory = await resolveFactory();
+    const link = factory.createResponder({ iceServers: [...iceServers.value] } satisfies NetSessionOptions);
+    registerSession(link);
+
+    let signal: NetSignal;
+    try {
+      signal = await link.createResponderSignal({ sdp: offer.sdp, ice: offer.ice } satisfies NetSignal);
+    } catch (error) {
+      link.onMessage(null);
+      link.onStateChange(null);
+      link.close();
+      resetLocal();
+      const message = error instanceof Error ? error.message : String(error);
+      lastError.value = { code: 'transport_closed', message, at: now() };
+      eventBus.emit(GameEvents.NET_ERROR, { code: 'transport_closed' });
+      return failWith('transport_closed');
+    }
+
+    const answer = encodeConnectCode({
+      k: 'answer',
+      v: NET_PROTOCOL_VERSION,
+      room: roomId.value,
+      mode: mode.value,
+      nick: joinerNick,
+      peerId: selfId.value,
+      sdp: signal.sdp,
+      ice: signal.ice,
+      rules: { ...rules.value }
+    });
+    localAnswerCode.value = answer;
+    startHeartbeat();
+    emitRoomState();
+    return { ok: true, data: answer };
+  }
+
+  // ==================== 动作：会话内通信 ====================
+
+  /** 发送聊天（本机回显 + 广播） */
+  function sendChat(text: string): void {
+    const trimmed = text.trim();
+    if (!trimmed || !isActive.value) return;
+    pushChat({ peerId: selfId.value, nick: nick.value, text: trimmed, self: true });
+    const payload: NetChatPayload = { nick: nick.value, text: trimmed };
+    broadcast('chat', payload);
+  }
+
+  /** 队友 → 房主上报战斗意图 */
+  function sendIntent(intent: NetCombatIntent): boolean {
+    const host = members.value.find(m => m.isHost);
+    if (!host) return false;
+    return sendTo(host.peerId, 'intent', intent);
+  }
+
+  /** 房主 → 指定队友回执意图被拒 */
+  function sendIntentReject(peerId: string, code: NetErrorCode, seq: number): void {
+    sendTo(peerId, 'intent_reject', { code, seq });
+  }
+
+  /** 房主 → 全员广播战斗日志条目（ctl 通道，保证与日志顺序一致） */
+  function broadcastCombatLog(entry: NetCombatLogEntry): void {
+    broadcast('combat_log', entry);
+  }
+
+  /** 房主 → 全员广播回合快照（snap 通道，允许跳序追平） */
+  function broadcastSnapshot(snapshot: NetCombatSnapshot): void {
+    broadcast('combat_snapshot', snapshot, undefined, 'snap');
+  }
+
+  /** 房主 → 指定队友下发结算 */
+  function sendSettlement(peerId: string, payload: NetSettlementPayload): boolean {
+    return sendTo(peerId, 'combat_settlement', payload);
+  }
+
+  /** 通用订阅（hostRuntime / guestRuntime 的接入点），返回取消订阅函数 */
+  function subscribe(handler: NetMessageHandler): () => void {
+    handlers.add(handler);
+    return () => {
+      handlers.delete(handler);
+    };
+  }
+
+  // ==================== 动作：离开与销毁 ====================
+
+  function leaveRoom(reason: string = 'leave'): void {
+    if (isActive.value) {
+      const payload: NetByePayload = { reason };
+      broadcast('bye', payload);
+      phase.value = 'closing';
+    }
+    resetLocal();
+    lastError.value = null;
+    emitRoomState();
+  }
+
+  /** 销毁：关链路、停定时器、清事件组（幂等） */
+  function dispose(): void {
+    leaveRoom('dispose');
+    eventBus.clearGroup(GROUP);
+  }
+
+  return {
+    // 状态
+    selfId,
+    nick,
+    roomId,
+    mode,
+    phase,
+    role,
+    rules,
+    iceServers,
+    invites,
+    members,
+    chat,
+    lastError,
+    localAnswerCode,
+    // 计算属性
+    isActive,
+    isHost,
+    memberCount,
+    canInvite,
+    onlineMembers,
+    guestMembers,
+    // 动作
+    setTransportFactory,
+    setIceServers,
+    setSelfCharacter,
+    setPhase,
+    createRoom,
+    createInvite,
+    acceptAnswer,
+    joinRoom,
+    sendChat,
+    sendIntent,
+    sendIntentReject,
+    broadcastCombatLog,
+    broadcastSnapshot,
+    sendSettlement,
+    subscribe,
+    leaveRoom,
+    dispose,
+    // 工具
+    partyUnitId
+  };
+});
+
+/** Store 实例类型（runtime 侧引用而不必穿透 store 文件） */
+export type NetRoomStoreInstance = ReturnType<typeof useNetRoomStore>;

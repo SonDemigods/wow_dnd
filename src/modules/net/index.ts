@@ -1,0 +1,109 @@
+/**
+ * @fileoverview net 模块对外入口
+ * @description 显式命名导出（对齐 modules 层命名约定，禁用 `export *`）。
+ *
+ *              **有意不在此 re-export `rtcTransport`**：`RTCPeerConnection` 的构造路径
+ *              必须由 `roomStore` 用 `await import('./rtcTransport')` 懒加载，
+ *              一旦从这里透出，任何 `import { ... } from '@/modules/net'` 的 UI 组件
+ *              都会把它拉进首屏 chunk，违背「不联机时零初始化」红线（设计稿第六章验收 1）。
+ * @module net
+ */
+
+// ==================== 协议常量与类型 ====================
+export {
+  NET_DEFAULT_RULES,
+  NET_ERROR_MESSAGES,
+  NET_HEARTBEAT_INTERVAL_MS,
+  NET_MAX_MEMBERS,
+  NET_PARTY_TURN_TIMEOUT_MS,
+  NET_PEER_EVICT_MS,
+  NET_PEER_TIMEOUT_MS,
+  NET_PROTOCOL_VERSION
+} from './types';
+export type {
+  NetByePayload,
+  NetChannel,
+  NetCharacterSnapshot,
+  NetChatPayload,
+  NetCombatIntent,
+  NetCombatIntentKind,
+  NetCombatLogEntry,
+  NetCombatOutcome,
+  NetCombatSnapshot,
+  NetConnectCodeKind,
+  NetConnectCodePayload,
+  NetConnectionState,
+  NetEnemyState,
+  NetEnvelope,
+  NetEnvelopeBase,
+  NetEnvelopeInput,
+  NetErrorCode,
+  NetHelloAckPayload,
+  NetHelloPayload,
+  NetHeartbeatPayload,
+  NetIceCandidateWire,
+  NetLootWire,
+  NetMemberWire,
+  NetMessageKind,
+  NetMessagePayloadMap,
+  NetPartyMemberState,
+  NetResult,
+  NetRoomMode,
+  NetRoomPhase,
+  NetRoomRules,
+  NetRoomStatePayload,
+  NetSettlementPayload,
+  NetStats,
+  NetAttributes,
+  NetTypedEnvelope
+} from './types';
+
+// ==================== 协议层（纯函数） ====================
+export {
+  buildEnvelope,
+  createDeduper,
+  createPeerId,
+  createRoomId,
+  createSequencer,
+  decodeConnectCode,
+  encodeConnectCode,
+  encodeEnvelope,
+  parseEnvelope,
+  validateHello,
+  validateIntent
+} from './protocol';
+export type { NetDeduper, NetHandshakeCheck, NetIntentCheck, NetSequencer } from './protocol';
+
+// ==================== 传输层（契约 + 内存回环） ====================
+export { createLoopbackPair, createLoopbackSessionFactory } from './transport';
+export type {
+  NetLoopbackOptions,
+  NetLoopbackPair,
+  NetPeerSession,
+  NetSessionOptions,
+  NetSessionFactory,
+  NetSignal,
+  NetTransport
+} from './transport';
+
+// ==================== 房间与镜像 ====================
+export { useNetRoomStore } from './roomStore';
+export type {
+  NetChatEntry,
+  NetErrorNotice,
+  NetInvite,
+  NetMember,
+  NetMessageHandler,
+  NetRoomStoreInstance
+} from './roomStore';
+export { useNetMirrorStore } from './mirrorStore';
+export type { NetMirrorStoreInstance } from './mirrorStore';
+
+// ==================== 运行时 ====================
+export { createNetHostRuntime, toPartyUnit } from './hostRuntime';
+export type { NetHostRuntime } from './hostRuntime';
+export { createNetGuestRuntime, getActiveGuestRuntime } from './guestRuntime';
+export type { NetGuestRuntime } from './guestRuntime';
+
+// ==================== 本机快照 ====================
+export { buildCharacterSnapshot, collectCombatSkillIds } from './snapshot';
