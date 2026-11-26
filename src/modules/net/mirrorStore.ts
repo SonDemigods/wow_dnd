@@ -13,7 +13,15 @@
  */
 import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
-import type { NetCombatLogEntry, NetCombatSnapshot, NetSettlementPayload } from './types';
+import { projectDuelView, toDuelLogView } from './duelView';
+import type { NetDuelLogView, NetDuelView } from './duelView';
+import type {
+  NetCombatLogEntry,
+  NetCombatSnapshot,
+  NetDuelResultPayload,
+  NetDuelStartPayload,
+  NetSettlementPayload
+} from './types';
 
 /** 日志尾巴上限（弱网下房主可能连续下发上百条，超出后丢弃最早的） */
 const LOG_LIMIT = 200;
@@ -36,6 +44,29 @@ export const useNetMirrorStore = defineStore('netMirror', () => {
   /** 回合剩余毫秒（房主下发的超时倒计时，-1 表示房主未下发） */
   const turnRemainMs = ref(-1);
 
+  // -------------------- 对战（N5） --------------------
+
+  /**
+   * 是否处于对战对局中
+   *
+   * 为真时 UI 的数据源从 `members` / `enemies` 切到 `view`（视角翻转投影）：
+   * 客侧玩家在房主引擎里是**敌方侧**化身，不做翻转就会看到自己在对手位置。
+   */
+  const isDuel = ref(false);
+  /** 开局通知原文（含对手名 / 等级 / 禁用规则徽标 / 技能白名单） */
+  const duelStart = ref<NetDuelStartPayload | null>(null);
+  /** 对局结果（null 表示尚未分出胜负） */
+  const duelResult = ref<NetDuelResultPayload | null>(null);
+  /**
+   * 战绩是否已提交写入
+   *
+   * 只表示「已调用写入」，不表示「已确证落库」：`addLogEntry` 返回 void 且内部吞异常，
+   * 调用方无从判定。本局零收益故客侧**不调** `persistCharacter()`（没有角色数值变更，
+   * 调它反而制造「已落库」的假象）。因此 UI 文案一律用「战绩已记录（本机）」，
+   * 不得写成「已保存 / 已到账」。
+   */
+  const duelResultRecorded = ref(false);
+
   // ==================== 计算属性 ====================
 
   /** 是否轮到本机行动 */
@@ -56,6 +87,24 @@ export const useNetMirrorStore = defineStore('netMirror', () => {
   const turnCount = computed(() => snapshot.value?.turnCount ?? 0);
   /** 是否有任何可展示内容 */
   const hasContent = computed(() => snapshot.value !== null || logs.value.length > 0);
+
+  /**
+   * 对战视角（仅 `isDuel` 为真时有意义）
+   *
+   * 由 `projectDuelView` 以 `actorId` 为锚点做翻转，返回形状与 `members`/`enemies`
+   * 同构，故渲染组件只需切换数据源、不需第二套血条 / 行动条骨架。
+   */
+  const view = computed<NetDuelView>(() => {
+    const snap = snapshot.value;
+    if (!isDuel.value || !snap) return { myUnits: [], opponentUnits: [] };
+    return projectDuelView(snap, myUnitId.value);
+  });
+  /** 对战日志（侧向判定 + 代名词映射后的显示形态） */
+  const duelLogs = computed<NetDuelLogView[]>(() =>
+    logs.value.map(entry => toDuelLogView(entry, myUnitId.value))
+  );
+  /** 对战可用技能 ID（开局通知下发，与房主意图白名单同源） */
+  const duelSkillIds = computed<string[]>(() => duelStart.value?.skillIds ?? []);
 
   // ==================== 动作 ====================
 
@@ -94,6 +143,32 @@ export const useNetMirrorStore = defineStore('netMirror', () => {
     settlement.value = null;
     settlementPersisted.value = false;
     turnRemainMs.value = -1;
+    isDuel.value = false;
+    duelStart.value = null;
+    duelResult.value = null;
+    duelResultRecorded.value = false;
+  }
+
+  /**
+   * 进入对战对局（收到 `duel_start` 时调用）
+   *
+   * 同时完成三件事：标记对战语义、写入本端单位 ID（化身 id，使 `isMyTurn`
+   * 零改动即正确）、重置上一场对局的结果与战绩状态。
+   */
+  function beginDuel(payload: NetDuelStartPayload): void {
+    isDuel.value = true;
+    duelStart.value = payload;
+    duelResult.value = null;
+    duelResultRecorded.value = false;
+    myUnitId.value = payload.myUnitId;
+    active.value = true;
+  }
+
+  /** 收到对局结果（`recorded` 表示战绩是否已提交写入，见 `duelResultRecorded` 注释） */
+  function setDuelResult(payload: NetDuelResultPayload | null, recorded: boolean = false): void {
+    duelResult.value = payload;
+    duelResultRecorded.value = !!payload && recorded;
+    if (payload) active.value = false;
   }
 
   /** 收到结算 */
@@ -117,6 +192,10 @@ export const useNetMirrorStore = defineStore('netMirror', () => {
     settlementPersisted.value = false;
     myUnitId.value = '';
     turnRemainMs.value = -1;
+    isDuel.value = false;
+    duelStart.value = null;
+    duelResult.value = null;
+    duelResultRecorded.value = false;
   }
 
   return {
@@ -128,11 +207,18 @@ export const useNetMirrorStore = defineStore('netMirror', () => {
     settlementPersisted,
     myUnitId,
     turnRemainMs,
+    isDuel,
+    duelStart,
+    duelResult,
+    duelResultRecorded,
     // 计算属性
     isMyTurn,
     isFinished,
     enemies,
     members,
+    view,
+    duelLogs,
+    duelSkillIds,
     turnCount,
     hasContent,
     // 动作
@@ -141,6 +227,8 @@ export const useNetMirrorStore = defineStore('netMirror', () => {
     appendLogs,
     setMyUnitId,
     begin,
+    beginDuel,
+    setDuelResult,
     setSettlement,
     setTurnRemainMs,
     reset

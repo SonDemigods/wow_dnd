@@ -237,7 +237,9 @@ const KNOWN_KIND_FLAGS: Record<NetMessageKind, true> = {
   explore_intent: true,
   explore_state: true,
   explore_delta: true,
-  explore_event: true
+  explore_event: true,
+  duel_start: true,
+  duel_result: true
 };
 
 const KNOWN_KINDS: readonly NetMessageKind[] = Object.keys(KNOWN_KIND_FLAGS) as NetMessageKind[];
@@ -372,6 +374,14 @@ export interface NetIntentCheck {
   unitId: string;
   /** 该成员快照声明的技能白名单 */
   skillIds: readonly string[];
+  /**
+   * 房间类型（缺省 `coop`，故既有调用与用例逐字不变）
+   *
+   * 对战模式下 `unitId` 是化身敌人实例 ID（不再是 `party:<peerId>`），
+   * 且 `attack` **不要求** `targetId`：房主侧只有玩家一个可达目标（宠物 v1 禁用），
+   * 目标由 `selectEnemyAttackTarget` 单点决定，采信客侧传来的 targetId 只会增加作弊面。
+   */
+  mode?: NetRoomMode;
 }
 
 /**
@@ -380,12 +390,16 @@ export interface NetIntentCheck {
  * 队友意图全部来自不可信网络，必须在此收口：单位归属、动作枚举、目标必填、
  * 技能白名单。v1 队友不可用治疗/辅助型技能，因此技能意图只放行伤害型技能 id
  * （由 `skillIds` 白名单体现，房主不额外猜类型）。
+ *
+ * 判定顺序保持「单位归属 → 枚举 → 必填 → 白名单」，新增的 `mode` 分支
+ * 只在 `pvp` 下放宽 targetId 的必填要求，coop 分支返回值逐字不变。
  */
 export function validateIntent(check: NetIntentCheck): NetResult<NetCombatIntent> {
   const raw = check.payload;
   if (!isRecord(raw)) return fail('bad_payload');
   if (raw.unitId !== check.unitId) return fail('not_member');
 
+  const duel = check.mode === 'pvp';
   const kind = raw.kind;
   if (kind !== 'attack' && kind !== 'skill' && kind !== 'defend' && kind !== 'skip') {
     return fail('illegal_intent');
@@ -394,17 +408,18 @@ export function validateIntent(check: NetIntentCheck): NetResult<NetCombatIntent
     return { ok: true, data: { unitId: check.unitId, kind } };
   }
 
-  if (!isNonEmptyString(raw.targetId)) return fail('illegal_intent');
-  const targetId = raw.targetId;
-
   if (kind === 'attack') {
-    return { ok: true, data: { unitId: check.unitId, kind, targetId } };
+    if (duel) return { ok: true, data: { unitId: check.unitId, kind } };
+    if (!isNonEmptyString(raw.targetId)) return fail('illegal_intent');
+    return { ok: true, data: { unitId: check.unitId, kind, targetId: raw.targetId } };
   }
 
   if (!isNonEmptyString(raw.skillId)) return fail('illegal_intent');
   const skillId = raw.skillId;
   if (!check.skillIds.includes(skillId)) return fail('illegal_intent');
-  return { ok: true, data: { unitId: check.unitId, kind, targetId, skillId } };
+  if (duel) return { ok: true, data: { unitId: check.unitId, kind, skillId } };
+  if (!isNonEmptyString(raw.targetId)) return fail('illegal_intent');
+  return { ok: true, data: { unitId: check.unitId, kind, targetId: raw.targetId, skillId } };
 }
 
 // ============================================================================

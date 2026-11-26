@@ -12,14 +12,18 @@
  *                 但房主侧仍会独立校验——本机门禁只是体验优化，不是安全边界。
  * @module net
  */
+import { watch } from 'vue';
 import { eventBus, GameEvents } from '../bus';
 import { useCharacterStore } from '../character';
 import { useInventoryStore } from '../inventory';
+import { generateLogId, useLogStore } from '../log';
 import { useNetMirrorStore } from './mirrorStore';
 import { createNetGridGuestRuntime, type NetGridGuestRuntime } from './gridGuestRuntime';
+import { duelInterruptedLogText, duelOutcomeForGuest, duelOutcomeLogText, NET_DUEL_INTERRUPTED_REASON } from './duelView';
 import { useNetRoomStore } from './roomStore';
 import type {
   NetCombatIntentKind,
+  NetDuelResultPayload,
   NetEnvelope,
   NetSettlementPayload
 } from './types';
@@ -28,10 +32,10 @@ import type {
 export interface NetGuestRuntime {
   /** 释放：取消订阅、清镜像（幂等） */
   dispose(): void;
-  /** 上普通攻击 */
-  attack(targetId: string): boolean;
-  /** 上伤害型技能 */
-  castSkill(skillId: string, targetId: string): boolean;
+  /** 上普通攻击（对战无需目标：房主侧只有一个可达目标，由房主单点决定） */
+  attack(targetId?: string): boolean;
+  /** 上伤害型技能（同上，对战下 `targetId` 可不传） */
+  castSkill(skillId: string, targetId?: string): boolean;
   /** 上防御姿态 */
   defend(): boolean;
   /** 上跳过回合 */
@@ -87,6 +91,56 @@ export function createNetGuestRuntime(): NetGuestRuntime {
 
   // ==================== 下行分发 ====================
 
+  /**
+   * 记一条战绩并点亮结算卡
+   *
+   * 房主下发的 `outcome` 是**房主视角**，先取反成本机视角再落文案与 UI。
+   * 本局零收益，故**不调** `persistCharacter()`：没有角色数值变更，调它反而制造
+   * 「已落库」的假象；`addLogEntry` 内部吞异常、调用方无从确证，因此 UI 文案一律用
+   * 「战绩已记录（本机）」，`duelResultRecorded` 只表示「已提交写入」。
+   */
+  function recordDuelResult(payload: NetDuelResultPayload): void {
+    // 已经记过账（例如房主离线时本机已按中断自记）就不再改写：一局一份战绩，
+    // 重复下发或迟到结果不得覆盖已成立的本机判定
+    if (mirror.duelResult) return;
+    const mine = duelOutcomeForGuest(payload.outcome);
+    const opponent = mirror.duelStart?.opponentName || '对手';
+    void useLogStore().addLogEntry({
+      id: generateLogId(),
+      timestamp: Date.now(),
+      type: 'combat',
+      message: duelOutcomeLogText(mine, opponent),
+      icon: 'game-icons:crossed-swords'
+    });
+    mirror.setDuelResult({ ...payload, outcome: mine }, true);
+  }
+
+  /**
+   * 对手（房主）离线：本局按中断收场
+   *
+   * 中断**没有**下行可依赖（对方已经断开），因此由本机自己判定并记账，
+   * 与房主侧各自记各的，不做二次协商（设计稿 8.4）。
+   */
+  function abortDuelLocally(): void {
+    if (disposed || !mirror.isDuel || mirror.duelResult) return;
+    const opponent = mirror.duelStart?.opponentName || '对手';
+    void useLogStore().addLogEntry({
+      id: generateLogId(),
+      timestamp: Date.now(),
+      type: 'combat',
+      message: duelInterruptedLogText(opponent),
+      icon: 'game-icons:crossed-swords'
+    });
+    mirror.setDuelResult(
+      {
+        combatId: mirror.duelStart?.combatId ?? '',
+        outcome: 'interrupted',
+        reason: NET_DUEL_INTERRUPTED_REASON
+      },
+      true
+    );
+  }
+
   function handleMessage(envelope: NetEnvelope, peerId: string): void {
     switch (envelope.type) {
       case 'combat_log':
@@ -107,12 +161,38 @@ export function createNetGuestRuntime(): NetGuestRuntime {
         if (!room.members.find(m => m.peerId === peerId)?.isHost) return;
         void applySettlement(envelope.payload);
         return;
+      case 'duel_start': {
+        if (!room.members.find(m => m.peerId === peerId)?.isHost) return;
+        // 与快照同一套路：只在「本机从未收到任何下行」时重置，避免抹掉先落地的日志尾巴
+        if (!mirror.hasContent) mirror.begin();
+        mirror.beginDuel(envelope.payload);
+        return;
+      }
+      case 'duel_result': {
+        if (!room.members.find(m => m.peerId === peerId)?.isHost) return;
+        recordDuelResult(envelope.payload);
+        return;
+      }
       default:
         // 房主侧报文（intent_reject 已在 roomStore 处理）与非战斗报文不在此层职责内
     }
   }
 
   const unsubscribe = room.subscribe(handleMessage);
+
+  /**
+   * 房主链路断开即按中断收场
+   *
+   * 房主是对战唯一的数值权威，链路一断本机连意图都发不出去，对局不可能继续。
+   * 这里用 watch 成员状态而不是监听 `NET_PEER_LEFT`：本运行时目前不占 EventBus 分组，
+   * 再挂一个 `onGroup('net')` 监听就得在 dispose 里清整组，反会把 roomStore 的监听带走。
+   */
+  const stopHostWatch = watch(
+    () => room.members.find(m => m.isHost)?.connectionState ?? '',
+    state => {
+      if (state === 'disconnected') abortDuelLocally();
+    }
+  );
 
   // N2：共享网格运行时与战斗运行时同生命周期（入房即两份镜像同时开始接收）
   const gridRuntime: NetGridGuestRuntime = createNetGridGuestRuntime();
@@ -129,6 +209,7 @@ export function createNetGuestRuntime(): NetGuestRuntime {
       if (disposed) return;
       disposed = true;
       unsubscribe();
+      stopHostWatch();
       gridRuntime.dispose();
       mirror.reset();
       if (activeGuestRuntime === runtime) activeGuestRuntime = null;

@@ -407,6 +407,40 @@ export const useEnemyStore = defineStore('enemies', () => {
   // 原"整体清空"入口从未被调用（缓存回收只发生在 deleteEnemy），保留它只会让人
   // 误以为存在批量清理路径；战斗侧的批量清理由 cleanup 逐个调用 deleteEnemy 完成。
 
+  /**
+   * 注册一个外部构造好的敌人实例（N5 PvP：客侧玩家在房主引擎里的化身）
+   *
+   * 与 createEnemy 的区别：不查配置表、不按等级重算属性——数值完全由调用方给定
+   * （对战化身的数值来源是「对手角色的派生面板」，见 net/netAvatar.ts）。
+   *
+   * 为什么提供本函数而不是让调用方直接写 enemiesCache：
+   * 1. 直接写会漏掉 activeEnemyIds 与 skillCooldowns 的初始化（getAvailableSkills 读后者）；
+   * 2. 破坏「缓存写入点只在 store 内」这条既有不变量（P9-035 返回缓存引用、
+   *    P15-700 就地写保引用，两处注释即其成文依据）；
+   * 3. 会让上层依赖 enemiesCache 的响应式细节，测试成本更高。
+   *
+   * 回收：本函数不配对 unregister —— deleteEnemy 是缓存唯一回收点，
+   * 战斗结束的 cleanup 会对本场全部 enemyIds 调用它，化身随之回收。
+   *
+   * @param instance - 已构造完整的敌人实例（id 必须非空且唯一）
+   * @returns 注册是否成功
+   */
+  function registerEnemyInstance(instance: EnemyInstance): boolean {
+    if (!instance || typeof instance.id !== 'string' || instance.id.length === 0) {
+      console.warn('[Enemy] 注册敌人实例失败：缺少实例 ID');
+      return false;
+    }
+    if (enemiesCache.value[instance.id]) {
+      // 同 ID 重复注册（同一对手重开一局）：覆盖实例并重置冷却，不重复计入活跃列表
+      console.warn(`[Enemy] 敌人实例已存在，覆盖注册: ${instance.id}`);
+    } else {
+      activeEnemyIds.value.push(instance.id);
+    }
+    enemiesCache.value[instance.id] = instance;
+    skillCooldowns.value[instance.id] = {};
+    return true;
+  }
+
   return {
     // 状态
     activeEnemyIds,
@@ -427,6 +461,7 @@ export const useEnemyStore = defineStore('enemies', () => {
     getCooldownRemaining,
     calculateDamage,
     setAiStrategy,
-    deleteEnemy
+    deleteEnemy,
+    registerEnemyInstance
   };
 });

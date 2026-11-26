@@ -803,6 +803,47 @@ export function useEnemyAction(
   }
 
   /**
+   * 敌方防御姿态（P3-162：非技能行为，不消耗冷却）
+   *
+   * N5 起对外导出：AI 决策的 defend 分支与 PvP 远控敌方单位的防御意图共用这同一条
+   * 路径，避免第二处重复书写 `defend_stance_<id>` 效果 id 与常量而出现口径漂移。
+   *
+   * P15-018 修复：改用独立效果类型 defend_stance + replace 策略。
+   * 原实现用 defense_up（max 策略），每轮重挂把 value/duration 各自取 max
+   * 无限续期成永久减伤，且与 buff 技能的 defense_up 抢同一单例槽互污 value。
+   * replace 保证同一时刻只有一个姿态实例，按其自身时长自然过期，不再叠加。
+   */
+  function applyEnemyDefend(e: EnemyInstance): CombatActionResult {
+    if (!enemyEffects.value[e.id]) {
+      enemyEffects.value[e.id] = createEmptyContainer();
+    }
+    const container = enemyEffects.value[e.id]!;
+    const enemyCtx = createEnemyEffectContext(e);
+    const effect: Effect = {
+      id: `defend_stance_${e.id}`,
+      type: 'defend_stance',
+      remainingTurns: DEFEND_DURATION_TURNS,
+      value: DEFEND_DEFENSE_BONUS,
+      source: 'enemy',
+      sourceName: e.name,
+      stackStrategy: 'replace',
+    };
+    // P15-031 相关：改走 applyEffect，传入 registry 使旧姿态 onRemove 与新姿态 onApply 正确执行
+    applyEffect(effectRegistry, container, effect, enemyCtx);
+
+    addCombatLog({
+      actorType: 'enemy', actorId: e.id, actorName: e.name,
+      eventType: 'combat_defend', isCrit: false, isDodge: false,
+      message: `${e.name} 进入防御姿态，防御力提升！`,
+    });
+
+    return {
+      success: true, type: 'defend',
+      message: `${e.name} 进入防御姿态！`,
+    };
+  }
+
+  /**
    * 敌人行动（内部方法，使用 AI 策略模式决定行动）
    * @param e - 执行行动的敌人
    * @param options.skillsDisabled - P15-008：敌人被沉默时不向其提供技能，
@@ -811,6 +852,16 @@ export function useEnemyAction(
   function enemyAction(e: EnemyInstance, options?: { skillsDisabled?: boolean }): CombatActionResult {
     if (state.state.value !== 'fighting') {
       return { success: false, type: 'attack', message: '战斗已结束' };
+    }
+
+    // N5 兜底守卫：远控敌方单位（PvP 对手化身）不该被 AI 决策。
+    // 正常情况下先攻序的远控分支已在单点分流、根本走不到这里（见 useInitiative），
+    // 一旦出现说明将来有人重构了回合调度——此时必须显形而不是静默替对手出招，
+    // 那会直接、不可见地改变对局结果。用可选调用读该判据：战斗 state 由多处手写构造，
+    // 非可选调用会在缺字段的构造点上抛 TypeError。
+    if (state.isRemoteEnemyUnit?.(e.id)) {
+      console.warn('[Combat] 远控敌方单位被送入 AI 决策，已拒绝自动行动:', e.id);
+      return { success: false, type: 'attack', message: `${e.name} 等待远程指令，未采取行动` };
     }
 
     // 检查 Boss 多目标攻击标记（阶段三 3.5：从 bossInstances Map 获取 runtime 状态）
@@ -979,40 +1030,8 @@ export function useEnemyAction(
         }
         break;
       }
-      case 'defend': {
-        // P3-162：非技能防御行为，不消耗冷却
-        if (!enemyEffects.value[e.id]) {
-          enemyEffects.value[e.id] = createEmptyContainer();
-        }
-        const container = enemyEffects.value[e.id]!;
-        const enemyCtx = createEnemyEffectContext(e);
-        // P15-018 修复：改用独立效果类型 defend_stance + replace 策略。
-        // 原实现用 defense_up（max 策略），每轮重挂把 value/duration 各自取 max
-        // 无限续期成永久减伤，且与 buff 技能的 defense_up 抢同一单例槽互污 value。
-        // replace 保证同一时刻只有一个姿态实例，按其自身时长自然过期，不再叠加。
-        const effect: Effect = {
-          id: `defend_stance_${e.id}`,
-          type: 'defend_stance',
-          remainingTurns: DEFEND_DURATION_TURNS,
-          value: DEFEND_DEFENSE_BONUS,
-          source: 'enemy',
-          sourceName: e.name,
-          stackStrategy: 'replace',
-        };
-        // P15-031 相关：改走 applyEffect，传入 registry 使旧姿态 onRemove 与新姿态 onApply 正确执行
-        applyEffect(effectRegistry, container, effect, enemyCtx);
-
-        addCombatLog({
-          actorType: 'enemy', actorId: e.id, actorName: e.name,
-          eventType: 'combat_defend', isCrit: false, isDodge: false,
-          message: `${e.name} 进入防御姿态，防御力提升！`,
-        });
-
-        return {
-          success: true, type: 'defend',
-          message: `${e.name} 进入防御姿态！`,
-        };
-      }
+      case 'defend':
+        return applyEnemyDefend(e);
       case 'basic_attack':
       default:
         return enemyBasicAttack(e);
@@ -1028,6 +1047,7 @@ export function useEnemyAction(
     selectEnemyAttackTarget,
     enemyBasicAttack,
     enemyAttackWithSkill,
+    applyEnemyDefend,
     enemyAction,
     getStrategy,
   };

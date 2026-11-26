@@ -13,9 +13,30 @@
         <input v-model="nickInput" class="net-input" maxlength="12" placeholder="给旅伴看的名字" />
       </div>
 
+      <div class="net-row">
+        <span class="net-label">房间类型</span>
+        <button
+          :class="['popup-footer-btn', { confirm: modeChoice === 'coop' }]"
+          :disabled="busy"
+          @click="modeChoice = 'coop'"
+        >
+          协作副本
+        </button>
+        <button
+          :class="['popup-footer-btn', { confirm: modeChoice === 'pvp' }]"
+          :disabled="busy"
+          @click="modeChoice = 'pvp'"
+        >
+          对战（1 对 1）
+        </button>
+      </div>
+      <p v-if="modeChoice === 'pvp'" class="net-hint">
+        对战只支持 2 人、没有探索网格，胜负只记战绩：不发经验、金币与掉落。
+      </p>
+
       <div class="net-actions">
         <button class="popup-footer-btn confirm" :disabled="busy" @click="onCreateRoom">
-          创建房间
+          {{ modeChoice === 'pvp' ? '创建对战房间' : '创建房间' }}
         </button>
         <button class="popup-footer-btn" :disabled="busy" @click="joinPanelOpen = !joinPanelOpen">
           {{ joinPanelOpen ? '收起' : '加入房间' }}
@@ -116,7 +137,7 @@
 
       <!-- 成员表 -->
       <div class="net-block">
-        <h3 class="net-section-title">成员（{{ room.memberCount }} / {{ NET_MAX_MEMBERS }}）</h3>
+        <h3 class="net-section-title">成员（{{ room.memberCount }} / {{ room.capacity }}）</h3>
         <ul class="net-members">
           <li v-for="m in room.members" :key="m.peerId" class="net-member">
             <span :class="['net-lamp', `lamp-${m.connectionState}`]"></span>
@@ -129,10 +150,24 @@
         </ul>
       </div>
 
+      <!-- 对战（N5）：房主开局，队友等待 -->
+      <div v-if="isDuelRoom" class="net-block">
+        <h3 class="net-section-title">对战</h3>
+        <p class="net-hint">{{ duelRuleTags.join(' · ') }}</p>
+        <template v-if="room.isHost">
+          <button class="popup-footer-btn confirm" :disabled="!canStartDuel" @click="onStartDuel">
+            开始对战
+          </button>
+          <p v-if="duelBlockReason" class="net-hint">{{ duelBlockReason }}</p>
+          <p v-else-if="duelHint" class="net-hint">{{ duelHint }}</p>
+        </template>
+        <p v-else class="net-hint">等房主点「开始对战」。</p>
+      </div>
+
       <!-- 房主：邀请码 -->
       <div v-if="room.isHost" class="net-block">
         <h3 class="net-section-title">邀请</h3>
-        <p v-if="!room.canInvite" class="net-hint">房间已满（上限 {{ NET_MAX_MEMBERS }} 人）。</p>
+        <p v-if="!room.canInvite" class="net-hint">房间已满（上限 {{ room.capacity }} 人）。</p>
         <button v-else class="popup-footer-btn confirm" :disabled="busy" @click="onCreateInvite">
           新建邀请码
         </button>
@@ -251,10 +286,10 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import BasePopup from '../common/BasePopup.vue';
 import { useNetTurnConfig } from '@/composables/useNetTurnConfig';
 import { useNetRelaySignaling } from '@/composables/useNetRelaySignaling';
+import { useNetDuel } from '@/composables/useNetDuel';
 import {
   createNetRelayRoomCode,
   NET_DEFAULT_STUN,
-  NET_MAX_MEMBERS,
   buildCharacterSnapshot,
   useNetRoomStore,
   type NetInvite,
@@ -265,6 +300,17 @@ defineProps<{ visible: boolean }>();
 defineEmits<{ (e: 'close'): void; (e: 'openGrid'): void }>();
 
 const room = useNetRoomStore();
+
+/** 对战（N5）：建房类型选择、开局门禁与提示文案 */
+const {
+  modeChoice,
+  duelHint,
+  isDuelRoom,
+  duelRuleTags,
+  duelBlockReason,
+  canStartDuel,
+  startDuel
+} = useNetDuel();
 
 const nickInput = ref('');
 const offerInput = ref('');
@@ -394,8 +440,13 @@ function onCreateRoom(): void {
       return;
     }
     room.setSelfCharacter(snapshot);
-    await room.createRoom({ nick: nickInput.value.trim() || snapshot.name });
+    await room.createRoom({ nick: nickInput.value.trim() || snapshot.name, mode: modeChoice.value });
   });
+}
+
+/** 房主点「开始对战」（真正的门禁在 hostRuntime.startDuel 内） */
+function onStartDuel(): void {
+  void startDuel();
 }
 
 function onJoinRoom(): void {

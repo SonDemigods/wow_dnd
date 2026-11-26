@@ -16,6 +16,9 @@ export {
   NET_ERROR_MESSAGES,
   NET_HEARTBEAT_INTERVAL_MS,
   NET_MAX_MEMBERS,
+  NET_AVATAR_UNIT_PREFIX,
+  NET_PVP_MAX_MEMBERS,
+  NET_PVP_CONSUMABLES_DISABLED,
   NET_PARTY_TURN_TIMEOUT_MS,
   NET_PEER_EVICT_MS,
   NET_PEER_TIMEOUT_MS,
@@ -36,6 +39,9 @@ export type {
   NetConnectCodeKind,
   NetConnectCodePayload,
   NetConnectionState,
+  NetDuelOutcome,
+  NetDuelResultPayload,
+  NetDuelStartPayload,
   NetEnemyState,
   NetEnvelope,
   NetEnvelopeBase,
@@ -111,8 +117,8 @@ export { useNetMirrorStore } from './mirrorStore';
 export type { NetMirrorStoreInstance } from './mirrorStore';
 
 // ==================== 运行时 ====================
-export { createNetHostRuntime, toPartyUnit } from './hostRuntime';
-export type { NetHostRuntime } from './hostRuntime';
+export { createNetHostRuntime, getActiveNetHostRuntime, toPartyUnit } from './hostRuntime';
+export type { NetDuelStartResult, NetHostRuntime } from './hostRuntime';
 export { createNetGuestRuntime, getActiveGuestRuntime } from './guestRuntime';
 export type { NetGuestRuntime } from './guestRuntime';
 
@@ -150,3 +156,28 @@ export type {
 
 // ==================== 本机快照 ====================
 export { buildCharacterSnapshot, collectCombatSkillIds } from './snapshot';
+
+// ==================== 对战（N5：化身构造与视角翻转） ====================
+export {
+  NET_AVATAR_DANGER_LEVEL,
+  NET_AVATAR_DAMAGE_COEFFICIENT,
+  NET_AVATAR_ICON,
+  avatarDamageRange,
+  avatarMaxMana,
+  buildAvatarEnemy,
+  inferAvatarAttackType
+} from './netAvatar';
+export type { NetAvatarOptions } from './netAvatar';
+export {
+  NET_DUEL_INTERRUPTED_REASON,
+  classifyLogSide,
+  duelInterruptedLogText,
+  duelOutcomeForGuest,
+  duelOutcomeFromCombatResult,
+  duelOutcomeLogText,
+  duelOutcomeTitle,
+  projectDuelView,
+  relocateLogMessage,
+  toDuelLogView
+} from './duelView';
+export type { NetDuelLogView, NetDuelView, NetLogSide } from './duelView';

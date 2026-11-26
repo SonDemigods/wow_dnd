@@ -5,7 +5,7 @@
  * 作为战斗模块的单一状态持有者，供其他 composable 和 store 使用。
  */
 import { ref, computed, shallowRef, watch } from 'vue';
-import type { CombatState, CombatResult, CombatLog, CombatLootEntry, CombatPartyUnit, CombatTurn } from '../types';
+import type { CombatState, CombatResult, CombatLog, CombatLootEntry, CombatPartyUnit, CombatRemoteEnemyUnit, CombatTurn } from '../types';
 import type { EnemyInstance } from '@/modules/enemy';
 import type { BossIntro, BossInstance } from '@/modules/boss';
 import type { Effect, EffectContainer, DamageType } from '../effects';
@@ -71,6 +71,16 @@ export function useCombatState(ctx: ICombatContext) {
   const goldGained = ref(0);
 
   /**
+   * 本局不发放任何收益（N5 PvP 对战）
+   *
+   * 由 startCombat 的 options 写入、随 resetState 清空。友谊赛零奖励是设计稿 8.4 的
+   * 明确口径（避免「自报结算刷收益」的 exploit），因此胜利路径必须整体跳过
+   * 经验/金币入账、掉落与击杀类任务上报——即使数值本身是 0，`gainExp(0)` 仍会
+   * 触发一次角色写档，结算面板也会出现「获得 0 经验值」这种误导性文案。
+   */
+  const noRewards = ref(false);
+
+  /**
    * 本局战利品明细（P20-027，供结算面板展示）
    *
    * 由 `useLootHandler.addItemToInventory` 在入袋当下写入，`resetCombatState` 随其他
@@ -131,6 +141,18 @@ export function useCombatState(ctx: ICombatContext) {
    * 注入，成员变化时同步、离房时清空，`resetState` 不动它（理由见该处注释）。
    */
   const partyUnits = ref<CombatPartyUnit[]>([]);
+
+  /**
+   * 远控敌方单位（N5 PvP 对战，房主侧）
+   *
+   * 与 `partyUnits` 完全同构：**空集合是本字段唯一的「非对战模式」判据**，
+   * 先攻序的敌方分流与敌人 AI 的兜底守卫都由它把关，因此不打 PvP 时
+   * 战斗引擎行为与改造前逐帧一致。
+   *
+   * 生命周期同样归属「房间」而非单场战斗：由 net 模块在开局前注入、离房时清空，
+   * `resetState` 不动它（理由同 `partyUnits`，见上方注释）。
+   */
+  const remoteEnemyUnits = ref<CombatRemoteEnemyUnit[]>([]);
 
   // ==================== 计算属性 ====================
 
@@ -213,6 +235,7 @@ export function useCombatState(ctx: ICombatContext) {
     combatResult.value = null;
     expGained.value = 0;
     goldGained.value = 0;
+    noRewards.value = false;
     combatLoot.value = [];
     // 重置先攻顺序与索引（修复：原 resetState 漏重置，导致 cleanup 后残留旧行动顺序）
     initiativeOrder.value = [];
@@ -339,6 +362,41 @@ export function useCombatState(ctx: ICombatContext) {
     return partyUnits.value.find(u => u.id === unitId);
   }
 
+  // ==================== Action：远控敌方单位（N5 PvP） ====================
+
+  /**
+   * 注入远控敌方单位（开局前由 net 模块调用，必须早于 startCombat）
+   *
+   * 传空数组即退出对战语义（离房时调用）。与 `setPartyUnits` 一样做深拷贝，
+   * 避免 net 侧的成员数组变动把正在进行的对局的单位抽掉。
+   */
+  function setRemoteEnemyUnits(units: readonly CombatRemoteEnemyUnit[]): void {
+    remoteEnemyUnits.value = units.map(u => ({ ...u }));
+  }
+
+  /** 按敌人实例 ID 取远控单位（含已阵亡，先攻位保留） */
+  function findRemoteEnemyUnit(enemyId: string): CombatRemoteEnemyUnit | undefined {
+    return remoteEnemyUnits.value.find(u => u.enemyId === enemyId);
+  }
+
+  /** 该敌人实例是否由对等方远程控制 */
+  function isRemoteEnemyUnit(enemyId: string): boolean {
+    return remoteEnemyUnits.value.some(u => u.enemyId === enemyId);
+  }
+
+  /**
+   * 扣减远控单位法力（供 useRemoteEnemyAction 在技能行动成立后调用）
+   *
+   * 与队友侧同口径：**行动真正成立才扣费**，因此这里不做「是否够扣」的判断，
+   * 校验由调用方完成；单位不存在时静默返回 false，便于上层判错。
+   */
+  function spendRemoteEnemyMana(enemyId: string, cost: number): boolean {
+    const unit = findRemoteEnemyUnit(enemyId);
+    if (!unit || unit.mana < cost) return false;
+    unit.mana = Math.max(0, unit.mana - cost);
+    return true;
+  }
+
   return {
     // 响应式状态
     state,
@@ -353,6 +411,7 @@ export function useCombatState(ctx: ICombatContext) {
     combatResult,
     expGained,
     goldGained,
+    noRewards,
     combatLoot,
     initiativeOrder,
     currentInitiativeIndex,
@@ -362,6 +421,7 @@ export function useCombatState(ctx: ICombatContext) {
     resourceSystems,
     lootPool,
     partyUnits,
+    remoteEnemyUnits,
 
     // 普通变量
     bossPhaseManagers,
@@ -386,5 +446,9 @@ export function useCombatState(ctx: ICombatContext) {
     pruneEnemyPositions,
     setPartyUnits,
     findPartyUnit,
+    setRemoteEnemyUnits,
+    findRemoteEnemyUnit,
+    isRemoteEnemyUnit,
+    spendRemoteEnemyMana,
   };
 }

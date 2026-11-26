@@ -20,7 +20,9 @@ import {
   NET_DEFAULT_STUN,
   NET_ERROR_MESSAGES,
   NET_HEARTBEAT_INTERVAL_MS,
+  NET_AVATAR_UNIT_PREFIX,
   NET_MAX_MEMBERS,
+  NET_PVP_MAX_MEMBERS,
   NET_PEER_EVICT_MS,
   NET_PEER_TIMEOUT_MS,
   NET_PROTOCOL_VERSION,
@@ -33,6 +35,8 @@ import {
   type NetCombatSnapshot,
   type NetCellOutcomePayload,
   type NetConnectionState,
+  type NetDuelResultPayload,
+  type NetDuelStartPayload,
   type NetEnvelope,
   type NetEnvelopeBase,
   type NetErrorCode,
@@ -143,7 +147,9 @@ const PASSTHROUGH_TYPES: readonly NetMessageKind[] = [
   'explore_intent',
   'explore_state',
   'explore_delta',
-  'explore_event'
+  'explore_event',
+  'duel_start',
+  'duel_result'
 ];
 
 // ============================================================================
@@ -190,8 +196,15 @@ export const useNetRoomStore = defineStore('net', () => {
   const isHost = computed(() => role.value === 'host');
   /** 成员数 */
   const memberCount = computed(() => members.value.length);
+  /**
+   * 房间人数上限
+   *
+   * 对战固定 2 人：客侧玩家在房主引擎里只有一个化身单位，第三人既没有位置也没有语义。
+   * 邀请生成、应答接受、握手三处门禁统一读本值，避免出现第二份硬编码上限。
+   */
+  const capacity = computed(() => (mode.value === 'pvp' ? NET_PVP_MAX_MEMBERS : NET_MAX_MEMBERS));
   /** 是否还能邀请新访客 */
-  const canInvite = computed(() => isHost.value && members.value.length < NET_MAX_MEMBERS);
+  const canInvite = computed(() => isHost.value && members.value.length < capacity.value);
   /** 在线成员 */
   const onlineMembers = computed(() => members.value.filter(m => m.connectionState === 'connected'));
   /** 除房主外的队友（结算下发对象） */
@@ -486,7 +499,7 @@ export const useNetRoomStore = defineStore('net', () => {
       mode: mode.value,
       peerId: selfId.value,
       nick: nick.value,
-      maxMembers: NET_MAX_MEMBERS,
+      maxMembers: capacity.value,
       rules: { ...rules.value },
       character: selfCharacter
     };
@@ -541,12 +554,15 @@ export const useNetRoomStore = defineStore('net', () => {
         peerId: from,
         knownPeerIds: [selfId.value, ...others],
         memberCount: others.length + 1,
-        maxMembers: NET_MAX_MEMBERS
+        maxMembers: capacity.value
       });
       if (!check.ok) {
-        sendTo(from, 'bye', { reason: check.code });
+        // 对战房间满员给出专用文案，队友看到的不是泛泛的「人数已满」
+        const code: NetErrorCode =
+          check.code === 'room_full' && mode.value === 'pvp' ? 'pvp_room_full' : check.code;
+        sendTo(from, 'bye', { reason: code });
         closeLinkByPeer(from);
-        setError(check.code);
+        setError(code);
         return;
       }
       upsertMember(from, {
@@ -864,7 +880,9 @@ export const useNetRoomStore = defineStore('net', () => {
   /** 生成一条新的访客邀请（offer 连接码） */
   async function createInvite(): Promise<NetResult<NetInvite>> {
     if (!isHost.value) return failWith('bad_payload');
-    if (members.value.length >= NET_MAX_MEMBERS) return failWith('room_full');
+    if (members.value.length >= capacity.value) {
+      return failWith(mode.value === 'pvp' ? 'pvp_room_full' : 'room_full');
+    }
     const invite = await makeInvite();
     if (invite.state === 'failed') return failWith('transport_closed');
     return { ok: true, data: invite };
@@ -889,7 +907,9 @@ export const useNetRoomStore = defineStore('net', () => {
     if (payload.room !== roomId.value) return failWith('room_mismatch');
     if (payload.mode !== mode.value) return failWith('mode_mismatch');
     if (findMember(payload.peerId)) return failWith('duplicate_peer');
-    if (members.value.length >= NET_MAX_MEMBERS) return failWith('room_full');
+    if (members.value.length >= capacity.value) {
+      return failWith(mode.value === 'pvp' ? 'pvp_room_full' : 'room_full');
+    }
 
     const linkId = inviteToLink.get(inviteId);
     const link = linkId ? sessions.get(linkId) : undefined;
@@ -1028,6 +1048,28 @@ export const useNetRoomStore = defineStore('net', () => {
     return sendTo(peerId, 'combat_settlement', payload);
   }
 
+  // ==================== 动作：对战（N5） ====================
+
+  /**
+   * 某成员在房主引擎里的化身单位 ID
+   *
+   * 单点生成，房主侧登记远控单位、开局报文、意图校验三处必须取到同一个 id，
+   * 因此不提供「自定义前缀」的入口。
+   */
+  function avatarUnitId(peerId: string): string {
+    return `${NET_AVATAR_UNIT_PREFIX}${peerId}`;
+  }
+
+  /** 房主 → 对手下发开局通知（对战不走 ready 协商，点击即开局） */
+  function sendDuelStart(peerId: string, payload: NetDuelStartPayload): boolean {
+    return sendTo(peerId, 'duel_start', payload);
+  }
+
+  /** 房主 → 对手下发对局结果（对战**不走** combat_settlement，见载荷注释） */
+  function sendDuelResult(peerId: string, payload: NetDuelResultPayload): boolean {
+    return sendTo(peerId, 'duel_result', payload);
+  }
+
   // ==================== 动作：探索协作（N2） ====================
 
   /** 队友 → 房主上报探索意图（揭示相邻格） */
@@ -1105,6 +1147,7 @@ export const useNetRoomStore = defineStore('net', () => {
     isHost,
     memberCount,
     canInvite,
+    capacity,
     onlineMembers,
     guestMembers,
     // 动作
@@ -1125,6 +1168,8 @@ export const useNetRoomStore = defineStore('net', () => {
     sendSnapshot,
     sendCombatLog,
     sendSettlement,
+    sendDuelStart,
+    sendDuelResult,
     sendExploreIntent,
     sendExploreState,
     broadcastExploreState,
@@ -1134,7 +1179,8 @@ export const useNetRoomStore = defineStore('net', () => {
     leaveRoom,
     dispose,
     // 工具
-    partyUnitId
+    partyUnitId,
+    avatarUnitId
   };
 });
 

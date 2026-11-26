@@ -21,6 +21,27 @@ export const NET_PROTOCOL_VERSION = 1;
 /** 单房间最大成员数（含房主），v1 固定 4 */
 export const NET_MAX_MEMBERS = 4;
 
+/**
+ * 对战房间最大成员数（含房主），固定 2
+ *
+ * 对战是「房主 + 对手」的一对一对局：客侧玩家在房主引擎里只有一个化身单位，
+ * 第三人加入既没有位置也没有语义（谁打谁？），因此握手期直接拒入。
+ */
+export const NET_PVP_MAX_MEMBERS = 2;
+
+/**
+ * 对战模式固定禁用消耗品（引擎敌方侧没有背包 / 物品系统，实现成本与作弊面都大）
+ *
+ * 宠物**不在禁用之列**：宠物是猎人 / 术士专属机制，不是人人都有的收益，
+ * 因此对战不必为此削平职业差异。v1 的实际口径由引擎形状决定——客侧玩家在房主引擎里
+ * 是「单个敌方侧化身实例」，没有宠物位，所以只有房主自己的宠物能上场（对称化需要
+ * 给客侧也挂宠物单位，留下一轮）。
+ */
+export const NET_PVP_CONSUMABLES_DISABLED = true;
+
+/** 对战化身单位的敌人实例 ID 前缀（便于日志一眼识别，且不与怪物模板 id 相撞） */
+export const NET_AVATAR_UNIT_PREFIX = 'net-avatar:';
+
 /** 心跳发送间隔（毫秒） */
 export const NET_HEARTBEAT_INTERVAL_MS = 2000;
 
@@ -90,7 +111,9 @@ export type NetMessageKind =
   | 'explore_intent'
   | 'explore_state'
   | 'explore_delta'
-  | 'explore_event';
+  | 'explore_event'
+  | 'duel_start'
+  | 'duel_result';
 
 /** 连接码方向：房主出offer / 访客回应答 */
 export type NetConnectCodeKind = 'offer' | 'answer';
@@ -119,6 +142,7 @@ export type NetErrorCode =
   | 'not_your_turn'
   | 'illegal_intent'
   | 'not_in_dungeon'
+  | 'pvp_room_full'
   | 'peer_gone'
   | 'transport_closed';
 
@@ -136,6 +160,7 @@ export const NET_ERROR_MESSAGES: Record<NetErrorCode, string> = {
   not_your_turn: '现在不是该单位的行动回合，意图已丢弃',
   illegal_intent: '该行动在当前规则下不被允许',
   not_in_dungeon: '房主当前不在副本中，操作已忽略',
+  pvp_room_full: '对战房间只支持两人，无法再接受加入',
   peer_gone: '对方连接已断开',
   transport_closed: '连接已关闭'
 };
@@ -338,6 +363,16 @@ export interface NetCombatLogEntry {
   type: string;
   message: string;
   timestamp: number;
+  /**
+   * 行动者单位 ID（N5 新增，可选）
+   *
+   * 有了它，「谁打的、打的是谁」就不再依赖中文文案去猜：对战客侧的视角侧向着色
+   * （`duelView.classifyLogSide`）完全以此为锚点，符合设计稿 8.5「不靠改写文案达成视角中立」。
+   * 老版本客户端不读该字段即可，故保持可选、不升协议版本。
+   */
+  actorId?: string;
+  /** 目标单位 ID（可选；无目标的系统播报省略） */
+  targetId?: string;
 }
 
 /** 敌人运行时投影 */
@@ -348,6 +383,16 @@ export interface NetEnemyState {
   hp: number;
   maxHp: number;
   alive: boolean;
+  /**
+   * 以下三项仅在对战模式的「对手化身」上有值（N5）
+   *
+   * 普通怪物没有法力与等级展示需求，故全部可选、coop 渲染路径零影响。
+   * 刻意**不加** `side` / `isAvatar` / `peerId` 这类侧向字段：视角归属由 `actorId`
+   * 单点判定（见 `duelView`），把「谁在我方」变成协议责任会让双端语义从此难对齐。
+   */
+  mana?: number;
+  maxMana?: number;
+  level?: number;
 }
 
 /** 参战成员运行时投影（含房主自身单位） */
@@ -393,6 +438,51 @@ export interface NetSettlementPayload {
   exp: number;
   gold: number;
   loot: NetLootWire[];
+}
+
+/**
+ * 对战对局结果（房主视角：`win` = 房主胜；客侧渲染时经 `duelOutcomeForGuest` 取反）
+ *
+ * `interrupted` 表示对局未分出胜负就被打断（一方离席 / 链路裁撤），
+ * 由**存活一侧本地自行判定并各自记账**，不经本协议下发（对方已经断开，发也没人收）。
+ */
+export type NetDuelOutcome = 'win' | 'lose' | 'draw' | 'interrupted';
+
+/**
+ * 开局通知（房主 → 客侧，N5 对战）
+ *
+ * v1 不做 ready 就绪协商：房主点「开始对战」即开局，本报文同时承担
+ * 「对局开始」与「你的单位是哪个」两件事。
+ */
+export interface NetDuelStartPayload {
+  combatId: string;
+  /**
+   * 客侧玩家在房主引擎里的化身单位 ID
+   *
+   * 写入 `mirrorStore.myUnitId` 后，`isMyTurn`（比对 `snapshot.turnOwner`）
+   * 与按钮点亮逻辑零改动即正确 —— 对战与协作共用同一套回合归属判据。
+   */
+  myUnitId: string;
+  /** 对手（房主）展示名 */
+  opponentName: string;
+  opponentLevel: number;
+  consumablesDisabled: boolean;
+  /** 客侧可用的技能 ID（房主按化身 skillPool 给出，与意图白名单同源） */
+  skillIds: string[];
+}
+
+/**
+ * 对局结果下发（房主 → 客侧，N5 对战）
+ *
+ * 对战**不走** `combat_settlement`：友谊赛零奖励，若照协作路径发一条 0 收益结算，
+ * 客侧 `applySettlement` 会照样跑一次 `persistCharacter()` 并把镜像置成「有结算」，
+ * 等于一次无意义写档 + 一次「已到账」谎报。
+ */
+export interface NetDuelResultPayload {
+  combatId: string;
+  outcome: NetDuelOutcome;
+  /** 中断原因等中文补充（可选） */
+  reason?: string;
 }
 
 /** 房间状态广播 */
@@ -541,6 +631,8 @@ export interface NetMessagePayloadMap {
   explore_state: NetExploreStatePayload;
   explore_delta: NetExploreDeltaPayload;
   explore_event: NetCellOutcomePayload;
+  duel_start: NetDuelStartPayload;
+  duel_result: NetDuelResultPayload;
 }
 
 /** 指定类型的信封 */

@@ -41,6 +41,7 @@ import { useInitiative } from './composables/useInitiative';
 import { usePlayerAction } from './composables/usePlayerAction';
 // N1：联机队友行动执行层
 import { useRemotePartyAction } from './composables/useRemotePartyAction';
+import { useRemoteEnemyAction } from './composables/useRemoteEnemyAction';
 import { usePassiveSkills } from './composables/usePassiveSkills';
 import { usePetAction, type PetSummonResult } from './composables/usePetAction';
 import { useSetBonusHooks } from './composables/useSetBonusHooks';
@@ -78,6 +79,10 @@ export const useCombatStore = defineStore('combat', () => {
   // 而队友执行层又要用 useInitiative 的 advanceToNextUnit 推进下一顺位。
   // 与 initiativeHolder / playerHolder 同一手法，避免 let + null。
   const remotePartyHolder: { current: { runUnitTurn: (unitId: string) => void } | null } = { current: null };
+
+  // N5：远控敌方单位（PvP 对手化身）回合执行器的延迟绑定容器，手法同上：
+  // useInitiative 轮到该单位时把回合交给执行层，执行层再用 advanceToNextUnit 推进。
+  const remoteEnemyHolder: { current: { runUnitTurn: (enemyId: string) => void } | null } = { current: null };
 
   // 1. 状态层（ref/conputed/生命周期）
   const state = useCombatState(ctx);
@@ -206,9 +211,16 @@ export const useCombatStore = defineStore('combat', () => {
       const nativeEnemies = state.enemies.value.filter(e => !isMechanicSummon(e));
 
       if (result === 'victory') {
+        // N5 PvP 对战：友谊赛零奖励（设计稿 8.4）。胜利只记胜负，不入账经验金币、
+        // 不掉任何东西、不上报击杀类任务——即便化身数值本就是 0，`gainExp(0)` 仍会
+        // 触发一次角色写档，结算面板还会出现「获得 0 经验值」这种误导性文案。
+        const duel = state.noRewards.value;
         const rewards = calculateVictoryRewards(state.enemies.value);
-        totalExp = rewards.exp;
-        totalGold = rewards.gold;
+        // 对战显式归零（不只是靠化身零数值）：P15-013 的既定口径是「弹窗展示值 == 实际入账值」，
+        // 而本分支下面向实际入账被跳过（见下方 gainExp/gainGold），展示值若仍按数据累加，
+        // 一旦化身数值被改出非零收益（复用化身构造函数等），弹窗就会谎报一笔从未到账的经验金币。
+        totalExp = duel ? 0 : rewards.exp;
+        totalGold = duel ? 0 : rewards.gold;
 
         state.combatResult.value = result;
         state.expGained.value = totalExp;
@@ -216,16 +228,16 @@ export const useCombatStore = defineStore('combat', () => {
 
         ctx.log.addLogEntry({
           id: generateLogId(), timestamp: Date.now(), type: 'combat',
-          message: `击败 ${enemyNames}！`, icon: 'game-icons:laurel-crown'
+          message: duel ? `战胜了 ${enemyNames}！` : `击败 ${enemyNames}！`, icon: 'game-icons:laurel-crown'
         });
 
-        if (totalExp > 0) {
+        if (!duel && totalExp > 0) {
           ctx.log.addLogEntry({
             id: generateLogId(), timestamp: Date.now(), type: 'combat',
             message: `获得 ${totalExp} 点经验值`, icon: 'game-icons:star-formation'
           });
         }
-        if (totalGold > 0) {
+        if (!duel && totalGold > 0) {
           ctx.log.addLogEntry({
             id: generateLogId(), timestamp: Date.now(), type: 'combat',
             message: `获得 ${totalGold} 金币`, icon: 'game-icons:two-coins'
@@ -235,15 +247,19 @@ export const useCombatStore = defineStore('combat', () => {
         log.addCombatLog({
           actorType: 'system', actorId: 'system', actorName: '系统',
           eventType: 'combat_end', isCrit: false, isDodge: false,
-          message: `战斗胜利！获得 ${totalExp} 经验值和 ${totalGold} 金币！`
+          message: duel
+            ? `对战胜利！你战胜了 ${enemyNames}！（本局不计经验、金币与掉落）`
+            : `战斗胜利！获得 ${totalExp} 经验值和 ${totalGold} 金币！`
         });
 
-        await Promise.all([
-          ctx.character.gainExp(totalExp),
-          ctx.character.gainGold(totalGold)
-        ]);
-        // P15-013 修复：奖励已实际入账，后续步骤异常时弹窗仍显示真实入账值
-        rewardsCredited = true;
+        if (!duel) {
+          await Promise.all([
+            ctx.character.gainExp(totalExp),
+            ctx.character.gainGold(totalGold)
+          ]);
+          // P15-013 修复：奖励已实际入账，后续步骤异常时弹窗仍显示真实入账值
+          rewardsCredited = true;
+        }
 
         // P13-002/P13-003 修复：onKill 已移动到各击杀路径（playerAttack/playerSkill/playerUseItem/
         // tickAllEffects DOT/singlePetTurn）在敌人死亡时统一触发一次。
@@ -254,8 +270,10 @@ export const useCombatStore = defineStore('combat', () => {
         // handleLoot 内部分两条互斥路径：Boss 消费自身 drops，普通怪物只 roll 区域 lootPool，
         // 普通怪物模板上的 drops 不参与结算（详见 useLootHandler.handleLoot）。
         // P2-36 修复：通过 playerHolder 延迟引用 player，避免 TDZ 风险
-        for (const e of state.enemies.value) {
-          playerHolder.current?.handleLoot(e, state.lootPool.value);
+        if (!duel) {
+          for (const e of state.enemies.value) {
+            playerHolder.current?.handleLoot(e, state.lootPool.value);
+          }
         }
 
         // 更新击杀进度
@@ -264,11 +282,13 @@ export const useCombatStore = defineStore('combat', () => {
         // 链内读取最新实例并复核状态，故此处 Promise.all 可保留
         // P20-014：只上报原生怪，机制召唤物不计击杀类任务进度
         // （否则 westfall_skeletons 这类任务可以不打任何野生骷髅、只刷单场 Boss 召唤物完成）
-        await Promise.all(
-          nativeEnemies
-            .filter(e => e.dataId)
-            .map(e => ctx.quest.onEnemyKilled(e.dataId!))
-        ).catch(err => console.error('[CombatStore] onEnemyKilled 失败:', err));
+        if (!duel) {
+          await Promise.all(
+            nativeEnemies
+              .filter(e => e.dataId)
+              .map(e => ctx.quest.onEnemyKilled(e.dataId!))
+          ).catch(err => console.error('[CombatStore] onEnemyKilled 失败:', err));
+        }
       } else if (result === 'defeat') {
         state.combatResult.value = result;
         state.expGained.value = 0;
@@ -277,7 +297,7 @@ export const useCombatStore = defineStore('combat', () => {
         log.addCombatLog({
           actorType: 'system', actorId: 'system', actorName: '系统',
           eventType: 'combat_end', isCrit: false, isDodge: false,
-          message: '战斗失败！'
+          message: state.noRewards.value ? `对战失败！你被 ${enemyNames} 击败了！` : '战斗失败！'
         });
 
         ctx.log.addLogEntry({
@@ -386,7 +406,7 @@ export const useCombatStore = defineStore('combat', () => {
   // 7. 先攻/调度层（依赖 endCombat）
   // P16-002 修复：注入 setBonusHooks，否则 on_turn_start（回合开始回资源）与
   // DOT/宠物击杀路径上的套装触发效果全部静默失效
-  const initiative = useInitiative(state, log, ctx, enemy, boss, endCombat, passive, pet, setBonusHooks, remotePartyHolder);
+  const initiative = useInitiative(state, log, ctx, enemy, boss, endCombat, passive, pet, setBonusHooks, remotePartyHolder, remoteEnemyHolder);
 
   // P2-35 修复：initiative 已就位，绑定到 initiativeHolder 供 bossCtx.rebuildInitiativeOrder 使用
   initiativeHolder.current = initiative;
@@ -402,6 +422,20 @@ export const useCombatStore = defineStore('combat', () => {
     () => initiative.advanceToNextUnit()
   );
   remotePartyHolder.current = remoteParty;
+
+  // N5：远控敌方单位（PvP 对手化身）行动执行层（房主侧）。
+  // `remoteEnemyUnits` 为空时本层没有任何调用方（先攻序里不会出现远控顺位），
+  // 单人 / 协作路径零开销。
+  const remoteEnemy = useRemoteEnemyAction(
+    state,
+    log,
+    ctx,
+    enemy,
+    endCombat,
+    () => initiative.advanceToNextUnit(),
+    (enemyId: string) => initiative.removeUnitFromOrderAndAdvance(enemyId)
+  );
+  remoteEnemyHolder.current = remoteEnemy;
 
   // P14-001 修复：玩家行动重入锁，防止 await 期间快速双击导致双倍消耗/伤害
   // P15-003 修复：skipTurn / summonPet / dismissPet 同样持有此锁，避免 await 窗口内二次结束回合
@@ -431,7 +465,7 @@ export const useCombatStore = defineStore('combat', () => {
    * 空敌人列表直接拒绝开战（P15-012：按 P6-008 既定设计，无敌人分支不 emit COMBAT_END，
    * 终态与正常战斗结束一致停留 'idle'）；初始化全程持有门态，未就绪时玩家行动入口拒绝。
    */
-  async function startCombat(enemiesData: EnemyInstance[], options?: { lootPool?: AreaLootPool | null }): Promise<void> {
+  async function startCombat(enemiesData: EnemyInstance[], options?: { lootPool?: AreaLootPool | null; noRewards?: boolean }): Promise<void> {
     // P3-1：防御性重置，防止上一场战斗未正常 endCombat（组件异常卸载等）时
     // 旧的 turnTimerId/bossIntroTimerId 残留并向新战斗 UI 推送过期数据
     state.reset();
@@ -454,7 +488,7 @@ export const useCombatStore = defineStore('combat', () => {
   /**
    * startCombat 的初始化主体（由 startCombat 在门态保护下调用）
    */
-  async function startCombatInternal(enemiesData: EnemyInstance[], options?: { lootPool?: AreaLootPool | null }): Promise<void> {
+  async function startCombatInternal(enemiesData: EnemyInstance[], options?: { lootPool?: AreaLootPool | null; noRewards?: boolean }): Promise<void> {
     state.combatId.value = generateCombatId();
     state.state.value = 'fighting';
     state.enemyIds.value = enemiesData.map(e => e.id);
@@ -472,6 +506,8 @@ export const useCombatStore = defineStore('combat', () => {
     state.playerEffects.value = createEmptyContainer();
     state.enemyEffects.value = {};
     state.lootPool.value = options?.lootPool ?? null;
+    // N5 PvP 对战：零奖励位随每场战斗显式写入（缺省 false，单机 / 协作路径不变）
+    state.noRewards.value = options?.noRewards === true;
 
     // P2-3：重置技能冷却，防止跨战斗冷却残留
     ctx.skill.resetCooldowns();
@@ -564,15 +600,17 @@ export const useCombatStore = defineStore('combat', () => {
     }
 
     const enemyNames = enemiesData.map(e => e.name).join('、');
+    const duel = options?.noRewards === true;
 
     log.addCombatLog({
       actorType: 'system', actorId: 'system', actorName: '系统',
-      eventType: 'combat_start', message: `战斗开始！你遭遇了 ${enemyNames}！`
+      eventType: 'combat_start',
+      message: duel ? `对战开始！你与 ${enemyNames} 展开对决！` : `战斗开始！你遭遇了 ${enemyNames}！`
     });
 
     ctx.log.addLogEntry({
       id: generateLogId(), timestamp: Date.now(), type: 'combat',
-      message: `遭遇 ${enemyNames}！`, icon: 'game-icons:crossed-swords'
+      message: duel ? `与 ${enemyNames} 开始对战！` : `遭遇 ${enemyNames}！`, icon: 'game-icons:crossed-swords'
     });
 
     // P17-029：载荷瘦身——只发首敌标识与展示名称，不再携带完整 EnemyInstance
@@ -1069,6 +1107,17 @@ export const useCombatStore = defineStore('combat', () => {
     setPartyUnits: state.setPartyUnits,
     /** 执行一条远程队友意图（net 房主运行时唯一入口） */
     applyRemotePartyAction: remoteParty.applyRemotePartyAction,
+    // N5：远控敌方单位（PvP 对手化身）集合与注入口
+    // 空数组即「非对战模式」，先攻序的远控分支与敌人 AI 守卫都由它把关
+    remoteEnemyUnits: state.remoteEnemyUnits,
+    setRemoteEnemyUnits: state.setRemoteEnemyUnits,
+    isRemoteEnemyUnit: state.isRemoteEnemyUnit,
+    /** 执行一条远控敌方意图（net 房主运行时唯一入口） */
+    applyRemoteEnemyAction: remoteEnemy.applyRemoteEnemyAction,
+    /** 远控单位回合超时代打（按防御），net 运行时定时器到点调用 */
+    defendForRemoteEnemyTimeout: remoteEnemy.defendForTimeout,
+    /** 远控单位是否存活（net 快照同步 alive 标记用） */
+    isRemoteEnemyAlive: remoteEnemy.isRemoteEnemyAlive,
     /** 当前顺位的行动单位 ID（net 运行时校验回合归属用） */
     currentTurnUnitId: computed(
       () => state.initiativeOrder.value[state.currentInitiativeIndex.value] ?? ''

@@ -1,7 +1,7 @@
 <template>
   <BasePopup
     :visible="visible"
-    :title="`远程战斗 · 第 ${mirror.turnCount} 回合`"
+    :title="`${mirror.isDuel ? '对战' : '远程战斗'} · 第 ${mirror.turnCount} 回合`"
     max-width="720px"
     :show-close="false"
     :show-footer-close="false"
@@ -12,7 +12,7 @@
       <div class="rm-section">
         <h3 class="rm-title">我方</h3>
         <ul class="rm-units">
-          <li v-for="unit in mirror.members" :key="unit.id" class="rm-unit">
+          <li v-for="unit in ourUnits" :key="unit.id" class="rm-unit">
             <div class="rm-unit-head">
               <span class="rm-unit-name">{{ unit.name }}</span>
               <span v-if="unit.id === mirror.myUnitId" class="rm-badge">我</span>
@@ -33,16 +33,17 @@
 
       <!-- ==================== 敌人 ==================== -->
       <div class="rm-section">
-        <h3 class="rm-title">敌方（点击选中为目标）</h3>
+        <h3 class="rm-title">{{ mirror.isDuel ? '对手' : '敌方（点击选中为目标）' }}</h3>
         <ul class="rm-enemies">
           <li
-            v-for="enemy in mirror.enemies"
+            v-for="enemy in foeUnits"
             :key="enemy.id"
-            :class="['rm-enemy', { dead: !enemy.alive, picked: enemy.id === targetId }]"
-            @click="targetId = enemy.id"
+            :class="['rm-enemy', { dead: !enemy.alive, picked: !mirror.isDuel && enemy.id === targetId }]"
+            @click="onPickTarget(enemy.id)"
           >
             <div class="rm-unit-head">
               <span class="rm-unit-name">{{ enemy.name }}</span>
+              <span v-if="mirror.isDuel && typeof enemy.level === 'number'" class="rm-badge">Lv.{{ enemy.level }}</span>
               <span v-if="!enemy.alive" class="rm-badge rm-badge-dead">已击败</span>
             </div>
             <div class="rm-bar">
@@ -54,20 +55,34 @@
       </div>
 
       <!-- ==================== 行动条（仅轮到本机时可用） ==================== -->
-      <div v-if="mirror.isMyTurn && !mirror.settlement" class="rm-actions">
+      <div v-if="mirror.isMyTurn && !mirror.settlement && !mirror.duelResult" class="rm-actions">
         <select v-model="selectedSkillId" class="rm-select">
           <option value="">普通攻击</option>
-          <option v-for="skill in skills" :key="skill.id" :value="skill.id">{{ skill.name }}</option>
+          <option v-for="skill in ourSkills" :key="skill.id" :value="skill.id">{{ skill.name }}</option>
         </select>
-        <button class="popup-footer-btn confirm" :disabled="!targetId" @click="onAttack">
+        <button class="popup-footer-btn confirm" :disabled="needTarget && !targetId" @click="onAttack">
           {{ selectedSkillId ? '施放' : '攻击' }}
         </button>
         <button class="popup-footer-btn" @click="onDefend">防御</button>
         <button class="popup-footer-btn" @click="onSkip">跳过</button>
       </div>
-      <p v-else-if="!mirror.settlement && !mirror.isFinished" class="rm-wait">
+      <p v-else-if="!mirror.settlement && !mirror.duelResult && !mirror.isFinished" class="rm-wait">
         {{ waitingLabel }}
       </p>
+
+      <!-- ==================== 对战规则明示（N5） ==================== -->
+      <p v-if="mirror.isDuel" class="rm-wait">
+        消耗品已禁用 · 本局不计经验、金币与掉落
+        <template v-if="mirror.duelStart">｜对手 {{ mirror.duelStart.opponentName }}（Lv.{{ mirror.duelStart.opponentLevel }}）</template>
+      </p>
+
+      <!-- ==================== 对战结果（N5） ==================== -->
+      <div v-if="mirror.duelResult" class="rm-settle">
+        <h3 class="rm-title">{{ duelTitle }}</h3>
+        <p class="rm-settle-line">本局不计经验、金币与掉落，只记一条战绩。</p>
+        <p v-if="mirror.duelResult.reason" class="rm-settle-line">{{ mirror.duelResult.reason }}</p>
+        <p class="rm-settle-line">{{ duelRecordLine }}</p>
+      </div>
 
       <!-- ==================== 结算 ==================== -->
       <div v-if="mirror.settlement" class="rm-settle">
@@ -83,7 +98,11 @@
       <div class="rm-section">
         <h3 class="rm-title">战斗记录</h3>
         <ul ref="logListRef" class="rm-logs">
-          <li v-for="entry in mirror.logs" :key="entry.battleLogId" class="rm-log">
+          <li
+            v-for="entry in logEntries"
+            :key="entry.key"
+            :class="['rm-log', mirror.isDuel ? `log-${entry.side}` : '']"
+          >
             <span class="rm-log-turn">{{ entry.turn }}</span>{{ entry.message }}
           </li>
         </ul>
@@ -105,7 +124,7 @@
 import { computed, nextTick, ref, watch } from 'vue';
 import BasePopup from '../common/BasePopup.vue';
 import { useSkillStore } from '@/modules/skill';
-import { getActiveGuestRuntime, useNetMirrorStore } from '@/modules/net';
+import { duelOutcomeTitle, getActiveGuestRuntime, toDuelLogView, useNetMirrorStore } from '@/modules/net';
 
 defineProps<{ visible: boolean }>();
 defineEmits<{ (e: 'close'): void }>();
@@ -120,6 +139,47 @@ const logListRef = ref<HTMLElement | null>(null);
 /** 本机可上报的技能（与快照上报的白名单同一判据：只有伤害型） */
 const skills = computed(() =>
   skillStore.skills.filter(skill => skill.type === 'physical_damage' || skill.type === 'magic_damage')
+);
+
+/**
+ * 可选技能
+ *
+ * 对战下以开局通知下发的白名单为准（与房主意图白名单同源），避免本机改过技能栏后
+ * 点了才被房主拒绝；协作模式仍用本机伤害型技能全集。
+ */
+const ourSkills = computed(() => {
+  if (!mirror.isDuel) return skills.value;
+  const allowed = mirror.duelSkillIds;
+  return skills.value.filter(skill => allowed.includes(skill.id));
+});
+
+/** 我方单位：对战走视角翻转投影（自己是玩家侧），协作走成员表 */
+const ourUnits = computed(() => (mirror.isDuel ? mirror.view.myUnits : mirror.members));
+/** 对手单位（协作即敌人列表） */
+const foeUnits = computed(() => (mirror.isDuel ? mirror.view.opponentUnits : mirror.enemies));
+/** 是否需要选目标：对战只有一个可达目标，由房主侧单点决定，本机不必选 */
+const needTarget = computed(() => !mirror.isDuel);
+
+/** 日志显示条目：对战按 actorId 判侧向 + 做代名词映射，协作原样展示 */
+const logEntries = computed(() =>
+  mirror.logs.map(entry => {
+    if (!mirror.isDuel) {
+      return { key: entry.battleLogId, turn: entry.turn, side: 'system' as const, message: entry.message };
+    }
+    const view = toDuelLogView(entry, mirror.myUnitId);
+    return { key: entry.battleLogId, turn: entry.turn, side: view.side, message: view.message };
+  })
+);
+
+const duelTitle = computed(() => (mirror.duelResult ? duelOutcomeTitle(mirror.duelResult.outcome) : ''));
+/**
+ * 战绩提示文案
+ *
+ * 只说「已记录（本机）」：`addLogEntry` 内部吞异常、调用方无从确证落库，
+ * 按 P21-052 的反面口径不得宣称「已保存」。
+ */
+const duelRecordLine = computed(() =>
+  mirror.duelResultRecorded ? '战绩已记录（本机冒险日志）' : '战绩未能写入本机日志'
 );
 
 const waitingLabel = computed(() => {
@@ -151,11 +211,23 @@ function percent(value: number, total: number): string {
 }
 
 function onAttack(): void {
-  if (!targetId.value) return;
   const runtime = getActiveGuestRuntime();
   if (!runtime) return;
+  // 对战：不带 targetId，目标由房主侧单点决定（采信客侧目标只会增加作弊面）
+  if (mirror.isDuel) {
+    if (selectedSkillId.value) runtime.castSkill(selectedSkillId.value);
+    else runtime.attack();
+    return;
+  }
+  if (!targetId.value) return;
   if (selectedSkillId.value) runtime.castSkill(selectedSkillId.value, targetId.value);
   else runtime.attack(targetId.value);
+}
+
+/** 点击敌人选中目标（对战下无目标可选，点击无意义） */
+function onPickTarget(id: string): void {
+  if (mirror.isDuel) return;
+  targetId.value = id;
 }
 
 function onDefend(): void {
@@ -180,7 +252,7 @@ watch(
 watch(
   () => mirror.snapshot,
   snapshot => {
-    if (!snapshot) return;
+    if (!snapshot || mirror.isDuel) return;
     const alive = snapshot.enemies.filter(enemy => enemy.alive);
     if (!alive.some(enemy => enemy.id === targetId.value)) {
       targetId.value = alive[0]?.id ?? '';
@@ -342,6 +414,19 @@ watch(
 
 .rm-log {
   line-height: 1.4;
+}
+
+/* 对战侧向着色：按 actorId 判定，不依赖日志文案内容（设计稿 8.5） */
+.log-self {
+  color: @success-color;
+}
+
+.log-opponent {
+  color: @danger-color;
+}
+
+.log-system {
+  opacity: 0.7;
 }
 
 .rm-log-turn {

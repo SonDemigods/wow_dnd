@@ -395,3 +395,34 @@ export interface CombatPartyUnit {
   skillIds: string[];
   alive: boolean;
 }
+
+/**
+ * 远控敌方战斗单位（N5 PvP：客侧玩家在房主引擎里的化身）
+ *
+ * 化身的**实体**是一个普通 `EnemyInstance`（由 `net/netAvatar.ts` 依对手面板构造，
+ * 存于 enemy store 缓存），本记录只承载「它由某个对等方远程控制」这件事：
+ * 先攻序轮到它时，引擎不做 AI 判定，而是发 `GameEvents.NET_ENEMY_TURN` 等远程意图。
+ *
+ * 为什么不把这个开关做成 `EnemyInstance` 上的字段或 `aiStrategy` 的一个取值：
+ * - `aiStrategy` 是面向怪物配置表 / admin 下拉的**数据枚举**，怪物被配成 manual
+ *   会让单机战斗永久挂起（没有人在网络另一端行动）；
+ * - 运行时标记会随 `enemiesCache` 跨战斗残留成脏标记；
+ * - 与 `partyUnits` 同构的「空集合 = 非对战」判据可保证不联机时引擎逐帧零变化。
+ *
+ * 法力：敌方侧没有资源体系（`EnemyInstance` 无 mana 字段），故由本记录自持，
+ * 释放技能时由 `useRemoteEnemyAction` 校验并扣减。
+ */
+export interface CombatRemoteEnemyUnit {
+  /** 化身敌人实例 ID（形如 `net-avatar:<peerId>`） */
+  enemyId: string;
+  /** 对等标识 */
+  peerId: string;
+  /** 当前法力 */
+  mana: number;
+  /** 法力上限 */
+  maxMana: number;
+}
+
+/** 远控敌方单位的行动意图（与队友意图同形，复用同一联合，不另造第二套） */
+export type CombatRemoteEnemyIntent = CombatPartyIntent;
+

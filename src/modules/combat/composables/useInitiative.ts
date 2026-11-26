@@ -41,6 +41,10 @@ export function useInitiative(
   // 收 holder 而非直接对象：队友执行层要用本层的 advanceToNextUnit 推进回合，
   // 二者互相引用，与 initiativeHolder / playerHolder 同一手法延迟绑定。
   remoteParty?: { current: { runUnitTurn: (unitId: string) => void } | null },
+  // N5：远控敌方单位（PvP 对手化身）回合执行器（可选，仅对战模式注入）。
+  // 同样收 holder 而非直接对象：执行器要用本层 advanceToNextUnit 推进回合，互相引用，
+  // 与 remoteParty / initiativeHolder 同一延迟绑定手法。
+  remoteEnemy?: { current: { runUnitTurn: (enemyId: string) => void } | null },
 ) {
   // ==================== 内部辅助：先攻排序 ====================
 
@@ -310,6 +314,20 @@ export function useInitiative(
         state.turnTimerId.value = null;
         singlePetTurn();
       }, Math.round(500 / Math.max(0.1, state.combatSpeed.value)));
+    } else if (remoteEnemy && state.isRemoteEnemyUnit?.(next.unitId)) {
+      // N5：PvP 对手化身回合。它是敌方侧实体，但行动权在网络另一端——
+      // 绝不能落到下面的 AI 分支（那等于替对手出招，直接且不可见地改变对局结果）。
+      // 判据写成 `?.()` 可选调用：战斗 state 在多处被手写构造（含既有测试），
+      // 非可选调用会在缺该判据的构造点上抛 TypeError。
+      state.turn.value = 'remote';
+      const duelRunner = remoteEnemy.current;
+      if (duelRunner) {
+        duelRunner.runUnitTurn(next.unitId);
+      } else {
+        // 防御代打本身也要执行器才能落效果，故无执行器时只能跳过该顺位并显形。
+        console.warn('[Combat] 远控敌方单位回合无执行器，跳过顺位:', next.unitId);
+        advanceToNextUnit();
+      }
     } else {
       state.turn.value = 'enemy';
       state.turnTimerId.value = window.setTimeout(() => {
@@ -521,6 +539,35 @@ export function useInitiative(
   }
 
   /**
+   * 把某敌人/单位从先攻序中摘除并清理其效果容器，然后推进到下一顺位
+   *
+   * 从 `singleEnemyTurn` 的「单位已死或不存在」分支原样抽出（口径逐字不变），
+   * N5 起同时供远控敌方单位执行器复用：AOE / DOT 可能在「化身的回合还没到」时
+   * 就把它打死，若执行器只会 reject 而不推进，对局就停摆在这个空顺位上。
+   *
+   * P12-011 修复：无论单位是否存在都执行过滤，防止 enemyId 残留在 initiativeOrder 导致无限循环
+   * P3-11：记录被移除元素的索引，若在当前索引之前则递减当前索引，防止跳过下一个单位回合
+   * P12-010 修复：removedIndex === currentInitiativeIndex 时也需递减，
+   * 否则 advanceTurn 递增后会跳过移除后移动到当前位置的下一个单位
+   */
+  function removeUnitFromOrderAndAdvance(enemyId: string): void {
+    const removedIndex = state.initiativeOrder.value.indexOf(enemyId);
+    state.initiativeOrder.value = state.initiativeOrder.value.filter(id => id !== enemyId);
+    delete state.enemyEffects.value[enemyId];
+    if (removedIndex !== -1 && removedIndex <= state.currentInitiativeIndex.value) {
+      state.currentInitiativeIndex.value--;
+    }
+    // 修正当前索引，防止因移除元素导致索引越界
+    if (state.currentInitiativeIndex.value < 0) {
+      state.currentInitiativeIndex.value = 0;
+    }
+    if (state.currentInitiativeIndex.value >= state.initiativeOrder.value.length) {
+      state.currentInitiativeIndex.value = 0;
+    }
+    advanceToNextUnit();
+  }
+
+  /**
    * 单个敌人回合（速度制先攻调度用）
    * 执行该敌人的行动，然后推进到下一个行动者。
    * 如果下一个仍是敌人则继续链式调用，直到回合回到玩家。
@@ -532,25 +579,8 @@ export function useInitiative(
 
     const e = state.enemies.value.find(en => en.id === enemyId);
     if (!e || e.hp <= 0) {
-      // 敌人已死亡或不存在，从先攻序列中移除并清理效果容器
-      // P12-011 修复：无论 e 是否存在都执行过滤，防止 !e 时 enemyId 残留在 initiativeOrder 导致无限循环
-      // P3-11：记录被移除元素的索引，若在当前索引之前则递减当前索引，防止跳过下一个单位回合
-      // P12-010 修复：removedIndex === currentInitiativeIndex 时也需递减，
-      // 否则 advanceTurn 递增后会跳过移除后移动到当前位置的下一个单位
-      const removedIndex = state.initiativeOrder.value.indexOf(enemyId);
-      state.initiativeOrder.value = state.initiativeOrder.value.filter(id => id !== enemyId);
-      delete state.enemyEffects.value[enemyId];
-      if (removedIndex !== -1 && removedIndex <= state.currentInitiativeIndex.value) {
-        state.currentInitiativeIndex.value--;
-      }
-      // 修正当前索引，防止因移除元素导致索引越界
-      if (state.currentInitiativeIndex.value < 0) {
-        state.currentInitiativeIndex.value = 0;
-      }
-      if (state.currentInitiativeIndex.value >= state.initiativeOrder.value.length) {
-        state.currentInitiativeIndex.value = 0;
-      }
-      advanceToNextUnit();
+      // 敌人已死亡或不存在，从先攻序列中移除并清理效果容器（口径见 removeUnitFromOrderAndAdvance）
+      removeUnitFromOrderAndAdvance(enemyId);
       return;
     }
 
@@ -725,6 +755,7 @@ export function useInitiative(
     advanceToNextUnit,
     singlePetTurn,
     singleEnemyTurn,
+    removeUnitFromOrderAndAdvance,
     endPlayerTurn,
   };
 }

@@ -189,6 +189,14 @@ export enum GameEvents {
    * `{ unitId }`，意图收集与回合超时代打全部由 net 侧自行完成。
    */
   NET_PARTY_TURN = 'net_party_turn',
+  /**
+   * 轮到「远控敌方单位」行动（房主侧战斗引擎 → net 房主运行时，N5 PvP）
+   *
+   * 方向与 NET_PARTY_TURN 同为 **combat → net**：对战模式下客侧玩家在房主引擎里
+   * 是一个敌方侧化身单位，轮到它时引擎不做 AI 判定，只发本最小信号 `{ unitId }`，
+   * 由 net 侧收集远程意图 / 回合超时按防御代打后回执推进。
+   */
+  NET_ENEMY_TURN = 'net_enemy_turn',
 
   // ==================== 音频 ====================
   /**
@@ -307,6 +315,7 @@ export interface GameEventPayloadMap {
   [GameEvents.NET_OUTCOME_PARTIAL]: { itemName: string; added: number; expected: number };
   [GameEvents.NET_ERROR]: { code: string };
   [GameEvents.NET_PARTY_TURN]: { unitId: string };
+  [GameEvents.NET_ENEMY_TURN]: { unitId: string };
   /**
    * 音频设置变更（P15-960）
    * - patch：本次变更的音频设置片段（音量服务以 store 最新值为准，patch 供订阅方参考/断言）
