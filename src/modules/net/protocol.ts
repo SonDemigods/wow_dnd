@@ -18,6 +18,7 @@ import {
   type NetEnvelopeBase,
   type NetEnvelopeInput,
   type NetErrorCode,
+  type NetExploreIntent,
   type NetMessageKind,
   type NetResult,
   type NetRoomMode
@@ -215,20 +216,31 @@ export function decodeConnectCode(code: string): NetResult<NetConnectCodePayload
 // 信封编解码
 // ============================================================================
 
-/** 已知报文类型集合（解析时用于拒绝未知类型，避免脏数据流入下游） */
-const KNOWN_KINDS: readonly NetMessageKind[] = [
-  'hello',
-  'hello_ack',
-  'heartbeat',
-  'bye',
-  'intent',
-  'intent_reject',
-  'chat',
-  'combat_log',
-  'combat_snapshot',
-  'combat_settlement',
-  'room_state'
-];
+/**
+ * 已知报文类型白名单
+ *
+ * 以 `Record<NetMessageKind, true>` 承载而非数组：新增报文类型时漏登记会**直接编译失败**，
+ * 而不是到了链路上才被当成 `bad_payload` 静默丢帧（N2 探索四类最初就是这样整条链路失效的）。
+ */
+const KNOWN_KIND_FLAGS: Record<NetMessageKind, true> = {
+  hello: true,
+  hello_ack: true,
+  heartbeat: true,
+  bye: true,
+  intent: true,
+  intent_reject: true,
+  chat: true,
+  combat_log: true,
+  combat_snapshot: true,
+  combat_settlement: true,
+  room_state: true,
+  explore_intent: true,
+  explore_state: true,
+  explore_delta: true,
+  explore_event: true
+};
+
+const KNOWN_KINDS: readonly NetMessageKind[] = Object.keys(KNOWN_KIND_FLAGS) as NetMessageKind[];
 
 /**
  * 组装信封的**唯一类型收口点**
@@ -382,6 +394,56 @@ export function validateIntent(check: NetIntentCheck): NetResult<NetCombatIntent
   const skillId = raw.skillId;
   if (!check.skillIds.includes(skillId)) return fail('illegal_intent');
   return { ok: true, data: { unitId: check.unitId, kind, targetId, skillId } };
+}
+
+// ============================================================================
+// 探索意图校验（N2）
+// ============================================================================
+
+/** 探索意图校验入参（网格判定结果由调用方算好传入，本函数保持纯函数） */
+export interface NetExploreCheck {
+  /** 原始载荷（来自网络，未信任） */
+  payload: unknown;
+  /** 房主是否正处于副本中 */
+  exploring: boolean;
+  /** 该成员当前位置（房主权威维护；null 表示尚未落位） */
+  from: { x: number; y: number } | null;
+  /** 目标格是否存在于网格内 */
+  cellExists: boolean;
+  /** 目标格是否可通行（复用探索模块 `isPassable`：四邻域 + 墙体 + 未揭示隐藏格） */
+  passable: boolean;
+  /** 目标格是否已结算完成（不可重复交互） */
+  completed: boolean;
+  /** 目标格是否为仍未破封印的 Boss 格 */
+  sealedBoss: boolean;
+  /** 是否有挂起战斗（战斗挂起期间禁止继续揭示） */
+  battling: boolean;
+}
+
+/**
+ * 校验并规整探索意图
+ *
+ * 判定顺序按「拒绝原因的提示价值」排：先给「房主不在副本」这种全局性原因，
+ * 再挑载荷毛病，最后才是格子规则（封印 / 已完成 / 不可通行都归 `illegal_intent`，
+ * 因为它们对玩家而言都是「这一步现在不能这么走」）。
+ */
+export function validateExploreIntent(check: NetExploreCheck): NetResult<NetExploreIntent> {
+  if (!check.exploring || !check.from) return fail('not_in_dungeon');
+
+  const raw = check.payload;
+  if (!isRecord(raw) || raw.kind !== 'reveal') return fail('bad_payload');
+  const x = raw.x;
+  const y = raw.y;
+  if (typeof x !== 'number' || typeof y !== 'number') return fail('bad_payload');
+  if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0) return fail('bad_payload');
+
+  if (!check.cellExists) return fail('illegal_intent');
+  if (check.battling) return fail('illegal_intent');
+  if (check.sealedBoss) return fail('illegal_intent');
+  if (check.completed) return fail('illegal_intent');
+  if (!check.passable) return fail('illegal_intent');
+
+  return { ok: true, data: { kind: 'reveal', x, y } };
 }
 
 // ============================================================================
