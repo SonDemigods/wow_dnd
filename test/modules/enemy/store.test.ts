@@ -777,4 +777,103 @@ describe('useEnemyStore - 敌人 Store', () => {
       expect((store as unknown as Record<string, unknown>).clearAll).toBeUndefined();
     });
   });
+
+  // -------------------- Action: registerEnemyInstance（N5 对战化身注册） --------------------
+  /**
+   * N5 PvP 对战化身的注册入口（设计稿 8.2）：数值完全由调用方（net/netAvatar）给定。
+   *
+   * 三处状态缺一处都以不同方式坏在战斗里：漏 `activeEnemyIds` → `enemies` 派生里没它，
+   * 先攻序建不出来（对手永远不会行动）；漏 `skillCooldowns` 复位 → 同一对手重开一局时
+   * 带着上一局的冷却进新局（开局几个回合没技能可用）。
+   */
+  describe('Action: registerEnemyInstance（N5 对战化身）', () => {
+    /** 对战化身实例（net/netAvatar.buildAvatarEnemy 的产出形状：dataId 空、零收益） */
+    function makeAvatar(o: Partial<EnemyInstance> = {}): EnemyInstance {
+      return makeEnemyInstance({
+        id: 'avatar:peer-1',
+        dataId: '',
+        name: '对手·小明',
+        maxHp: 233,
+        hp: 233,
+        expReward: 0,
+        goldReward: 0,
+        ...o,
+      });
+    }
+
+    it('按给定数值原样入缓存：不查配置表、不重算属性、技能全开', () => {
+      const store = useEnemyStore();
+      const avatar = makeAvatar({ skillPool: ['sk-1'] });
+
+      expect(store.registerEnemyInstance(avatar)).toBe(true);
+
+      expect(store.activeEnemyIds).toEqual(['avatar:peer-1']);
+      expect(store.enemiesCount).toBe(1);
+      expect(store.getEnemyById('avatar:peer-1')).toMatchObject({
+        id: 'avatar:peer-1',
+        dataId: '',
+        name: '对手·小明',
+        hp: 233,
+        maxHp: 233,
+        expReward: 0,
+        goldReward: 0,
+      });
+      // 数值原样入表：既不查怪物模板，也不走按等级重算的构造器
+      expect(enemyDbService.getEnemyTemplate).not.toHaveBeenCalled();
+      expect(createEnemyInstance).not.toHaveBeenCalled();
+      expect(bossCreateFnMock).not.toHaveBeenCalled();
+      // 冷却表已初始化 → 化身开局即可用技能
+      skillStoreMocks.getSkill.mockReturnValue(makeSkill({ id: 'sk-1' }));
+      expect(store.getAvailableSkills('avatar:peer-1').map(s => s.id)).toEqual(['sk-1']);
+    });
+
+    it('同 ID 重复注册：覆盖实例、不重复计入活跃列表、冷却复位（重开一局）', () => {
+      const store = useEnemyStore();
+      const skill = makeSkill({ id: 'sk-1', cooldown: 2 });
+      skillStoreMocks.getSkill.mockReturnValue(skill);
+      expect(store.registerEnemyInstance(makeAvatar({ skillPool: ['sk-1'] }))).toBe(true);
+      // P15-400：cooldown=2 → 内部记录 N+1=3
+      store.useSkill('avatar:peer-1', 'sk-1');
+      expect(store.getCooldownRemaining('avatar:peer-1', 'sk-1')).toBe(3);
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      const rebuilt = makeAvatar({ skillPool: ['sk-1'], hp: 120 });
+      expect(store.registerEnemyInstance(rebuilt)).toBe(true);
+
+      expect(store.activeEnemyIds).toEqual(['avatar:peer-1']);
+      expect(store.enemiesCount).toBe(1);
+      expect(store.getEnemyById('avatar:peer-1')?.hp).toBe(120);
+      // 新一局不带旧冷却
+      expect(store.getCooldownRemaining('avatar:peer-1', 'sk-1')).toBe(0);
+      expect(store.getAvailableSkills('avatar:peer-1').map(s => s.id)).toEqual(['sk-1']);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('avatar:peer-1'));
+      warnSpy.mockRestore();
+    });
+
+    it('缺少实例 ID 时拒绝注册（返回 false 且不污染三处状态）', () => {
+      const store = useEnemyStore();
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      expect(store.registerEnemyInstance(null as unknown as EnemyInstance)).toBe(false);
+      expect(store.registerEnemyInstance(makeAvatar({ id: '' }))).toBe(false);
+
+      expect(store.activeEnemyIds).toEqual([]);
+      expect(store.enemiesCache).toEqual({});
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      warnSpy.mockRestore();
+    });
+
+    it('化身随战斗收尾回收：deleteEnemy 清掉活跃列表、缓存与冷却', () => {
+      const store = useEnemyStore();
+      skillStoreMocks.getSkill.mockReturnValue(makeSkill({ id: 'sk-1', cooldown: 3 }));
+      store.registerEnemyInstance(makeAvatar({ skillPool: ['sk-1'] }));
+      store.useSkill('avatar:peer-1', 'sk-1');
+
+      for (const eid of [...store.activeEnemyIds]) store.deleteEnemy(eid);
+
+      expect(store.activeEnemyIds).toEqual([]);
+      expect(store.getEnemyById('avatar:peer-1')).toBeNull();
+      expect(store.getCooldownRemaining('avatar:peer-1', 'sk-1')).toBe(0);
+    });
+  });
 });

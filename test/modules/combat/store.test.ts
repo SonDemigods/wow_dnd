@@ -225,6 +225,8 @@ function createCombatStateMock() {
   const goldGained = ref(0);
   // P20-027：本局战利品明细（真实 state 已有该字段，mock 必须同步，否则 startCombat 复位会炸）
   const combatLoot = ref<any[]>([]);
+  // N5：零奖励位（同上，真实 state 已有该字段，endCombat 胜利分支会读它）
+  const noRewards = ref(false);
   const initiativeOrder = ref<string[]>([]);
   const currentInitiativeIndex = ref(0);
   const combatSpeed = ref<1 | 2>(1);
@@ -263,6 +265,7 @@ function createCombatStateMock() {
     combatResult.value = null;
     expGained.value = 0;
     goldGained.value = 0;
+    noRewards.value = false;
     combatLoot.value = [];
     playerEffects.value = { effects: [] };
     enemyEffects.value = {};
@@ -283,7 +286,7 @@ function createCombatStateMock() {
 
   return {
     state, enemyIds, targetEnemyId, turn, turnCount, combatId,
-    combatLogs, combatResult, expGained, goldGained, combatLoot,
+    combatLogs, combatResult, expGained, goldGained, combatLoot, noRewards,
     initiativeOrder, currentInitiativeIndex, combatSpeed,
     playerEffects, enemyEffects, enemyPositions, bossIntros,
     resourceSystems, lootPool, turnTimerId, bossIntroTimerId, bossPhaseManagers, bossInstances, effectRegistry,
@@ -1307,6 +1310,146 @@ describe('useCombatStore - 战斗 Store', () => {
       expect(charStub.gainExp).not.toHaveBeenCalled();
       // 不调用 handleDeath（defeat 分支）
       expect(charStub.handleDeath).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------- N5：对战零奖励（noRewards） --------------------
+  /**
+   * N5 PvP 对战（设计稿 8.4）：`startCombat(…, { noRewards: true })` 置位后胜利只记胜负。
+   *
+   * 与 PvE 的对照用例同组放置，充当「缺省 false 时逐字不变」的回归锚：本文件其余 endCombat
+   * 用例都走缺省路径，但没有一条把「三处消费点（发奖 / 掉落 / 任务上报）+ 两侧文案」与对战
+   * 路径成对钉住——改 `endCombat` 时最容易悄悄漏掉的就是这条。
+   */
+  describe('N5 对战零奖励（startCombat / endCombat 的 noRewards 分支）', () => {
+    /** 对战化身数值口径（net/netAvatar.buildAvatarEnemy）：零奖励 + dataId 空串 */
+    function makeAvatarEnemy(o: Partial<EnemyInstance> = {}): EnemyInstance {
+      return makeEnemy({ id: 'avatar:peer-1', dataId: '', name: '对手·小明', expReward: 0, goldReward: 0, ...o });
+    }
+
+    /** 注入 endCombat 用到的三个跨 store 替身 */
+    function stubEndCombatStores() {
+      const charStub = createCharStub();
+      vi.mocked(useCharacterStore).mockReturnValue(charStub as never);
+      const logStoreStub = createLogStoreStub();
+      vi.mocked(useLogStore).mockReturnValue(logStoreStub as never);
+      const questStub = createQuestStoreStub();
+      vi.mocked(useQuestStore).mockReturnValue(questStub as never);
+      return { charStub, logStoreStub, questStub };
+    }
+
+    it('胜利零收益：不入账、不掉宝、不上报任务、结算明细为空', async () => {
+      const { charStub, questStub } = stubEndCombatStores();
+      const store = setupFightingStore([makeAvatarEnemy()]);
+      mocks.state!.noRewards.value = true;
+
+      await store.endCombat('victory');
+
+      expect(store.combatResult).toBe('victory');
+      expect(store.expGained).toBe(0);
+      expect(store.goldGained).toBe(0);
+      expect(store.combatLoot).toEqual([]);
+      // 三处消费点全部跳过
+      expect(charStub.gainExp).not.toHaveBeenCalled();
+      expect(charStub.gainGold).not.toHaveBeenCalled();
+      expect(mocks.player!.handleLoot).not.toHaveBeenCalled();
+      expect(questStub.onEnemyKilled).not.toHaveBeenCalled();
+      expect(mocks.state!.cleanup).toHaveBeenCalled();
+    });
+
+    it('零收益门禁优先于数据口径：化身带上 dataId 与非零收益也不入账、不掉宝、不上报任务', async () => {
+      const { charStub, questStub } = stubEndCombatStores();
+      const store = setupFightingStore([makeAvatarEnemy({ dataId: 'mob_skeleton', expReward: 500, goldReward: 200 })]);
+      mocks.state!.noRewards.value = true;
+
+      await store.endCombat('victory');
+
+      // 弹窗展示值与实际入账值同为 0（P15-013 口径：不得谎报一笔从未到账的收益）
+      expect(store.expGained).toBe(0);
+      expect(store.goldGained).toBe(0);
+      expect(charStub.gainExp).not.toHaveBeenCalled();
+      expect(charStub.gainGold).not.toHaveBeenCalled();
+      expect(mocks.player!.handleLoot).not.toHaveBeenCalled();
+      expect(questStub.onEnemyKilled).not.toHaveBeenCalled();
+    });
+
+    it('对战文案：胜利日志点名对手且不出现「获得 N 经验值 / 金币」', async () => {
+      const { logStoreStub } = stubEndCombatStores();
+      const store = setupFightingStore([makeAvatarEnemy()]);
+      mocks.state!.noRewards.value = true;
+
+      await store.endCombat('victory');
+
+      const entries = logStoreStub.addLogEntry.mock.calls.map((c: [{ message: string }]) => c[0].message);
+      expect(entries).toContain('战胜了 对手·小明！');
+      expect(entries.some(m => m.includes('经验值') || m.includes('金币'))).toBe(false);
+      const combatLogs = mocks.log!.addCombatLog.mock.calls.map((c: [{ message: string }]) => c[0].message);
+      expect(combatLogs.some(m => m.includes('对战胜利') && m.includes('不计经验'))).toBe(true);
+      expect(combatLogs.some(m => m.includes('战斗胜利'))).toBe(false);
+    });
+
+    it('失败文案：战斗日志点名对手（对战失败而非笼统的「战斗失败！」）', async () => {
+      const { charStub } = stubEndCombatStores();
+      const store = setupFightingStore([makeAvatarEnemy()]);
+      mocks.state!.noRewards.value = true;
+
+      await store.endCombat('defeat');
+
+      const combatLogs = mocks.log!.addCombatLog.mock.calls.map((c: [{ message: string }]) => c[0].message);
+      expect(combatLogs).toContain('对战失败！你被 对手·小明 击败了！');
+      expect(combatLogs).not.toContain('战斗失败！');
+      // 失败仍走复活链（对战不改死亡语义）
+      expect(charStub.handleDeath).toHaveBeenCalled();
+    });
+
+    it('startCombat 写入零奖励位并使用对战措辞', async () => {
+      const { logStoreStub } = stubEndCombatStores();
+      const store = useCombatStore();
+
+      await store.startCombat([makeAvatarEnemy()], { lootPool: null, noRewards: true });
+
+      expect(mocks.state!.noRewards.value).toBe(true);
+      expect(mocks.state!.lootPool.value).toBeNull();
+      const startLogs = mocks.log!.addCombatLog.mock.calls.map((c: [{ message: string }]) => c[0].message);
+      expect(startLogs).toContain('对战开始！你与 对手·小明 展开对决！');
+      expect(startLogs).not.toContain('战斗开始！你遭遇了 对手·小明！');
+      expect(logStoreStub.addLogEntry.mock.calls.map((c: [{ message: string }]) => c[0].message)).toContain(
+        '与 对手·小明 开始对战！'
+      );
+    });
+
+    it('缺省不开零奖励位：上一场对战的 noRewards 不会残留进新战斗（PvE 回归锚）', async () => {
+      stubEndCombatStores();
+      const store = useCombatStore();
+      await store.startCombat([makeAvatarEnemy()], { noRewards: true });
+      expect(mocks.state!.noRewards.value).toBe(true);
+
+      await store.startCombat([makeEnemy({ id: 'e1', dataId: 'goblin', expReward: 30, goldReward: 15 })]);
+
+      expect(mocks.state!.noRewards.value).toBe(false);
+      // 开局文案回到 PvE 口径
+      const startLogs = mocks.log!.addCombatLog.mock.calls.map((c: [{ message: string }]) => c[0].message);
+      expect(startLogs).toContain('战斗开始！你遭遇了 哥布林！');
+    });
+
+    it('缺省 PvE 逐字不变：发奖、掉落、任务上报与三处文案全部照旧（回归锚）', async () => {
+      const { charStub, logStoreStub, questStub } = stubEndCombatStores();
+      const store = setupFightingStore([makeEnemy({ id: 'e1', dataId: 'goblin', expReward: 30, goldReward: 15 })]);
+
+      await store.endCombat('victory');
+
+      expect(store.expGained).toBe(30);
+      expect(store.goldGained).toBe(15);
+      expect(charStub.gainExp).toHaveBeenCalledWith(30);
+      expect(charStub.gainGold).toHaveBeenCalledWith(15);
+      expect(mocks.player!.handleLoot).toHaveBeenCalledTimes(1);
+      expect(questStub.onEnemyKilled).toHaveBeenCalledWith('goblin');
+      expect(logStoreStub.addLogEntry.mock.calls.map((c: [{ message: string }]) => c[0].message)).toEqual(
+        expect.arrayContaining(['击败 哥布林！', '获得 30 点经验值', '获得 15 金币'])
+      );
+      expect(
+        mocks.log!.addCombatLog.mock.calls.map((c: [{ message: string }]) => c[0].message)
+      ).toContain('战斗胜利！获得 30 经验值和 15 金币！');
     });
   });
 

@@ -32,13 +32,17 @@ import {
 } from '@/modules/net/transport';
 import { buildEnvelope, encodeConnectCode, encodeEnvelope, parseEnvelope } from '@/modules/net/protocol';
 import { eventBus, GameEvents } from '@/modules/bus';
+// 对战战绩落库走真实 log store（用例内 spy 掉 addLogEntry，只断言中文文案）
+import { useLogStore } from '@/modules/log/store';
 import {
+  NET_AVATAR_UNIT_PREFIX,
   NET_DEFAULT_RULES,
   NET_PROTOCOL_VERSION,
   type NetCharacterSnapshot,
   type NetEnvelope,
   type NetMessageKind,
-  type NetMessagePayloadMap
+  type NetMessagePayloadMap,
+  type NetRoomMode
 } from '@/modules/net/types';
 import type { CombatLog, CombatPartyUnit } from '@/modules/combat/types';
 
@@ -76,13 +80,27 @@ const combatView = reactive({
     amount: number;
   }>,
   setPartyUnits: vi.fn(),
-  applyRemotePartyAction: vi.fn()
+  applyRemotePartyAction: vi.fn(),
+  startCombat: vi.fn(async () => {
+    combatView.state = 'fighting';
+  }),
+  playerAction: vi.fn().mockResolvedValue(undefined),
+  // N5：对战相关视图位（协作用例全部为空/未调用，仅为补齐真实 store 的字段形状）
+  remoteEnemyUnits: [] as { enemyId: string; peerId: string; mana: number; maxMana: number }[],
+  setRemoteEnemyUnits: vi.fn(),
+  isRemoteEnemyUnit: vi.fn(() => false),
+  applyRemoteEnemyAction: vi.fn(() => ({ success: true, message: '' })),
+  defendForRemoteEnemyTimeout: vi.fn(),
+  isRemoteEnemyAlive: vi.fn(() => true)
 });
 
-const characterView = reactive({ hp: 90, maxHp: 100, mana: 30, maxMana: 50 });
+const characterView = reactive({ hp: 90, maxHp: 100, mana: 30, maxMana: 50, level: 20 });
+const enemyStoreView = { registerEnemyInstance: vi.fn(() => true) };
 
 vi.mock('@/modules/combat', () => ({ useCombatStore: () => combatView }));
 vi.mock('@/modules/character', () => ({ useCharacterStore: () => characterView }));
+// 对战化身实例的注册入口（协作用例不会调用；打桩避免把真实 enemy store 及其配置缓存拉进来）
+vi.mock('@/modules/enemy', () => ({ useEnemyStore: () => enemyStoreView }));
 
 // ============================================================================
 // 夹具
@@ -150,7 +168,10 @@ function peerMember(peerId: string, nick: string, character: NetCharacterSnapsho
  * 测试可直接从对端投递意图，并读取房主的下行帧。
  * 传入 `linkOptions` 可把这条链路配成弱网形状（延迟 / 只丢快照通道）。
  */
-async function createHostHarness(linkOptions: NetLoopbackOptions = {}) {
+async function createHostHarness(
+  linkOptions: NetLoopbackOptions = {},
+  mode: NetRoomMode = 'coop'
+) {
   /** 回环链路池：房主每出一个邀请码就多一条链路，`addPeer` 取最近 spawn 的那条 */
   const pairs: NetLoopbackPair[] = [];
   const spawnPair = (): NetLoopbackPair => {
@@ -177,7 +198,7 @@ async function createHostHarness(linkOptions: NetLoopbackOptions = {}) {
     if (parsed.ok) down.push(parsed.data);
   });
 
-  const invite = await room.createRoom({ nick: HOST_NICK, rules: { turnTimeoutMs: TURN_TIMEOUT_MS } });
+  const invite = await room.createRoom({ nick: HOST_NICK, mode, rules: { turnTimeoutMs: TURN_TIMEOUT_MS } });
   const signal = await pair.responder.createResponderSignal({ sdp: 'offer-sdp', ice: [] });
   const accepted = await room.acceptAnswer(
     invite.id,
@@ -185,7 +206,7 @@ async function createHostHarness(linkOptions: NetLoopbackOptions = {}) {
       k: 'answer',
       v: NET_PROTOCOL_VERSION,
       room: room.roomId,
-      mode: 'coop',
+      mode,
       nick: '队友',
       peerId: PEER_ID,
       sdp: signal.sdp,
@@ -211,7 +232,7 @@ async function createHostHarness(linkOptions: NetLoopbackOptions = {}) {
 
   sendUp('hello', {
     v: NET_PROTOCOL_VERSION,
-    mode: 'coop',
+    mode,
     peerId: PEER_ID,
     nick: '队友',
     maxMembers: 4,
@@ -304,6 +325,7 @@ beforeEach(() => {
   combatView.goldGained = 10;
   combatView.combatLoot = [{ itemId: 'item-1', itemName: '狼牙', amount: 2 }];
   characterView.hp = 90;
+  combatView.remoteEnemyUnits = [];
 
   combatView.setPartyUnits.mockReset();
   combatView.setPartyUnits.mockImplementation((units: CombatPartyUnit[]) => {
@@ -311,6 +333,23 @@ beforeEach(() => {
   });
   combatView.applyRemotePartyAction.mockReset();
   combatView.applyRemotePartyAction.mockImplementation(() => ({ success: true, messages: [] as string[] }));
+  // N5：远控集合的写入要真正落到视图上，`beginDuelTurn` / `NET_PEER_LEFT` 都按它反查对手
+  combatView.setRemoteEnemyUnits.mockReset();
+  combatView.setRemoteEnemyUnits.mockImplementation(
+    (units: { enemyId: string; peerId: string; mana: number; maxMana: number }[]) => {
+      combatView.remoteEnemyUnits = units;
+    }
+  );
+  combatView.applyRemoteEnemyAction.mockReset();
+  combatView.applyRemoteEnemyAction.mockImplementation(() => ({ success: true, message: '' }));
+  combatView.defendForRemoteEnemyTimeout.mockReset();
+  combatView.startCombat.mockReset();
+  combatView.startCombat.mockImplementation(async () => {
+    combatView.state = 'fighting';
+  });
+  combatView.playerAction.mockReset();
+  enemyStoreView.registerEnemyInstance.mockReset();
+  enemyStoreView.registerEnemyInstance.mockImplementation(() => true);
 });
 
 afterEach(() => {
@@ -561,9 +600,26 @@ describe('net/hostRuntime 队友回合与日志下发', () => {
     combatView.combatLogs = [...combatView.combatLogs, combatLog('log-2', '治疗 5 点')];
     await flushPromises();
 
+    // N5：线格式新增 actorId / targetId，供对战客侧按行动者判视角侧向（不解析文案）
     expect(framesOf('combat_log').map(entry => entry.payload)).toEqual([
-      { battleLogId: 'log-1', turn: 1, type: 'damage', message: '造成 10 点伤害', timestamp: EPOCH },
-      { battleLogId: 'log-2', turn: 1, type: 'damage', message: '治疗 5 点', timestamp: EPOCH }
+      {
+        battleLogId: 'log-1',
+        turn: 1,
+        type: 'damage',
+        message: '造成 10 点伤害',
+        timestamp: EPOCH,
+        actorId: PEER_UNIT,
+        targetId: undefined
+      },
+      {
+        battleLogId: 'log-2',
+        turn: 1,
+        type: 'damage',
+        message: '治疗 5 点',
+        timestamp: EPOCH,
+        actorId: PEER_UNIT,
+        targetId: undefined
+      }
     ]);
     expect(framesOf('combat_snapshot').length).toBeGreaterThanOrEqual(2);
   });
@@ -896,5 +952,217 @@ describe('net/hostRuntime 快照投影', () => {
     eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result: 'fled' });
 
     expect(framesOf('combat_snapshot')).toHaveLength(0);
+  });
+});
+
+// ============================================================================
+// 对战（N5）
+// ============================================================================
+
+/** 对手在房主引擎里的化身单位 ID（与 `roomStore.avatarUnitId` 同一单源） */
+const AVATAR_UNIT = `${NET_AVATAR_UNIT_PREFIX}${PEER_ID}`;
+
+describe('net/hostRuntime 对战（N5）', () => {
+  /** 对战房夹具（pvp 模式建房，容量 2，一名对手即满员）+ 战绩落库 spy */
+  async function createDuelHarness() {
+    const harness = await createHostHarness({}, 'pvp');
+    // 战绩走真实 log store，本组用例只关心「记了哪条中文文案」，不落库
+    const recordSpy = vi
+      .spyOn(useLogStore(), 'addLogEntry')
+      .mockImplementation(() => Promise.resolve());
+    return { ...harness, recordSpy };
+  }
+
+  it('开局链：注册化身 → 先登记远控单位再开战 → 下发 duel_start（零奖励、空战利品池）', async () => {
+    const { lastOf } = await createDuelHarness();
+    const order: string[] = [];
+    enemyStoreView.registerEnemyInstance.mockImplementation(() => {
+      order.push('register');
+      return true;
+    });
+    combatView.setRemoteEnemyUnits.mockImplementation(units => {
+      order.push('remote');
+      combatView.remoteEnemyUnits = units;
+    });
+    combatView.startCombat.mockImplementation(async () => {
+      order.push('start');
+      combatView.state = 'fighting';
+    });
+    const runtime = createNetHostRuntime();
+
+    const result = await runtime.startDuel();
+
+    expect(result.ok).toBe(true);
+    const avatar = enemyStoreView.registerEnemyInstance.mock.calls[0]?.[0];
+    expect(avatar).toMatchObject({
+      id: AVATAR_UNIT,
+      name: '对手·队友',
+      dataId: '',
+      level: 12,
+      hp: 60,
+      maxHp: 60,
+      expReward: 0,
+      goldReward: 0,
+      attackType: 'magical',
+      skillPool: ['skill-fireball']
+    });
+    expect(combatView.setRemoteEnemyUnits).toHaveBeenCalledWith([
+      { enemyId: AVATAR_UNIT, peerId: PEER_ID, mana: 120, maxMana: 120 }
+    ]);
+    // 顺序不可调：先攻序建好后才发现该单位不是远控单位，它就会按怪物 AI 自己出招
+    expect(order).toEqual(['register', 'remote', 'start']);
+    expect(combatView.startCombat).toHaveBeenCalledWith([avatar], { lootPool: null, noRewards: true });
+    expect(lastOf('duel_start')?.payload).toMatchObject({
+      combatId: 'combat-1',
+      myUnitId: AVATAR_UNIT,
+      opponentName: HOST_NICK,
+      opponentLevel: 20,
+      consumablesDisabled: true,
+      skillIds: ['skill-fireball']
+    });
+  });
+
+  it('开局门禁：协作房点「开始对战」中文拒绝且不开战', async () => {
+    await createHostHarness();
+    const runtime = createNetHostRuntime();
+
+    const result = await runtime.startDuel();
+
+    expect(result).toEqual({ ok: false, message: '当前房间不是对战房间' });
+    expect(combatView.startCombat).not.toHaveBeenCalled();
+  });
+
+  it('对战房间里客侧只以敌方化身存在：队友位恒空', async () => {
+    await createDuelHarness();
+
+    createNetHostRuntime();
+
+    expect(combatView.setPartyUnits).toHaveBeenCalledWith([]);
+    expect(combatView.partyUnits).toEqual([]);
+  });
+
+  it('轮到化身：等待远程意图，超时按防御代打', async () => {
+    const { room } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+    combatView.currentTurnUnitId = AVATAR_UNIT;
+
+    eventBus.emit(GameEvents.NET_ENEMY_TURN, { unitId: AVATAR_UNIT });
+
+    expect(combatView.defendForRemoteEnemyTimeout).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(room.rules.turnTimeoutMs);
+    expect(combatView.defendForRemoteEnemyTimeout).toHaveBeenCalledWith(AVATAR_UNIT);
+  });
+
+  it('化身意图命中：交给远控执行层且不再代打，客侧 targetId 被丢弃', async () => {
+    const { room, sendUp } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+    combatView.currentTurnUnitId = AVATAR_UNIT;
+    eventBus.emit(GameEvents.NET_ENEMY_TURN, { unitId: AVATAR_UNIT });
+
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'attack', targetId: '伪目标' } as never);
+    vi.advanceTimersByTime(room.rules.turnTimeoutMs);
+
+    // 目标由房主侧单点决定，不采信客侧 targetId（否则等于给对手一个作弊位）
+    expect(combatView.applyRemoteEnemyAction).toHaveBeenCalledWith(AVATAR_UNIT, {
+      unitId: AVATAR_UNIT,
+      kind: 'attack'
+    });
+    expect(combatView.applyRemoteEnemyAction).toHaveBeenCalledTimes(1);
+    expect(combatView.defendForRemoteEnemyTimeout).not.toHaveBeenCalled();
+  });
+
+  it('不是化身的回合时回执 not_your_turn，引擎一次也不执行', async () => {
+    const { sendUp, lastOf } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+    combatView.currentTurnUnitId = 'player';
+
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'defend' });
+
+    expect(combatView.applyRemoteEnemyAction).not.toHaveBeenCalled();
+    expect(lastOf('intent_reject')?.payload.code).toBe('not_your_turn');
+  });
+
+  it('v1 禁用消耗品：item 意图回执 illegal_intent', async () => {
+    const { sendUp, lastOf } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+    combatView.currentTurnUnitId = AVATAR_UNIT;
+    eventBus.emit(GameEvents.NET_ENEMY_TURN, { unitId: AVATAR_UNIT });
+
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'item', itemId: 'potion' } as never);
+
+    expect(combatView.applyRemoteEnemyAction).not.toHaveBeenCalled();
+    expect(lastOf('intent_reject')?.payload.code).toBe('illegal_intent');
+  });
+
+  it('对手已判掉线：轮到化身立即代打防御，不挂满回合时限', async () => {
+    const { room } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+    const peer = room.members.find(m => m.peerId === PEER_ID);
+    if (!peer) throw new Error('缺少对手条目');
+    peer.connectionState = 'disconnected';
+    const beatsBefore = vi.getTimerCount();
+
+    eventBus.emit(GameEvents.NET_ENEMY_TURN, { unitId: AVATAR_UNIT });
+
+    expect(combatView.defendForRemoteEnemyTimeout).toHaveBeenCalledWith(AVATAR_UNIT);
+    expect(vi.getTimerCount()).toBe(beatsBefore);
+    vi.advanceTimersByTime(room.rules.turnTimeoutMs);
+    expect(combatView.defendForRemoteEnemyTimeout).toHaveBeenCalledTimes(1);
+  });
+
+  it('对局结束：零收益结算一帧不发，改发 duel_result 并记战绩、清远控集合', async () => {
+    const { framesOf, recordSpy } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+    combatView.combatResult = 'victory';
+
+    eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result: 'victory' });
+
+    // 锁死用例：对战绝不走 `combat_settlement`。照协作路径发一条 0 收益结算，
+    // 客侧会照跑一次 persistCharacter 并把镜像置成「有结算」→ 无意义写档 + 「已到账」谎报
+    expect(framesOf('combat_settlement')).toHaveLength(0);
+    expect(framesOf('duel_result').map(frame => frame.payload)).toEqual([{ combatId: 'combat-1', outcome: 'win' }]);
+    expect(recordSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '对战战胜了 队友（本局不计收益）' })
+    );
+    expect(combatView.setRemoteEnemyUnits).toHaveBeenLastCalledWith([]);
+    // 对局标记已复位：同一运行时可干净地再开一局（不会沿用上一局的对手与中断标记）
+    combatView.state = 'idle';
+    expect(await runtime.startDuel()).toEqual({ ok: true });
+  });
+
+  it('对手离席：按中断收场（脱离战斗、不下发结果、记中断战绩）', async () => {
+    const { framesOf, recordSpy } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+
+    eventBus.emit(GameEvents.NET_PEER_LEFT, { peerId: PEER_ID });
+    combatView.combatResult = 'fled';
+    eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result: 'fled' });
+
+    expect(combatView.playerAction).toHaveBeenCalledWith({ type: 'flee' });
+    expect(framesOf('duel_result')).toHaveLength(0);
+    expect(framesOf('combat_settlement')).toHaveLength(0);
+    expect(recordSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '与 队友 的对战因对方离开而中断（本局不计收益）' })
+    );
+  });
+
+  it('销毁时清空远控集合与对局标记（下一场 PvE 不残留对战痕迹）', async () => {
+    await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+    combatView.setRemoteEnemyUnits.mockClear();
+
+    runtime.dispose();
+    runtime.dispose();
+
+    expect(combatView.setRemoteEnemyUnits).toHaveBeenCalledTimes(1);
+    expect(combatView.remoteEnemyUnits).toEqual([]);
   });
 });
