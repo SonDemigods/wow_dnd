@@ -14,6 +14,7 @@
  * 网络走内存回环、时间走假定时器。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { createNetGuestRuntime, getActiveGuestRuntime } from '@/modules/net/guestRuntime';
 import { useNetRoomStore } from '@/modules/net/roomStore';
@@ -431,5 +432,78 @@ describe('net/guestRuntime 单例与销毁', () => {
 
     second.dispose();
     expect(getActiveGuestRuntime()).toBeNull();
+  });
+});
+
+// ============================================================================
+// 投降与回合倒计时（N6）
+// ============================================================================
+
+describe('net/guestRuntime 投降（N6）', () => {
+  /** 对局中客侧化身单位 ID（beginDuel 写入 mirror.myUnitId，投降即以此为单位） */
+  const AVATAR = 'net-avatar:guest';
+
+  it('对局中任意时刻可发投降（不受回合门禁限制），上行 surrender 意图', async () => {
+    const { sendDown, framesOf } = await createGuestHarness();
+    const runtime = createNetGuestRuntime();
+    // 刻意停在房主回合：投降不该等自己的回合
+    sendDown('combat_snapshot', snapshot({ turnOwner: 'player' }));
+    sendDown('duel_start', {
+      combatId: 'c-duel-1',
+      myUnitId: AVATAR,
+      opponentName: '房主',
+      opponentLevel: 20,
+      consumablesDisabled: true,
+      skillIds: []
+    });
+
+    expect(runtime.surrender()).toBe(true);
+
+    const last = framesOf('intent').at(-1);
+    expect(last?.payload).toEqual({ unitId: AVATAR, kind: 'surrender' });
+  });
+
+  it('非对局态与已分胜负后投降一律不成立', async () => {
+    const { sendDown } = await createGuestHarness();
+    const runtime = createNetGuestRuntime();
+
+    // 未开局：协作镜像里发不出投降
+    expect(runtime.surrender()).toBe(false);
+
+    sendDown('duel_start', {
+      combatId: 'c-duel-1',
+      myUnitId: AVATAR,
+      opponentName: '房主',
+      opponentLevel: 20,
+      consumablesDisabled: true,
+      skillIds: []
+    });
+    expect(runtime.surrender()).toBe(true);
+
+    sendDown('duel_result', { combatId: 'c-duel-1', outcome: 'win' });
+    expect(runtime.surrender()).toBe(false);
+  });
+});
+
+describe('net/guestRuntime 回合倒计时（N6）', () => {
+  it('回合翻到自己即本地起算，翻走即复位；逐秒递减', async () => {
+    const { room, mirror, sendDown } = await createGuestHarness();
+    createNetGuestRuntime();
+    const myUnit = `party:${room.selfId}`;
+
+    sendDown('combat_snapshot', snapshot({ turnOwner: 'player' }));
+    await flushPromises();
+    expect(mirror.turnRemainMs).toBe(-1);
+
+    sendDown('combat_snapshot', snapshot({ turnOwner: myUnit, turnCount: 3 }));
+    await flushPromises();
+    expect(mirror.turnRemainMs).toBe(NET_DEFAULT_RULES.turnTimeoutMs);
+
+    vi.advanceTimersByTime(1000);
+    expect(mirror.turnRemainMs).toBe(NET_DEFAULT_RULES.turnTimeoutMs - 1000);
+
+    sendDown('combat_snapshot', snapshot({ turnOwner: 'player', turnCount: 4 }));
+    await flushPromises();
+    expect(mirror.turnRemainMs).toBe(-1);
   });
 });

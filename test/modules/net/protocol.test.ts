@@ -30,6 +30,7 @@ import {
 import {
   NET_ERROR_MESSAGES,
   NET_MAX_MEMBERS,
+  NET_PARTY_TURN_TIMEOUT_MS,
   NET_PROTOCOL_VERSION,
   type NetConnectCodePayload,
   type NetHandshakeCheck,
@@ -250,7 +251,23 @@ describe('net/protocol 连接码编码解码', () => {
       { candidate: 'candidate:keep', sdpMid: '0', sdpMLineIndex: 1 },
       { candidate: '', sdpMid: '2', sdpMLineIndex: null }
     ]);
-    expect(result.data.rules).toEqual({ turnTimeoutMs: 0, allowConsumables: false, levelBand: 3 });
+    expect(result.data.rules).toEqual({ turnTimeoutMs: NET_PARTY_TURN_TIMEOUT_MS, allowConsumables: false, levelBand: 3 });
+  });
+
+  it('回合时限为 0 或负数时同样兜底为默认时限（0 会让队友回合被立即代打）', () => {
+    const zero = decodeConnectCode(
+      rawCode(codePayload({ rules: { turnTimeoutMs: 0, allowConsumables: false, levelBand: 0 } }))
+    );
+    expect(zero.ok).toBe(true);
+    if (!zero.ok) return;
+    expect(zero.data.rules.turnTimeoutMs).toBe(NET_PARTY_TURN_TIMEOUT_MS);
+
+    const negative = decodeConnectCode(
+      rawCode(codePayload({ rules: { turnTimeoutMs: -5, allowConsumables: false, levelBand: 0 } }))
+    );
+    expect(negative.ok).toBe(true);
+    if (!negative.ok) return;
+    expect(negative.data.rules.turnTimeoutMs).toBe(NET_PARTY_TURN_TIMEOUT_MS);
   });
 });
 

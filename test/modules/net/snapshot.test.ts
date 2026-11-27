@@ -4,14 +4,16 @@
  * 覆盖范围：
  * 1. `collectCombatSkillIds`：只收集伤害型技能（队友 v1 能打的动作即上报白名单）
  * 2. `buildCharacterSnapshot`：未登录返回 null；昵称优先于角色名；
- *    六维与面板属性按字段直取（联机快照与本机面板同源，房主侧不重算）
+ *    六维与面板属性按字段直取（联机快照与本机面板同源）
+ * 3. N6 原始构建数据 `build`：槽位明细只列非空槽、各分层字段如实装配；
+ *    角色数据装配不出来时省略 build（对战开局侧据此拒开，协作不受影响）
  *
- * Mock 策略：角色与技能 Store 用替身，避免触达 IndexedDB 与装备 / 增益派生链。
+ * Mock 策略：角色 / 技能 / 装备 Store 用替身，避免触达 IndexedDB 与派生链。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { setActivePinia } from 'pinia';
 import { createTestPinia } from '../../utils/setup';
-import { buildCharacterSnapshot, collectCombatSkillIds } from '@/modules/net/snapshot';
+import { buildCharacterSnapshot, collectCharacterBuild, collectCombatSkillIds } from '@/modules/net/snapshot';
 
 const ALL_SKILLS = [
   { id: 'skill-smite', type: 'physical_damage' },
@@ -28,8 +30,17 @@ const characterView = {
   level: 12,
   className: '法师',
   raceName: '人类',
+  bonusStats: { str: 5, dex: 3 } as Record<string, number>,
   /** N2：陷阱减伤判据取自「是否已选坐骑档位」，替身需带上这一项 */
-  character: { mountChoices: [null, null] as (string | null)[] },
+  character: {
+    raceId: 'human',
+    classId: 'mage',
+    level: 12,
+    potionStats: { str: 1, dex: 0, con: 0, int: 2, wis: 0, cha: 0 },
+    allocatedStats: { str: 0, dex: 4, con: 2, int: 0, wis: 0, cha: 0 },
+    mountChoices: [null, null] as (string | null)[],
+    talentAllocations: { 'tal-int-burst': 1 }
+  } as Record<string, unknown> | null,
   effectiveStats: { str: 8, dex: 14, con: 10, int: 18, wis: 12, cha: 9 },
   attributes: {
     maxHp: 60,
@@ -43,14 +54,38 @@ const characterView = {
   }
 };
 
+/** 装备槽位替身：只有武器位有装备（模板引用，无随机 roll） */
+const equipmentView = {
+  equipment: {
+    weapon: { item: { id: 'sword-1' }, equippedAt: 0 },
+    head: null,
+    chest: null
+  } as Record<string, { item: { id: string }; equippedAt: number } | null>
+};
+
 vi.mock('@/modules/character', () => ({ useCharacterStore: () => characterView }));
 vi.mock('@/modules/skill', () => ({ useSkillStore: () => skillView }));
+vi.mock('@/modules/equipment', () => ({ useEquipmentStore: () => equipmentView }));
 
 beforeEach(() => {
   setActivePinia(createTestPinia());
   skillView.skills = [...ALL_SKILLS];
   characterView.isLoggedIn = true;
-  characterView.character.mountChoices = [null, null];
+  characterView.bonusStats = { str: 5, dex: 3 };
+  characterView.character = {
+    raceId: 'human',
+    classId: 'mage',
+    level: 12,
+    potionStats: { str: 1, dex: 0, con: 0, int: 2, wis: 0, cha: 0 },
+    allocatedStats: { str: 0, dex: 4, con: 2, int: 0, wis: 0, cha: 0 },
+    mountChoices: [null, null],
+    talentAllocations: { 'tal-int-burst': 1 }
+  };
+  equipmentView.equipment = {
+    weapon: { item: { id: 'sword-1' }, equippedAt: 0 },
+    head: null,
+    chest: null
+  };
 });
 
 describe('net/snapshot 可上报技能', () => {
@@ -97,16 +132,56 @@ describe('net/snapshot 角色快照', () => {
         dodgeChance: 0.05
       },
       skillIds: ['skill-smite', 'skill-fireball'],
-      mounted: false
+      mounted: false,
+      build: {
+        raceId: 'human',
+        classId: 'mage',
+        level: 12,
+        potionStats: { str: 1, dex: 0, con: 0, int: 2, wis: 0, cha: 0 },
+        allocatedStats: { str: 0, dex: 4, con: 2, int: 0, wis: 0, cha: 0 },
+        bonusStats: { str: 5, dex: 3 },
+        equipmentSlots: [{ slot: 'weapon', templateId: 'sword-1' }],
+        mountChoices: [null, null],
+        talentAllocations: { 'tal-int-burst': 1 }
+      }
     });
   });
 
   it('已选坐骑档位时透出 mounted，供房主替队友复刻陷阱减伤', () => {
-    characterView.character.mountChoices = ['mount_wolf', null];
+    (characterView.character as Record<string, unknown>).mountChoices = ['mount_wolf', null];
 
     expect(buildCharacterSnapshot('旅伴')?.mounted).toBe(true);
 
-    characterView.character.mountChoices = [null, null];
+    (characterView.character as Record<string, unknown>).mountChoices = [null, null];
     expect(buildCharacterSnapshot('旅伴')?.mounted).toBe(false);
+  });
+});
+
+describe('net/snapshot 原始构建数据（N6 面板复算输入）', () => {
+  it('只列非空槽位，分层字段与内存聚合值如实装配', () => {
+    equipmentView.equipment.weapon = null;
+
+    const build = collectCharacterBuild();
+
+    expect(build).toEqual({
+      raceId: 'human',
+      classId: 'mage',
+      level: 12,
+      potionStats: { str: 1, dex: 0, con: 0, int: 2, wis: 0, cha: 0 },
+      allocatedStats: { str: 0, dex: 4, con: 2, int: 0, wis: 0, cha: 0 },
+      bonusStats: { str: 5, dex: 3 },
+      equipmentSlots: [],
+      mountChoices: [null, null],
+      talentAllocations: { 'tal-int-burst': 1 }
+    });
+  });
+
+  it('角色数据装配不出来时省略 build（对战开局侧据此拒开，协作不受影响）', () => {
+    characterView.character = null;
+
+    const snapshot = buildCharacterSnapshot('旅伴');
+
+    expect(snapshot).not.toBeNull();
+    expect(snapshot && 'build' in snapshot ? snapshot.build : undefined).toBeUndefined();
   });
 });

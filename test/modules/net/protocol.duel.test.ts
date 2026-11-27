@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { validateHello, validateIntent } from '@/modules/net/protocol';
-import type { NetHandshakeCheck, NetIntentCheck } from '@/modules/net/types';
+import { NET_PROTOCOL_VERSION, type NetHandshakeCheck, type NetIntentCheck } from '@/modules/net/types';
 
 const AVATAR = 'net-avatar:p2';
 
@@ -90,12 +90,18 @@ describe('validateIntent：协作路径回归（缺省 mode 逐字不变）', ()
       validateIntent(coopCheck({ payload: { unitId: COOP, kind: 'skill', skillId: 'sk_hit' } })).ok
     ).toBe(false);
   });
+
+  it('surrender 在协议校验层必然被拒（房主在回合门禁前拦截，这里是漏拦时的最后防线）', () => {
+    const r = validateIntent(check({ payload: { unitId: AVATAR, kind: 'surrender' } }));
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.code).toBe('illegal_intent');
+  });
 });
 
 describe('validateHello：两人上限', () => {
   function handshake(over: Partial<NetHandshakeCheck> = {}): NetHandshakeCheck {
     return {
-      version: 1,
+      version: NET_PROTOCOL_VERSION,
       mode: 'pvp',
       expectedMode: 'pvp',
       peerId: 'p3',

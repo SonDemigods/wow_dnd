@@ -13,6 +13,8 @@
  *    链路恢复重新握手同样补发；已判掉线的成员轮到回合立即代打，不挂满时限
  * 9. 弱网（N3，300ms 单向延迟 + 快照通道 2% 丢包）：回合不卡死、迟到意图不双算
  * 10. `dispose`：退订、停表、清空队友阵容（幂等）
+11. 对局规则（N6）：双方回合时限同规则（1 次超时强制防御、连续 2 次判负、正常行动清零）、
+    投降（客侧意图任意时刻受理、房主本地投降确定生效）、等级带拒入、结束原因随结果透出
  *
  * Mock 策略：战斗引擎与角色面板用替身（`reactive` 承载以驱动 watch），网络走内存回环，
  * 时间走假定时器；严禁真实网络与真实等待。
@@ -21,7 +23,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { reactive } from 'vue';
 import { flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
-import { createNetHostRuntime, toPartyUnit } from '@/modules/net/hostRuntime';
+import { createNetHostRuntime, getActiveNetHostRuntime, toPartyUnit } from '@/modules/net/hostRuntime';
 import { useNetRoomStore, type NetMember } from '@/modules/net/roomStore';
 import {
   createLoopbackPair,
@@ -84,6 +86,9 @@ const combatView = reactive({
   startCombat: vi.fn(async () => {
     combatView.state = 'fighting';
   }),
+  // N6：投降 / 连续超时判负的最自然接入点（重入保护与 COMBAT_RESULT_FINALIZED 由真引擎负责，
+  // 替身只记录调用，用例随后手动补发终局事件走房主收口链）
+  endCombat: vi.fn(async (_result: string) => {}),
   playerAction: vi.fn().mockResolvedValue(undefined),
   // N5：对战相关视图位（协作用例全部为空/未调用，仅为补齐真实 store 的字段形状）
   remoteEnemyUnits: [] as { enemyId: string; peerId: string; mana: number; maxMana: number }[],
@@ -97,10 +102,43 @@ const combatView = reactive({
 const characterView = reactive({ hp: 90, maxHp: 100, mana: 30, maxMana: 50, level: 20 });
 const enemyStoreView = { registerEnemyInstance: vi.fn(() => true) };
 
+// N6 面板复算的数据装配替身：种族/职业表与装备模板批查（复算公式本体的单测在 panelVerify.test）
+const baseView = reactive({
+  races: [{ id: 'human', bonus: {} }],
+  classes: [{ id: 'mage', bonus: {}, primaryStat: 'int' }]
+});
+const equipmentDbView = { getAllEquipmentTemplates: vi.fn(async () => []) };
+/** 面板复算器替身：默认放行并透传声明值（复算数值本身另有专测），用例可改判拒/改判数值 */
+const panelVerifyView = {
+  verifyDuelPanel: vi.fn((snapshot: { stats: unknown; attributes: unknown }) => ({
+    ok: true as const,
+    stats: snapshot.stats,
+    attributes: snapshot.attributes
+  }))
+};
+
 vi.mock('@/modules/combat', () => ({ useCombatStore: () => combatView }));
 vi.mock('@/modules/character', () => ({ useCharacterStore: () => characterView }));
 // 对战化身实例的注册入口（协作用例不会调用；打桩避免把真实 enemy store 及其配置缓存拉进来）
 vi.mock('@/modules/enemy', () => ({ useEnemyStore: () => enemyStoreView }));
+// N6：面板复算的数据装配面（基础表 / 装备模板批查 / 天赋纯函数）全部替身。
+// 工厂体内只放「调用时才解引用」的闭包：vi.mock 会被提升到常量声明之前
+vi.mock('@/modules/base', () => ({ useBaseStore: () => baseView }));
+vi.mock('@/modules/equipment', () => ({
+  equipmentDbService: {
+    getAllEquipmentTemplates: () => equipmentDbView.getAllEquipmentTemplates()
+  }
+}));
+vi.mock('@/modules/character/talents', () => ({ getTalentStatBonuses: () => ({}) }));
+vi.mock('@/modules/net/panelVerify', () => ({
+  NET_PANEL_HISTORY_TOLERANCE: 30,
+  NET_PANEL_TOLERANCE_RATIO: 0.01,
+  verifyDuelPanel: (
+    snapshot: { stats: unknown; attributes: unknown },
+    build: unknown,
+    tables: unknown
+  ) => panelVerifyView.verifyDuelPanel(snapshot, build, tables)
+}));
 
 // ============================================================================
 // 夹具
@@ -129,7 +167,19 @@ const PEER_CHARACTER: NetCharacterSnapshot = {
     critChance: 0.1,
     dodgeChance: 0.05
   },
-  skillIds: ['skill-fireball']
+  skillIds: ['skill-fireball'],
+  // N6：对战开局要过面板复算；复算器在本文件被替身接管，build 内容只需形状合法
+  build: {
+    raceId: 'human',
+    classId: 'mage',
+    level: 12,
+    potionStats: { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 },
+    allocatedStats: { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 },
+    bonusStats: {},
+    equipmentSlots: [],
+    mountChoices: [null, null],
+    talentAllocations: {}
+  }
 };
 
 /** 构造战斗日志 */
@@ -348,11 +398,26 @@ beforeEach(() => {
     combatView.state = 'fighting';
   });
   combatView.playerAction.mockReset();
+  // N6：投降 / 判负入口（调用记录不跨用例残留）
+  combatView.endCombat.mockReset();
+  combatView.endCombat.mockImplementation(async () => {});
+  // N6：面板复算器复位为「放行并透传声明值」
+  panelVerifyView.verifyDuelPanel.mockReset();
+  panelVerifyView.verifyDuelPanel.mockImplementation(
+    (snapshot: { stats: unknown; attributes: unknown }) => ({
+      ok: true as const,
+      stats: snapshot.stats,
+      attributes: snapshot.attributes
+    })
+  );
   enemyStoreView.registerEnemyInstance.mockReset();
   enemyStoreView.registerEnemyInstance.mockImplementation(() => true);
 });
 
 afterEach(() => {
+  // 收掉本用例创建的运行时：留活的 watch/定时器会渗进下一个用例的微任务窗口
+  // （N6 的房主回合时限让泄漏从「多发一帧快照」升级为「多挂一个代打定时器」）
+  getActiveNetHostRuntime()?.dispose();
   vi.useRealTimers();
   eventBus.clearGroup('net');
 });
@@ -1151,6 +1216,271 @@ describe('net/hostRuntime 对战（N5）', () => {
     expect(recordSpy).toHaveBeenCalledWith(
       expect.objectContaining({ message: '与 队友 的对战因对方离开而中断（本局不计收益）' })
     );
+  });
+
+  // ==================== 对局规则（N6：时限判负 / 投降 / 等级带） ====================
+
+  /** 把替身引擎的回合归属挪到指定一侧并推进先攻轮次（驱动 hostRuntime 的回合 watch） */
+  async function moveTurn(to: 'player' | 'foe'): Promise<void> {
+    combatView.turn = to === 'player' ? 'player' : 'remote';
+    combatView.currentTurnUnitId = to === 'player' ? 'player' : AVATAR_UNIT;
+    combatView.turnCount += 1;
+    await flushPromises();
+  }
+
+  it('化身连续第 2 次超时：直接判客侧负（不再代打），结束原因随结果与战绩透出', async () => {
+    const { room, lastOf, recordSpy } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+    combatView.currentTurnUnitId = AVATAR_UNIT;
+
+    // 第 1 次超时：强制防御代打
+    eventBus.emit(GameEvents.NET_ENEMY_TURN, { unitId: AVATAR_UNIT });
+    vi.advanceTimersByTime(room.rules.turnTimeoutMs);
+    expect(combatView.defendForRemoteEnemyTimeout).toHaveBeenCalledTimes(1);
+    expect(combatView.endCombat).not.toHaveBeenCalled();
+
+    // 第 2 次连续超时：判负收场，不再防御
+    eventBus.emit(GameEvents.NET_ENEMY_TURN, { unitId: AVATAR_UNIT });
+    vi.advanceTimersByTime(room.rules.turnTimeoutMs);
+    expect(combatView.defendForRemoteEnemyTimeout).toHaveBeenCalledTimes(1);
+    expect(combatView.endCombat).toHaveBeenCalledWith('victory');
+
+    combatView.combatResult = 'victory';
+    eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result: 'victory' });
+    expect(lastOf('duel_result')?.payload).toMatchObject({
+      combatId: 'combat-1',
+      outcome: 'win',
+      reason: '客方连续两次回合超时判负'
+    });
+    expect(recordSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: '对战战胜了 队友（客方连续两次回合超时判负，本局不计收益）'
+      })
+    );
+  });
+
+  it('化身中途正常行动清零连击：下一次超时仍是防御代打而非判负', async () => {
+    const { room, sendUp } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+    combatView.currentTurnUnitId = AVATAR_UNIT;
+
+    eventBus.emit(GameEvents.NET_ENEMY_TURN, { unitId: AVATAR_UNIT });
+    vi.advanceTimersByTime(room.rules.turnTimeoutMs);
+    expect(combatView.defendForRemoteEnemyTimeout).toHaveBeenCalledTimes(1);
+
+    // 正常行动一回（意图受理即清零连击）
+    eventBus.emit(GameEvents.NET_ENEMY_TURN, { unitId: AVATAR_UNIT });
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'defend' });
+    vi.advanceTimersByTime(room.rules.turnTimeoutMs);
+    expect(combatView.defendForRemoteEnemyTimeout).toHaveBeenCalledTimes(1);
+
+    // 再超时：连击从 0 起算 → 仍是防御，不判负
+    eventBus.emit(GameEvents.NET_ENEMY_TURN, { unitId: AVATAR_UNIT });
+    vi.advanceTimersByTime(room.rules.turnTimeoutMs);
+    expect(combatView.defendForRemoteEnemyTimeout).toHaveBeenCalledTimes(2);
+    expect(combatView.endCombat).not.toHaveBeenCalled();
+  });
+
+  it('掉线代打防御不计超时连击', async () => {
+    const { room } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+    const peer = room.members.find(m => m.peerId === PEER_ID);
+    if (!peer) throw new Error('缺少对手条目');
+    combatView.currentTurnUnitId = AVATAR_UNIT;
+
+    peer.connectionState = 'disconnected';
+    eventBus.emit(GameEvents.NET_ENEMY_TURN, { unitId: AVATAR_UNIT });
+    peer.connectionState = 'connected';
+    eventBus.emit(GameEvents.NET_ENEMY_TURN, { unitId: AVATAR_UNIT });
+    vi.advanceTimersByTime(room.rules.turnTimeoutMs);
+
+    // 掉线代打一次 + 超时一次 = 连击只数到 1 → 防御而非判负
+    expect(combatView.defendForRemoteEnemyTimeout).toHaveBeenCalledTimes(2);
+    expect(combatView.endCombat).not.toHaveBeenCalled();
+  });
+
+  it('房主自己回合同受时限：第 1 次强制防御、连续第 2 次判己方负', async () => {
+    const { room, lastOf } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+
+    // 回合落到房主 → 武装时限
+    await moveTurn('player');
+    vi.advanceTimersByTime(room.rules.turnTimeoutMs);
+    expect(combatView.playerAction).toHaveBeenCalledWith({ type: 'defend' });
+    expect(combatView.endCombat).not.toHaveBeenCalled();
+
+    // 回合去对手侧再回来 → 重新武装；第 2 次连续超时 → 判己方负
+    await moveTurn('foe');
+    await moveTurn('player');
+    vi.advanceTimersByTime(room.rules.turnTimeoutMs);
+    expect(combatView.playerAction).toHaveBeenCalledTimes(1);
+    expect(combatView.endCombat).toHaveBeenCalledWith('defeat');
+
+    combatView.combatResult = 'defeat';
+    eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result: 'defeat' });
+    expect(lastOf('duel_result')?.payload).toMatchObject({
+      outcome: 'lose',
+      reason: '房主连续两次回合超时判负'
+    });
+  });
+
+  it('房主在时限内正常行动清零连击：下一次超时仍是强制防御而非判负', async () => {
+    const { room } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+
+    await moveTurn('player');
+    vi.advanceTimersByTime(room.rules.turnTimeoutMs);
+    expect(combatView.playerAction).toHaveBeenCalledTimes(1);
+
+    // 回合去对手侧（强制防御后引擎推进轮次，连击保留），再回来重新武装，
+    // 然后在时限内正常行动离开房主回合 → 连击清零
+    await moveTurn('foe');
+    await moveTurn('player');
+    await moveTurn('foe');
+    await moveTurn('player');
+    vi.advanceTimersByTime(room.rules.turnTimeoutMs);
+    expect(combatView.playerAction).toHaveBeenCalledTimes(2);
+    expect(combatView.endCombat).not.toHaveBeenCalled();
+  });
+
+  it('协作房间的房主回合永不挂时限（单机协作零侵入）', async () => {
+    const { room } = await createHostHarness();
+    createNetHostRuntime();
+    combatView.state = 'fighting';
+    const beatsBefore = vi.getTimerCount();
+
+    await moveTurn('player');
+    expect(vi.getTimerCount()).toBe(beatsBefore);
+    vi.advanceTimersByTime(room.rules.turnTimeoutMs * 3);
+    expect(combatView.playerAction).not.toHaveBeenCalled();
+    expect(combatView.endCombat).not.toHaveBeenCalled();
+  });
+
+  it('客侧投降：非自己回合也受理，房主视角判胜并带原因下发', async () => {
+    const { sendUp, lastOf, recordSpy } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+    combatView.currentTurnUnitId = 'player'; // 刻意停在房主回合：投降不受回合门禁限制
+
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'surrender' });
+
+    expect(lastOf('intent_reject')).toBeUndefined();
+    expect(combatView.endCombat).toHaveBeenCalledWith('victory');
+    expect(combatView.applyRemoteEnemyAction).not.toHaveBeenCalled();
+
+    combatView.combatResult = 'victory';
+    eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result: 'victory' });
+    expect(lastOf('duel_result')?.payload).toMatchObject({ outcome: 'win', reason: '客方投降' });
+    expect(recordSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ message: '对战战胜了 队友（客方投降，本局不计收益）' })
+    );
+  });
+
+  it('投降门禁：unitId 冒充他人拒 not_member、不在对局中拒 illegal_intent', async () => {
+    const { sendUp, lastOf } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+
+    // 运行时在、对局不在（尚未开局）：无对局态 → illegal_intent
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'surrender' });
+    expect(lastOf('intent_reject')?.payload.code).toBe('illegal_intent');
+
+    await runtime.startDuel();
+    sendUp('intent', { unitId: 'party:伪单位', kind: 'surrender' });
+    expect(lastOf('intent_reject')?.payload.code).toBe('not_member');
+    expect(combatView.endCombat).not.toHaveBeenCalled();
+  });
+
+  it('房主本地投降：确定生效走 endCombat 而非概率制 flee', async () => {
+    const { lastOf } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+
+    // 未开局 → 不成立，按钮侧不该有任何动作
+    expect(runtime.forfeitDuel()).toBe(false);
+    expect(combatView.endCombat).not.toHaveBeenCalled();
+
+    await runtime.startDuel();
+    expect(runtime.forfeitDuel()).toBe(true);
+    expect(combatView.endCombat).toHaveBeenCalledWith('defeat');
+    // 绝不复用 flee（那是按敏捷概率成功的，投降必须确定生效）
+    expect(combatView.playerAction).not.toHaveBeenCalled();
+
+    combatView.combatResult = 'defeat';
+    eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result: 'defeat' });
+    expect(lastOf('duel_result')?.payload).toMatchObject({ outcome: 'lose', reason: '房主投降' });
+    // 收场后不可重复投降
+    expect(runtime.forfeitDuel()).toBe(false);
+  });
+
+  it('等级带拒入：超过规则位 ±N 不开战（0=不校验照常放行）', async () => {
+    const { room } = await createDuelHarness();
+    room.rules.levelBand = 3; // 房主 20 级 vs 对手 12 级，差 8 > 3
+    const runtime = createNetHostRuntime();
+
+    const result = await runtime.startDuel();
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toContain('±3');
+    expect(combatView.startCombat).not.toHaveBeenCalled();
+    expect(enemyStoreView.registerEnemyInstance).not.toHaveBeenCalled();
+  });
+
+  // ==================== 面板复算（N6） ====================
+
+  it('面板复算：未上报构建数据 → 中文拒开且不开战', async () => {
+    const { room } = await createDuelHarness();
+    const peer = room.members.find(m => m.peerId === PEER_ID);
+    if (!peer) throw new Error('缺少对手条目');
+    peer.character = { ...PEER_CHARACTER, build: undefined };
+    const runtime = createNetHostRuntime();
+
+    const result = await runtime.startDuel();
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toContain('原始构建数据');
+    expect(combatView.startCombat).not.toHaveBeenCalled();
+    // 数据都没带，复算器根本不该被调用
+    expect(panelVerifyView.verifyDuelPanel).not.toHaveBeenCalled();
+  });
+
+  it('面板复算：校验不过 → 中文原因透到按钮旁，不开战不注册化身', async () => {
+    await createDuelHarness();
+    panelVerifyView.verifyDuelPanel.mockImplementationOnce(() => ({
+      ok: false as const,
+      reason: '对手六维与构建数据不符（int：声明 99，复算 18）'
+    }));
+    const runtime = createNetHostRuntime();
+
+    const result = await runtime.startDuel();
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.message).toContain('面板复算未通过');
+      expect(result.message).toContain('声明 99');
+    }
+    expect(enemyStoreView.registerEnemyInstance).not.toHaveBeenCalled();
+    expect(combatView.startCombat).not.toHaveBeenCalled();
+  });
+
+  it('面板复算：通过后化身数值采用房主复算值（声明值作废，8.3 第 3 条）', async () => {
+    await createDuelHarness();
+    panelVerifyView.verifyDuelPanel.mockImplementationOnce(() => ({
+      ok: true as const,
+      stats: { ...PEER_CHARACTER.stats, int: 10 },
+      attributes: { ...PEER_CHARACTER.attributes, maxHp: 77, magicAttack: 60 }
+    }));
+    const runtime = createNetHostRuntime();
+
+    const result = await runtime.startDuel();
+
+    expect(result.ok).toBe(true);
+    const avatar = enemyStoreView.registerEnemyInstance.mock.calls[0]?.[0];
+    // 60 是声明值、77 是复算值：喂进化身的必须是后者
+    expect(avatar).toMatchObject({ hp: 77, maxHp: 77, magicAttack: 60, attackType: 'magical' });
   });
 
   it('销毁时清空远控集合与对局标记（下一场 PvE 不残留对战痕迹）', async () => {
