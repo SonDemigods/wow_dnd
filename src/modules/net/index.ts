@@ -29,6 +29,7 @@ export type {
   NetCellOutcomePayload,
   NetCellType,
   NetChannel,
+  NetCharacterBuild,
   NetCharacterSnapshot,
   NetChatPayload,
   NetCombatIntent,
@@ -56,6 +57,7 @@ export type {
   NetHelloPayload,
   NetHeartbeatPayload,
   NetIceCandidateWire,
+  NetIntentWire,
   NetLootWire,
   NetMemberWire,
   NetMessageKind,
@@ -69,6 +71,7 @@ export type {
   NetSettlementPayload,
   NetStats,
   NetAttributes,
+  NetSurrenderIntent,
   NetTurnConfig,
   NetTypedEnvelope
 } from './types';
@@ -155,7 +158,11 @@ export type {
 } from './relaySignal';
 
 // ==================== 本机快照 ====================
-export { buildCharacterSnapshot, collectCombatSkillIds } from './snapshot';
+export { buildCharacterSnapshot, collectCharacterBuild, collectCombatSkillIds } from './snapshot';
+
+// ==================== 对战面板复算（N6：房主不吃自报面板） ====================
+export { NET_PANEL_HISTORY_TOLERANCE, NET_PANEL_TOLERANCE_RATIO, verifyDuelPanel } from './panelVerify';
+export type { NetPanelTables, NetPanelVerifyResult } from './panelVerify';
 
 // ==================== 对战（N5：化身构造与视角翻转） ====================
 export {
@@ -169,6 +176,7 @@ export {
 } from './netAvatar';
 export type { NetAvatarOptions } from './netAvatar';
 export {
+  NET_DUEL_END_REASONS,
   NET_DUEL_INTERRUPTED_REASON,
   classifyLogSide,
   duelInterruptedLogText,

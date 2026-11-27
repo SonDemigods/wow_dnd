@@ -40,6 +40,12 @@ export interface NetGuestRuntime {
   defend(): boolean;
   /** 上跳过回合 */
   skip(): boolean;
+  /**
+   * 投降（N6，仅对战）：房主在回合门禁**之前**受理，不受 `isMyTurn` 限制
+   *
+   * 只负责把意图发出去——判定与收场全在房主侧（房主权威），本机等 `duel_result` 下行。
+   */
+  surrender(): boolean;
 }
 
 /**
@@ -109,7 +115,7 @@ export function createNetGuestRuntime(): NetGuestRuntime {
       id: generateLogId(),
       timestamp: Date.now(),
       type: 'combat',
-      message: duelOutcomeLogText(mine, opponent),
+      message: duelOutcomeLogText(mine, opponent, payload.reason),
       icon: 'game-icons:crossed-swords'
     });
     mirror.setDuelResult({ ...payload, outcome: mine }, true);
@@ -194,6 +200,42 @@ export function createNetGuestRuntime(): NetGuestRuntime {
     }
   );
 
+  /**
+   * 我方回合的倒计时（N6，本地起算）
+   *
+   * 时限值取握手已协商的 `rules.turnTimeoutMs`（与房主代打定时器同源），倒计时
+   * 从「快照把回合翻到我头上」那一刻本地起算——`snap` 通道可丢帧，靠网络逐秒同步
+   * 反而会抖；房主侧代打的权威时刻不受本机显示影响。
+   */
+  let turnCountdown: ReturnType<typeof setInterval> | null = null;
+  function stopTurnCountdown(): void {
+    if (turnCountdown === null) return;
+    clearInterval(turnCountdown);
+    turnCountdown = null;
+  }
+  const stopTurnCountdownWatch = watch(
+    () => `${mirror.active}|${mirror.isMyTurn}|${mirror.snapshot?.turnCount ?? 0}`,
+    () => {
+      stopTurnCountdown();
+      const total = room.rules.turnTimeoutMs;
+      if (!mirror.isMyTurn || !(total > 0)) {
+        mirror.setTurnRemainMs(-1);
+        return;
+      }
+      const deadline = Date.now() + total;
+      mirror.setTurnRemainMs(total);
+      turnCountdown = setInterval(() => {
+        const left = deadline - Date.now();
+        if (left <= 0) {
+          mirror.setTurnRemainMs(0);
+          stopTurnCountdown();
+          return;
+        }
+        mirror.setTurnRemainMs(left);
+      }, 1000);
+    }
+  );
+
   // N2：共享网格运行时与战斗运行时同生命周期（入房即两份镜像同时开始接收）
   const gridRuntime: NetGridGuestRuntime = createNetGridGuestRuntime();
 
@@ -210,6 +252,8 @@ export function createNetGuestRuntime(): NetGuestRuntime {
       disposed = true;
       unsubscribe();
       stopHostWatch();
+      stopTurnCountdownWatch();
+      stopTurnCountdown();
       gridRuntime.dispose();
       mirror.reset();
       if (activeGuestRuntime === runtime) activeGuestRuntime = null;
@@ -217,7 +261,12 @@ export function createNetGuestRuntime(): NetGuestRuntime {
     attack: targetId => sendIntent('attack', { targetId }),
     castSkill: (skillId, targetId) => sendIntent('skill', { skillId, targetId }),
     defend: () => sendIntent('defend'),
-    skip: () => sendIntent('skip')
+    skip: () => sendIntent('skip'),
+    // 投降不受 `isMyTurn` 限制（房主侧同样在回合门禁前受理），但必须是对局中且未分胜负
+    surrender(): boolean {
+      if (disposed || !mirror.isDuel || mirror.duelResult) return false;
+      return room.sendIntent({ unitId: mirror.myUnitId, kind: 'surrender' });
+    }
   };
   activeGuestRuntime = runtime;
   return runtime;

@@ -15,8 +15,13 @@
 // 协议常量
 // ============================================================================
 
-/** 协议版本：报文字段发生不兼容变更时必须递增，握手期双端比对 */
-export const NET_PROTOCOL_VERSION = 1;
+/**
+ * 协议版本：报文字段发生不兼容变更时必须递增，握手期双端比对
+ *
+ * v2（N6）：快照新增原始构建数据 `build`、意图新增 `surrender`、
+ *           `turnTimeoutMs` 非法值兜底从 0 改为默认时限。
+ */
+export const NET_PROTOCOL_VERSION = 2;
 
 /** 单房间最大成员数（含房主），v1 固定 4 */
 export const NET_MAX_MEMBERS = 4;
@@ -141,6 +146,7 @@ export type NetErrorCode =
   | 'not_member'
   | 'not_your_turn'
   | 'illegal_intent'
+  | 'panel_mismatch'
   | 'not_in_dungeon'
   | 'pvp_room_full'
   | 'peer_gone'
@@ -159,6 +165,7 @@ export const NET_ERROR_MESSAGES: Record<NetErrorCode, string> = {
   not_member: '对方不是本房间成员，意图已丢弃',
   not_your_turn: '现在不是该单位的行动回合，意图已丢弃',
   illegal_intent: '该行动在当前规则下不被允许',
+  panel_mismatch: '对手角色数据与本版本数据表不符，无法开始对战',
   not_in_dungeon: '房主当前不在副本中，操作已忽略',
   pvp_room_full: '对战房间只支持两人，无法再接受加入',
   peer_gone: '对方连接已断开',
@@ -212,10 +219,36 @@ export interface NetAttributes {
 }
 
 /**
+ * 角色原始构建数据（N6 面板复算，设计稿 8.3）
+ *
+ * 对战房主要的是「可复算的输入」而非「派生的结果」：装备实例只存模板引用
+ * （无随机 roll），词条数值固定在配置表里，因此房主凭同版本数据表能把面板
+ * 重算一遍，封死「直接改面板数字」这条最廉价的作弊路径。
+ * 协作房间同样携带（同一快照只维持一种形状），但房主只在对战开局消费。
+ */
+export interface NetCharacterBuild {
+  raceId: string;
+  classId: string;
+  level: number;
+  /** 药剂层（不可重置） */
+  potionStats: NetStats;
+  /** 升级分配层 */
+  allocatedStats: NetStats;
+  /** 声明的聚合加成层（装备/天赋/套装/坐骑/历史残留的合计，只能区间校验、无法逐层全等复算） */
+  bonusStats: Partial<NetStats>;
+  /** 装备槽位 → 模板 id 明细（空槽不列；模板不在本机配置表即拒入） */
+  equipmentSlots: { slot: string; templateId: string }[];
+  /** 坐骑 5 档选择（null 表示未选该档），经 `computeMountBonus` 复算坐骑层 */
+  mountChoices: (string | null)[];
+  /** 天赋分配：天赋 id → 已点层数 */
+  talentAllocations: Record<string, number>;
+}
+
+/**
  * 角色快照（入房时提交）
  *
- * 房主据此把队友实体化为战斗内的 party 单位，**不重算面板**（协作定位：信任自己角色的
- * 既有派生链产出），仅做显示区间校验。
+ * 房主据此把队友实体化为战斗内的 party 单位，**协作不重算面板**（信任自己角色的
+ * 既有派生链产出），仅做显示区间校验；**对战走 `build` 复算**（设计稿 8.3）。
  */
 export interface NetCharacterSnapshot {
   name: string;
@@ -233,6 +266,10 @@ export interface NetCharacterSnapshot {
    * 不整份透传，只透出这一个影响数值的布尔位。
    */
   mounted?: boolean;
+  /**
+   * 原始构建数据（N6 面板复算用；缺省时对战开局按「数据未就绪」拒开，协作不受影响）
+   */
+  build?: NetCharacterBuild;
 }
 
 /** 成员在线状态（房间广播用） */
@@ -341,6 +378,22 @@ export interface NetCombatIntent {
   /** 技能 id（skill 必需） */
   skillId?: string;
 }
+
+/**
+ * 投降意图（客侧 → 房主，仅对战）
+ *
+ * **刻意不进 combat 层的行动语义**（引擎没有「投降」这种行动，`validateIntent`
+ * 也永远见不到它）：房主在回合归属门禁**之前**拦下并直接终结对局——投降任何时刻
+ * 都该被受理，包括不是自己回合的时候。对局态门禁由「本局存在对手化身」承担。
+ */
+export interface NetSurrenderIntent {
+  /** 代投降的化身单位 ID */
+  unitId: string;
+  kind: 'surrender';
+}
+
+/** 意图线格式联合：`intent` 报文可承载战斗意图或投降意图 */
+export type NetIntentWire = NetCombatIntent | NetSurrenderIntent;
 
 /** 意图拒绝回执（房主 → 队友） */
 export interface NetIntentRejectPayload {
@@ -620,7 +673,7 @@ export interface NetMessagePayloadMap {
   hello_ack: NetHelloAckPayload;
   heartbeat: NetHeartbeatPayload;
   bye: NetByePayload;
-  intent: NetCombatIntent;
+  intent: NetIntentWire;
   intent_reject: NetIntentRejectPayload;
   chat: NetChatPayload;
   combat_log: NetCombatLogEntry;

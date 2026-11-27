@@ -16,20 +16,31 @@ import { eventBus, GameEvents } from '../bus';
 import { useCombatStore } from '../combat';
 import type { CombatPartyUnit } from '../combat/types';
 import { useCharacterStore } from '../character';
+import { getTalentStatBonuses } from '../character/talents';
+import { equipmentDbService } from '../equipment';
+import { useBaseStore } from '../base';
 import { generateLogId, useLogStore } from '../log';
 import { useEnemyStore } from '../enemy';
 import { validateIntent } from './protocol';
 import { createNetGridHostRuntime, type NetGridHostRuntime } from './gridHostRuntime';
 import { avatarMaxMana, buildAvatarEnemy } from './netAvatar';
-import { duelOutcomeFromCombatResult, duelOutcomeLogText, duelInterruptedLogText } from './duelView';
+import { verifyDuelPanel, type NetPanelVerifyResult } from './panelVerify';
+import {
+  NET_DUEL_END_REASONS,
+  duelOutcomeFromCombatResult,
+  duelOutcomeLogText,
+  duelInterruptedLogText
+} from './duelView';
 import {
   NET_PVP_CONSUMABLES_DISABLED,
+  type NetCharacterSnapshot,
   type NetCombatLogEntry,
   type NetCombatSnapshot,
   type NetCombatOutcome,
   type NetDuelOutcome,
   type NetLootWire,
-  type NetEnvelope
+  type NetEnvelope,
+  type NetTypedEnvelope
 } from './types';
 import { useNetRoomStore, type NetMember } from './roomStore';
 
@@ -47,6 +58,14 @@ const PARTY_PREFIX = 'party:';
  */
 const LOG_TAIL_LIMIT = 30;
 
+/**
+ * 对战连续超时判负阈值（N6）
+ *
+ * 口径与设计稿 8.4 一致：第 1 次超时 = 强制防御代打，连续第 2 次 = 直接判负。
+ * 「连续」以同一行动者的回合为单位，中途正常行动一次即清零。
+ */
+const DUEL_TIMEOUT_STREAK_LIMIT = 2;
+
 /** 房主运行时句柄 */
 export interface NetHostRuntime {
   /** 释放：取消订阅、清监听、停定时器（幂等） */
@@ -57,6 +76,15 @@ export interface NetHostRuntime {
    * @returns 失败时携带**中文**原因，供按钮旁直接展示（本地校验不过，不占协议错误码）
    */
   startDuel(): Promise<NetDuelStartResult>;
+  /**
+   * 房主本地投降（N6，联机面板按钮用）
+   *
+   * **不**复用 `abortDuel` 的 flee 路径——`playerFlee` 是按敏捷概率成功的，
+   * 投降必须确定生效。
+   *
+   * @returns 是否成立（不在对局中 / 已收场时为 false，调用方据此不动 UI）
+   */
+  forfeitDuel(): boolean;
 }
 
 /** `startDuel` 的结果（`message` 为面向玩家的中文原因） */
@@ -112,6 +140,31 @@ export function createNetHostRuntime(): NetHostRuntime {
   const combat = useCombatStore();
   const character = useCharacterStore();
   const enemyStore = useEnemyStore();
+  const baseStore = useBaseStore();
+
+  /**
+   * 对手面板复算（N6，设计稿 8.3）：本机查表 + 装备模板批查 → 交给纯函数裁决
+   *
+   * 数值推导一律走 character/equipment 既有纯函数（`panelVerify`），这里只做数据装配；
+   * 种族/职业表在开局前早已随游戏加载，装备模板是唯一一次异步 Dexie 批查。
+   */
+  async function verifyGuestPanel(snap: NetCharacterSnapshot): Promise<NetPanelVerifyResult> {
+    const build = snap.build;
+    if (!build) return { ok: false, reason: '对手未上报原始构建数据（双方需使用相同版本）' };
+    const race = baseStore.races.find(r => r.id === build.raceId);
+    const cls = baseStore.classes.find(c => c.id === build.classId);
+    if (!race || !cls) {
+      return { ok: false, reason: `对手的种族或职业与本版本数据表不符（${build.raceId}/${build.classId}）` };
+    }
+    const templates = await equipmentDbService.getAllEquipmentTemplates();
+    return verifyDuelPanel(snap, build, {
+      raceBonus: race.bonus || {},
+      classBonus: cls.bonus || {},
+      primaryStat: cls.primaryStat || 'dex',
+      talentStatBonuses: getTalentStatBonuses(build.classId, build.talentAllocations),
+      equipmentTemplates: templates
+    });
+  }
 
   /** 已下发到的日志条数（增量下发的唯一游标） */
   let sentLogCount = 0;
@@ -128,6 +181,18 @@ export function createNetHostRuntime(): NetHostRuntime {
   let duelOpponentNick = '';
   /** 本局是否按「中断」收场（对手离席），据此决定战绩与是否下发结果 */
   let duelAborted = false;
+  /**
+   * 连续超时计数（N6：达 `DUEL_TIMEOUT_STREAK_LIMIT` 判负）
+   *
+   * 掉线代打防御**不**计入——那不是「不行动」，是链路没了（中断另有收场路径）。
+   */
+  const duelTimeoutStreak = { avatar: 0, host: 0 };
+  /** 本局提前收场原因（视角中立中文，随战绩与 `duel_result.reason` 透出；空串=正常胜负） */
+  let duelEndReason = '';
+  /** 房主自己回合的时限定时器（仅对战房间武装；协作/单机回合永不挂它） */
+  let hostTurnTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 房主本轮是否已被定时器代打防御（用于区分「正常行动」与「超时」决定是否清连击） */
+  let hostTimedOutThisTurn = false;
   /** 回合超时代打定时器 */
   let turnTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
@@ -312,22 +377,87 @@ export function createNetHostRuntime(): NetHostRuntime {
     const unit = combat.remoteEnemyUnits.find(u => u.enemyId === enemyId);
     const member = unit ? room.members.find(m => m.peerId === unit.peerId) : undefined;
     if (!member || member.connectionState !== 'connected') {
-      // 对手已判掉线：不能把回合挂在超时上干等，直接代打防御继续对局
-      finishDuelTurn(enemyId);
+      // 对手已判掉线：不能把回合挂在超时上干等，直接代打防御继续对局（不计超时连击）
+      finishDuelTurn(enemyId, false);
       return;
     }
     turnTimer = setTimeout(() => {
       turnTimer = null;
-      finishDuelTurn(enemyId);
+      finishDuelTurn(enemyId, true);
     }, room.rules.turnTimeoutMs);
   }
 
-  /** 结束对对手化身的等待（超时 / 掉线代打防御；意图到达的路径自行清令牌） */
-  function finishDuelTurn(enemyId: string): void {
+  /**
+   * 结束对对手化身的等待（意图到达的路径自行清令牌）
+   *
+   * `timedOut` 区分两种代打来源：**超时**计入连击（第 1 次防御、连续第 2 次判负），
+   * **掉线**不计（链路没了不是「不肯行动」，离席另有中断收场路径）。
+   */
+  function finishDuelTurn(enemyId: string, timedOut: boolean): void {
     clearTurnTimer();
     if (awaitingUnitId !== enemyId) return;
     awaitingUnitId = '';
+    if (timedOut) {
+      duelTimeoutStreak.avatar += 1;
+      if (duelTimeoutStreak.avatar >= DUEL_TIMEOUT_STREAK_LIMIT) {
+        // 连续第二次超时：直接判客侧负，不再代打防御
+        duelEndReason = NET_DUEL_END_REASONS.guestTimeout;
+        void combat.endCombat('victory');
+        return;
+      }
+    }
     combat.defendForRemoteEnemyTimeout(enemyId);
+  }
+
+  /** 清房主回合时限定时器 */
+  function clearHostTurnTimer(): void {
+    if (hostTurnTimer === null) return;
+    clearTimeout(hostTurnTimer);
+    hostTurnTimer = null;
+  }
+
+  /**
+   * 武装房主自己回合的时限（仅对战房间，N6）
+   *
+   * 与化身同规则：第 1 次超时强制防御代打、连续第 2 次判己方负——时限只对 PvP
+   * 房间生效，协作与单机游玩零影响。
+   */
+  function armHostTurnTimer(): void {
+    clearHostTurnTimer();
+    hostTimedOutThisTurn = false;
+    hostTurnTimer = setTimeout(() => {
+      hostTurnTimer = null;
+      hostTimedOutThisTurn = true;
+      duelTimeoutStreak.host += 1;
+      if (duelTimeoutStreak.host >= DUEL_TIMEOUT_STREAK_LIMIT) {
+        duelEndReason = NET_DUEL_END_REASONS.hostTimeout;
+        void combat.endCombat('defeat');
+        return;
+      }
+      void combat.playerAction({ type: 'defend' });
+    }, room.rules.turnTimeoutMs);
+  }
+
+  /**
+   * 房主回合计时器跟手（回合归属变化时调）
+   *
+   * 回合落到 `player` 即武装；离开 `player` 即解除——离开时若是正常行动
+   * （非定时器代打）则清零连击，「连续超时」只数真正挂钟的回合。
+   */
+  function syncHostTurnWatch(): void {
+    if (!isDuelRoom() || !duelEnemyId || duelAborted) return;
+    if (combat.combatResult || !combat.isInCombat) {
+      clearHostTurnTimer();
+      return;
+    }
+    if (combat.turn === 'player') {
+      armHostTurnTimer();
+      return;
+    }
+    if (hostTurnTimer !== null) {
+      clearHostTurnTimer();
+      if (!hostTimedOutThisTurn) duelTimeoutStreak.host = 0;
+    }
   }
 
   /** 记一条本机战绩（落库失败与否不可确证，见 `duelResultRecorded` 的口径说明） */
@@ -358,17 +488,33 @@ export function createNetHostRuntime(): NetHostRuntime {
     if (guest.connectionState !== 'connected') return { ok: false, message: '对手链路尚未就绪，请稍候' };
     const snap = guest.character;
     if (!snap) return { ok: false, message: '对手角色数据尚未就绪，请稍候' };
+    // 等级带（N6 收口：规则位自建房起就在协商，此前从未真正挡过人；0=不校验）
+    const band = room.rules.levelBand;
+    if (band > 0 && Math.abs(character.level - snap.level) > band) {
+      return { ok: false, message: `双方等级差超过房间规则允许的范围（±${band} 级），无法开始对战` };
+    }
+    // 面板复算（N6，设计稿 8.3）：对战不吃自报面板，复算不过直接拒入
+    const verified = await verifyGuestPanel(snap);
+    if (!verified.ok) {
+      return { ok: false, message: `面板复算未通过：${verified.reason}，对手无法入场` };
+    }
+    // 数值采用房主复算值（8.3 第 3 条）：声明值到此作废，化身只会和复算面板一样强
+    const trusted: NetCharacterSnapshot = { ...snap, stats: verified.stats, attributes: verified.attributes };
 
     const enemyId = room.avatarUnitId(guest.peerId);
-    const avatar = buildAvatarEnemy(snap, { enemyId, nick: guest.nick });
+    const avatar = buildAvatarEnemy(trusted, { enemyId, nick: guest.nick });
     if (!enemyStore.registerEnemyInstance(avatar)) {
       return { ok: false, message: '对手化身注册失败，请重新生成邀请码' };
     }
-    const maxMana = avatarMaxMana(snap);
+    const maxMana = avatarMaxMana(trusted);
     combat.setRemoteEnemyUnits([{ enemyId, peerId: guest.peerId, mana: maxMana, maxMana }]);
     duelEnemyId = enemyId;
     duelOpponentNick = guest.nick || '对手';
     duelAborted = false;
+    duelEndReason = '';
+    hostTimedOutThisTurn = false;
+    duelTimeoutStreak.avatar = 0;
+    duelTimeoutStreak.host = 0;
 
     // 中立场地：无区域战利品池；友谊赛零奖励（设计稿 8.4）
     await combat.startCombat([avatar], { lootPool: null, noRewards: true });
@@ -398,18 +544,44 @@ export function createNetHostRuntime(): NetHostRuntime {
     if (!duelEnemyId || duelAborted) return;
     duelAborted = true;
     clearTurnTimer();
+    clearHostTurnTimer();
     awaitingUnitId = '';
     if (combat.isInCombat) void combat.playerAction({ type: 'flee' });
+  }
+
+  /** 房主本地投降（确定生效，不复用概率制的 flee） */
+  function forfeitDuel(): boolean {
+    if (disposed) return false;
+    if (!isDuelRoom() || !duelEnemyId || duelAborted || !combat.isInCombat) return false;
+    duelEndReason = NET_DUEL_END_REASONS.hostSurrender;
+    clearHostTurnTimer();
+    void combat.endCombat('defeat');
+    return true;
   }
 
   // ==================== 意图处理 ====================
 
   /** 对战意图：单位是敌方侧化身，目标由房主侧单点决定，不采信客侧 targetId */
-  function handleDuelIntent(envelope: NetEnvelope, peerId: string): void {
+  function handleDuelIntent(envelope: NetTypedEnvelope<'intent'>, peerId: string): void {
     const enemyId = room.avatarUnitId(peerId);
     const member = room.members.find(m => m.peerId === peerId);
     if (!member) {
       room.sendIntentReject(peerId, 'not_member', envelope.seq);
+      return;
+    }
+    // 投降走在回合归属门禁**之前**：投降任何时刻都该被受理（包括不是自己回合时），
+    // 对局态门禁由「本局存在对手化身且未收场」承担
+    if (envelope.payload.kind === 'surrender') {
+      if (envelope.payload.unitId !== enemyId) {
+        room.sendIntentReject(peerId, 'not_member', envelope.seq);
+        return;
+      }
+      if (!duelEnemyId || duelAborted || !combat.isInCombat) {
+        room.sendIntentReject(peerId, 'illegal_intent', envelope.seq);
+        return;
+      }
+      duelEndReason = NET_DUEL_END_REASONS.guestSurrender;
+      void combat.endCombat('victory');
       return;
     }
     // 幂等令牌 + 引擎回合归属双判：意图命中后先清令牌再执行，
@@ -430,6 +602,8 @@ export function createNetHostRuntime(): NetHostRuntime {
     }
     clearTurnTimer();
     awaitingUnitId = '';
+    // 意图受理即视为「本回合有行动」，超时连击清零
+    duelTimeoutStreak.avatar = 0;
     const result = combat.applyRemoteEnemyAction(enemyId, check.data);
     if (!result.success) {
       room.sendIntentReject(peerId, 'illegal_intent', envelope.seq);
@@ -523,6 +697,7 @@ export function createNetHostRuntime(): NetHostRuntime {
   });
   eventBus.onGroup(GROUP, GameEvents.COMBAT_RESULT_FINALIZED, ({ result }) => {
     clearTurnTimer();
+    clearHostTurnTimer();
     awaitingUnitId = '';
     broadcastSnapshot();
     if (duelEnemyId) {
@@ -534,13 +709,23 @@ export function createNetHostRuntime(): NetHostRuntime {
         recordDuelResult(duelInterruptedLogText(opponent));
       } else {
         const outcome = duelOutcomeFromCombatResult(result) as NetDuelOutcome;
-        recordDuelResult(duelOutcomeLogText(outcome, opponent));
+        recordDuelResult(duelOutcomeLogText(outcome, opponent, duelEndReason || undefined));
         const guest = room.guestMembers[0];
-        if (guest) room.sendDuelResult(guest.peerId, { combatId: combat.combatId, outcome });
+        if (guest) {
+          room.sendDuelResult(guest.peerId, {
+            combatId: combat.combatId,
+            outcome,
+            ...(duelEndReason ? { reason: duelEndReason } : {})
+          });
+        }
       }
       duelEnemyId = '';
       duelOpponentNick = '';
       duelAborted = false;
+      duelEndReason = '';
+      duelTimeoutStreak.avatar = 0;
+      duelTimeoutStreak.host = 0;
+      hostTimedOutThisTurn = false;
       combat.setRemoteEnemyUnits([]);
       return;
     }
@@ -565,6 +750,8 @@ export function createNetHostRuntime(): NetHostRuntime {
     () => `${combat.turn}:${combat.turnCount}:${combat.currentTurnUnitId}`,
     () => {
       broadcastSnapshot();
+      // N6：对战房间的房主回合时限跟手（非对战房间内部直接空转）
+      syncHostTurnWatch();
     }
   );
   const stopMemberWatch = watch(
@@ -588,10 +775,12 @@ export function createNetHostRuntime(): NetHostRuntime {
 
   const selfHandle: NetHostRuntime = {
     startDuel,
+    forfeitDuel,
     dispose(): void {
       if (disposed) return;
       disposed = true;
       clearTurnTimer();
+      clearHostTurnTimer();
       awaitingUnitId = '';
       unsubscribe();
       gridRuntime?.dispose();

@@ -70,11 +70,24 @@
         {{ waitingLabel }}
       </p>
 
+      <!-- ==================== 对战回合时限与倒计时（N6） ==================== -->
+      <p v-if="mirror.isDuel && !mirror.duelResult && mirror.turnRemainMs >= 0" class="rm-wait">
+        你的回合剩余约 {{ Math.ceil(mirror.turnRemainMs / 1000) }} 秒（超时按防御代打，连续两次判负）
+      </p>
+
       <!-- ==================== 对战规则明示（N5） ==================== -->
       <p v-if="mirror.isDuel" class="rm-wait">
         消耗品已禁用 · 本局不计经验、金币与掉落
         <template v-if="mirror.duelStart">｜对手 {{ mirror.duelStart.opponentName }}（Lv.{{ mirror.duelStart.opponentLevel }}）</template>
       </p>
+
+      <!-- ==================== 投降（N6：房主在回合门禁前受理，任意时刻可发） ==================== -->
+      <div v-if="mirror.isDuel && !mirror.duelResult" class="rm-actions">
+        <button class="popup-footer-btn" @click="onSurrender">
+          {{ surrenderArmed ? '确认投降判负？' : '投降' }}
+        </button>
+        <span v-if="surrenderHint" class="rm-wait">{{ surrenderHint }}</span>
+      </div>
 
       <!-- ==================== 对战结果（N5） ==================== -->
       <div v-if="mirror.duelResult" class="rm-settle">
@@ -121,7 +134,7 @@
  *              波及单人路径；这里用「日志流 + 最小快照」渲染（设计稿 7 章既定取舍：
  *              不追求逐帧演出一致）。
  */
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import BasePopup from '../common/BasePopup.vue';
 import { useSkillStore } from '@/modules/skill';
 import { duelOutcomeTitle, getActiveGuestRuntime, toDuelLogView, useNetMirrorStore } from '@/modules/net';
@@ -237,6 +250,44 @@ function onDefend(): void {
 function onSkip(): void {
   getActiveGuestRuntime()?.skip();
 }
+
+/** 投降的两步确认态（首点置备并起 5 秒回退，再点才真正上行） */
+const surrenderArmed = ref(false);
+const surrenderHint = ref('');
+let surrenderReset: ReturnType<typeof setTimeout> | null = null;
+function clearSurrenderReset(): void {
+  if (surrenderReset !== null) {
+    clearTimeout(surrenderReset);
+    surrenderReset = null;
+  }
+}
+function onSurrender(): void {
+  if (!surrenderArmed.value) {
+    surrenderArmed.value = true;
+    surrenderHint.value = '投降立刻判本局负，再点一次确认';
+    clearSurrenderReset();
+    surrenderReset = setTimeout(() => {
+      surrenderArmed.value = false;
+      surrenderHint.value = '';
+    }, 5000);
+    return;
+  }
+  clearSurrenderReset();
+  surrenderArmed.value = false;
+  const sent = getActiveGuestRuntime()?.surrender() ?? false;
+  surrenderHint.value = sent ? '已发出投降，等房主收场…' : '投降未能发出，请稍候重试';
+}
+// 对局分出胜负即撤掉待确认态与提示
+watch(
+  () => mirror.duelResult,
+  result => {
+    if (!result) return;
+    clearSurrenderReset();
+    surrenderArmed.value = false;
+    surrenderHint.value = '';
+  }
+);
+onBeforeUnmount(clearSurrenderReset);
 
 // 日志新条目自动置底
 watch(

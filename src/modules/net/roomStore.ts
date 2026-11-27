@@ -30,7 +30,6 @@ import {
   type NetChannel,
   type NetCharacterSnapshot,
   type NetChatPayload,
-  type NetCombatIntent,
   type NetCombatLogEntry,
   type NetCombatSnapshot,
   type NetCellOutcomePayload,
@@ -46,6 +45,7 @@ import {
   type NetHelloAckPayload,
   type NetHelloPayload,
   type NetHeartbeatPayload,
+  type NetIntentWire,
   type NetMemberWire,
   type NetMessageKind,
   type NetMessagePayloadMap,
@@ -1008,7 +1008,7 @@ export const useNetRoomStore = defineStore('net', () => {
   }
 
   /** 队友 → 房主上报战斗意图 */
-  function sendIntent(intent: NetCombatIntent): boolean {
+  function sendIntent(intent: NetIntentWire): boolean {
     const host = members.value.find(m => m.isHost);
     if (!host) return false;
     return sendTo(host.peerId, 'intent', intent);

@@ -1,16 +1,18 @@
 /**
  * @fileoverview 本机角色快照构造（联机上报用）
- * @description 把 character / skill store 的派生结果打包成 `NetCharacterSnapshot`。
+ * @description 把 character / skill / equipment store 打包成 `NetCharacterSnapshot`。
  *
- *              口径（设计稿 4.3）：**面板由队友侧既有派生链产出，房主不重算**。
- *              因此本函数只做「取值 + 挑字段」，不做任何数值推导——推导一律走
- *              character store 的 `attributes` / `effectiveStats` 计算属性，
- *              保证联机快照与本机面板永远同值。
+ *              口径（设计稿 4.3 + 8.3）：派生面板照旧取 character store 的
+ *              `attributes` / `effectiveStats` 计算属性（保证与本机面板永远同值）；
+ *              N6 起**同时附上原始构建数据 `build`**——对战房主要的是可复算的输入，
+ *              复算与区间校验全在房主侧（`panelVerify`），本文件只负责如实装配。
  * @module net
  */
 import { useCharacterStore } from '../character';
+import { useEquipmentStore } from '../equipment';
+import type { EquipmentSlot } from '../equipment';
 import { useSkillStore } from '../skill';
-import type { NetCharacterSnapshot } from './types';
+import type { NetCharacterBuild, NetCharacterSnapshot } from './types';
 
 /**
  * 联机期间队友可上报的技能 id
@@ -26,6 +28,36 @@ export function collectCombatSkillIds(): string[] {
 }
 
 /**
+ * 装配原始构建数据（N6 面板复算的输入）
+ *
+ * 全部取自既有存档字段与装备槽位明细，不做任何数值推导；装备数据缺失时返回 null
+ * （房主对战开局据此按「数据未就绪」拒开，协作不受影响）。
+ */
+export function collectCharacterBuild(): NetCharacterBuild | null {
+  const character = useCharacterStore();
+  const char = character.character;
+  if (!char) return null;
+  const slots: NetCharacterBuild['equipmentSlots'] = [];
+  const equipment = useEquipmentStore().equipment;
+  for (const slot of Object.keys(equipment ?? {}) as EquipmentSlot[]) {
+    const entry = equipment[slot];
+    if (entry?.item?.id) slots.push({ slot, templateId: entry.item.id });
+  }
+  return {
+    raceId: char.raceId,
+    classId: char.classId,
+    level: char.level,
+    potionStats: { ...char.potionStats },
+    allocatedStats: { ...char.allocatedStats },
+    // 内存聚合值（含坐骑/套装/历史残留），房主按区间校验而非逐层全等
+    bonusStats: { ...character.bonusStats },
+    equipmentSlots: slots,
+    mountChoices: [...(char.mountChoices ?? [])],
+    talentAllocations: { ...(char.talentAllocations ?? {}) }
+  };
+}
+
+/**
  * 构造本机角色快照
  *
  * @param nick 联机昵称（与角色名分开：昵称是本机自选的联机展示名）
@@ -36,6 +68,7 @@ export function buildCharacterSnapshot(nick: string): NetCharacterSnapshot | nul
   if (!character.isLoggedIn) return null;
   const stats = character.effectiveStats;
   const attrs = character.attributes;
+  const build = collectCharacterBuild();
   return {
     name: nick || character.name,
     level: character.level,
@@ -61,6 +94,8 @@ export function buildCharacterSnapshot(nick: string): NetCharacterSnapshot | nul
     },
     skillIds: collectCombatSkillIds(),
     // N2：陷阱减伤判据（房主替队友结算陷阱时要用），只透出一个布尔位
-    mounted: (character.character?.mountChoices ?? []).some(choice => choice !== null)
+    mounted: (character.character?.mountChoices ?? []).some(choice => choice !== null),
+    // N6：原始构建数据（对战面板复算的输入；装配不出来就省略，对战开局侧自行拒开）
+    ...(build ? { build } : {})
   };
 }

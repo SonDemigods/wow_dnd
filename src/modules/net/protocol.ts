@@ -9,6 +9,7 @@
  * @module net
  */
 import {
+  NET_PARTY_TURN_TIMEOUT_MS,
   NET_PROTOCOL_VERSION,
   NET_MAX_MEMBERS,
   NET_ERROR_MESSAGES,
@@ -204,7 +205,12 @@ export function decodeConnectCode(code: string): NetResult<NetConnectCodePayload
         sdpMLineIndex: isFiniteNumber(item.sdpMLineIndex) ? item.sdpMLineIndex : null
       })),
       rules: {
-        turnTimeoutMs: isFiniteNumber(rules.turnTimeoutMs) ? rules.turnTimeoutMs : 0,
+        // 非法/缺省/非正数一律兜底为默认时限：原先兜底 0 会把队友回合挂成
+        // 「立即代打防御」（setTimeout(0) 即触发），等于变相永久剥夺其行动权
+        turnTimeoutMs:
+          isFiniteNumber(rules.turnTimeoutMs) && rules.turnTimeoutMs > 0
+            ? rules.turnTimeoutMs
+            : NET_PARTY_TURN_TIMEOUT_MS,
         allowConsumables: rules.allowConsumables === true,
         levelBand: isFiniteNumber(rules.levelBand) ? rules.levelBand : 0
       }

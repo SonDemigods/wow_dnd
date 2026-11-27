@@ -150,7 +150,7 @@
         </ul>
       </div>
 
-      <!-- 对战（N5）：房主开局，队友等待 -->
+      <!-- 对战（N5 / N6）：房主开局，双端时限与投降 -->
       <div v-if="isDuelRoom" class="net-block">
         <h3 class="net-section-title">对战</h3>
         <p class="net-hint">{{ duelRuleTags.join(' · ') }}</p>
@@ -158,10 +158,16 @@
           <button class="popup-footer-btn confirm" :disabled="!canStartDuel" @click="onStartDuel">
             开始对战
           </button>
+          <button v-if="inHostDuel" class="popup-footer-btn" @click="onForfeitDuel">
+            {{ forfeitArmed ? '确认投降判负？' : '投降' }}
+          </button>
+          <p v-if="hostIsMyTurn && hostTurnRemainSec >= 0" class="net-hint">
+            你的回合剩余 {{ hostTurnRemainSec }} 秒（超时按防御代打，连续两次判负）
+          </p>
           <p v-if="duelBlockReason" class="net-hint">{{ duelBlockReason }}</p>
           <p v-else-if="duelHint" class="net-hint">{{ duelHint }}</p>
         </template>
-        <p v-else class="net-hint">等房主点「开始对战」。</p>
+        <p v-else class="net-hint">等房主点「开始对战」；对局中可在战斗镜像里投降。</p>
       </div>
 
       <!-- 房主：邀请码 -->
@@ -309,7 +315,12 @@ const {
   duelRuleTags,
   duelBlockReason,
   canStartDuel,
-  startDuel
+  startDuel,
+  hostIsMyTurn,
+  inHostDuel,
+  hostTurnRemainSec,
+  forfeitArmed,
+  forfeitDuel
 } = useNetDuel();
 
 const nickInput = ref('');
@@ -447,6 +458,11 @@ function onCreateRoom(): void {
 /** 房主点「开始对战」（真正的门禁在 hostRuntime.startDuel 内） */
 function onStartDuel(): void {
   void startDuel();
+}
+
+/** 房主点「投降」（两步确认，执行体在 hostRuntime.forfeitDuel：确定生效，不是概率制脱离） */
+function onForfeitDuel(): void {
+  forfeitDuel();
 }
 
 function onJoinRoom(): void {

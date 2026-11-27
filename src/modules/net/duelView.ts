@@ -143,9 +143,10 @@ export function duelOutcomeTitle(outcome: NetDuelOutcome): string {
  * 末尾固定注明「本局不计收益」：对战是友谊赛，不发放经验 / 金币 / 掉落，
  * 这条说明也是「日志里为什么没有收益行」的自解释。
  */
-export function duelOutcomeLogText(outcome: NetDuelOutcome, opponentName: string): string {
+export function duelOutcomeLogText(outcome: NetDuelOutcome, opponentName: string, reason?: string): string {
   const title = outcome === 'win' ? `战胜了 ${opponentName}` : outcome === 'lose' ? `负于 ${opponentName}` : `与 ${opponentName} 战平`;
-  return `对战${title}（本局不计收益）`;
+  const note = reason ? `${reason}，本局不计收益` : '本局不计收益';
+  return `对战${title}（${note}）`;
 }
 
 /** 对局中断（对方离席 / 本机离房）的冒险日志文案 */
@@ -180,4 +181,17 @@ export function duelOutcomeForGuest(outcome: NetDuelOutcome): NetDuelOutcome {
 
 /** 对战中断原因（房主离席 / 本机离房等，统一一句中文） */
 export const NET_DUEL_INTERRUPTED_REASON = '对方已离开，本局中断';
+
+/**
+ * 对局结束原因（提前于正常胜负判定收场时随 `duel_result.reason` 下发）
+ *
+ * 用「房主 / 客方」这对**视角中立**的角色词而不是「我方 / 对手」：战绩与结果横幅
+ * 双端各记各的，同一句话两边都要读得通，取反责任不该落在文案上。
+ */
+export const NET_DUEL_END_REASONS = {
+  guestSurrender: '客方投降',
+  hostSurrender: '房主投降',
+  guestTimeout: '客方连续两次回合超时判负',
+  hostTimeout: '房主连续两次回合超时判负'
+} as const;
 

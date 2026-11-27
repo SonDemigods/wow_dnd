@@ -51,6 +51,7 @@
                     'crit-shake': enemyCritShakes[e.id],
                     'dodge-blink': enemyDodgeBlinks[e.id],
                     'defeated': e.hp <= 0,
+                    'is-avatar': combatStore.isRemoteEnemyUnit(e.id),
                     'targeted': combatStore.targetEnemyId === e.id && e.hp > 0
                   }]"
                   :data-enemy-shake="e.id"
@@ -61,6 +62,8 @@
                     <div class="combatant-name">{{ e.name }}</div>
                     <div class="combatant-level">Lv.{{ e.level || 1 }}</div>
                     <div v-if="e.isBoss" class="boss-badge"><BaseIcon :name="COMMON_ICONS.crownedSkull" gradient="gold" :size="12" /> 首领</div>
+                    <!-- N6：玩家化身专属徽章（对战对手不是「怪物」，一眼区分于普通敌方卡） -->
+                    <div v-else-if="combatStore.isRemoteEnemyUnit(e.id)" class="avatar-badge">玩家</div>
                   </div>
                   <div class="combatant-bars">
                     <ResourceBar icon="health-normal" iconGradient="blood" name="生命" :current="e.hp" :max="e.maxHp" :percent="getHpPercent(e)" type="hp" />
@@ -1403,6 +1406,24 @@ onUnmounted(() => {
 .boss-badge {
   font-size: @font-xs;
   color: #ff6b5a;
+  margin-top: 2px;
+  font-weight: @font-weight-bold;
+}
+
+/* N6：玩家化身（对战对手）——冷金描边 + 专属徽章，与首领的赤红区分；
+   受击演出刻意保留：那是行动反馈不是怪物语义 */
+.combatant.enemy-side.is-avatar {
+  border-color: #6fb3ff;
+  box-shadow: 0 0 6px rgba(111, 179, 255, 0.35);
+}
+
+.avatar-badge {
+  display: inline-block;
+  font-size: @font-xs;
+  color: #6fb3ff;
+  border: 1px solid rgba(111, 179, 255, 0.6);
+  border-radius: 3px;
+  padding: 0 4px;
   margin-top: 2px;
   font-weight: @font-weight-bold;
 }
