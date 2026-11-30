@@ -216,6 +216,8 @@ function makeStateMock(opts: { target?: EnemyInstance | null; alive?: EnemyInsta
     resourceSystems: ref<unknown[]>([]),
     aliveEnemies: { value: alive },
     enemies: { value: allEnemies },
+    // N6：胜负判定集合（无客侧宠物时恒等 enemies）
+    outcomeEnemies: { value: allEnemies },
     currentTarget: { value: target },
     hasBossEnemy: { value: opts.hasBoss ?? false },
     bossInstances: new Map(),

@@ -52,6 +52,19 @@ describe('validateIntent：对战分支', () => {
     expect(validateIntent(check({ payload: { unitId: AVATAR, kind: 'flee' } })).ok).toBe(false);
   });
 
+  it('summon 对战放行且只带 petId；缺 petId / 空串拒绝（N6 余项）', () => {
+    const ok = validateIntent(check({ payload: { unitId: AVATAR, kind: 'summon', petId: 'imp' } }));
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.data.kind).toBe('summon');
+      expect(ok.data.petId).toBe('imp');
+    }
+    const missing = validateIntent(check({ payload: { unitId: AVATAR, kind: 'summon' } }));
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.code).toBe('illegal_intent');
+    expect(validateIntent(check({ payload: { unitId: AVATAR, kind: 'summon', petId: '' } })).ok).toBe(false);
+  });
+
   it('单位归属仍是第一道门禁（伪装成别人的化身即拒）', () => {
     const r = validateIntent(check({ payload: { unitId: 'party:p9', kind: 'attack' } }));
     expect(r.ok).toBe(false);
@@ -93,6 +106,14 @@ describe('validateIntent：协作路径回归（缺省 mode 逐字不变）', ()
 
   it('surrender 在协议校验层必然被拒（房主在回合门禁前拦截，这里是漏拦时的最后防线）', () => {
     const r = validateIntent(check({ payload: { unitId: AVATAR, kind: 'surrender' } }));
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.code).toBe('illegal_intent');
+  });
+
+  it('summon 在协作模式必然被拒（客侧宠物未并入协作引擎，N6 余项口径）', () => {
+    const r = validateIntent(
+      coopCheck({ payload: { unitId: COOP, kind: 'summon', petId: 'imp' } })
+    );
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.code).toBe('illegal_intent');
   });

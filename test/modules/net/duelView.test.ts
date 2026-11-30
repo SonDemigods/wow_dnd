@@ -90,6 +90,48 @@ describe('projectDuelView', () => {
     expect(mine?.mana).toBe(0);
     expect(mine?.maxMana).toBe(0);
   });
+
+  // ==================== 宠物归类（N6 余项） ====================
+
+  it('我的宠物按 ownerPeerId 翻回 myPetUnits；别人的宠物留在对手区', () => {
+    const snap = makeSnapshot({
+      enemies: [
+        { id: MY_ID, name: '对手·阿呆', icon: 'game-icons:duel', hp: 120, maxHp: 320, alive: true },
+        { id: 'net-pet:p2', name: '小鬼·对手·阿呆', icon: 'imp', hp: 40, maxHp: 55, alive: true, pet: { ownerPeerId: 'p2' } },
+        { id: 'net-pet:p9', name: '狼·对手·别人', icon: 'wolf', hp: 30, maxHp: 30, alive: true, pet: { ownerPeerId: 'p9' } }
+      ]
+    });
+    const view = projectDuelView(snap, MY_ID);
+    expect(view.myUnits.map(u => u.id)).toEqual([MY_ID]);
+    expect(view.myPetUnits.map(p => p.id)).toEqual(['net-pet:p2']);
+    expect(view.myPetUnits[0]?.maxHp).toBe(55);
+    expect(view.opponentUnits.map(u => u.id)).toEqual(['net-pet:p9', 'player']);
+  });
+
+  it('化身已死宠物仍存活：宠物照样翻回我方（宠物不判胜负，归属照翻）', () => {
+    const snap = makeSnapshot({
+      enemies: [
+        { id: MY_ID, name: '对手·阿呆', icon: 'duel', hp: 0, maxHp: 320, alive: false },
+        { id: 'net-pet:p2', name: '小鬼', icon: 'imp', hp: 40, maxHp: 55, alive: true, pet: { ownerPeerId: 'p2' } }
+      ]
+    });
+    const view = projectDuelView(snap, MY_ID);
+    expect(view.myUnits[0]?.alive).toBe(false);
+    expect(view.myPetUnits.map(p => p.id)).toEqual(['net-pet:p2']);
+  });
+
+  it('myUnitId 无化身前缀（旧版/异常锚点）时推不出 peerId，宠物保守按对手侧渲染', () => {
+    const snap = makeSnapshot({
+      enemies: [
+        { id: 'weird_unit', name: '我', icon: 'x', hp: 5, maxHp: 5, alive: true },
+        { id: 'net-pet:p2', name: '小鬼', icon: 'imp', hp: 1, maxHp: 1, alive: true, pet: { ownerPeerId: 'p2' } }
+      ]
+    });
+    const view = projectDuelView(snap, 'weird_unit');
+    expect(view.myUnits.map(u => u.id)).toEqual(['weird_unit']);
+    expect(view.myPetUnits).toEqual([]);
+    expect(view.opponentUnits.map(u => u.id)).toEqual(['net-pet:p2', 'player']);
+  });
 });
 
 describe('classifyLogSide', () => {
@@ -101,6 +143,13 @@ describe('classifyLogSide', () => {
   it('actorId 命中我的化身算我方，其余算对手', () => {
     expect(classifyLogSide({ actorId: MY_ID }, MY_ID)).toBe('self');
     expect(classifyLogSide({ actorId: 'player' }, MY_ID)).toBe('opponent');
+  });
+
+  it('我的宠物（net-pet:同 peer）的行动算我方；别人的宠物算对手（N6 余项）', () => {
+    expect(classifyLogSide({ actorId: 'net-pet:p2' }, MY_ID)).toBe('self');
+    expect(classifyLogSide({ actorId: 'net-pet:p9' }, MY_ID)).toBe('opponent');
+    // 锚点推不出 peerId 时保守归对手
+    expect(classifyLogSide({ actorId: 'net-pet:p2' }, 'weird_unit')).toBe('opponent');
   });
 });
 

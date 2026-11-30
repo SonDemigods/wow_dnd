@@ -82,6 +82,9 @@ function makeHarness(opts: {
   const state = {
     state: ref('fighting'),
     enemies: ref([enemyInstance]),
+    // N6：胜负判定集合（无客侧宠物时恒等 enemies；本套件的 resolveCombatOutcome 是 mock，
+    // 集合内容不参与断言，仅要求判定点能取到该字段）
+    outcomeEnemies: ref([enemyInstance]),
     initiativeOrder: ref(opts.order ?? ['player', AVATAR_ID]),
     currentInitiativeIndex: ref(opts.index ?? 1),
     isRemoteEnemyUnit: vi.fn((id: string) => id === AVATAR_ID),

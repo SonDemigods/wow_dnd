@@ -156,6 +156,8 @@ function makeFixtures(opts: { enemies: EnemyInstance[]; target?: EnemyInstance |
     aliveEnemies: { value: enemies },
     // P20-020：胜负判定 resolveCombatOutcome 需要全量敌人列表
     enemies: { value: enemies },
+    // N6：胜负判定集合（无客侧宠物时恒等 enemies）
+    outcomeEnemies: { value: enemies },
     currentTarget: { value: target },
     getPositionDamageMultiplier: vi.fn(() => 1),
   } as never;

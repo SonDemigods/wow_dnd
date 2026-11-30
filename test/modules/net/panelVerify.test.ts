@@ -13,6 +13,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { computeAttributes, computeEffectiveStats, computeInitialStats } from '@/modules/character';
+import { PET_SUMMON_CONFIG } from '@/modules/combat/pets';
 import type { EquipmentItem, Stats } from '@/modules/equipment/types';
 import {
   NET_PANEL_HISTORY_TOLERANCE,
@@ -193,5 +194,149 @@ describe('net/panelVerify 面板复算', () => {
       bonusStats: { str: 5 + NET_PANEL_HISTORY_TOLERANCE, int: 3 }
     });
     expect(verifyDuelPanel(upper.snapshot, upper.build, upper.tables).ok).toBe(true);
+  });
+});
+
+// ============================================================================
+// 宠物道（N6 余项：客侧宠物并入对战，链⑤）
+//
+// classId 只参与宠物道判定（链①-④的数据表全由 `tables` 传入，与 classId 字符串
+// 无关），因此宠物夹具直接改写 `build.classId` 即可，不必重建整条数值链。
+// ============================================================================
+
+describe('net/panelVerify 宠物道（N6 余项）', () => {
+  /** 召唤职业夹具：`pet` 传 undefined 表示不带宠物字段 */
+  function makePetFixture(pet?: NetCharacterBuild['pet'], classId = 'warlock') {
+    const fixture = makeFixture();
+    fixture.build.classId = classId;
+    if (pet) fixture.build.pet = pet;
+    return fixture;
+  }
+
+  it('术士 + 合法解锁集与养成 → 放行，携带房主归一化的宠物数据（exp 归 0）', () => {
+    const { snapshot, build, tables } = makePetFixture({
+      unlockedPets: ['imp', 'voidwalker'],
+      growth: [{ petId: 'imp', bonusLevel: 2, affinity: 50 }]
+    });
+
+    const result = verifyDuelPanel(snapshot, build, tables);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.pet).toEqual({
+      owner: 'warlock',
+      unlockedPets: ['imp', 'voidwalker'],
+      growthByPetId: { imp: { exp: 0, bonusLevel: 2, affinity: 50 } }
+    });
+  });
+
+  it('不带 pet 字段 → 放行且结果无 pet（无宠物对战零影响）', () => {
+    const { snapshot, build, tables } = makePetFixture();
+
+    const result = verifyDuelPanel(snapshot, build, tables);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.pet).toBeUndefined();
+  });
+
+  it('解锁集重复去重；解锁集外的养成声明按噪声忽略（不校验区间、不拒）', () => {
+    const { snapshot, build, tables } = makePetFixture({
+      unlockedPets: ['imp', 'imp'],
+      growth: [{ petId: 'wolf', bonusLevel: 99, affinity: 9999 }]
+    });
+
+    const result = verifyDuelPanel(snapshot, build, tables);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.pet?.unlockedPets).toEqual(['imp']);
+    expect(result.pet?.growthByPetId).toEqual({});
+  });
+
+  it('非召唤职业携带宠物构建 → 拒（链⑤第一判）', () => {
+    const { snapshot, build, tables } = makePetFixture({ unlockedPets: ['imp'], growth: [] }, 'mage');
+
+    const result = verifyDuelPanel(snapshot, build, tables);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toContain('非召唤职业');
+  });
+
+  it('解锁集含跨职业宠物（术士报猎人野兽）→ 拒', () => {
+    const { snapshot, build, tables } = makePetFixture({ unlockedPets: ['wolf'], growth: [] });
+
+    const result = verifyDuelPanel(snapshot, build, tables);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toContain('跨职业');
+  });
+
+  it('养成等级超上限 / 非整数 → 拒', () => {
+    const over = makePetFixture({
+      unlockedPets: ['imp'],
+      growth: [{ petId: 'imp', bonusLevel: PET_SUMMON_CONFIG.bonusLevelCap + 1, affinity: 0 }]
+    });
+    const overResult = verifyDuelPanel(over.snapshot, over.build, over.tables);
+    expect(overResult.ok).toBe(false);
+    if (!overResult.ok) expect(overResult.reason).toContain('养成等级超出合法区间');
+
+    const fraction = makePetFixture({
+      unlockedPets: ['imp'],
+      growth: [{ petId: 'imp', bonusLevel: 1.5, affinity: 0 }]
+    });
+    expect(verifyDuelPanel(fraction.snapshot, fraction.build, fraction.tables).ok).toBe(false);
+  });
+
+  it('亲密度越界（负值 / 超上限）→ 拒', () => {
+    const negative = makePetFixture({
+      unlockedPets: ['imp'],
+      growth: [{ petId: 'imp', bonusLevel: 0, affinity: -1 }]
+    });
+    const negResult = verifyDuelPanel(negative.snapshot, negative.build, negative.tables);
+    expect(negResult.ok).toBe(false);
+    if (!negResult.ok) expect(negResult.reason).toContain('亲密度超出合法区间');
+
+    const overMax = makePetFixture({
+      unlockedPets: ['imp'],
+      growth: [{ petId: 'imp', bonusLevel: 0, affinity: PET_SUMMON_CONFIG.affinityMax + 1 }]
+    });
+    expect(verifyDuelPanel(overMax.snapshot, overMax.build, overMax.tables).ok).toBe(false);
+  });
+
+  it('养成区间两端（0 与 bonusLevelCap）→ 放行', () => {
+    const lower = makePetFixture({
+      unlockedPets: ['imp'],
+      growth: [{ petId: 'imp', bonusLevel: 0, affinity: PET_SUMMON_CONFIG.affinityMin }]
+    });
+    expect(verifyDuelPanel(lower.snapshot, lower.build, lower.tables).ok).toBe(true);
+
+    const upper = makePetFixture({
+      unlockedPets: ['imp'],
+      growth: [
+        {
+          petId: 'imp',
+          bonusLevel: PET_SUMMON_CONFIG.bonusLevelCap,
+          affinity: PET_SUMMON_CONFIG.affinityMax
+        }
+      ]
+    });
+    const upperResult = verifyDuelPanel(upper.snapshot, upper.build, upper.tables);
+    expect(upperResult.ok).toBe(true);
+    if (!upperResult.ok) return;
+    expect(upperResult.pet?.growthByPetId.imp.bonusLevel).toBe(PET_SUMMON_CONFIG.bonusLevelCap);
+  });
+
+  it('猎人职业口径：猎人野兽放行、术士恶魔拒', () => {
+    const hunter = makePetFixture({ unlockedPets: ['wolf'], growth: [] }, 'hunter');
+    const hunterResult = verifyDuelPanel(hunter.snapshot, hunter.build, hunter.tables);
+    expect(hunterResult.ok).toBe(true);
+    if (!hunterResult.ok) return;
+    expect(hunterResult.pet?.owner).toBe('hunter');
+
+    const mixed = makePetFixture({ unlockedPets: ['wolf', 'imp'] }, 'hunter');
+    expect(verifyDuelPanel(mixed.snapshot, mixed.build, mixed.tables).ok).toBe(false);
   });
 });

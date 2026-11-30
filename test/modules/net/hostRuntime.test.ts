@@ -96,16 +96,24 @@ const combatView = reactive({
   isRemoteEnemyUnit: vi.fn(() => false),
   applyRemoteEnemyAction: vi.fn(() => ({ success: true, message: '' })),
   defendForRemoteEnemyTimeout: vi.fn(),
-  isRemoteEnemyAlive: vi.fn(() => true)
+  isRemoteEnemyAlive: vi.fn(() => true),
+  // N6 余项：客侧宠物注册表与召唤入口（协作 / 无宠物对战用例全部为空或未被调用）
+  remotePetUnits: [] as Array<{ enemyId: string; peerId: string }>,
+  clearRemotePets: vi.fn(),
+  findRemotePetUnitByPeer: vi.fn((): { enemyId: string; peerId: string } | undefined => undefined),
+  getRemotePetResummonCooldown: vi.fn(() => 0),
+  summonRemotePet: vi.fn(() => ({ success: true, message: '召唤成功' })),
+  finishRemoteEnemyTurn: vi.fn(() => ({ success: true, message: '' }))
 });
 
 const characterView = reactive({ hp: 90, maxHp: 100, mana: 30, maxMana: 50, level: 20 });
-const enemyStoreView = { registerEnemyInstance: vi.fn(() => true) };
+const enemyStoreView = { registerEnemyInstance: vi.fn(() => true), deleteEnemy: vi.fn() };
 
 // N6 面板复算的数据装配替身：种族/职业表与装备模板批查（复算公式本体的单测在 panelVerify.test）
 const baseView = reactive({
   races: [{ id: 'human', bonus: {} }],
-  classes: [{ id: 'mage', bonus: {}, primaryStat: 'int' }]
+  // warlock 供宠物用例的召唤职业判定（其余用例的 mage 路径不受多余表项影响）
+  classes: [{ id: 'mage', bonus: {}, primaryStat: 'int' }, { id: 'warlock', bonus: {}, primaryStat: 'int' }]
 });
 const equipmentDbView = { getAllEquipmentTemplates: vi.fn(async () => []) };
 /** 面板复算器替身：默认放行并透传声明值（复算数值本身另有专测），用例可改判拒/改判数值 */
@@ -129,7 +137,37 @@ vi.mock('@/modules/equipment', () => ({
     getAllEquipmentTemplates: () => equipmentDbView.getAllEquipmentTemplates()
   }
 }));
-vi.mock('@/modules/character/talents', () => ({ getTalentStatBonuses: () => ({}) }));
+vi.mock('@/modules/character/talents', () => ({
+  getTalentStatBonuses: () => ({}),
+  // N6 余项：宠物天赋倍率复算的替身（复算链本体在 talents 侧，本文件只喂一个非零倍率）
+  calculateTalentEffects: () => ({ petDamageMultiplier: 0.25 })
+}));
+// N6 余项：宠物纯函数替身（最小实例形状只覆盖敌人实例构造器读取的字段；
+// 数值公式与召唤生命周期的本体在 combat/pets 侧既有套件钉死，不在这里重复）
+vi.mock('@/modules/combat/pets', () => ({
+  createPetInstance: (petType: string, level: number) => ({
+    instanceId: `pet-${petType}-${level}`,
+    petId: petType,
+    name: `宠物·${petType}`,
+    level,
+    hp: 66,
+    maxHp: 66,
+    damage: 12,
+    defense: 5,
+    speed: 9,
+    stats: { str: 10, dex: 12, con: 10, int: 8, wis: 8, cha: 6 },
+    skills: [],
+    aiBehavior: 'aggressive',
+    durationRemaining: 0,
+    skillCooldowns: {},
+    owner: 'warlock',
+    effects: { effects: [] }
+  }),
+  getPetDefinition: () => ({ icon: 'game-icons:imp' }),
+  getPetDamageType: () => 'magical',
+  calculatePetOwnerAttackBonus: () => 20,
+  calculatePetCritChance: () => 10
+}));
 vi.mock('@/modules/net/panelVerify', () => ({
   NET_PANEL_HISTORY_TOLERANCE: 30,
   NET_PANEL_TOLERANCE_RATIO: 0.01,
@@ -151,6 +189,19 @@ const HOST_NICK = '房主';
 /** 房主侧房间心跳之外的定时器基线（回环链路无定时器，故销毁后为 0） */
 const TURN_TIMEOUT_MS = 1000;
 
+/** 对手构建数据基准（beforeEach 用它复位 build；宠物用例基于它改写召唤职业形状） */
+const PEER_BUILD_BASE: NonNullable<NetCharacterSnapshot['build']> = {
+  raceId: 'human',
+  classId: 'mage',
+  level: 12,
+  potionStats: { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 },
+  allocatedStats: { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 },
+  bonusStats: {},
+  equipmentSlots: [],
+  mountChoices: [null, null],
+  talentAllocations: {}
+};
+
 const PEER_CHARACTER: NetCharacterSnapshot = {
   name: '队友',
   level: 12,
@@ -169,17 +220,7 @@ const PEER_CHARACTER: NetCharacterSnapshot = {
   },
   skillIds: ['skill-fireball'],
   // N6：对战开局要过面板复算；复算器在本文件被替身接管，build 内容只需形状合法
-  build: {
-    raceId: 'human',
-    classId: 'mage',
-    level: 12,
-    potionStats: { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 },
-    allocatedStats: { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 },
-    bonusStats: {},
-    equipmentSlots: [],
-    mountChoices: [null, null],
-    talentAllocations: {}
-  }
+  build: PEER_BUILD_BASE
 };
 
 /** 构造战斗日志 */
@@ -376,6 +417,18 @@ beforeEach(() => {
   combatView.combatLoot = [{ itemId: 'item-1', itemName: '狼牙', amount: 2 }];
   characterView.hp = 90;
   combatView.remoteEnemyUnits = [];
+  // N6 余项：build 基准复位（宠物用例会就地改写召唤职业形状，不得跨用例残留）
+  PEER_CHARACTER.build = { ...PEER_BUILD_BASE };
+  combatView.remotePetUnits = [];
+  combatView.clearRemotePets.mockReset();
+  combatView.findRemotePetUnitByPeer.mockReset();
+  combatView.findRemotePetUnitByPeer.mockImplementation(() => undefined);
+  combatView.getRemotePetResummonCooldown.mockReset();
+  combatView.getRemotePetResummonCooldown.mockImplementation(() => 0);
+  combatView.summonRemotePet.mockReset();
+  combatView.summonRemotePet.mockImplementation(() => ({ success: true, message: '召唤成功' }));
+  combatView.finishRemoteEnemyTurn.mockReset();
+  combatView.finishRemoteEnemyTurn.mockImplementation(() => ({ success: true, message: '' }));
 
   combatView.setPartyUnits.mockReset();
   combatView.setPartyUnits.mockImplementation((units: CombatPartyUnit[]) => {
@@ -1494,5 +1547,219 @@ describe('net/hostRuntime 对战（N5）', () => {
 
     expect(combatView.setRemoteEnemyUnits).toHaveBeenCalledTimes(1);
     expect(combatView.remoteEnemyUnits).toEqual([]);
+    // N6 余项：宠物注册表/冷却同批收口
+    expect(combatView.clearRemotePets).toHaveBeenCalled();
+  });
+});
+
+// ============================================================================
+// 客侧宠物召唤（N6 余项：客侧宠物并入房主引擎）
+// ============================================================================
+
+/** 客侧宠物的敌人单位 ID（与 hostRuntime.petUnitId 同一单源口径） */
+const PET_UNIT = `net-pet:${PEER_ID}`;
+
+describe('net/hostRuntime 客侧宠物召唤（N6 余项）', () => {
+  /** 对战房夹具 + 战绩落库 spy（与 N5 组同一套路，describe 作用域独立故就地重建） */
+  async function createDuelHarness() {
+    const harness = await createHostHarness({}, 'pvp');
+    const recordSpy = vi
+      .spyOn(useLogStore(), 'addLogEntry')
+      .mockImplementation(() => Promise.resolve());
+    return { ...harness, recordSpy };
+  }
+
+  /**
+   * 武装术士宠物对局：声明构建带宠物 + 复算器输出第五道归一化数据
+   *
+   * 必须在 `createDuelHarness` **之前**调用——hello 报文在夹具内即序列化，
+   * 夹具建好之后再改 `PEER_CHARACTER.build` 就来不及了。
+   */
+  function armWarlockPet(): void {
+    PEER_CHARACTER.build = {
+      ...PEER_BUILD_BASE,
+      classId: 'warlock',
+      pet: { unlockedPets: ['imp'], growth: [{ petId: 'imp', bonusLevel: 2, affinity: 50 }] }
+    };
+    panelVerifyView.verifyDuelPanel.mockImplementation(
+      (snapshot: { stats: unknown; attributes: unknown }) => ({
+        ok: true as const,
+        stats: snapshot.stats,
+        attributes: snapshot.attributes,
+        pet: {
+          owner: 'warlock',
+          unlockedPets: ['imp'],
+          growthByPetId: { imp: { exp: 0, bonusLevel: 2, affinity: 50 } }
+        }
+      })
+    );
+  }
+
+  /** 开局进入「轮到化身」态（召唤门禁的回合归属前提） */
+  async function duelToFoeTurn(runtime: ReturnType<typeof createNetHostRuntime>): Promise<void> {
+    await runtime.startDuel();
+    combatView.currentTurnUnitId = AVATAR_UNIT;
+    eventBus.emit(GameEvents.NET_ENEMY_TURN, { unitId: AVATAR_UNIT });
+  }
+
+  it('召唤成立链：现场实例化（等级=主人+养成）→ 注册敌人实例 → 引擎落地 → 收回合', async () => {
+    armWarlockPet();
+    const { sendUp, lastOf } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    expect(await runtime.startDuel()).toEqual({ ok: true });
+    // 开局即整体重置宠物状态（上一局残影不带入）
+    expect(combatView.clearRemotePets).toHaveBeenCalled();
+    combatView.currentTurnUnitId = AVATAR_UNIT;
+    eventBus.emit(GameEvents.NET_ENEMY_TURN, { unitId: AVATAR_UNIT });
+
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'summon', petId: 'imp' } as never);
+
+    // 化身先注册、宠物随后：第二个注册实例就是宠物实体
+    const petEnemy = enemyStoreView.registerEnemyInstance.mock.calls[1]?.[0];
+    expect(petEnemy).toMatchObject({
+      id: PET_UNIT,
+      name: '宠物·imp·对手·队友',
+      dataId: '',
+      icon: 'game-icons:imp',
+      level: 14, // 主人 12 + 养成 bonusLevel 2（召唤时现场推导，不预建）
+      hp: 66,
+      maxHp: 66,
+      expReward: 0,
+      goldReward: 0,
+      skillPool: [],
+      dodgeChance: 0,
+      attackType: 'magical',
+      critChance: 10
+    });
+    expect(combatView.summonRemotePet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        enemyId: PET_UNIT,
+        peerId: PEER_ID,
+        avatarEnemyId: AVATAR_UNIT,
+        petId: 'imp',
+        owner: 'warlock',
+        attackBonus: 20,
+        damageType: 'magical',
+        petDamageMultiplier: 0.25
+      })
+    );
+    // 召唤占回合：收掉化身回合（判定+推进），且不再挂超时代打
+    expect(combatView.finishRemoteEnemyTurn).toHaveBeenCalledWith(AVATAR_UNIT);
+    expect(lastOf('intent_reject')).toBeUndefined();
+    vi.advanceTimersByTime(10_000);
+    expect(combatView.defendForRemoteEnemyTimeout).not.toHaveBeenCalled();
+    // 幂等令牌已清：同一回合的第二条意图按 not_your_turn 拒（召唤就是本回合的行动）
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'defend' });
+    expect(lastOf('intent_reject')?.payload.code).toBe('not_your_turn');
+  });
+
+  it('门禁②petId 不在解锁集：illegal_intent 且回合保留（可改走防御）', async () => {
+    armWarlockPet();
+    const { sendUp, lastOf } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await duelToFoeTurn(runtime);
+
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'summon', petId: 'voidwalker' } as never);
+
+    expect(lastOf('intent_reject')?.payload.code).toBe('illegal_intent');
+    expect(combatView.summonRemotePet).not.toHaveBeenCalled();
+    // 注册数不变：门禁在实例化之前，非法召唤连敌库都不该碰
+    expect(enemyStoreView.registerEnemyInstance).toHaveBeenCalledTimes(1);
+    // 合法拒绝保留回合：防御仍能正常受理（对比普意图「先消费回合再执行」的差异点）
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'defend' });
+    expect(combatView.applyRemoteEnemyAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('门禁③已有存活宠物：拒且不动引擎', async () => {
+    armWarlockPet();
+    combatView.findRemotePetUnitByPeer.mockImplementation(() => ({ enemyId: PET_UNIT, peerId: PEER_ID }));
+    const { sendUp, lastOf } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await duelToFoeTurn(runtime);
+
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'summon', petId: 'imp' } as never);
+
+    expect(lastOf('intent_reject')?.payload.code).toBe('illegal_intent');
+    expect(combatView.summonRemotePet).not.toHaveBeenCalled();
+    expect(combatView.finishRemoteEnemyTurn).not.toHaveBeenCalled();
+  });
+
+  it('门禁④重召冷却未清：拒且回合保留', async () => {
+    armWarlockPet();
+    combatView.getRemotePetResummonCooldown.mockImplementation(() => 2);
+    const { sendUp, lastOf } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await duelToFoeTurn(runtime);
+
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'summon', petId: 'imp' } as never);
+
+    expect(lastOf('intent_reject')?.payload.code).toBe('illegal_intent');
+    expect(combatView.summonRemotePet).not.toHaveBeenCalled();
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'attack' });
+    expect(combatView.applyRemoteEnemyAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('门禁①非召唤职业（无宠物上下文）：summon 直接拒', async () => {
+    // 不调 armWarlockPet：默认 mage 构建、复算器不带 pet 通道
+    const { sendUp, lastOf } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await duelToFoeTurn(runtime);
+
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'summon', petId: 'imp' } as never);
+
+    expect(lastOf('intent_reject')?.payload.code).toBe('illegal_intent');
+    expect(enemyStoreView.registerEnemyInstance).toHaveBeenCalledTimes(1);
+  });
+
+  it('引擎拒绝落地：回滚刚注册的宠物实例，不给敌库留幽灵', async () => {
+    armWarlockPet();
+    combatView.summonRemotePet.mockImplementation(() => ({ success: false, message: '当前不在战斗中' }));
+    const { sendUp, lastOf } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await duelToFoeTurn(runtime);
+
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'summon', petId: 'imp' } as never);
+
+    expect(enemyStoreView.deleteEnemy).toHaveBeenCalledWith(PET_UNIT);
+    expect(lastOf('intent_reject')?.payload.code).toBe('illegal_intent');
+    expect(combatView.finishRemoteEnemyTurn).not.toHaveBeenCalled();
+  });
+
+  it('对局收场清空宠物注册表与冷却（离局不留残影）', async () => {
+    armWarlockPet();
+    const { sendUp } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await duelToFoeTurn(runtime);
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'summon', petId: 'imp' } as never);
+    expect(combatView.summonRemotePet).toHaveBeenCalledTimes(1);
+    combatView.clearRemotePets.mockClear();
+
+    combatView.combatResult = 'victory';
+    eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result: 'victory' });
+
+    expect(combatView.clearRemotePets).toHaveBeenCalledTimes(1);
+  });
+
+  it('快照投影：宠物条目带 ownerPeerId，化身仍走 mana/level 通道（客侧归类锚点）', async () => {
+    armWarlockPet();
+    const { lastOf } = await createDuelHarness();
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+    combatView.remotePetUnits = [{ enemyId: PET_UNIT, peerId: PEER_ID }];
+    combatView.enemies = [
+      { id: AVATAR_UNIT, name: '对手·队友', icon: 'game-icons:duel', hp: 40, maxHp: 60 },
+      { id: PET_UNIT, name: '小鬼·对手·队友', icon: 'game-icons:imp', hp: 30, maxHp: 66 }
+    ] as never;
+
+    // 迟入追平同款单点补发：直接拿到当前帧快照
+    eventBus.emit(GameEvents.NET_PEER_CONNECTED, { peerId: PEER_ID });
+
+    const snap = lastOf('combat_snapshot');
+    const petState = snap?.payload.enemies.find(entry => entry.id === PET_UNIT);
+    expect(petState?.pet).toEqual({ ownerPeerId: PEER_ID });
+    expect(petState?.alive).toBe(true);
+    const avatarState = snap?.payload.enemies.find(entry => entry.id === AVATAR_UNIT);
+    expect(avatarState?.mana).toBeDefined();
+    expect(avatarState?.pet).toBeUndefined();
   });
 });

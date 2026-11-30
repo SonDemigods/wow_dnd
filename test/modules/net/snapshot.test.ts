@@ -63,9 +63,21 @@ const equipmentView = {
   } as Record<string, { item: { id: string }; equippedAt: number } | null>
 };
 
+/** 宠物 Store 替身：只暴露 `collectPetBuild` 读取的两个位（解锁集与养成表） */
+const petView = {
+  state: { unlockedPets: [] as string[] },
+  growth: {} as Record<string, { bonusLevel: number; affinity: number }>
+};
+
 vi.mock('@/modules/character', () => ({ useCharacterStore: () => characterView }));
 vi.mock('@/modules/skill', () => ({ useSkillStore: () => skillView }));
 vi.mock('@/modules/equipment', () => ({ useEquipmentStore: () => equipmentView }));
+// N6 余项：召唤职业判定用最小替身（职业归属本体在 pets 模块自己的套件钉死）
+vi.mock('@/modules/combat/pets', () => ({
+  usePetStore: () => petView,
+  getPetOwnerByClassId: (classId: string) =>
+    classId === 'warlock' || classId === 'hunter' ? classId : null
+}));
 
 beforeEach(() => {
   setActivePinia(createTestPinia());
@@ -86,6 +98,8 @@ beforeEach(() => {
     head: null,
     chest: null
   };
+  petView.state.unlockedPets = [];
+  petView.growth = {};
 });
 
 describe('net/snapshot 可上报技能', () => {
@@ -183,5 +197,41 @@ describe('net/snapshot 原始构建数据（N6 面板复算输入）', () => {
 
     expect(snapshot).not.toBeNull();
     expect(snapshot && 'build' in snapshot ? snapshot.build : undefined).toBeUndefined();
+  });
+});
+
+describe('net/snapshot 宠物构建数据（N6 余项）', () => {
+  it('非召唤职业即使解锁表有脏数据也不带 pet 字段', () => {
+    petView.state.unlockedPets = ['imp'];
+
+    const build = collectCharacterBuild();
+
+    expect(build).toBeDefined();
+    expect(build && 'pet' in build ? build.pet : undefined).toBeUndefined();
+  });
+
+  it('召唤职业无解锁 → 省略 pet 字段（房主据此判无宠物）', () => {
+    (characterView.character as Record<string, unknown>).classId = 'warlock';
+
+    const build = collectCharacterBuild();
+
+    expect(build).toBeDefined();
+    expect(build && 'pet' in build ? build.pet : undefined).toBeUndefined();
+  });
+
+  it('解锁集逐个装配养成，表外宠物按零养成补齐（房主侧区间校验兜底）', () => {
+    (characterView.character as Record<string, unknown>).classId = 'warlock';
+    petView.state.unlockedPets = ['imp', 'voidwalker'];
+    petView.growth = { imp: { bonusLevel: 2, affinity: 55 } };
+
+    const build = collectCharacterBuild();
+
+    expect(build?.pet).toEqual({
+      unlockedPets: ['imp', 'voidwalker'],
+      growth: [
+        { petId: 'imp', bonusLevel: 2, affinity: 55 },
+        { petId: 'voidwalker', bonusLevel: 0, affinity: 0 }
+      ]
+    });
   });
 });

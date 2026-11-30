@@ -105,7 +105,7 @@ describe('镜像对战视角', () => {
     const mirror = useNetMirrorStore();
     mirror.applySnapshot(snapshot({ turnOwner: 'player' }));
     expect(mirror.isDuel).toBe(false);
-    expect(mirror.view).toEqual({ myUnits: [], opponentUnits: [] });
+    expect(mirror.view).toEqual({ myUnits: [], opponentUnits: [], myPetUnits: [] });
     expect(mirror.members.length).toBe(1);
   });
 

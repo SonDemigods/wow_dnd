@@ -183,6 +183,8 @@ function makeStateMock(opts: { target?: EnemyInstance | null; alive?: EnemyInsta
     resourceSystems: ref<unknown[]>([]),
     aliveEnemies: { value: alive },
     enemies: { value: allEnemies },
+    // N6：胜负判定集合（无客侧宠物时恒等 enemies）
+    outcomeEnemies: { value: allEnemies },
     currentTarget: { value: target },
     // P17-022 / P21-004：站位倍率（mock 默认返回 1 = 无衰减，规则本体在 useCombatState.test.ts 覆盖）
     getPositionDamageMultiplier: vi.fn(() => 1),

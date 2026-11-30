@@ -135,6 +135,9 @@ function makeStateMock() {
   mock.aliveEnemies = computed(() =>
     (mock.enemies as { value: EnemyInstance[] }).value.filter(e => e.hp > 0)
   );
+  // N6：outcomeEnemies 与真实 store 同源（胜负判定集合，无客侧宠物时恒等 enemies）。
+  // 同样用惰性 computed 读取 mock.enemies，用例覆盖 state.enemies 后自动跟随。
+  mock.outcomeEnemies = computed(() => (mock.enemies as { value: EnemyInstance[] }).value);
   return mock as never;
 }
 
