@@ -96,7 +96,7 @@ export const useNetMirrorStore = defineStore('netMirror', () => {
    */
   const view = computed<NetDuelView>(() => {
     const snap = snapshot.value;
-    if (!isDuel.value || !snap) return { myUnits: [], opponentUnits: [] };
+    if (!isDuel.value || !snap) return { myUnits: [], opponentUnits: [], myPetUnits: [] };
     return projectDuelView(snap, myUnitId.value);
   });
   /** 对战日志（侧向判定 + 代名词映射后的显示形态） */

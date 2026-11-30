@@ -412,7 +412,7 @@ export function usePlayerAction(
       // P20-020：胜负判定收口到 resolveCombatOutcome（defeat 优先）。
       // 原实现只看 aliveEnemies，玩家在己方回合被 reflect_damage / counter_stance
       // 打到 0 时不会判负，只能等敌方回合才结算
-      const outcome = resolveCombatOutcome(state.enemies.value, ctx.character.hp);
+      const outcome = resolveCombatOutcome(state.outcomeEnemies.value, ctx.character.hp);
       if (outcome) {
         endCombat(outcome);
       } else {

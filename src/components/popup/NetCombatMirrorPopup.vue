@@ -28,6 +28,19 @@
               <span class="rm-bar-text">{{ unit.mana }} / {{ unit.maxMana }}</span>
             </div>
           </li>
+          <!-- 我的宠物（N6 余项）：房主引擎里的敌方侧实体，按归属翻回我方渲染 -->
+          <li v-for="pet in ourPets" :key="pet.id" class="rm-unit">
+            <div class="rm-unit-head">
+              <span class="rm-unit-name">{{ pet.name }}</span>
+              <span class="rm-badge">宠物</span>
+              <span v-if="mirror.snapshot?.turnOwner === pet.id" class="rm-badge rm-badge-turn">行动中</span>
+              <span v-if="!pet.alive" class="rm-badge rm-badge-dead">阵亡</span>
+            </div>
+            <div class="rm-bar">
+              <div class="rm-bar-fill hp" :style="{ width: percent(pet.hp, pet.maxHp) }"></div>
+              <span class="rm-bar-text">{{ pet.hp }} / {{ pet.maxHp }}</span>
+            </div>
+          </li>
         </ul>
       </div>
 
@@ -65,6 +78,13 @@
         </button>
         <button class="popup-footer-btn" @click="onDefend">防御</button>
         <button class="popup-footer-btn" @click="onSkip">跳过</button>
+        <!-- 召唤宠物（N6 余项）：占本回合行动；冷却/门禁由房主裁决，被拒回合保留 -->
+        <template v-if="canSummon">
+          <select v-if="summonablePets.length > 1" v-model="summonPetId" class="rm-select">
+            <option v-for="pet in summonablePets" :key="pet.id" :value="pet.id">{{ pet.name }}</option>
+          </select>
+          <button class="popup-footer-btn" @click="onSummon">召唤宠物</button>
+        </template>
       </div>
       <p v-else-if="!mirror.settlement && !mirror.duelResult && !mirror.isFinished" class="rm-wait">
         {{ waitingLabel }}
@@ -137,13 +157,17 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import BasePopup from '../common/BasePopup.vue';
 import { useSkillStore } from '@/modules/skill';
-import { duelOutcomeTitle, getActiveGuestRuntime, toDuelLogView, useNetMirrorStore } from '@/modules/net';
+import { useCharacterStore } from '@/modules/character';
+import { getPetOwnerByClassId, usePetStore } from '@/modules/combat/pets';
+import { duelOutcomeTitle, getActiveGuestRuntime, NET_PET_UNIT_PREFIX, toDuelLogView, useNetMirrorStore } from '@/modules/net';
 
 defineProps<{ visible: boolean }>();
 defineEmits<{ (e: 'close'): void }>();
 
 const mirror = useNetMirrorStore();
 const skillStore = useSkillStore();
+const characterStore = useCharacterStore();
+const petStore = usePetStore();
 
 const targetId = ref('');
 const selectedSkillId = ref('');
@@ -168,6 +192,32 @@ const ourSkills = computed(() => {
 
 /** 我方单位：对战走视角翻转投影（自己是玩家侧），协作走成员表 */
 const ourUnits = computed(() => (mirror.isDuel ? mirror.view.myUnits : mirror.members));
+/** 我的宠物卡（N6 余项：投影把我的宠物翻回我方；协作恒为空） */
+const ourPets = computed(() => (mirror.isDuel ? mirror.view.myPetUnits : []));
+/**
+ * 本机已解锁宠物（召唤候选，N6 余项）
+ *
+ * 数据源是本机 petStore（解锁集在入房快照里已按第五道送房主校验过，这里只做展示）；
+ * 非召唤职业恒为空数组，召唤入口随之整体隐藏。
+ */
+const summonablePets = computed(() => {
+  if (!mirror.isDuel) return [];
+  if (!getPetOwnerByClassId(characterStore.character?.classId ?? '')) return [];
+  return petStore.unlockedPets;
+});
+/**
+ * 召唤入口显隐：有解锁宠物且场上无存活宠物（外层行动条已限定我方回合）
+ *
+ * v1 简化：阵亡后的重召冷却由房主单点裁决——冷却未到时点召唤会被
+ * `intent_reject` 显式回执（回合保留，可改走防御/普攻），本机不再镜像一份冷却。
+ */
+const canSummon = computed(() => summonablePets.value.length > 0 && ourPets.value.length === 0);
+const summonPetId = ref('');
+function onSummon(): void {
+  const petId = summonPetId.value || summonablePets.value[0]?.id;
+  if (!petId) return;
+  getActiveGuestRuntime()?.summon(petId);
+}
 /** 对手单位（协作即敌人列表） */
 const foeUnits = computed(() => (mirror.isDuel ? mirror.view.opponentUnits : mirror.enemies));
 /** 是否需要选目标：对战只有一个可达目标，由房主侧单点决定，本机不必选 */
@@ -202,6 +252,12 @@ const waitingLabel = computed(() => {
   if (owner.startsWith('party:')) {
     const member = mirror.members.find(unit => unit.id === owner);
     return `等待 ${member?.name ?? '队友'} 行动…`;
+  }
+  // N6 余项：宠物顺位由房主引擎代走（不等网络意图），按归属给出中立的等待文案
+  if (owner.startsWith(NET_PET_UNIT_PREFIX)) {
+    return mirror.view.myPetUnits.some(pet => pet.id === owner)
+      ? '我的宠物行动中…'
+      : '对手的宠物行动中…';
   }
   return '等待敌方行动…';
 });

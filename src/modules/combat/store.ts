@@ -16,7 +16,7 @@
 import { defineStore } from 'pinia';
 // P20-002：形态只读视图的计算属性
 import { computed } from 'vue';
-import type { CombatAction, CombatActionResult, CombatResult, SkipTurnResult } from './types';
+import type { CombatAction, CombatActionResult, CombatRemotePetUnit, CombatResult, SkipTurnResult } from './types';
 import type { EnemyInstance } from '@/modules/enemy';
 // P20-014：胜利结算的来源分流（机制召唤物折算奖励 / 不计任务进度）
 import { calculateVictoryRewards, isMechanicSummon } from '@/modules/enemy';
@@ -42,6 +42,8 @@ import { usePlayerAction } from './composables/usePlayerAction';
 // N1：联机队友行动执行层
 import { useRemotePartyAction } from './composables/useRemotePartyAction';
 import { useRemoteEnemyAction } from './composables/useRemoteEnemyAction';
+// N6：客侧宠物（PvP）行动执行层
+import { useRemotePetAction } from './composables/useRemotePetAction';
 import { usePassiveSkills } from './composables/usePassiveSkills';
 import { usePetAction, type PetSummonResult } from './composables/usePetAction';
 import { useSetBonusHooks } from './composables/useSetBonusHooks';
@@ -83,6 +85,10 @@ export const useCombatStore = defineStore('combat', () => {
   // N5：远控敌方单位（PvP 对手化身）回合执行器的延迟绑定容器，手法同上：
   // useInitiative 轮到该单位时把回合交给执行层，执行层再用 advanceToNextUnit 推进。
   const remoteEnemyHolder: { current: { runUnitTurn: (enemyId: string) => void } | null } = { current: null };
+
+  // N6：客侧宠物回合执行器的延迟绑定容器（runUnitTurn 之外还带轮头 tickUnits），
+  // 延迟绑定手法同上；执行器需要本层的 advance / remove 入口，互相引用。
+  const remotePetHolder: { current: { runUnitTurn: (enemyId: string) => void; tickUnits: () => void } | null } = { current: null };
 
   // 1. 状态层（ref/conputed/生命周期）
   const state = useCombatState(ctx);
@@ -406,7 +412,7 @@ export const useCombatStore = defineStore('combat', () => {
   // 7. 先攻/调度层（依赖 endCombat）
   // P16-002 修复：注入 setBonusHooks，否则 on_turn_start（回合开始回资源）与
   // DOT/宠物击杀路径上的套装触发效果全部静默失效
-  const initiative = useInitiative(state, log, ctx, enemy, boss, endCombat, passive, pet, setBonusHooks, remotePartyHolder, remoteEnemyHolder);
+  const initiative = useInitiative(state, log, ctx, enemy, boss, endCombat, passive, pet, setBonusHooks, remotePartyHolder, remoteEnemyHolder, remotePetHolder);
 
   // P2-35 修复：initiative 已就位，绑定到 initiativeHolder 供 bossCtx.rebuildInitiativeOrder 使用
   initiativeHolder.current = initiative;
@@ -436,6 +442,48 @@ export const useCombatStore = defineStore('combat', () => {
     (enemyId: string) => initiative.removeUnitFromOrderAndAdvance(enemyId)
   );
   remoteEnemyHolder.current = remoteEnemy;
+
+  // N6：客侧宠物行动执行层（房主侧）。`remotePetUnits` 为空时本层没有任何调用方
+  // （先攻序里不会出现宠物顺位、轮头 tick 空转），单人 / 协作 / 无宠物对战零开销。
+  const remotePet = useRemotePetAction(
+    state,
+    log,
+    ctx,
+    enemy,
+    endCombat,
+    () => initiative.advanceToNextUnit(),
+    (enemyId: string) => initiative.removeUnitFromOrderAndAdvance(enemyId),
+    (enemyId: string) => initiative.removeUnitFromOrderOnly(enemyId)
+  );
+  remotePetHolder.current = remotePet;
+
+  /**
+   * 客侧宠物召唤落地（N6，net 房主运行时的唯一引擎入口）
+   *
+   * 门禁（回合归属 / 无存活宠物 / 重召冷却 / petId 白名单）由 net 侧按**已验证面板**
+   * 裁决；本函数只负责引擎侧落地：宠物敌人实例入列 → 注册表注入 → 播报 →
+   * 重建先攻（与 Boss 召唤小怪同一「战斗中加入敌人 + 重建先攻」先例，
+   * `buildInitiativeOrder` 的已行动前缀保留机制保证召唤者本回合不重复行动）。
+   *
+   * 宠物敌人实例由调用方先行 `enemyStore.registerEnemyInstance` 注册（与对战化身
+   * 同一注册路径），这里只做「存在且未入列」的一致性校验。
+   */
+  function summonRemotePet(unit: CombatRemotePetUnit): { success: boolean; message: string } {
+    if (state.state.value !== 'fighting') return { success: false, message: '当前不在战斗中' };
+    if (!ctx.enemy.getEnemyById(unit.enemyId)) return { success: false, message: '宠物实例未注册' };
+    if (state.enemyIds.value.includes(unit.enemyId)) return { success: false, message: '该宠物已在场' };
+    if (state.findRemotePetUnitByPeer(unit.peerId)) return { success: false, message: '该玩家已有存活宠物' };
+    state.enemyIds.value.push(unit.enemyId);
+    state.addRemotePetUnit(unit);
+    const avatarName = ctx.enemy.getEnemyById(unit.avatarEnemyId)?.name ?? '对手';
+    log.addCombatLog({
+      actorType: 'system', actorId: 'system', actorName: '系统',
+      eventType: 'combat_event', isCrit: false, isDodge: false,
+      message: `${avatarName} 召唤了 ${unit.instance.name}`,
+    });
+    initiative.buildInitiativeOrder();
+    return { success: true, message: `召唤了 ${unit.instance.name}` };
+  }
 
   // P14-001 修复：玩家行动重入锁，防止 await 期间快速双击导致双倍消耗/伤害
   // P15-003 修复：skipTurn / summonPet / dismissPet 同样持有此锁，避免 await 窗口内二次结束回合
@@ -1118,6 +1166,23 @@ export const useCombatStore = defineStore('combat', () => {
     defendForRemoteEnemyTimeout: remoteEnemy.defendForTimeout,
     /** 远控单位是否存活（net 快照同步 alive 标记用） */
     isRemoteEnemyAlive: remoteEnemy.isRemoteEnemyAlive,
+    /** 结束远控单位当前回合（召唤占回合等「行动已另行落地、只差收回合」的场景） */
+    finishRemoteEnemyTurn: remoteEnemy.finishUnitTurn,
+    // N6：客侧宠物（PvP）注册表与召唤入口
+    // 空集合即「无客侧宠物」，先攻序宠物分支 / 轮头 tick / 胜负口径的宠物分流都由它把关
+    remotePetUnits: state.remotePetUnits,
+    /** 整体替换 / 清空宠物记录（开局重置与离房清理，召唤走 summonRemotePet） */
+    setRemotePetUnits: state.setRemotePetUnits,
+    /** 清空宠物注册表与重召冷却（离房 / dispose；敌人实例随 cleanup 回收） */
+    clearRemotePets: state.clearRemotePets,
+    isRemotePetUnit: state.isRemotePetUnit,
+    findRemotePetUnit: state.findRemotePetUnit,
+    /** 某位客侧玩家当前存活的宠物（召唤门禁与快照投影用，v1 一人至多一只） */
+    findRemotePetUnitByPeer: state.findRemotePetUnitByPeer,
+    /** 某位客侧玩家的重召冷却剩余回合（召唤门禁第四连：阵亡冷却期拒） */
+    getRemotePetResummonCooldown: state.getRemotePetResummonCooldown,
+    /** 宠物召唤落地（net 房主运行时唯一入口；门禁在 net 侧，见函数注释） */
+    summonRemotePet,
     /** 当前顺位的行动单位 ID（net 运行时校验回合归属用） */
     currentTurnUnitId: computed(
       () => state.initiativeOrder.value[state.currentInitiativeIndex.value] ?? ''

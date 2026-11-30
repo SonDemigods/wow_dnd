@@ -273,7 +273,7 @@ export function usePlayerItem(
         setBonusHooks?.onKill((p) => defaultRng.bool(p));
       }
       // P20-020：胜负判定收口到 resolveCombatOutcome（defeat 优先），与 playerAttack 同口径
-      const outcome = resolveCombatOutcome(state.enemies.value, ctx.character.hp);
+      const outcome = resolveCombatOutcome(state.outcomeEnemies.value, ctx.character.hp);
       if (outcome) {
         endCombat(outcome);
       } else {

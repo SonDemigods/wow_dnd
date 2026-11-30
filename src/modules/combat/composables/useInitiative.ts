@@ -45,6 +45,10 @@ export function useInitiative(
   // 同样收 holder 而非直接对象：执行器要用本层 advanceToNextUnit 推进回合，互相引用，
   // 与 remoteParty / initiativeHolder 同一延迟绑定手法。
   remoteEnemy?: { current: { runUnitTurn: (enemyId: string) => void } | null },
+  // N6：客侧宠物回合执行器（可选，仅对战模式且有客侧宠物时生效）。
+  // 除 runUnitTurn 外还承担每轮开始的宠物 tick（冷却/持续/阵亡检测），
+  // 与房主宠物的 petTickTurn 同一时机，延迟绑定手法同上。
+  remotePet?: { current: { runUnitTurn: (enemyId: string) => void; tickUnits: () => void } | null },
 ) {
   // ==================== 内部辅助：先攻排序 ====================
 
@@ -265,6 +269,21 @@ export function useInitiative(
       if (state.state.value !== 'fighting') return;
       // P3-156：宠物状态推进（技能冷却、持续时间、死亡清理），与效果 tick 同步
       pet?.petTickTurn();
+      // N6：客侧宠物 tick（技能冷却 / 持续耗尽离场 / 阵亡检测 / 重召冷却推进），
+      // 与房主宠物同一时机；无客侧宠物时 tickUnits 为空转，单机路径零开销
+      remotePet?.current?.tickUnits();
+      // 轮头 tick 可能把刚推进到的顺位单位整个摘出先攻序（客侧宠物阵亡 / 持续到期
+      // 离场时同步移除空顺位），此时必须按当前索引重新取行动单位：
+      // 若仍按 tick 前的 next.unitId 派发，执行层的「顺位无实体」清理会再推进一次，
+      // 等于凭空吞掉下一个单位的回合。判据只在远宠执行器在场时生效，单机零影响。
+      if (remotePet?.current) {
+        const unitIdAfterTick = state.initiativeOrder.value[state.currentInitiativeIndex.value] ?? '';
+        if (unitIdAfterTick !== next.unitId) {
+          next.unitId = unitIdAfterTick;
+          next.isPlayer = unitIdAfterTick === 'player';
+        }
+        if (!next.unitId) return;
+      }
     }
 
     if (next.unitId === 'player') {
@@ -326,6 +345,19 @@ export function useInitiative(
       } else {
         // 防御代打本身也要执行器才能落效果，故无执行器时只能跳过该顺位并显形。
         console.warn('[Combat] 远控敌方单位回合无执行器，跳过顺位:', next.unitId);
+        advanceToNextUnit();
+      }
+    } else if (remotePet && state.isRemotePetUnit?.(next.unitId)) {
+      // N6：客侧宠物回合。它是敌方侧实体，但行动既不走 AI 怪物口径、也不等网络意图——
+      // 宠物在单机里就是 AI 自动单位，房主引擎按宠物 AI（selectPetAction 决策）代走，
+      // 执行件为 `useRemotePetAction`。同样绝不能落到下面的敌人 AI 分支。
+      // 判据写成 `?.()` 可选调用，理由与远控化身分支同（构造点兼容）。
+      state.turn.value = 'pet';
+      const remotePetRunner = remotePet.current;
+      if (remotePetRunner) {
+        remotePetRunner.runUnitTurn(next.unitId);
+      } else {
+        console.warn('[Combat] 客侧宠物回合无执行器，跳过顺位:', next.unitId);
         advanceToNextUnit();
       }
     } else {
@@ -423,7 +455,7 @@ export function useInitiative(
     // ===== 阶段 3：统一检查死亡 =====
     // P20-020：胜负条件收口到 resolveCombatOutcome。此处只消费 defeat 分支——
     // DOT 击杀的 onKill 钩子与 Boss 复活检查必须继续执行，victory 分支留到复活检查之后重新取值
-    if (resolveCombatOutcome(state.enemies.value, ctx.character.hp) === 'defeat') {
+    if (resolveCombatOutcome(state.outcomeEnemies.value, ctx.character.hp) === 'defeat') {
       endCombat('defeat');
       // P2-37 修复：移除重复的 saveLogs 调用，endCombat 内部已调用 log.saveLogs()
       return;
@@ -448,7 +480,7 @@ export function useInitiative(
       }
     }
     // P20-020：在 Boss 复活检查之后重新取值判胜利（复活会把敌人 HP 拉回正值，过早判胜会吞掉复活）
-    if (resolveCombatOutcome(state.enemies.value, ctx.character.hp) === 'victory') {
+    if (resolveCombatOutcome(state.outcomeEnemies.value, ctx.character.hp) === 'victory') {
       endCombat('victory');
       // P2-37 修复：移除重复的 saveLogs 调用，endCombat 内部已调用 log.saveLogs()
       return;
@@ -524,7 +556,7 @@ export function useInitiative(
     }
 
     // 检查战斗是否结束（P20-020：宠物击杀走统一判定，defeat 优先）
-    const petTurnOutcome = resolveCombatOutcome(state.enemies.value, ctx.character.hp);
+    const petTurnOutcome = resolveCombatOutcome(state.outcomeEnemies.value, ctx.character.hp);
     if (petTurnOutcome) {
       endCombat(petTurnOutcome);
       return;
@@ -539,18 +571,19 @@ export function useInitiative(
   }
 
   /**
-   * 把某敌人/单位从先攻序中摘除并清理其效果容器，然后推进到下一顺位
+   * 把某敌人/单位从先攻序中摘除并清理其效果容器（内部公共段，口径收口于此）
    *
    * 从 `singleEnemyTurn` 的「单位已死或不存在」分支原样抽出（口径逐字不变），
    * N5 起同时供远控敌方单位执行器复用：AOE / DOT 可能在「化身的回合还没到」时
    * 就把它打死，若执行器只会 reject 而不推进，对局就停摆在这个空顺位上。
+   * 摘除后是否推进回合由两个公开入口（下方 Only / AndAdvance）决定。
    *
    * P12-011 修复：无论单位是否存在都执行过滤，防止 enemyId 残留在 initiativeOrder 导致无限循环
    * P3-11：记录被移除元素的索引，若在当前索引之前则递减当前索引，防止跳过下一个单位回合
    * P12-010 修复：removedIndex === currentInitiativeIndex 时也需递减，
    * 否则 advanceTurn 递增后会跳过移除后移动到当前位置的下一个单位
    */
-  function removeUnitFromOrderAndAdvance(enemyId: string): void {
+  function removeUnitFromOrder(enemyId: string): void {
     const removedIndex = state.initiativeOrder.value.indexOf(enemyId);
     state.initiativeOrder.value = state.initiativeOrder.value.filter(id => id !== enemyId);
     delete state.enemyEffects.value[enemyId];
@@ -564,6 +597,21 @@ export function useInitiative(
     if (state.currentInitiativeIndex.value >= state.initiativeOrder.value.length) {
       state.currentInitiativeIndex.value = 0;
     }
+  }
+
+  /**
+   * 摘除顺位但**不**推进回合（N6：客侧宠物阵亡 / 持续耗尽离场用）
+   *
+   * 与 `removeUnitFromOrderAndAdvance` 的唯一区别是不 `advanceToNextUnit()`：
+   * 宠物离场发生在轮头 tick 或他人行动的中途，此刻没有任何单位的回合「已被消费」，
+   * 推进一次就等于吞掉下一个单位的顺位。离场路径必须走本入口。
+   */
+  function removeUnitFromOrderOnly(enemyId: string): void {
+    removeUnitFromOrder(enemyId);
+  }
+
+  function removeUnitFromOrderAndAdvance(enemyId: string): void {
+    removeUnitFromOrder(enemyId);
     advanceToNextUnit();
   }
 
@@ -704,7 +752,7 @@ export function useInitiative(
     enemyAction.enemyAction(e, { skillsDisabled });
 
     // 检查玩家是否死亡（P20-020：条件收口，defeat 优先；victory 待复活检查后重新取值判定）
-    if (resolveCombatOutcome(state.enemies.value, ctx.character.hp) === 'defeat') {
+    if (resolveCombatOutcome(state.outcomeEnemies.value, ctx.character.hp) === 'defeat') {
       endCombat('defeat');
       // P2 BIZ-3 修复：移除重复的 saveLogs 调用，endCombat 内部已调用 log.saveLogs()
       return;
@@ -721,7 +769,7 @@ export function useInitiative(
       // P14-307：套装 on_kill 触发效果
       setBonusHooks?.onKill((p) => defaultRng.bool(p));
     }
-    if (resolveCombatOutcome(state.enemies.value, ctx.character.hp) === 'victory') {
+    if (resolveCombatOutcome(state.outcomeEnemies.value, ctx.character.hp) === 'victory') {
       endCombat('victory');
       return;
     }
@@ -755,6 +803,7 @@ export function useInitiative(
     advanceToNextUnit,
     singlePetTurn,
     singleEnemyTurn,
+    removeUnitFromOrderOnly,
     removeUnitFromOrderAndAdvance,
     endPlayerTurn,
   };

@@ -5,7 +5,7 @@
  * 作为战斗模块的单一状态持有者，供其他 composable 和 store 使用。
  */
 import { ref, computed, shallowRef, watch } from 'vue';
-import type { CombatState, CombatResult, CombatLog, CombatLootEntry, CombatPartyUnit, CombatRemoteEnemyUnit, CombatTurn } from '../types';
+import type { CombatState, CombatResult, CombatLog, CombatLootEntry, CombatPartyUnit, CombatRemoteEnemyUnit, CombatRemotePetUnit, CombatTurn } from '../types';
 import type { EnemyInstance } from '@/modules/enemy';
 import type { BossIntro, BossInstance } from '@/modules/boss';
 import type { Effect, EffectContainer, DamageType } from '../effects';
@@ -154,6 +154,30 @@ export function useCombatState(ctx: ICombatContext) {
    */
   const remoteEnemyUnits = ref<CombatRemoteEnemyUnit[]>([]);
 
+  /**
+   * 客侧宠物单位（N6 PvP 对战，房主侧）
+   *
+   * 与 `remoteEnemyUnits` 同构：**空集合是本字段唯一的「无客侧宠物」判据**，
+   * 先攻序的宠物分支、目标归类、胜负口径三处的宠物分流都由它把关，
+   * 因此不并入客侧宠物时（单机 / 协作 / 无宠物对战）引擎行为逐帧不变。
+   *
+   * 生命周期：召唤成立时由 net 运行时注入、阵亡 / 持续耗尽时摘除；
+   * 离房 / dispose 时整体清空。与 `remoteEnemyUnits` 一样**不随 `resetState` 清空**
+   * （归属「房间」而非单场战斗），由 net 侧收口。
+   *
+   * 注意：宠物敌人实例本身在 `enemyIds` / enemy store 里（这才让点选目标、AOE、
+   * 快照投影零改动复用），本数组只是「它是某位客侧玩家的宠物」的平行标记。
+   */
+  const remotePetUnits = ref<CombatRemotePetUnit[]>([]);
+
+  /**
+   * 客侧宠物的重召冷却（peerId → 剩余回合）
+   *
+   * 不能记在 `CombatRemotePetUnit` 上：宠物阵亡后记录就被摘除了，而冷却必须活到那时之后。
+   * 与单机 petStore 的 `resummonCooldown` 同口径（阵亡才给、持续耗尽离场不给）。
+   */
+  const remotePetResummonCooldowns = ref<Record<string, number>>({});
+
   // ==================== 计算属性 ====================
 
   /** 是否正在战斗中 */
@@ -169,6 +193,22 @@ export function useCombatState(ctx: ICombatContext) {
 
   /** 存活敌人列表 */
   const aliveEnemies = computed(() => enemies.value.filter(e => e.hp > 0));
+
+  /**
+   * 胜负判定用的敌人集合（N6：客侧宠物不参与「全敌死亡」的胜负口径）
+   *
+   * 对战语义：胜负只看**化身**生死。客侧宠物是敌方侧实体、可被点选与集火，
+   * 但它不是「对手」——化身已死而宠物还活着时，对局必须正常收场（客侧胜），
+   * 不能任由一只宠物拖着对局不走。
+   *
+   * `remotePetUnits` 为空（单机 / 协作 / 无宠物对战）时本 computed 恒等返回
+   * `enemies`，胜负路径逐帧不变；判定点全部改用它，收场口径只此一处。
+   */
+  const outcomeEnemies = computed<EnemyInstance[]>(() => {
+    if (remotePetUnits.value.length === 0) return enemies.value;
+    const petIds = new Set(remotePetUnits.value.map(u => u.enemyId));
+    return enemies.value.filter(e => !petIds.has(e.id));
+  });
 
   /** 存活队友单位（进先攻序的集合） */
   const alivePartyUnits = computed(() => partyUnits.value.filter(u => u.alive && u.hp > 0));
@@ -397,6 +437,80 @@ export function useCombatState(ctx: ICombatContext) {
     return true;
   }
 
+  // ==================== Action：客侧宠物单位（N6 PvP） ====================
+
+  /**
+   * 整体替换客侧宠物记录（离房 / dispose 清空传空数组）
+   *
+   * 召唤 / 摘除走下方细粒度入口，本函数只承担「房间级整体重置」，
+   * 与 `setRemoteEnemyUnits` 的角色划分一致。
+   */
+  function setRemotePetUnits(units: readonly CombatRemotePetUnit[]): void {
+    remotePetUnits.value = units.map(u => ({ ...u }));
+  }
+
+  /** 召唤成立时注入宠物记录（敌人实例的注册与入 `enemyIds` 由调用方先行完成） */
+  function addRemotePetUnit(unit: CombatRemotePetUnit): void {
+    remotePetUnits.value = [...remotePetUnits.value, { ...unit }];
+  }
+
+  /**
+   * 摘除宠物记录（阵亡 / 持续耗尽 / 清理幽灵记录）并返回被摘除的记录
+   *
+   * 只动注册表：敌人实例、先攻顺位、效果容器、日志与冷却的清理归 `useRemotePetAction`
+   * 的离场路径统一完成，本函数是其唯一的注册表写入点之一。
+   */
+  function removeRemotePetUnit(enemyId: string): CombatRemotePetUnit | undefined {
+    const unit = findRemotePetUnit(enemyId);
+    if (!unit) return undefined;
+    remotePetUnits.value = remotePetUnits.value.filter(u => u.enemyId !== enemyId);
+    return unit;
+  }
+
+  /** 按宠物敌人实例 ID 取记录 */
+  function findRemotePetUnit(enemyId: string): CombatRemotePetUnit | undefined {
+    return remotePetUnits.value.find(u => u.enemyId === enemyId);
+  }
+
+  /** 该敌人实例是否为某位客侧玩家的宠物 */
+  function isRemotePetUnit(enemyId: string): boolean {
+    return remotePetUnits.value.some(u => u.enemyId === enemyId);
+  }
+
+  /** 按主人 peerId 取该客侧玩家当前存活的宠物（v1 一人至多一只，无则 undefined） */
+  function findRemotePetUnitByPeer(peerId: string): CombatRemotePetUnit | undefined {
+    return remotePetUnits.value.find(u => u.peerId === peerId);
+  }
+
+  /** 设定某位客侧玩家的重召冷却（阵亡时写；传 0 即解除） */
+  function setRemotePetResummonCooldown(peerId: string, turns: number): void {
+    remotePetResummonCooldowns.value = {
+      ...remotePetResummonCooldowns.value,
+      [peerId]: Math.max(0, turns),
+    };
+  }
+
+  /** 查询某位客侧玩家的重召冷却剩余回合（无记录为 0） */
+  function getRemotePetResummonCooldown(peerId: string): number {
+    return remotePetResummonCooldowns.value[peerId] ?? 0;
+  }
+
+  /** 每轮开始推进所有重召冷却（不减到负数；归零条目保留，门禁按 >0 判定） */
+  function tickRemotePetResummonCooldowns(): void {
+    const current = remotePetResummonCooldowns.value;
+    const keys = Object.keys(current);
+    if (keys.length === 0) return;
+    const next: Record<string, number> = {};
+    for (const peerId of keys) next[peerId] = Math.max(0, (current[peerId] ?? 0) - 1);
+    remotePetResummonCooldowns.value = next;
+  }
+
+  /** 清空全部客侧宠物状态（注册表 + 冷却；敌人实例的清理由 net 侧 dispose 负责） */
+  function clearRemotePets(): void {
+    remotePetUnits.value = [];
+    remotePetResummonCooldowns.value = {};
+  }
+
   return {
     // 响应式状态
     state,
@@ -422,6 +536,8 @@ export function useCombatState(ctx: ICombatContext) {
     lootPool,
     partyUnits,
     remoteEnemyUnits,
+    remotePetUnits,
+    remotePetResummonCooldowns,
 
     // 普通变量
     bossPhaseManagers,
@@ -435,6 +551,7 @@ export function useCombatState(ctx: ICombatContext) {
     enemies,
     aliveEnemies,
     alivePartyUnits,
+    outcomeEnemies,
     hasBossEnemy,
     currentTarget,
 
@@ -450,5 +567,15 @@ export function useCombatState(ctx: ICombatContext) {
     findRemoteEnemyUnit,
     isRemoteEnemyUnit,
     spendRemoteEnemyMana,
+    setRemotePetUnits,
+    addRemotePetUnit,
+    removeRemotePetUnit,
+    findRemotePetUnit,
+    isRemotePetUnit,
+    findRemotePetUnitByPeer,
+    setRemotePetResummonCooldown,
+    getRemotePetResummonCooldown,
+    tickRemotePetResummonCooldowns,
+    clearRemotePets,
   };
 }

@@ -46,6 +46,13 @@ export interface NetGuestRuntime {
    * 只负责把意图发出去——判定与收场全在房主侧（房主权威），本机等 `duel_result` 下行。
    */
   surrender(): boolean;
+  /**
+   * 召唤宠物（N6 余项，仅对战且猎人/术士）：占本回合行动，门禁与房主四连对齐
+   *
+   * 本机门禁只做「是我方回合」这一层（省一次往返）；解锁集 / 存活宠物 / 重召冷却
+   * 由房主按已验证面板裁决，被拒时按 `intent_reject` 回执提示，回合仍在我方手里。
+   */
+  summon(petId: string): boolean;
 }
 
 /**
@@ -241,7 +248,7 @@ export function createNetGuestRuntime(): NetGuestRuntime {
 
   // ==================== 上行意图 ====================
 
-  function sendIntent(kind: NetCombatIntentKind, extra?: { targetId?: string; skillId?: string }): boolean {
+  function sendIntent(kind: NetCombatIntentKind, extra?: { targetId?: string; skillId?: string; petId?: string }): boolean {
     if (disposed || !mirror.isMyTurn) return false;
     return room.sendIntent({ unitId: mirror.myUnitId, kind, ...extra });
   }
@@ -262,6 +269,8 @@ export function createNetGuestRuntime(): NetGuestRuntime {
     castSkill: (skillId, targetId) => sendIntent('skill', { skillId, targetId }),
     defend: () => sendIntent('defend'),
     skip: () => sendIntent('skip'),
+    // N6 余项：召唤与普通意图同门禁（我方回合才可发）；被拒后回合仍在，可改走其他行动
+    summon: petId => sendIntent('summon', { petId }),
     // 投降不受 `isMyTurn` 限制（房主侧同样在回合门禁前受理），但必须是对局中且未分胜负
     surrender(): boolean {
       if (disposed || !mirror.isDuel || mirror.duelResult) return false;

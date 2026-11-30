@@ -15,7 +15,7 @@
  *
  * @module net
  */
-import type { NetCombatLogEntry, NetCombatSnapshot, NetDuelOutcome, NetEnemyState, NetPartyMemberState } from './types';
+import { NET_AVATAR_UNIT_PREFIX, NET_PET_UNIT_PREFIX, type NetCombatLogEntry, type NetCombatSnapshot, type NetDuelOutcome, type NetEnemyState, type NetPartyMemberState } from './types';
 
 /** 翻转后的对局视角 */
 export interface NetDuelView {
@@ -23,6 +23,14 @@ export interface NetDuelView {
   myUnits: NetPartyMemberState[];
   /** 对手单位（房主自身 + 其余敌方侧实体） */
   opponentUnits: NetEnemyState[];
+  /**
+   * 我的宠物卡（N6 余项：快照里 `pet.ownerPeerId === 我` 的敌方侧实体翻回我方）
+   *
+   * 保留 `NetEnemyState` 原形状（带 icon）供宠物卡直接渲染——它在房主引擎里
+   * 本就以敌人实体存在，翻转的只是「谁的宠物」这一归属呈现。
+   * 化身已死而宠物存活时这里仍可非空：宠物不判胜负，但视角归属照翻。
+   */
+  myPetUnits: NetEnemyState[];
 }
 
 /** 日志侧向 */
@@ -35,10 +43,22 @@ export interface NetDuelLogView {
 }
 
 /**
+ * 由化身单位 ID 反推本机 peerId（N6 余项：宠物归属判定的锚点换算）
+ *
+ * 化身 ID 是 `NET_AVATAR_UNIT_PREFIX + peerId` 的确定性构造（房主单点生成），
+ * 宠物条目携带的却是 peerId 口径的归属——两者互认只需这一次剥前缀。
+ * 前缀不命中（协作镜像 / 旧版报文）返回空串，宠物一律按对手侧渲染（保守侧）。
+ */
+function selfPeerOf(myUnitId: string): string {
+  return myUnitId.startsWith(NET_AVATAR_UNIT_PREFIX) ? myUnitId.slice(NET_AVATAR_UNIT_PREFIX.length) : '';
+}
+
+/**
  * 把快照翻转投影成客侧视角
  *
  * 规则（全部按单位 ID 判定，不看数组归属）：
  * - `myUnitId` 命中的那个敌方单位（我的化身）→ 我方；
+ * - `pet.ownerPeerId === 我` 的敌方单位（我的宠物，N6 余项）→ `myPetUnits`；
  * - 其余敌方单位 + `snapshot.self`（房主，锚点 `id === 'player'`）→ 对手侧；
  * - `snapshot.party` 在对战下应当为空；万一非空，按 ID 归类并显形（说明房主侧
  *   `syncPartyUnits` 没按对战语义空转）。
@@ -46,6 +66,8 @@ export interface NetDuelLogView {
 export function projectDuelView(snapshot: NetCombatSnapshot, myUnitId: string): NetDuelView {
   const myUnits: NetPartyMemberState[] = [];
   const opponentUnits: NetEnemyState[] = [];
+  const myPetUnits: NetEnemyState[] = [];
+  const selfPeer = selfPeerOf(myUnitId);
 
   for (const enemy of snapshot.enemies) {
     if (enemy.id === myUnitId) {
@@ -58,6 +80,10 @@ export function projectDuelView(snapshot: NetCombatSnapshot, myUnitId: string): 
         maxMana: enemy.maxMana ?? 0,
         alive: enemy.alive
       });
+      continue;
+    }
+    if (enemy.pet && selfPeer && enemy.pet.ownerPeerId === selfPeer) {
+      myPetUnits.push(enemy);
       continue;
     }
     opponentUnits.push(enemy);
@@ -94,7 +120,7 @@ export function projectDuelView(snapshot: NetCombatSnapshot, myUnitId: string): 
     }
   }
 
-  return { myUnits, opponentUnits };
+  return { myUnits, opponentUnits, myPetUnits };
 }
 
 /**
@@ -102,11 +128,15 @@ export function projectDuelView(snapshot: NetCombatSnapshot, myUnitId: string): 
  *
  * 只认 `actorId`：没有行动者的（系统播报、回合开始/结束）算 `system`，
  * 这样「谁在行动」的高亮完全不依赖中文文案内容。
+ * N6 余项：我的宠物（`NET_PET_UNIT_PREFIX + 我的 peerId`，与化身同一确定性构造）
+ * 的行动算 `self`——宠物日志的行动者是宠物单位 ID，不是化身 ID。
  */
 export function classifyLogSide(entry: Pick<NetCombatLogEntry, 'actorId'>, myUnitId: string): NetLogSide {
   const actorId = entry.actorId;
   if (!actorId || actorId === 'system') return 'system';
   if (actorId === myUnitId) return 'self';
+  const selfPeer = selfPeerOf(myUnitId);
+  if (selfPeer && actorId === `${NET_PET_UNIT_PREFIX}${selfPeer}`) return 'self';
   return 'opponent';
 }
 

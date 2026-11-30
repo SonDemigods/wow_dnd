@@ -7,6 +7,8 @@
 
 // P20-002：德鲁伊形态切换动作（type='form'）的目标形态类型（纯类型导入，无运行时依赖）
 import type { DruidFormType } from './forms/types';
+// N6：客侧宠物单位承载宠物实例与主人派生数值（纯类型导入，不牵 pets/store 的运行时依赖）
+import type { PetInstance, PetOwner, PetType } from './pets/types';
 
 // ============================================================================
 // 枚举类型
@@ -425,4 +427,44 @@ export interface CombatRemoteEnemyUnit {
 
 /** 远控敌方单位的行动意图（与队友意图同形，复用同一联合，不另造第二套） */
 export type CombatRemoteEnemyIntent = CombatPartyIntent;
+
+/**
+ * 客侧宠物战斗单位（N6 PvP：客侧猎人/术士宠物并入房主引擎）
+ *
+ * 客侧宠物的**实体**同样是一个敌方侧 `EnemyInstance`（由 net 侧按房主复算的
+ * 宠物实例构造），但它不是「等远控意图」的单位：宠物在单机里就是 AI 自动单位，
+ * 因此轮到它时由房主引擎按宠物 AI 代走（`useRemotePetAction`），与化身的
+ * 「发 `NET_ENEMY_TURN` 等网络意图」路径不同。
+ *
+ * HP 的**唯一权威在敌人实例**（这样玩家点选、AOE、快照投影、死亡清理全部
+ * 免费复用敌人链路）；本记录的 `instance` 只承载技能/冷却/持续这些宠物专有状态，
+ * 其 `instance.hp` 不参与结算。
+ *
+ * 主人侧数值（攻强继承、天赋倍率）全部由房主按面板复算结果预派生存于此，
+ * 执行层不再回查任何 store / talents 模块。形态倍率恒 1（宠物主人只可能是
+ * 猎人/术士，没有德鲁伊形态）。
+ *
+ * 生命周期：召唤成功时注入、阵亡/持续耗尽时摘除；重召冷却按 `peerId`
+ * 记在战斗状态的同名冷却表里（摘除记录后冷却仍需存活）。
+ */
+export interface CombatRemotePetUnit {
+  /** 宠物敌人实例 ID（形如 `net-pet:<peerId>`，一位客侧玩家至多一只存活宠） */
+  enemyId: string;
+  /** 宠物主人的对等标识 */
+  peerId: string;
+  /** 宠物主人化身的敌人实例 ID（`owner` 类附带效果挂它的效果容器） */
+  avatarEnemyId: string;
+  /** 宠物类型 ID */
+  petId: PetType;
+  /** 宠物所有者职业（伤害类型 / 日志口径分流用） */
+  owner: PetOwner;
+  /** 宠物运行时实例（技能/冷却/持续；hp 以敌人实例为准，本字段 hp 不参与结算） */
+  instance: PetInstance;
+  /** 主人攻强继承加成（房主按复算面板预派生，`calculatePetOwnerAttackBonus` 口径） */
+  attackBonus: number;
+  /** 伤害类型（`getPetDamageType` 口径：hunter=physical / warlock=magical） */
+  damageType: 'physical' | 'magical';
+  /** 宠物天赋伤害倍率原值（执行时再钳 `TALENT_PET_DAMAGE_MULTIPLIER_MAX`） */
+  petDamageMultiplier: number;
+}
 

@@ -38,14 +38,22 @@ export const NET_PVP_MAX_MEMBERS = 2;
  * 对战模式固定禁用消耗品（引擎敌方侧没有背包 / 物品系统，实现成本与作弊面都大）
  *
  * 宠物**不在禁用之列**：宠物是猎人 / 术士专属机制，不是人人都有的收益，
- * 因此对战不必为此削平职业差异。v1 的实际口径由引擎形状决定——客侧玩家在房主引擎里
- * 是「单个敌方侧化身实例」，没有宠物位，所以只有房主自己的宠物能上场（对称化需要
- * 给客侧也挂宠物单位，留下一轮）。
+ * 因此对战不必为此削平职业差异。N6 余项起双端对称：客侧宠物经 `summon` 意图
+ * 进入房主引擎（数值由房主按 `build.pet` 复算自建），与房主宠物同一 AI 口径。
  */
 export const NET_PVP_CONSUMABLES_DISABLED = true;
 
 /** 对战化身单位的敌人实例 ID 前缀（便于日志一眼识别，且不与怪物模板 id 相撞） */
 export const NET_AVATAR_UNIT_PREFIX = 'net-avatar:';
+
+/**
+ * 客侧宠物敌人单位 ID 前缀（N6 余项）
+ *
+ * 与化身前缀同构（前缀 + peerId 确定性生成），是客侧视角判定的第二锚点：
+ * 宠物日志的 `actorId` 与快照条目的 `pet.ownerPeerId` 都指向该 ID 的构造结果，
+ * 因此客侧「我的宠物」归类不解析任何中文文案（与化身锚点同一设计约束）。
+ */
+export const NET_PET_UNIT_PREFIX = 'net-pet:';
 
 /** 心跳发送间隔（毫秒） */
 export const NET_HEARTBEAT_INTERVAL_MS = 2000;
@@ -123,8 +131,14 @@ export type NetMessageKind =
 /** 连接码方向：房主出offer / 访客回应答 */
 export type NetConnectCodeKind = 'offer' | 'answer';
 
-/** 战斗意图类型（v1 支持面，消耗品与治疗型技能不在 v1 队友可用范围内） */
-export type NetCombatIntentKind = 'attack' | 'skill' | 'defend' | 'skip';
+/**
+ * 战斗意图类型（v1 支持面，消耗品与治疗型技能不在 v1 队友可用范围内）
+ *
+ * `summon` 仅对战可用（N6 余项）：客侧召唤职业（猎人/术士）召唤宠物，占该玩家
+ * 一个回合，与单机 `summonPet` 对称；宠物随后是**房主引擎里的 AI 自动单位**，
+ * 客侧不下达宠物行动意图。协作模式下房主直接以 `illegal_intent` 拒收。
+ */
+export type NetCombatIntentKind = 'attack' | 'skill' | 'defend' | 'skip' | 'summon';
 
 /** 战斗结果（与 combat 模块 CombatResult 的联机子集对齐） */
 export type NetCombatOutcome = 'victory' | 'defeat' | 'draw' | 'fled';
@@ -219,6 +233,32 @@ export interface NetAttributes {
 }
 
 /**
+ * 宠物养成线格式（N6 余项：客侧宠物并入对战）
+ *
+ * 只带上限能影响战斗数值的两项养成（等级与属性都由它们推导，见
+ * `calculatePetAttributes` / `getPetLevel`）；经验值只驱动未来升级、不上战场，
+ * 不过网。数值区间由房主校验（`bonusLevelCap` / 亲密度上下限）。
+ */
+export interface NetPetGrowthWire {
+  petId: string;
+  bonusLevel: number;
+  affinity: number;
+}
+
+/**
+ * 宠物构建数据（随 `NetCharacterBuild.pet` 上报，仅猎人/术士携带）
+ *
+ * 房主据此用纯函数 `createPetInstance` 复算宠物实例——与面板复算同一口径：
+ * **只信可复算的输入，不吃客侧上报的结果数值**。
+ */
+export interface NetPetBuild {
+  /** 已解锁宠物 id 列表（须全部归属该职业定义表，房主校验） */
+  unlockedPets: string[];
+  /** 养成明细（未出现的 petId 按零养成处理） */
+  growth: NetPetGrowthWire[];
+}
+
+/**
  * 角色原始构建数据（N6 面板复算，设计稿 8.3）
  *
  * 对战房主要的是「可复算的输入」而非「派生的结果」：装备实例只存模板引用
@@ -242,6 +282,8 @@ export interface NetCharacterBuild {
   mountChoices: (string | null)[];
   /** 天赋分配：天赋 id → 已点层数 */
   talentAllocations: Record<string, number>;
+  /** 宠物构建数据（N6 余项：非召唤职业省略；房主按区间校验后自建实例） */
+  pet?: NetPetBuild;
 }
 
 /**
@@ -377,6 +419,8 @@ export interface NetCombatIntent {
   targetId?: string;
   /** 技能 id（skill 必需） */
   skillId?: string;
+  /** 宠物类型 id（summon 必需；须在该成员快照声明的解锁集内，房主裁决） */
+  petId?: string;
 }
 
 /**
@@ -446,6 +490,15 @@ export interface NetEnemyState {
   mana?: number;
   maxMana?: number;
   level?: number;
+  /**
+   * 仅在对战模式的「客侧玩家宠物」上有值（N6 余项）
+   *
+   * 客侧宠物在房主引擎里是敌方侧 AI 单位，但客侧视角必须知道「这条宠物是我的」
+   * 才能把它归进我方栏并按我方侧向着色——化身靠 `id === myUnitId` 就能认出，
+   * 宠物没有这个锚点，只能由房主单点标注归属（同 `actorId` 口径：归属是房主
+   * 权威事实，不是客侧自报）。
+   */
+  pet?: { ownerPeerId: string };
 }
 
 /** 参战成员运行时投影（含房主自身单位） */

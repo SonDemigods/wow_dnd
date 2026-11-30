@@ -384,8 +384,9 @@ export interface NetIntentCheck {
    * 房间类型（缺省 `coop`，故既有调用与用例逐字不变）
    *
    * 对战模式下 `unitId` 是化身敌人实例 ID（不再是 `party:<peerId>`），
-   * 且 `attack` **不要求** `targetId`：房主侧只有玩家一个可达目标（宠物 v1 禁用），
-   * 目标由 `selectEnemyAttackTarget` 单点决定，采信客侧传来的 targetId 只会增加作弊面。
+   * 且 `attack` **不要求** `targetId`：客侧可达目标（房主本体 / 房主宠物）由
+   * `selectEnemyAttackTarget` 在房主侧单点决定，采信客侧传来的 targetId 只会
+   * 增加作弊面。`summon` 仅对战放行（协作的客侧宠物未并入引擎）。
    */
   mode?: NetRoomMode;
 }
@@ -407,11 +408,18 @@ export function validateIntent(check: NetIntentCheck): NetResult<NetCombatIntent
 
   const duel = check.mode === 'pvp';
   const kind = raw.kind;
-  if (kind !== 'attack' && kind !== 'skill' && kind !== 'defend' && kind !== 'skip') {
+  if (kind !== 'attack' && kind !== 'skill' && kind !== 'defend' && kind !== 'skip' && kind !== 'summon') {
     return fail('illegal_intent');
   }
   if (kind === 'defend' || kind === 'skip') {
     return { ok: true, data: { unitId: check.unitId, kind } };
+  }
+  if (kind === 'summon') {
+    // 协作的客侧宠物没有并入房主引擎（敌方 AI 都不选队友单位），语义即非法；
+    // petId 是否合法（解锁集/定义表）是玩法层裁决，本层只管形状
+    if (!duel) return fail('illegal_intent');
+    if (!isNonEmptyString(raw.petId)) return fail('illegal_intent');
+    return { ok: true, data: { unitId: check.unitId, kind, petId: raw.petId } };
   }
 
   if (kind === 'attack') {

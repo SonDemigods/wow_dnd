@@ -14,17 +14,28 @@
 import { watch } from 'vue';
 import { eventBus, GameEvents } from '../bus';
 import { useCombatStore } from '../combat';
-import type { CombatPartyUnit } from '../combat/types';
+import type { CombatPartyIntent, CombatPartyUnit, CombatRemotePetUnit } from '../combat/types';
+// N6 余项：客侧宠物的纯函数复算链（实例构造 / 攻强继承 / 暴击 / 伤害类型）与数据口径
+import {
+  calculatePetCritChance,
+  calculatePetOwnerAttackBonus,
+  createPetInstance,
+  getPetDamageType,
+  getPetDefinition,
+  type PetGrowth,
+  type PetOwner,
+  type PetType,
+} from '../combat/pets';
 import { useCharacterStore } from '../character';
-import { getTalentStatBonuses } from '../character/talents';
+import { calculateTalentEffects, getTalentStatBonuses } from '../character/talents';
 import { equipmentDbService } from '../equipment';
 import { useBaseStore } from '../base';
 import { generateLogId, useLogStore } from '../log';
 import { useEnemyStore } from '../enemy';
 import { validateIntent } from './protocol';
 import { createNetGridHostRuntime, type NetGridHostRuntime } from './gridHostRuntime';
-import { avatarMaxMana, buildAvatarEnemy } from './netAvatar';
-import { verifyDuelPanel, type NetPanelVerifyResult } from './panelVerify';
+import { avatarMaxMana, buildAvatarEnemy, buildRemotePetEnemy } from './netAvatar';
+import { verifyDuelPanel, type NetPanelVerifyResult, type NetVerifiedPet } from './panelVerify';
 import {
   NET_DUEL_END_REASONS,
   duelOutcomeFromCombatResult,
@@ -32,6 +43,7 @@ import {
   duelInterruptedLogText
 } from './duelView';
 import {
+  NET_PET_UNIT_PREFIX,
   NET_PVP_CONSUMABLES_DISABLED,
   type NetCharacterSnapshot,
   type NetCombatLogEntry,
@@ -49,6 +61,15 @@ const GROUP = 'net';
 
 /** 队友单位 ID 前缀（与 combat 侧 `party:` 口径一致） */
 const PARTY_PREFIX = 'party:';
+
+/**
+ * 客侧宠物敌人单位 ID 前缀（N6 余项）
+ *
+ * 与化身 ID（`NET_AVATAR_UNIT_PREFIX` + peerId）同构：逐 peer 确定性生成。
+ * v1 一人至多一只存活宠（门禁把关），固定 ID 让「重开一局同 ID 覆盖注册」
+ * 复用化身同款路径；前缀只在本文件单点拼装（`petUnitId`），不对外散落。
+ * 前缀常量本体在 `types.ts`（客侧视角判定也要用）。
+ */
 
 /**
  * 战斗中迟入者补发的日志尾巴条数
@@ -166,6 +187,45 @@ export function createNetHostRuntime(): NetHostRuntime {
     });
   }
 
+  /** 某位客侧玩家的宠物敌人单位 ID（单点生成，见 `NET_PET_UNIT_PREFIX`） */
+  function petUnitId(peerId: string): string {
+    return `${NET_PET_UNIT_PREFIX}${peerId}`;
+  }
+
+  /**
+   * 由面板复算结果组装宠物上下文（N6 余项：`panelVerify` 第五道的房主复算链）
+   *
+   * 主人侧派生值（攻强继承 / 宠物暴击 / 天赋倍率）全部在开局一次性算好放进上下文：
+   * 召唤落地时只做「实例化 + 拼单位」，不再回查天赋表或面板——宠物数值的复算时刻
+   * 与化身面板完全同一，不给「养成/装备在对局中变动」留任何时间差口径。
+   * 天赋倍率走 `calculateTalentEffects`（与本机 `ctx.talent` 同一产出函数），
+   * 形态倍率不在这里出现：宠物主人只可能是猎人/术士，恒 1 由执行层保证。
+   */
+  function buildDuelPetContext(
+    verified: Extract<NetPanelVerifyResult, { ok: true }>,
+    classId: string,
+    talentAllocations: Record<string, number>,
+    ownerLevel: number,
+    peerId: string,
+    avatarEnemyId: string,
+    nick: string
+  ): typeof duelPetCtx {
+    const pet: NetVerifiedPet | undefined = verified.pet;
+    if (!pet) return null;
+    return {
+      peerId,
+      avatarEnemyId,
+      owner: pet.owner,
+      unlockedPets: [...pet.unlockedPets],
+      growthByPetId: { ...pet.growthByPetId },
+      ownerLevel,
+      attackBonus: calculatePetOwnerAttackBonus(pet.owner, verified.attributes),
+      critChance: calculatePetCritChance(pet.owner, verified.stats),
+      petDamageMultiplier: calculateTalentEffects(classId, talentAllocations).petDamageMultiplier ?? 0,
+      nick: (nick || '').trim()
+    };
+  }
+
   /** 已下发到的日志条数（增量下发的唯一游标） */
   let sentLogCount = 0;
   /** 等待队友行动的单位 ID */
@@ -179,6 +239,31 @@ export function createNetHostRuntime(): NetHostRuntime {
   let duelEnemyId = '';
   /** 本局对手昵称（战绩文案用） */
   let duelOpponentNick = '';
+  /**
+   * 本局对手的宠物上下文（N6 余项：客侧宠物并入房主引擎）
+   *
+   * 开局**不预建实例**——宠物数值全部由「已验证面板 + 养成 + 天赋分配」确定性
+   * 推导，召唤意图成立时才现场实例化（复算点与化身面板同一时刻，之后不再有
+   * 任何推导）。`null` 表示对手不是召唤职业或本局不在场；随对战收场 / 离房清空。
+   */
+  let duelPetCtx: {
+    peerId: string;
+    /** 主人化身的敌人实例 ID（召唤门禁的回合归属 + `owner` 类效果落点） */
+    avatarEnemyId: string;
+    owner: PetOwner;
+    /** 已校验的解锁集（召唤门禁的 petId 白名单） */
+    unlockedPets: string[];
+    /** petId → 养成（`verifyPetBuild` 归一化；缺省按零养成处理） */
+    growthByPetId: Record<string, PetGrowth>;
+    ownerLevel: number;
+    /** 主人攻强继承加成（开局按复算面板一次性派生） */
+    attackBonus: number;
+    /** 宠物暴击率（0-100 百分数，烘焙进宠物敌人实体供攻击原语取用） */
+    critChance: number;
+    /** 宠物天赋伤害倍率原值（执行层再钳上限） */
+    petDamageMultiplier: number;
+    nick: string;
+  } | null = null;
   /** 本局是否按「中断」收场（对手离席），据此决定战绩与是否下发结果 */
   let duelAborted = false;
   /**
@@ -253,6 +338,10 @@ export function createNetHostRuntime(): NetHostRuntime {
         maxHp: e.maxHp,
         alive: e.hp > 0
       };
+      // 客侧宠物投影（N6 余项）：宠物条目带归属 peerId，客侧据此把它归进「我方」；
+      // 法力/等级不带——宠物不是远控单位，客侧渲染的是宠物卡而不是化身卡
+      const petUnit = combat.remotePetUnits.find(u => u.enemyId === e.id);
+      if (petUnit) return { ...base, pet: { ownerPeerId: petUnit.peerId } };
       // 只有对战化身需要法力与等级（客侧要把自己渲染成玩家侧单位）；
       // 普通怪物不带这两项，协作侧渲染路径零影响
       const remote = combat.remoteEnemyUnits.find(u => u.enemyId === e.id);
@@ -508,6 +597,9 @@ export function createNetHostRuntime(): NetHostRuntime {
     }
     const maxMana = avatarMaxMana(trusted);
     combat.setRemoteEnemyUnits([{ enemyId, peerId: guest.peerId, mana: maxMana, maxMana }]);
+    // N6 余项：宠物状态整体重置（上一局若有残影记录/冷却，这里一并抹平），
+    // 上下文按复算结果重建——`verified.pet` 缺省（非召唤职业）即本局无宠物
+    combat.clearRemotePets();
     duelEnemyId = enemyId;
     duelOpponentNick = guest.nick || '对手';
     duelAborted = false;
@@ -515,6 +607,9 @@ export function createNetHostRuntime(): NetHostRuntime {
     hostTimedOutThisTurn = false;
     duelTimeoutStreak.avatar = 0;
     duelTimeoutStreak.host = 0;
+    duelPetCtx = snap.build
+      ? buildDuelPetContext(verified, snap.build.classId, snap.build.talentAllocations, snap.level, guest.peerId, enemyId, guest.nick)
+      : null;
 
     // 中立场地：无区域战利品池；友谊赛零奖励（设计稿 8.4）
     await combat.startCombat([avatar], { lootPool: null, noRewards: true });
@@ -600,14 +695,109 @@ export function createNetHostRuntime(): NetHostRuntime {
       room.sendIntentReject(peerId, check.code, envelope.seq);
       return;
     }
+    // N6 余项：召唤意图单独成线。分流点必须在「消费回合」的动作**之前**——
+    // 召唤的合法拒绝（重召冷却等）要保留回合给客侧改走防御/普攻，
+    // 回合消费由 `handleDuelSummon` 在门禁全过后自行完成。
+    const data = check.data;
+    if (data.kind === 'summon') {
+      handleDuelSummon(peerId, envelope.seq, enemyId, data.petId);
+      return;
+    }
+    // 引擎意图只认四动作（surrender 已在最前收口、summon 刚分流走）：
+    // 显式收窄后交给引擎，旧房主语义下其余 kind 一律显式回执而非静默错喂
+    if (data.kind !== 'attack' && data.kind !== 'skill' && data.kind !== 'defend' && data.kind !== 'skip') {
+      room.sendIntentReject(peerId, 'illegal_intent', envelope.seq);
+      return;
+    }
+    const intent: CombatPartyIntent = { ...check.data, kind: data.kind };
     clearTurnTimer();
     awaitingUnitId = '';
     // 意图受理即视为「本回合有行动」，超时连击清零
     duelTimeoutStreak.avatar = 0;
-    const result = combat.applyRemoteEnemyAction(enemyId, check.data);
+    const result = combat.applyRemoteEnemyAction(enemyId, intent);
     if (!result.success) {
       room.sendIntentReject(peerId, 'illegal_intent', envelope.seq);
     }
+  }
+
+  /**
+   * 召唤意图（N6 余项）：门禁四连 → 实例化落地 → 消费该回合
+   *
+   * 门禁次序（每道对应口径中的一类显式 `illegal_intent` 拒绝）：
+   * 1. 本局对手带宠物上下文且该 peer 是主人（非召唤职业 / 不在对局即拒）；
+   * 2. petId 落在**已验证解锁集**内（表外或跨职业在开局第五道就已被拒，
+   *    这里是运行时白名单的最后一道闸）；
+   * 3. 该 peer 场上无存活宠物（v1 一人一宠，不做编队/切换）；
+   * 4. 重召冷却已清零（阵亡冷却期内禁止「死亡即免费满血重召」，单机同款惩罚）。
+   *
+   * 与普普通意图的根本差异：清定时器 / 清令牌 / 清连击放在全部门禁之后——
+   * 召唤本身就是该回合的行动，成立后立刻收回回合（`finishRemoteEnemyTurn`），
+   * 任一拒绝则回合原样留在客侧手里。
+   */
+  function handleDuelSummon(peerId: string, seq: number, enemyId: string, petId: string | undefined): void {
+    const rejectSummon = (): void => {
+      room.sendIntentReject(peerId, 'illegal_intent', seq);
+    };
+    if (!duelPetCtx || duelPetCtx.peerId !== peerId || duelPetCtx.avatarEnemyId !== enemyId) {
+      rejectSummon();
+      return;
+    }
+    if (!petId || !duelPetCtx.unlockedPets.includes(petId)) {
+      rejectSummon();
+      return;
+    }
+    if (combat.findRemotePetUnitByPeer(peerId)) {
+      rejectSummon();
+      return;
+    }
+    if (combat.getRemotePetResummonCooldown(peerId) > 0) {
+      rejectSummon();
+      return;
+    }
+    // 实例化：宠物等级 = 主人等级 + 养成附加等级（`getPetLevel` 同口径），
+    // 养成三元组用 `verifyPetBuild` 归一化后的值，缺省按零养成
+    const growth = duelPetCtx.growthByPetId[petId] ?? { exp: 0, bonusLevel: 0, affinity: 0 };
+    const petType = petId as PetType;
+    const instance = createPetInstance(petType, duelPetCtx.ownerLevel + growth.bonusLevel, growth);
+    const damageType = getPetDamageType(duelPetCtx.owner);
+    const petEnemyId = petUnitId(peerId);
+    const enemy = buildRemotePetEnemy({
+      enemyId: petEnemyId,
+      pet: instance,
+      icon: getPetDefinition(petType).icon,
+      nick: duelPetCtx.nick,
+      critChance: duelPetCtx.critChance,
+      attackType: damageType
+    });
+    if (!enemyStore.registerEnemyInstance(enemy)) {
+      rejectSummon();
+      return;
+    }
+    const unit: CombatRemotePetUnit = {
+      enemyId: petEnemyId,
+      peerId,
+      avatarEnemyId: duelPetCtx.avatarEnemyId,
+      petId: petType,
+      owner: duelPetCtx.owner,
+      instance,
+      attackBonus: duelPetCtx.attackBonus,
+      damageType,
+      petDamageMultiplier: duelPetCtx.petDamageMultiplier
+    };
+    const result = combat.summonRemotePet(unit);
+    if (!result.success) {
+      // 引擎侧拒绝（不在战斗中 / 已在场等）：回滚刚注册的实例，不给敌库留幽灵
+      enemyStore.deleteEnemy(petEnemyId);
+      rejectSummon();
+      return;
+    }
+    // 召唤成立才算「本回合有行动」：清超时定时器、清幂等令牌、清连击
+    clearTurnTimer();
+    awaitingUnitId = '';
+    duelTimeoutStreak.avatar = 0;
+    // 收回该化身回合（判定 + 推进）。此刻回合归属刚被入口门禁确认，
+    // 失败仅可能是竞态，召唤已成立不回滚，回合交给下一次派发/超时自然收口
+    combat.finishRemoteEnemyTurn(enemyId);
   }
 
   function handleIntent(envelope: NetEnvelope, peerId: string): void {
@@ -635,9 +825,17 @@ export function createNetHostRuntime(): NetHostRuntime {
       room.sendIntentReject(peerId, check.code, envelope.seq);
       return;
     }
+    // N6 余项：协作模式下 `validateIntent` 已把 summon/surrender 挡在门外
+    // （`illegal_intent`）；这里显式收窄四动作再交给引擎，协议面扩种不牵动协作执行面
+    const coopIntent = check.data;
+    if (coopIntent.kind !== 'attack' && coopIntent.kind !== 'skill' && coopIntent.kind !== 'defend' && coopIntent.kind !== 'skip') {
+      room.sendIntentReject(peerId, 'illegal_intent', envelope.seq);
+      return;
+    }
+    const intent: CombatPartyIntent = { ...check.data, kind: coopIntent.kind };
     clearTurnTimer();
     awaitingUnitId = '';
-    const result = combat.applyRemotePartyAction(unitId, check.data);
+    const result = combat.applyRemotePartyAction(unitId, intent);
     if (!result.success) {
       room.sendIntentReject(peerId, 'illegal_intent', envelope.seq);
     }
@@ -727,6 +925,10 @@ export function createNetHostRuntime(): NetHostRuntime {
       duelTimeoutStreak.host = 0;
       hostTimedOutThisTurn = false;
       combat.setRemoteEnemyUnits([]);
+      // N6 余项：宠物注册表/冷却与上下文随对局一并收口（宠物敌人实例本身
+      // 已在 `enemyIds` 里，由 `cleanup` 逐个回收，这里不重复删）
+      combat.clearRemotePets();
+      duelPetCtx = null;
       return;
     }
     sendSettlements(result);
@@ -795,6 +997,8 @@ export function createNetHostRuntime(): NetHostRuntime {
       // 离房即退出对战语义：远控单位集合清空后，先攻序的远控分支与 AI 守卫同时失效，
       // 下一场战斗（可能是纯单机 PvE）不会残留任何对战痕迹
       combat.setRemoteEnemyUnits([]);
+      combat.clearRemotePets();
+      duelPetCtx = null;
       duelEnemyId = '';
       duelOpponentNick = '';
       duelAborted = false;

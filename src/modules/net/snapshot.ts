@@ -11,8 +11,9 @@
 import { useCharacterStore } from '../character';
 import { useEquipmentStore } from '../equipment';
 import type { EquipmentSlot } from '../equipment';
+import { getPetOwnerByClassId, usePetStore } from '../combat/pets';
 import { useSkillStore } from '../skill';
-import type { NetCharacterBuild, NetCharacterSnapshot } from './types';
+import type { NetCharacterBuild, NetCharacterSnapshot, NetPetBuild } from './types';
 
 /**
  * 联机期间队友可上报的技能 id
@@ -25,6 +26,30 @@ export function collectCombatSkillIds(): string[] {
   return skillStore.skills
     .filter(skill => skill.type === 'physical_damage' || skill.type === 'magic_damage')
     .map(skill => skill.id);
+}
+
+/**
+ * 装配宠物构建数据（N6 余项：客侧宠物并入对战）
+ *
+ * 数据源取 petStore 的角色级状态：解锁列表由 `importPetData` 在角色挂载时恢复、
+ * 天赋学习即时 `unlockPet` 同步（talents/store.ts:417），战斗外也是最新值；
+ * 养成表同理。非召唤职业或无解锁时省略该字段（房主据此判定「无宠物」）。
+ * 只如实装配，区间与归属校验全在房主（`panelVerify`）。
+ */
+function collectPetBuild(classId: string): NetPetBuild | null {
+  if (!getPetOwnerByClassId(classId)) return null;
+  const petStore = usePetStore();
+  const unlocked = petStore.state.unlockedPets;
+  if (unlocked.length === 0) return null;
+  const growth = petStore.growth;
+  return {
+    unlockedPets: [...unlocked],
+    growth: unlocked.map(petId => ({
+      petId,
+      bonusLevel: growth[petId]?.bonusLevel ?? 0,
+      affinity: growth[petId]?.affinity ?? 0
+    }))
+  };
 }
 
 /**
@@ -43,6 +68,7 @@ export function collectCharacterBuild(): NetCharacterBuild | null {
     const entry = equipment[slot];
     if (entry?.item?.id) slots.push({ slot, templateId: entry.item.id });
   }
+  const pet = collectPetBuild(char.classId);
   return {
     raceId: char.raceId,
     classId: char.classId,
@@ -53,7 +79,9 @@ export function collectCharacterBuild(): NetCharacterBuild | null {
     bonusStats: { ...character.bonusStats },
     equipmentSlots: slots,
     mountChoices: [...(char.mountChoices ?? [])],
-    talentAllocations: { ...(char.talentAllocations ?? {}) }
+    talentAllocations: { ...(char.talentAllocations ?? {}) },
+    // N6 余项：宠物构建数据（非召唤职业/无解锁时省略）
+    ...(pet ? { pet } : {})
   };
 }
 

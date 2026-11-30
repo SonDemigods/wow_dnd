@@ -67,9 +67,12 @@ export function useRemoteEnemyAction(
    *
    * 对战语义天然成立：化身在 `state.enemies` 里，它 hp≤0 即 `victory`（房主胜），
    * 房主 hp≤0 即 `defeat`（房主负），双方同时倒下为 `draw`。
+   * N6 起判定集合改用 `outcomeEnemies`：客侧宠物已并入敌方集合，但它不参与胜负——
+   * 化身已死而宠物尚存时同样立即收场（空集合不算胜利，`victory` 只在化身死亡时成立；
+   * 该口径对无宠物对战为恒等变换，行为不变）。
    */
   function settleTurn(): void {
-    const outcome = resolveCombatOutcome(state.enemies.value, ctx.character.hp);
+    const outcome = resolveCombatOutcome(state.outcomeEnemies.value, ctx.character.hp);
     if (outcome) {
       endCombat(outcome);
       return;
@@ -239,10 +242,28 @@ export function useRemoteEnemyAction(
     return !!e && e.hp > 0;
   }
 
+  /**
+   * 结束某远控单位当前的回合（不追加行动日志）
+   *
+   * N6 余项供「召唤宠物占回合」使用：召唤意图本身就是该回合的行动，
+   * 引擎落地召唤后由 net 侧调用本入口收掉回合（判定 + 推进），
+   * 门禁与 `applyRemoteEnemyAction` 的第四道完全一致（防迟到报文）。
+   * 与 `runSkip` 的区别只有日志：召唤已有自己的播报，不再补「没有采取行动」。
+   */
+  function finishUnitTurn(enemyId: string): RemoteEnemyActionResult {
+    if (state.state.value !== 'fighting') return reject('当前不在战斗中');
+    if (!state.isRemoteEnemyUnit(enemyId)) return reject('该单位不是远控单位');
+    const currentUnit = state.initiativeOrder.value[state.currentInitiativeIndex.value];
+    if (currentUnit !== enemyId) return reject('现在不是该单位的行动回合');
+    settleTurn();
+    return { success: true, message: '回合已结束' };
+  }
+
   return {
     applyRemoteEnemyAction,
     defendForTimeout,
     isRemoteEnemyAlive,
-    runUnitTurn
+    runUnitTurn,
+    finishUnitTurn
   };
 }

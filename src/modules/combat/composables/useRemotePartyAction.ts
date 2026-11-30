@@ -81,7 +81,7 @@ export function useRemotePartyAction(
    * 会拿到空数组（虽不崩，但白跑一次）。因此先判 outcome，仍在战斗中才推进。
    */
   function settleTurn(): void {
-    const outcome = resolveCombatOutcome(state.enemies.value, ctx.character.hp);
+    const outcome = resolveCombatOutcome(state.outcomeEnemies.value, ctx.character.hp);
     if (outcome) {
       endCombat(outcome);
       return;

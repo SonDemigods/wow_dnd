@@ -32,6 +32,8 @@ import {
 import type { Stats } from '../character';
 import { computeEquipBonus, deriveSlots } from '../equipment';
 import type { EquipmentItem, EquipmentSlot } from '../equipment';
+import { PET_SUMMON_CONFIG, getPetOwnerByClassId, getPetOwnerOf } from '../combat/pets';
+import type { PetGrowth, PetOwner, PetType } from '../combat/pets';
 import type { NetAttributes, NetCharacterBuild, NetCharacterSnapshot, NetStats } from './types';
 
 /**
@@ -57,9 +59,18 @@ export interface NetPanelTables {
   equipmentTemplates: EquipmentItem[];
 }
 
+/** 校验通过的宠物数据（房主召唤时据此自建实例，客侧数值声明无入口） */
+export interface NetVerifiedPet {
+  owner: PetOwner;
+  /** 归属与存在性均已校验的解锁集（驯服/天赋解锁与装备同信任级：按构建输入采信） */
+  unlockedPets: string[];
+  /** petId → 养成（已区间校验；解锁集外的养成声明按声明方噪声忽略） */
+  growthByPetId: Record<string, PetGrowth>;
+}
+
 /** 复算结果：通过时携带**房主复算值**（建化身只用它，声明值作废） */
 export type NetPanelVerifyResult =
-  | { ok: true; stats: Stats; attributes: NetAttributes }
+  | { ok: true; stats: Stats; attributes: NetAttributes; pet?: NetVerifiedPet }
   | { ok: false; reason: string };
 
 const STAT_KEYS: (keyof Stats)[] = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
@@ -94,6 +105,62 @@ function diffAttributes(declared: NetAttributes, computed: NetAttributes): strin
     if (Math.abs(mine - truth) > tolerance) return `${key}：声明 ${mine}，复算 ${truth}`;
   }
   return null;
+}
+
+/**
+ * 宠物道校验（N6 余项：客侧宠物并入对战）
+ *
+ * 三条判定：非召唤职业不得携带宠物构建；解锁集必须全部归属该职业定义表
+ * （表外/跨职业即拒）；养成两值必须落在单机同款的合法区间
+ * （`bonusLevelCap` / 亲密度上下限）。解锁集本身与装备槽位同一信任级——
+ * 是「构建输入」而非「结果数值」，驯服所得无法从表复算，按声明采信。
+ */
+function verifyPetBuild(
+  build: NetCharacterBuild
+): { ok: true; pet: NetVerifiedPet | null } | { ok: false; reason: string } {
+  const owner = getPetOwnerByClassId(build.classId);
+  if (!build.pet) return { ok: true, pet: null };
+  if (!owner) return { ok: false, reason: `非召唤职业携带了宠物构建数据（${build.classId}）` };
+
+  const unlockedPets: string[] = [];
+  for (const petId of build.pet.unlockedPets) {
+    if (getPetOwnerOf(petId as PetType) !== owner) {
+      return { ok: false, reason: `对手宠物不属于其职业定义表或跨职业（${petId}）` };
+    }
+    if (!unlockedPets.includes(petId)) unlockedPets.push(petId);
+  }
+
+  const growthByPetId: Record<string, PetGrowth> = {};
+  for (const entry of build.pet.growth) {
+    // 解锁集外的养成声明（如已回锁宠物的历史养成）不参与战斗数值，按噪声忽略
+    if (!unlockedPets.includes(entry.petId)) continue;
+    if (
+      !Number.isInteger(entry.bonusLevel) ||
+      entry.bonusLevel < 0 ||
+      entry.bonusLevel > PET_SUMMON_CONFIG.bonusLevelCap
+    ) {
+      return {
+        ok: false,
+        reason: `对手宠物养成等级超出合法区间（${entry.petId}：${entry.bonusLevel} > ${PET_SUMMON_CONFIG.bonusLevelCap}）`
+      };
+    }
+    if (
+      !Number.isFinite(entry.affinity) ||
+      entry.affinity < PET_SUMMON_CONFIG.affinityMin ||
+      entry.affinity > PET_SUMMON_CONFIG.affinityMax
+    ) {
+      return {
+        ok: false,
+        reason: `对手宠物亲密度超出合法区间（${entry.petId}：${entry.affinity}）`
+      };
+    }
+    growthByPetId[entry.petId] = {
+      exp: 0,
+      bonusLevel: entry.bonusLevel,
+      affinity: entry.affinity
+    };
+  }
+  return { ok: true, pet: { owner, unlockedPets, growthByPetId } };
 }
 
 /**
@@ -173,5 +240,10 @@ export function verifyDuelPanel(
     }
   }
 
-  return { ok: true, stats, attributes };
+  // ⑤ 宠物道（N6 余项）：归属、定义表存在性与养成区间；通过后返回归一化数据
+  //    供房主召唤时自建实例——宠物数值永远由 `createPetInstance` 在房主侧产出
+  const petCheck = verifyPetBuild(build);
+  if (!petCheck.ok) return { ok: false, reason: petCheck.reason };
+
+  return { ok: true, stats, attributes, ...(petCheck.pet ? { pet: petCheck.pet } : {}) };
 }

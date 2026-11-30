@@ -454,7 +454,7 @@ export function usePlayerSkill(
         }
 
         // 检查战斗是否结束（P20-020：AOE 击杀同样走统一判定，defeat 优先）
-        const aoeOutcome = resolveCombatOutcome(state.enemies.value, ctx.character.hp);
+        const aoeOutcome = resolveCombatOutcome(state.outcomeEnemies.value, ctx.character.hp);
         if (aoeOutcome) {
           endCombat(aoeOutcome);
         } else {
@@ -680,7 +680,7 @@ export function usePlayerSkill(
             setBonusHooks?.onKill((p) => defaultRng.bool(p));
           }
           // P20-020：胜负判定收口到 resolveCombatOutcome（defeat 优先）
-          const singleOutcome = resolveCombatOutcome(state.enemies.value, ctx.character.hp);
+          const singleOutcome = resolveCombatOutcome(state.outcomeEnemies.value, ctx.character.hp);
           if (singleOutcome) {
             endCombat(singleOutcome);
           } else {

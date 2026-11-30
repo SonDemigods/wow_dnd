@@ -126,3 +126,91 @@ export function buildAvatarEnemy(
 export function avatarMaxMana(snapshot: NetCharacterSnapshot): number {
   return Math.max(0, Math.round(snapshot.attributes.maxMana ?? 0));
 }
+
+// ==================== 客侧宠物敌人实例（N6 余项） ====================
+
+/** 宠物展示图标的兜底（定义表缺图标时用，与化身的「对决」图标同一 v1 思路） */
+export const NET_REMOTE_PET_ICON = 'game-icons:pet';
+
+/** 远宠展示名后缀（区分敌我宠物卡面：`<宠物名>·对手·<昵称>`） */
+export function remotePetDisplayName(petName: string, nick: string): string {
+  const trimmed = (nick || '').trim();
+  return trimmed ? `${petName}·对手·${trimmed}` : `${petName}·对手的宠物`;
+}
+
+/**
+ * 构造客侧宠物的敌人实例入参
+ *
+ * 数值全部来自房主复算出的 `PetInstance`（`createPetInstance` 产出），
+ * 本构造器只搬运、不再推导——与化身构造器「只认喂进来的面板」同一中立口径。
+ */
+export interface NetRemotePetEnemyInput {
+  /** 宠物敌人实例 ID（房主运行时单点生成，与化身 ID 同构、逐 peer 稳定） */
+  enemyId: string;
+  /** 房主复算的宠物实例（HP / 伤害 / 防御 / 速度 / 六维的权威来源） */
+  pet: {
+    name: string;
+    level: number;
+    maxHp: number;
+    damage: number;
+    defense: number;
+    speed: number;
+    stats: Record<'str' | 'dex' | 'con' | 'int' | 'wis' | 'cha', number>;
+  };
+  /** 宠物图标（定义表 `icon`，缺省兜底） */
+  icon?: string;
+  /** 主人昵称（展示名后缀） */
+  nick: string;
+  /** 宠物暴击率（0-100 百分数，`calculatePetCritChance` 口径，烘焙进实体供攻击原语取用） */
+  critChance: number;
+  /** 伤害类型（`getPetDamageType` 口径） */
+  attackType: 'physical' | 'magical';
+}
+
+/**
+ * 构造客侧宠物的敌人实例
+ *
+ * 与化身同一「零奖励」数据口径（空 `dataId` + 0 奖励 + 空掉落），击杀宠物
+ * 不计任务 / 图鉴 / 掉落。`skillPool` 留空：宠物行动不走远控技能意图
+ * （房主引擎按宠物 AI 代走），留空让任何误发的技能意图在技能白名单门禁上
+ * 直接显式失败。
+ *
+ * HP 权威自此转移到敌人实例（`PetInstance.hp` 不再参与结算），
+ * 因此点选目标、AOE、快照投影、死亡清理全部免费复用敌人链路。
+ */
+export function buildRemotePetEnemy(input: NetRemotePetEnemyInput): EnemyInstance {
+  const maxHp = Math.max(1, Math.round(input.pet.maxHp ?? 1));
+  const damageValue = Math.max(0, Math.round(input.pet.damage ?? 0));
+  const defense = Math.max(0, Math.round(input.pet.defense ?? 0));
+  return {
+    id: input.enemyId,
+    dataId: '',
+    name: remotePetDisplayName(input.pet.name, input.nick),
+    icon: input.icon || NET_REMOTE_PET_ICON,
+    maxHp,
+    // 定值伤害区间（与化身同口径）：宠物不走敌方 AI 普攻，此字段仅作
+    // 被动反伤等旁路的保守兜底，留真实攻击力即可
+    damage: [damageValue, damageValue],
+    xp: 0,
+    gold: 0,
+    dangerLevel: NET_AVATAR_DANGER_LEVEL,
+    isBoss: false,
+    level: Math.max(1, Math.round(input.pet.level ?? 1)),
+    hp: maxHp,
+    stats: { ...input.pet.stats },
+    physicalAttack: damageValue,
+    physicalDefense: defense,
+    magicAttack: damageValue,
+    magicDefense: defense,
+    // 0-100 百分数口径（同化身注释：归一化在 toCritProbability / rollDodge 内完成）
+    critChance: Math.max(0, input.critChance ?? 0),
+    // 与单机宠物一致：宠物不参与闪避判定
+    dodgeChance: 0,
+    attackType: input.attackType,
+    skillPool: [],
+    expReward: 0,
+    goldReward: 0,
+    drops: [],
+    origin: 'native'
+  };
+}
