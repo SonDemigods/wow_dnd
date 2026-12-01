@@ -36,6 +36,7 @@ import {
   NET_ERROR_MESSAGES,
   NET_HEARTBEAT_INTERVAL_MS,
   NET_MAX_MEMBERS,
+  NET_MAX_SPECTATORS,
   NET_PEER_EVICT_MS,
   NET_PEER_TIMEOUT_MS,
   NET_PROTOCOL_VERSION,
@@ -412,10 +413,27 @@ describe('net/roomStore 建房与邀请', () => {
     expect(guest.lastError?.code).toBe('bad_payload');
   });
 
-  it('满员后不再出码', async () => {
+  it('选手席满但观战席有余时仍可出码（N6 余项：精确裁决在 hello）', async () => {
     const host = newStore();
     await host.createRoom({ nick: '房主' });
     host.members.push(member('peer-2'), member('peer-3'), member('peer-4'));
+
+    const result = await host.createInvite();
+
+    // 邀请码不区分选手 / 观战：任一类席位有余就出码，第三人能否进来由 hello 裁决
+    expect(result.ok).toBe(true);
+  });
+
+  it('选手席与观战席全满后不再出码', async () => {
+    const host = newStore();
+    await host.createRoom({ nick: '房主' });
+    host.members.push(
+      member('peer-2'),
+      member('peer-3'),
+      member('peer-4'),
+      member('spec-1', { spectator: true }),
+      member('spec-2', { spectator: true })
+    );
 
     const result = await host.createInvite();
 
@@ -609,6 +627,56 @@ describe('net/roomStore 入房握手', () => {
     expect(lastFrame(down, 'bye')?.payload.reason).toBe('room_full');
     expect(host.lastError?.code).toBe('room_full');
     expect(host.members).toHaveLength(4);
+  });
+
+  it('观战 hello 通过后按观战身份入册，不占选手容量', async () => {
+    const { host, admit } = await createHostWithPeer();
+
+    admit({ spectator: true });
+
+    expect(host.members).toHaveLength(2);
+    expect(host.members[1]).toMatchObject({ nick: '手工队友', spectator: true });
+    expect(host.spectatorCount).toBe(1);
+    expect(host.playerCount).toBe(1);
+    expect(host.guestMembers).toHaveLength(0);
+    expect(host.spectatorMembers).toHaveLength(1);
+  });
+
+  it('对战房选手满员后观战 hello 仍放行，ack 成员表带 spectator 位', async () => {
+    const { host, down, sendUp, helloPayload, admit } = await createHostWithPeer('pvp');
+
+    admit();
+    // 选手席已满（pvp 上限 2），观战身份仍放行（换一个 peerId，避免 duplicate_peer）
+    sendUp('hello', helloPayload({ mode: 'pvp', spectator: true }), { from: 'peer-spec' });
+    const ack = lastFrame(down, 'hello_ack');
+
+    expect(host.members).toHaveLength(3);
+    expect(host.spectatorCount).toBe(1);
+    expect(host.playerCount).toBe(2);
+    expect(ack?.payload.members[2]?.spectator).toBe(true);
+  });
+
+  it('对战房选手满员后普通第三人仍被拒 pvp_room_full', async () => {
+    const { host, down, sendUp, helloPayload, admit } = await createHostWithPeer('pvp');
+
+    admit();
+    // 换 peerId 避免 duplicate_peer 抢先；被拒后链路断开，故本用例到此为止
+    sendUp('hello', helloPayload({ mode: 'pvp' }), { from: 'peer-extra' });
+
+    expect(lastFrame(down, 'bye')?.payload.reason).toBe('pvp_room_full');
+    expect(host.members).toHaveLength(2);
+  });
+
+  it('观战席位满时对观战 hello 回执 spectator_full', async () => {
+    const { host, down, sendUp, helloPayload } = await createHostWithPeer();
+
+    sendUp('hello', helloPayload({ spectator: true }), { from: 'peer-s1' });
+    sendUp('hello', helloPayload({ spectator: true }), { from: 'peer-s2' });
+    sendUp('hello', helloPayload({ spectator: true }), { from: 'peer-s3' });
+
+    expect(host.spectatorCount).toBe(NET_MAX_SPECTATORS);
+    expect(lastFrame(down, 'bye')?.payload.reason).toBe('spectator_full');
+    expect(host.members).toHaveLength(1 + NET_MAX_SPECTATORS);
   });
 
   it('非本房间的报文直接丢弃并提示 room_mismatch', async () => {

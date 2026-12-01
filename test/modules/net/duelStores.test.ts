@@ -36,12 +36,56 @@ describe('房间人数上限与化身 ID', () => {
     expect(room.capacity).toBe(2);
   });
 
-  it('对战房间两人后不再允许邀请（协作房间四人后才满）', () => {
+  it('对战两人满后仍可观战邀请；两类席位全满才禁（N6 余项口径）', () => {
     const room = useNetRoomStore();
     room.$patch({ role: 'host', mode: 'pvp', members: [makeMember('host'), makeMember('p2')] });
+    // 选手席满但观战席有余：邀请码不区分身份，仍可出码（裁决在 hello）
+    expect(room.canInvite).toBe(true);
+    // 观战席也占满（上限 2）后才真正禁发
+    room.$patch({
+      members: [
+        makeMember('host'),
+        makeMember('p2'),
+        makeMember('s1'),
+        makeMember('s2')
+      ].map(m => (m.peerId.startsWith('s') ? { ...m, spectator: true } : m))
+    });
     expect(room.canInvite).toBe(false);
+    // 协作房选手上限 4：同样两人时远未满
     room.$patch({ mode: 'coop' });
     expect(room.canInvite).toBe(true);
+  });
+
+  it('席位分账视图：观战不进 guestMembers、另计 spectatorCount（N6 余项）', () => {
+    const room = useNetRoomStore();
+    room.$patch({
+      role: 'host',
+      mode: 'coop',
+      members: [
+        makeMember('host'),
+        makeMember('p2'),
+        { ...makeMember('s1'), spectator: true }
+      ]
+    });
+
+    expect(room.memberCount).toBe(3);
+    expect(room.playerCount).toBe(2);
+    expect(room.spectatorCount).toBe(1);
+    expect(room.guestMembers.map(m => m.peerId)).toEqual(['p2']);
+    expect(room.spectatorMembers.map(m => m.peerId)).toEqual(['s1']);
+  });
+
+  it('本机观战身份以成员条目的 spectator 位判定', () => {
+    const room = useNetRoomStore();
+    room.$patch({
+      role: 'guest',
+      members: [
+        { ...makeMember('host'), isSelf: false },
+        { ...makeMember('me'), isHost: false, isSelf: true, spectator: true }
+      ]
+    });
+
+    expect(room.isSpectator).toBe(true);
   });
 
   it('化身单位 ID 由前缀 + peerId 单点生成且稳定', () => {

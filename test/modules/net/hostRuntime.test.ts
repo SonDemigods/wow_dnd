@@ -344,7 +344,7 @@ async function createHostHarness(
    * 用于验证按人数均分等「多位队友」场景；返回该队友**独享**的下行帧，
    * 便于断言「只发给某一个人」的补发帧（战斗中迟入追平）。
    */
-  async function addPeer(peerId: string, nick: string): Promise<NetEnvelope[]> {
+  async function addPeer(peerId: string, nick: string, spectator = false): Promise<NetEnvelope[]> {
     const invite = await room.createInvite();
     if (!invite.ok) throw new Error(`出邀请码失败：${invite.message}`);
     const extra = pairs[pairs.length - 1];
@@ -363,7 +363,7 @@ async function createHostHarness(
         k: 'answer',
         v: NET_PROTOCOL_VERSION,
         room: room.roomId,
-        mode: 'coop',
+        mode,
         nick,
         peerId,
         sdp: signal.sdp,
@@ -383,12 +383,13 @@ async function createHostHarness(
           type: 'hello',
           payload: {
             v: NET_PROTOCOL_VERSION,
-            mode: 'coop',
+            mode,
             peerId,
             nick,
             maxMembers: 4,
             rules: { ...NET_DEFAULT_RULES },
-            character: { ...PEER_CHARACTER, name: nick }
+            character: { ...PEER_CHARACTER, name: nick },
+            ...(spectator ? { spectator: true as const } : {})
           }
         })
       )
@@ -1761,5 +1762,96 @@ describe('net/hostRuntime 客侧宠物召唤（N6 余项）', () => {
     const avatarState = snap?.payload.enemies.find(entry => entry.id === AVATAR_UNIT);
     expect(avatarState?.mana).toBeDefined();
     expect(avatarState?.pet).toBeUndefined();
+  });
+});
+
+// ============================================================================
+// 观战席位（N6 余项：只读、不算人、结果按房主视角下发）
+// ============================================================================
+
+describe('net/hostRuntime 观战席位（N6 余项）', () => {
+  it('观战者的战斗意图显式拒 read_only，引擎一次也不执行（协作）', async () => {
+    const { sendUp, lastOf, addPeer } = await createHostHarness();
+    createNetHostRuntime();
+    await addPeer('peer-spec', '观战甲', true);
+    combatView.state = 'fighting';
+
+    sendUp('intent', { unitId: 'party:peer-spec', kind: 'defend' }, 'peer-spec');
+
+    expect(lastOf('intent_reject')?.payload.code).toBe('read_only');
+    expect(combatView.applyRemotePartyAction).not.toHaveBeenCalled();
+  });
+
+  it('对战房里观战意图同样拒 read_only，而不是误导性的 not_your_turn', async () => {
+    const { sendUp, lastOf, addPeer } = await createHostHarness({}, 'pvp');
+    const runtime = createNetHostRuntime();
+    await runtime.startDuel();
+    await addPeer('peer-spec', '观战甲', true);
+    combatView.currentTurnUnitId = 'player';
+
+    sendUp('intent', { unitId: AVATAR_UNIT, kind: 'defend' }, 'peer-spec');
+
+    expect(lastOf('intent_reject')?.payload.code).toBe('read_only');
+    expect(combatView.applyRemoteEnemyAction).not.toHaveBeenCalled();
+  });
+
+  it('观战者不算人：在场时对战开局门禁与选手容量语义不变', async () => {
+    const { room, addPeer } = await createHostHarness({}, 'pvp');
+    const runtime = createNetHostRuntime();
+    await addPeer('peer-spec', '观战甲', true);
+
+    const result = await runtime.startDuel();
+
+    // guestMembers 过滤观战 → 开局人数门禁仍视为「恰好 1 名对手」
+    expect(result.ok).toBe(true);
+    expect(room.spectatorCount).toBe(1);
+    expect(room.guestMembers.map(m => m.peerId)).toEqual([PEER_ID]);
+  });
+
+  it('开局对观战者也发一帧 duel_start：空 myUnitId、空白名单、显式 spectator 位', async () => {
+    const { framesOf, addPeer } = await createHostHarness({}, 'pvp');
+    const runtime = createNetHostRuntime();
+    await addPeer('peer-spec', '观战甲', true);
+
+    await runtime.startDuel();
+
+    const frames = framesOf('duel_start').map(frame => frame.payload);
+    expect(frames).toHaveLength(2);
+    // 两条链路的帧到达顺序不保证，按 spectator 位归位而不是按下标
+    const spec = frames.find(frame => frame.spectator === true);
+    const player = frames.find(frame => frame.spectator === undefined);
+    expect(spec).toMatchObject({ combatId: 'combat-1', myUnitId: '', skillIds: [], opponentName: HOST_NICK });
+    expect(player).toMatchObject({ myUnitId: AVATAR_UNIT, skillIds: ['skill-fireball'] });
+  });
+
+  it('对局结果同批下发观战帧：outcome 按房主视角原值，不取反', async () => {
+    const { framesOf, addPeer } = await createHostHarness({}, 'pvp');
+    vi.spyOn(useLogStore(), 'addLogEntry').mockImplementation(() => Promise.resolve());
+    const runtime = createNetHostRuntime();
+    await addPeer('peer-spec', '观战甲', true);
+    await runtime.startDuel();
+    combatView.combatResult = 'victory';
+
+    eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result: 'victory' });
+
+    const results = framesOf('duel_result').map(frame => frame.payload);
+    expect(results).toHaveLength(2);
+    // 观战帧与选手帧同为房主视角（win=房主胜）：取反只发生在客侧选手运行时，观战端不得跟随
+    expect(results.find(item => item.spectator === true)).toMatchObject({ combatId: 'combat-1', outcome: 'win' });
+    expect(results.find(item => item.spectator === undefined)).toMatchObject({ outcome: 'win' });
+  });
+
+  it('逐人结算不发给观战：观战链路上一帧 combat_settlement 都没有（协作）', async () => {
+    const { addPeer } = await createHostHarness();
+    createNetHostRuntime();
+    const specFrames = await addPeer('peer-spec', '观战甲', true);
+    combatView.state = 'fighting';
+    combatView.combatResult = 'victory';
+    await flushPromises();
+
+    eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result: 'victory' });
+    await flushPromises();
+
+    expect(specFrames.filter(frame => frame.type === 'combat_settlement')).toHaveLength(0);
   });
 });

@@ -30,6 +30,7 @@ import {
   NET_DEFAULT_RULES,
   NET_ERROR_MESSAGES,
   NET_MAX_MEMBERS,
+  NET_MAX_SPECTATORS,
   NET_PROTOCOL_VERSION,
   createLoopbackSessionFactory,
   encodeConnectCode,
@@ -230,20 +231,42 @@ describe('NetRoomPopup 联机房间面板', () => {
     expect(wrapper.findAll('.net-invite')).toHaveLength(2);
   });
 
-  it('成员满员时收起邀请按钮并提示房间已满', async () => {
+  it('选手席满但观战席有余仍可出码；两类席位全满才收起并提示（N6 余项口径）', async () => {
     const room = prepareRoomStore();
     const wrapper = mountPopup();
     await createHostRoom(wrapper);
 
+    const makeSlot = (index: number, spectator = false) =>
+      makeMember({
+        peerId: index === 0 ? room.selfId : `peer-${index}`,
+        isSelf: index === 0,
+        isHost: index === 0,
+        ...(spectator ? { spectator: true } : {})
+      });
+
+    room.$patch({ members: Array.from({ length: NET_MAX_MEMBERS }, (_, index) => makeSlot(index)) });
+    await flushPromises();
+
+    expect(wrapper.find('.net-section-title').text()).toBe(
+      `选手 ${NET_MAX_MEMBERS} / ${NET_MAX_MEMBERS} · 观战 0 / ${NET_MAX_SPECTATORS}`
+    );
+    expect(wrapper.findAll('button').some(item => item.text() === '新建邀请码')).toBe(true);
+
     room.$patch({
-      members: Array.from({ length: NET_MAX_MEMBERS }, (_, index) =>
-        makeMember({ peerId: index === 0 ? room.selfId : `peer-${index}`, isSelf: index === 0, isHost: index === 0 })
-      )
+      members: [
+        ...Array.from({ length: NET_MAX_MEMBERS }, (_, index) => makeSlot(index)),
+        makeSlot(100, true),
+        makeSlot(101, true)
+      ]
     });
     await flushPromises();
 
-    expect(wrapper.find('.net-section-title').text()).toBe(`成员（${NET_MAX_MEMBERS} / ${NET_MAX_MEMBERS}）`);
-    expect(wrapper.text()).toContain(`房间已满（上限 ${NET_MAX_MEMBERS} 人）`);
+    expect(wrapper.find('.net-section-title').text()).toBe(
+      `选手 ${NET_MAX_MEMBERS} / ${NET_MAX_MEMBERS} · 观战 ${NET_MAX_SPECTATORS} / ${NET_MAX_SPECTATORS}`
+    );
+    expect(wrapper.text()).toContain(
+      `席位已满（选手 ${NET_MAX_MEMBERS} 人、观战 ${NET_MAX_SPECTATORS} 人全部占满）`
+    );
     expect(wrapper.findAll('button').some(item => item.text() === '新建邀请码')).toBe(false);
   });
 

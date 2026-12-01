@@ -30,6 +30,7 @@ import {
 import {
   NET_ERROR_MESSAGES,
   NET_MAX_MEMBERS,
+  NET_MAX_SPECTATORS,
   NET_PARTY_TURN_TIMEOUT_MS,
   NET_PROTOCOL_VERSION,
   type NetConnectCodePayload,
@@ -390,6 +391,53 @@ describe('net/protocol validateHello', () => {
     const result = validateHello(helloCheck({ memberCount: 2, maxMembers: 2 }));
 
     if (!result.ok) expect(result.code).toBe('room_full');
+    expect(result.ok).toBe(false);
+  });
+});
+
+describe('net/protocol validateHello 观战分支（N6 余项）', () => {
+  it('观战者跳过房型比对：对战第三人带 spectator 放行', () => {
+    const result = validateHello(
+      helloCheck({ mode: 'pvp', expectedMode: 'pvp', memberCount: 2, maxMembers: 2, spectator: true, spectatorCount: 0 })
+    );
+
+    expect(result.ok).toBe(true);
+  });
+
+  it('对战第三人不带 spectator 仍按选手容量拒绝', () => {
+    const result = validateHello(helloCheck({ mode: 'pvp', expectedMode: 'pvp', memberCount: 2, maxMembers: 2 }));
+
+    if (!result.ok) expect(result.code).toBe('room_full');
+    expect(result.ok).toBe(false);
+  });
+
+  it('观战不看选手容量：选手全满也放行（观战席有余）', () => {
+    const result = validateHello(
+      helloCheck({ memberCount: NET_MAX_MEMBERS, spectator: true, spectatorCount: NET_MAX_SPECTATORS - 1 })
+    );
+
+    expect(result.ok).toBe(true);
+  });
+
+  it('观战席位已满时拒 spectator_full', () => {
+    const result = validateHello(helloCheck({ spectator: true, spectatorCount: NET_MAX_SPECTATORS }));
+
+    if (!result.ok) expect(result.code).toBe('spectator_full');
+    expect(result.ok).toBe(false);
+  });
+
+  it('观战的重复与版本门禁照常（顺序：版本 → 重复 → 观战容量）', () => {
+    const duplicate = validateHello(helloCheck({ peerId: 'peer-host', knownPeerIds: ['peer-host'], spectator: true }));
+    const wrongVersion = validateHello(helloCheck({ version: 99, spectator: true, spectatorCount: 99 }));
+
+    if (!duplicate.ok) expect(duplicate.code).toBe('duplicate_peer');
+    if (!wrongVersion.ok) expect(wrongVersion.code).toBe('unsupported_version');
+  });
+
+  it('观战的显式观战上限优先于默认值', () => {
+    const result = validateHello(helloCheck({ spectator: true, spectatorCount: 1, maxSpectators: 1 }));
+
+    if (!result.ok) expect(result.code).toBe('spectator_full');
     expect(result.ok).toBe(false);
   });
 });
