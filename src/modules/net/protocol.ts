@@ -12,6 +12,7 @@ import {
   NET_PARTY_TURN_TIMEOUT_MS,
   NET_PROTOCOL_VERSION,
   NET_MAX_MEMBERS,
+  NET_MAX_SPECTATORS,
   NET_ERROR_MESSAGES,
   type NetCombatIntent,
   type NetConnectCodePayload,
@@ -345,6 +346,17 @@ export interface NetHandshakeCheck {
   memberCount: number;
   /** 房间容量上限 */
   maxMembers?: number;
+  /**
+   * 对端申请以观战身份加入（N6 余项）
+   *
+   * 为真时跳过房型比对（观战对两种房型都开放）并按观战席位裁决，
+   * 不占用战斗容量。
+   */
+  spectator?: boolean;
+  /** 当前观战人数（与 memberCount 分账） */
+  spectatorCount?: number;
+  /** 观战席位上限 */
+  maxSpectators?: number;
 }
 
 /**
@@ -352,11 +364,21 @@ export interface NetHandshakeCheck {
  *
  * 判定顺序固定为「版本 → 类型 → 重复 → 容量」：版本不一致是最需要优先提示的
  * （双方需同版本），重复邀请应优先于「房间已满」给出更准确的文案。
+ *
+ * 观战分支（N6 余项）：观战者没有「进错房」的概念（两种房型都能看），跳过类型
+ * 比对；席位与战斗容量分账（`NET_MAX_SPECTATORS`），对战房第三人以观战身份可入、
+ * 普通身份仍按容量拒——两条路径的拒入文案各自准确。
  */
 export function validateHello(check: NetHandshakeCheck): NetResult<null> {
   if (check.version !== NET_PROTOCOL_VERSION) return fail('unsupported_version');
-  if (check.mode !== check.expectedMode) return fail('mode_mismatch');
+  if (!check.spectator && check.mode !== check.expectedMode) return fail('mode_mismatch');
   if (check.knownPeerIds.includes(check.peerId)) return fail('duplicate_peer');
+  if (check.spectator) {
+    if ((check.spectatorCount ?? 0) >= (check.maxSpectators ?? NET_MAX_SPECTATORS)) {
+      return fail('spectator_full');
+    }
+    return { ok: true, data: null };
+  }
   if (check.memberCount >= (check.maxMembers ?? NET_MAX_MEMBERS)) return fail('room_full');
   return { ok: true, data: null };
 }

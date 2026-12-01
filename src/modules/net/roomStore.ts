@@ -22,6 +22,7 @@ import {
   NET_HEARTBEAT_INTERVAL_MS,
   NET_AVATAR_UNIT_PREFIX,
   NET_MAX_MEMBERS,
+  NET_MAX_SPECTATORS,
   NET_PVP_MAX_MEMBERS,
   NET_PEER_EVICT_MS,
   NET_PEER_TIMEOUT_MS,
@@ -103,6 +104,13 @@ export interface NetMember {
   /** 估算往返延迟（毫秒），-1 表示尚未测得 */
   latency: number;
   character: NetCharacterSnapshot | null;
+  /**
+   * 是否观战者（N6 余项）
+   *
+   * 只读成员：不进 `guestMembers`（战斗注入 / 开局门禁 / 结算定向都只看
+   * 非观战队友），席位独立于战斗容量。缺省按 `false`（旧报文不会有该位）。
+   */
+  spectator?: boolean;
 }
 
 /** 联机聊天记录 */
@@ -187,6 +195,13 @@ export const useNetRoomStore = defineStore('net', () => {
   const lastError = ref<NetErrorNotice | null>(null);
   /** 队友侧需回传给房主的应答码 */
   const localAnswerCode = ref('');
+  /**
+   * 本机以观战身份入席（N6 余项）
+   *
+   * 初值来自 `joinRoom` 的观战勾选（本机意图），`hello_ack` / `room_state`
+   * 里自己的成员条目带权威 `spectator` 位时以房主裁决为准（房主覆盖后同步）。
+   */
+  const spectatorSelf = ref(false);
 
   // ==================== 计算属性 ====================
 
@@ -203,12 +218,41 @@ export const useNetRoomStore = defineStore('net', () => {
    * 邀请生成、应答接受、握手三处门禁统一读本值，避免出现第二份硬编码上限。
    */
   const capacity = computed(() => (mode.value === 'pvp' ? NET_PVP_MAX_MEMBERS : NET_MAX_MEMBERS));
-  /** 是否还能邀请新访客 */
-  const canInvite = computed(() => isHost.value && members.value.length < capacity.value);
+  /** 观战成员（只读席位，N6 余项） */
+  const spectatorMembers = computed(() => members.value.filter(m => m.spectator === true));
+  /** 选手人数（不含观战；容量行展示用，`memberCount` 是含观战的总数） */
+  const playerCount = computed(() => members.value.filter(m => m.spectator !== true).length);
+  /** 当前观战人数 */
+  const spectatorCount = computed(() => spectatorMembers.value.length);
+  /**
+   * 是否还能邀请新访客（N6 余项口径修订）
+   *
+   * 邀请码不区分选手 / 观战（房主贴应答码时也不知道对方是谁），因此**选手席或
+   * 观战席任一有余**就放行邀请；精确裁决在 `validateHello`（那里才看得到
+   * hello 的 spectator 位）。
+   */
+  const canInvite = computed(
+    () =>
+      isHost.value &&
+      (members.value.filter(m => m.spectator !== true).length < capacity.value ||
+        spectatorCount.value < NET_MAX_SPECTATORS)
+  );
+  /** 观战席位上限（UI 容量行展示用） */
+  const spectatorCapacity = computed(() => NET_MAX_SPECTATORS);
   /** 在线成员 */
   const onlineMembers = computed(() => members.value.filter(m => m.connectionState === 'connected'));
-  /** 除房主外的队友（结算下发对象） */
-  const guestMembers = computed(() => members.value.filter(m => !m.isHost));
+  /**
+   * 除房主外的**选手**队友（结算下发对象）
+   *
+   * 观战者被过滤掉——战斗注入、开局人数门禁（对战 `length !== 1`）、逐人结算、
+   * 等级带校验全部以本视图为准，观战因此「不算人」，各消费方零改动。
+   */
+  const guestMembers = computed(() => members.value.filter(m => !m.isHost && m.spectator !== true));
+  /** 本机是否以观战身份在席（观战运行时与只读 UI 的唯一分叉判据） */
+  const isSpectator = computed(() => {
+    const self = members.value.find(m => m.isSelf);
+    return self ? self.spectator === true : spectatorSelf.value;
+  });
 
   // ==================== 内部非响应式资源 ====================
 
@@ -284,7 +328,8 @@ export const useNetRoomStore = defineStore('net', () => {
       connectionState: patch.connectionState ?? 'connecting',
       lastSeen: patch.lastSeen ?? now(),
       latency: patch.latency ?? -1,
-      character: patch.character ?? null
+      character: patch.character ?? null,
+      spectator: patch.spectator ?? false
     };
     members.value = [...members.value, created];
     return created;
@@ -300,7 +345,9 @@ export const useNetRoomStore = defineStore('net', () => {
       nick: member.nick,
       isHost: member.isHost,
       character: member.character,
-      connectionState: member.connectionState
+      connectionState: member.connectionState,
+      // 观战位只在真值时输出（N6 余项）：false 省略保持线格式与旧版本一致
+      ...(member.spectator === true ? { spectator: true } : {})
     };
   }
 
@@ -501,7 +548,9 @@ export const useNetRoomStore = defineStore('net', () => {
       nick: nick.value,
       maxMembers: capacity.value,
       rules: { ...rules.value },
-      character: selfCharacter
+      character: selfCharacter,
+      // 观战意图只在真值时输出（旧房主忽略该位 → 按普通成员收编，无静默危险路径）
+      ...(spectatorSelf.value ? { spectator: true as const } : {})
     };
   }
 
@@ -544,8 +593,17 @@ export const useNetRoomStore = defineStore('net', () => {
   function applyHello(from: string, linkId: string, payload: NetHelloPayload): void {
     bindLink(linkId, from);
     const known = !!findMember(from);
-    const others = members.value.filter(m => m.peerId !== from && !m.isSelf).map(m => m.peerId);
-    // 房主裁决：版本 / 类型 / 重复 / 容量（容量按「不含新成员」的人数判定，避免第 N 个被误拒）
+    const spectator = payload.spectator === true;
+    // 席位分账（N6 余项）：选手容量判定只数非观战成员，观战位另计；
+    // 「不含新成员」的口径两侧一致，避免第 N 个被误拒
+    const players = members.value.filter(m => m.peerId !== from && !m.isSelf && m.spectator !== true);
+    const others = members.value
+      .filter(m => m.peerId !== from && !m.isSelf)
+      .map(m => m.peerId);
+    const spectators = members.value.filter(
+      m => m.peerId !== from && !m.isSelf && m.spectator === true
+    );
+    // 房主裁决：版本 / 类型 / 重复 / 容量（观战分支跳过类型比对并按观战席位裁决）
     if (isHost.value) {
       const check = validateHello({
         version: payload.v,
@@ -553,8 +611,10 @@ export const useNetRoomStore = defineStore('net', () => {
         expectedMode: mode.value,
         peerId: from,
         knownPeerIds: [selfId.value, ...others],
-        memberCount: others.length + 1,
-        maxMembers: capacity.value
+        memberCount: players.length + 1,
+        maxMembers: capacity.value,
+        spectator,
+        spectatorCount: spectators.length
       });
       if (!check.ok) {
         // 对战房间满员给出专用文案，队友看到的不是泛泛的「人数已满」
@@ -569,7 +629,8 @@ export const useNetRoomStore = defineStore('net', () => {
         nick: payload.nick,
         connectionState: 'connected',
         lastSeen: now(),
-        character: payload.character
+        character: payload.character,
+        spectator
       });
       markInviteConnected(linkId);
       sendAck(from);
@@ -610,6 +671,12 @@ export const useNetRoomStore = defineStore('net', () => {
   /** 队友侧：以房主下发的成员表覆盖本地视图（保留自己的条目与延迟观测） */
   function applyRoomMembers(list: readonly NetMemberWire[]): void {
     if (isHost.value || list.length === 0) return;
+    // 观战位在席的最终解释权属房主（N6 余项）：本机意图只是申请，成员表里
+    // 自己条目的 `spectator` 才是裁决结果（旧房主无该位 → 维持本机意图语义）
+    const wireSelf = list.find(wire => wire.peerId === selfId.value);
+    if (wireSelf && typeof wireSelf.spectator === 'boolean') {
+      spectatorSelf.value = wireSelf.spectator === true;
+    }
     const merged: NetMember[] = list.map(wire => {
       const prev = findMember(wire.peerId);
       const self = wire.peerId === selfId.value;
@@ -621,7 +688,8 @@ export const useNetRoomStore = defineStore('net', () => {
         connectionState: self ? 'connected' : (wire.connectionState ?? prev?.connectionState ?? 'connected'),
         lastSeen: prev?.lastSeen ?? now(),
         latency: prev?.latency ?? -1,
-        character: wire.character
+        character: wire.character,
+        spectator: wire.spectator === true
       };
     });
     if (!merged.some(m => m.isSelf)) {
@@ -633,7 +701,8 @@ export const useNetRoomStore = defineStore('net', () => {
         connectionState: 'connected',
         lastSeen: now(),
         latency: -1,
-        character: selfCharacter
+        character: selfCharacter,
+        spectator: spectatorSelf.value
       });
     }
     members.value = merged;
@@ -798,6 +867,7 @@ export const useNetRoomStore = defineStore('net', () => {
     members.value = [];
     chat.value = [];
     localAnswerCode.value = '';
+    spectatorSelf.value = false;
     roomId.value = '';
     role.value = null;
     phase.value = 'idle';
@@ -880,7 +950,8 @@ export const useNetRoomStore = defineStore('net', () => {
   /** 生成一条新的访客邀请（offer 连接码） */
   async function createInvite(): Promise<NetResult<NetInvite>> {
     if (!isHost.value) return failWith('bad_payload');
-    if (members.value.length >= capacity.value) {
+    // N6 余项：邀请码不区分选手 / 观战，两类席位都满才拒发（精确裁决在 hello）
+    if (!canInvite.value) {
       return failWith(mode.value === 'pvp' ? 'pvp_room_full' : 'room_full');
     }
     const invite = await makeInvite();
@@ -907,7 +978,9 @@ export const useNetRoomStore = defineStore('net', () => {
     if (payload.room !== roomId.value) return failWith('room_mismatch');
     if (payload.mode !== mode.value) return failWith('mode_mismatch');
     if (findMember(payload.peerId)) return failWith('duplicate_peer');
-    if (members.value.length >= capacity.value) {
+    // N6 余项：应答码不带观战位（在 hello 里），此门禁只保证「至少还有一类席位」，
+    // 选手 / 观战的最终裁决与拒入文案都由 `validateHello` 单点负责
+    if (!canInvite.value) {
       return failWith(mode.value === 'pvp' ? 'pvp_room_full' : 'room_full');
     }
 
@@ -929,10 +1002,17 @@ export const useNetRoomStore = defineStore('net', () => {
   }
 
   /**
-   * 加入房间（成为队友）
+   * 加入房间（成为队友或观战者）
+   *
+   * `spectator: true`（N6 余项）只登记本机意图并在 `hello` 里声明——是否被收编为
+   * 观战由房主按观战席位裁决（`validateHello`），队友侧成员表回来后以房主结果为准。
    * @returns 需回传给房主的应答连接码
    */
-  async function joinRoom(offerCode: string, joinerNick: string): Promise<NetResult<string>> {
+  async function joinRoom(
+    offerCode: string,
+    joinerNick: string,
+    options?: { spectator?: boolean }
+  ): Promise<NetResult<string>> {
     const decoded = decodeConnectCode(offerCode);
     if (!decoded.ok) {
       setError(decoded.code);
@@ -948,6 +1028,7 @@ export const useNetRoomStore = defineStore('net', () => {
     roomId.value = offer.room;
     role.value = 'guest';
     phase.value = 'joining';
+    spectatorSelf.value = options?.spectator === true;
     members.value = [
       {
         peerId: selfId.value,
@@ -957,7 +1038,8 @@ export const useNetRoomStore = defineStore('net', () => {
         connectionState: 'connecting',
         lastSeen: now(),
         latency: -1,
-        character: selfCharacter
+        character: selfCharacter,
+        spectator: spectatorSelf.value
       }
     ];
 
@@ -1150,6 +1232,12 @@ export const useNetRoomStore = defineStore('net', () => {
     capacity,
     onlineMembers,
     guestMembers,
+    // N6 余项：观战席位（只读成员的独立视图与本机身份判据）
+    spectatorMembers,
+    playerCount,
+    spectatorCount,
+    spectatorCapacity,
+    isSpectator,
     // 动作
     setTransportFactory,
     setIceServers,

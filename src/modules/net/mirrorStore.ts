@@ -53,6 +53,14 @@ export const useNetMirrorStore = defineStore('netMirror', () => {
    * 客侧玩家在房主引擎里是**敌方侧**化身，不做翻转就会看到自己在对手位置。
    */
   const isDuel = ref(false);
+  /**
+   * 本机是否以观战身份观看（N6 余项）
+   *
+   * 观战运行时创建时置真、`reset`（离席）清除；**不随 `begin()` 重置**——
+   * 观战席位是跨场的身份位，不是单场战斗状态。为真时镜像永远不做视角翻转
+   * （没有「我方」），UI 以「房主侧 / 对手侧」中立分区、行动区整体不渲染。
+   */
+  const spectator = ref(false);
   /** 开局通知原文（含对手名 / 等级 / 禁用规则徽标 / 技能白名单） */
   const duelStart = ref<NetDuelStartPayload | null>(null);
   /** 对局结果（null 表示尚未分出胜负） */
@@ -193,6 +201,7 @@ export const useNetMirrorStore = defineStore('netMirror', () => {
     myUnitId.value = '';
     turnRemainMs.value = -1;
     isDuel.value = false;
+    spectator.value = false;
     duelStart.value = null;
     duelResult.value = null;
     duelResultRecorded.value = false;
@@ -208,6 +217,7 @@ export const useNetMirrorStore = defineStore('netMirror', () => {
     myUnitId,
     turnRemainMs,
     isDuel,
+    spectator,
     duelStart,
     duelResult,
     duelResultRecorded,

@@ -25,11 +25,13 @@ import type { CombatResult } from '@/modules/combat';
 import {
   createNetGuestRuntime,
   createNetHostRuntime,
+  createNetSpectatorRuntime,
   useNetGridStore,
   useNetMirrorStore,
   useNetRoomStore,
   type NetGuestRuntime,
-  type NetHostRuntime
+  type NetHostRuntime,
+  type NetSpectatorRuntime
 } from '@/modules/net';
 
 export function useGameActions(onExit: () => void) {
@@ -98,7 +100,7 @@ export function useGameActions(onExit: () => void) {
    * 持有在 useGameActions 而非弹窗内：弹窗遵循「关闭即卸载」，而运行时必须跨越
    * 弹窗开关一直活着，否则关掉面板就等于断线。
    */
-  let netRuntime: NetHostRuntime | NetGuestRuntime | null = null;
+  let netRuntime: NetHostRuntime | NetGuestRuntime | NetSpectatorRuntime | null = null;
   const netRoom = useNetRoomStore();
   const netMirror = useNetMirrorStore();
   const netGrid = useNetGridStore();
@@ -204,7 +206,8 @@ export function useGameActions(onExit: () => void) {
       netRuntime = null;
       netRoleBound = role;
       if (role === 'host') netRuntime = createNetHostRuntime();
-      else if (role === 'guest') netRuntime = createNetGuestRuntime();
+      // N6 余项：观战席位同为 guest，但运行时是纯只读订阅（无意图、无网格、无结算）
+      else if (role === 'guest') netRuntime = netRoom.isSpectator ? createNetSpectatorRuntime() : createNetGuestRuntime();
       else netMirror.reset();
     }
   );

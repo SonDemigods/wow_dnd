@@ -31,8 +31,19 @@ export const NET_MAX_MEMBERS = 4;
  *
  * 对战是「房主 + 对手」的一对一对局：客侧玩家在房主引擎里只有一个化身单位，
  * 第三人加入既没有位置也没有语义（谁打谁？），因此握手期直接拒入。
+ * **观战席位另计**（`NET_MAX_SPECTATORS`，N6 余项）：观战者不占战斗容量，
+ * 第三人以观战身份可入，普通身份仍按本常量拒。
  */
 export const NET_PVP_MAX_MEMBERS = 2;
+
+/**
+ * 观战席位上限（N6 余项，两种房型共用）
+ *
+ * 观战者是只读成员：不进战斗、不算人数、不参与结算，只实时收快照与日志镜像。
+ * 上限的意义是防「围观把房主的下行与 WebRTC 链路撑爆」（星型拓扑每条链路都是
+ * 房主侧一份连接），不是玩法位——普通成员容量（coop 4 / pvp 2）不因它变化。
+ */
+export const NET_MAX_SPECTATORS = 2;
 
 /**
  * 对战模式固定禁用消耗品（引擎敌方侧没有背包 / 物品系统，实现成本与作弊面都大）
@@ -163,6 +174,8 @@ export type NetErrorCode =
   | 'panel_mismatch'
   | 'not_in_dungeon'
   | 'pvp_room_full'
+  | 'spectator_full'
+  | 'read_only'
   | 'peer_gone'
   | 'transport_closed';
 
@@ -182,6 +195,8 @@ export const NET_ERROR_MESSAGES: Record<NetErrorCode, string> = {
   panel_mismatch: '对手角色数据与本版本数据表不符，无法开始对战',
   not_in_dungeon: '房主当前不在副本中，操作已忽略',
   pvp_room_full: '对战房间只支持两人，无法再接受加入',
+  spectator_full: '观战席位已满，稍后再试',
+  read_only: '观战者不能参与战斗，请让位给选手',
   peer_gone: '对方连接已断开',
   transport_closed: '连接已关闭'
 };
@@ -327,6 +342,13 @@ export interface NetMemberWire {
    * 还原成员灯；缺省（旧版本 / 缺字段）按「在线」处理，避免把队友一律显示成掉线。
    */
   connectionState?: NetConnectionState;
+  /**
+   * 是否为观战者（N6 余项）
+   *
+   * 观战席位独立于战斗容量；观战者不进队友表、不产生任何战斗语义。
+   * 缺省（旧版本 / 缺字段）按 `false` 处理——旧报文不会有只读成员。
+   */
+  spectator?: boolean;
 }
 
 /**
@@ -384,6 +406,15 @@ export interface NetHelloPayload {
   rules: NetRoomRules;
   /** 角色快照：N0（纯聊天/成员列表）阶段可空，进入战斗前 runtime 必须补齐 */
   character: NetCharacterSnapshot | null;
+  /**
+   * 以观战身份加入（N6 余项）
+   *
+   * 为真时房主按观战席位裁决（`NET_MAX_SPECTATORS`），并跳过房型比对——
+   * 观战对两种房型都开放，且观战者没有「进错房」的概念。
+   * 旧房主不认识这一位：会把观战者按普通成员收编（对战房仍被容量拒），
+   * 无静默危险路径。
+   */
+  spectator?: true;
 }
 
 /** 握手确认（房主 → 新成员） */
@@ -575,6 +606,13 @@ export interface NetDuelStartPayload {
   consumablesDisabled: boolean;
   /** 客侧可用的技能 ID（房主按化身 skillPool 给出，与意图白名单同源） */
   skillIds: string[];
+  /**
+   * 发给观战者的对局开始帧（N6 余项）
+   *
+   * 观战者没有化身，`myUnitId` / `skillIds` 对其无意义；此帧只用于展示对局横幅与
+   * 规则徽标。观战运行时据此**不**进入 duel 视角翻转（没有「我方」）。
+   */
+  spectator?: true;
 }
 
 /**
@@ -589,6 +627,13 @@ export interface NetDuelResultPayload {
   outcome: NetDuelOutcome;
   /** 中断原因等中文补充（可选） */
   reason?: string;
+  /**
+   * 发给观战者的结果帧（N6 余项）
+   *
+   * `outcome` 恒为**房主视角**（`win` = 房主胜）；选手帧由客侧渲染前取反，
+   * 观战帧取反不得发生——观战运行时据此用「房主胜 / 客方胜 / 平局」中立词渲染。
+   */
+  spectator?: true;
 }
 
 /** 房间状态广播 */

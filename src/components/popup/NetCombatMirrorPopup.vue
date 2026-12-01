@@ -1,7 +1,7 @@
 <template>
   <BasePopup
     :visible="visible"
-    :title="`${mirror.isDuel ? '对战' : '远程战斗'} · 第 ${mirror.turnCount} 回合`"
+    :title="`${mirror.spectator ? '观战' : mirror.isDuel ? '对战' : '远程战斗'} · 第 ${mirror.turnCount} 回合`"
     max-width="720px"
     :show-close="false"
     :show-footer-close="false"
@@ -10,7 +10,8 @@
     <div class="rm-body">
       <!-- ==================== 本方成员（房主 + 队友） ==================== -->
       <div class="rm-section">
-        <h3 class="rm-title">我方</h3>
+        <!-- 观战视角中立：没有「我方」，直接按房主引擎的真实布局分区 -->
+        <h3 class="rm-title">{{ mirror.spectator ? '房主侧' : '我方' }}</h3>
         <ul class="rm-units">
           <li v-for="unit in ourUnits" :key="unit.id" class="rm-unit">
             <div class="rm-unit-head">
@@ -46,7 +47,7 @@
 
       <!-- ==================== 敌人 ==================== -->
       <div class="rm-section">
-        <h3 class="rm-title">{{ mirror.isDuel ? '对手' : '敌方（点击选中为目标）' }}</h3>
+        <h3 class="rm-title">{{ mirror.spectator ? '对手侧' : mirror.isDuel ? '对手' : '敌方（点击选中为目标）' }}</h3>
         <ul class="rm-enemies">
           <li
             v-for="enemy in foeUnits"
@@ -95,10 +96,14 @@
         你的回合剩余约 {{ Math.ceil(mirror.turnRemainMs / 1000) }} 秒（超时按防御代打，连续两次判负）
       </p>
 
-      <!-- ==================== 对战规则明示（N5） ==================== -->
+      <!-- ==================== 对战规则明示（N5）／观战说明（N6 余项） ==================== -->
       <p v-if="mirror.isDuel" class="rm-wait">
         消耗品已禁用 · 本局不计经验、金币与掉落
         <template v-if="mirror.duelStart">｜对手 {{ mirror.duelStart.opponentName }}（Lv.{{ mirror.duelStart.opponentLevel }}）</template>
+      </p>
+      <p v-else-if="mirror.spectator" class="rm-wait">
+        观战模式 · 只读席位，不产生任何本机记录
+        <template v-if="mirror.duelStart">｜挑战者 {{ mirror.duelStart.opponentName }}（Lv.{{ mirror.duelStart.opponentLevel }}）</template>
       </p>
 
       <!-- ==================== 投降（N6：房主在回合门禁前受理，任意时刻可发） ==================== -->
@@ -112,9 +117,11 @@
       <!-- ==================== 对战结果（N5） ==================== -->
       <div v-if="mirror.duelResult" class="rm-settle">
         <h3 class="rm-title">{{ duelTitle }}</h3>
-        <p class="rm-settle-line">本局不计经验、金币与掉落，只记一条战绩。</p>
+        <p class="rm-settle-line">
+          {{ mirror.spectator ? '你以观战身份观看本局，不记战绩、不计收益。' : '本局不计经验、金币与掉落，只记一条战绩。' }}
+        </p>
         <p v-if="mirror.duelResult.reason" class="rm-settle-line">{{ mirror.duelResult.reason }}</p>
-        <p class="rm-settle-line">{{ duelRecordLine }}</p>
+        <p v-if="!mirror.spectator" class="rm-settle-line">{{ duelRecordLine }}</p>
       </div>
 
       <!-- ==================== 结算 ==================== -->
@@ -159,7 +166,7 @@ import BasePopup from '../common/BasePopup.vue';
 import { useSkillStore } from '@/modules/skill';
 import { useCharacterStore } from '@/modules/character';
 import { getPetOwnerByClassId, usePetStore } from '@/modules/combat/pets';
-import { duelOutcomeTitle, getActiveGuestRuntime, NET_PET_UNIT_PREFIX, toDuelLogView, useNetMirrorStore } from '@/modules/net';
+import { duelOutcomeTitle, duelOutcomeTitleForSpectator, getActiveGuestRuntime, NET_PET_UNIT_PREFIX, toDuelLogView, useNetMirrorStore } from '@/modules/net';
 
 defineProps<{ visible: boolean }>();
 defineEmits<{ (e: 'close'): void }>();
@@ -234,7 +241,14 @@ const logEntries = computed(() =>
   })
 );
 
-const duelTitle = computed(() => (mirror.duelResult ? duelOutcomeTitle(mirror.duelResult.outcome) : ''));
+// 观战结果不取反（outcome 恒房主视角），走「房主胜/客方胜」中立词表
+const duelTitle = computed(() =>
+  mirror.duelResult
+    ? mirror.spectator
+      ? duelOutcomeTitleForSpectator(mirror.duelResult.outcome)
+      : duelOutcomeTitle(mirror.duelResult.outcome)
+    : ''
+);
 /**
  * 战绩提示文案
  *
@@ -293,9 +307,9 @@ function onAttack(): void {
   else runtime.attack(targetId.value);
 }
 
-/** 点击敌人选中目标（对战下无目标可选，点击无意义） */
+/** 点击敌人选中目标（对战下无目标可选；观战只读，点击无意义） */
 function onPickTarget(id: string): void {
-  if (mirror.isDuel) return;
+  if (mirror.isDuel || mirror.spectator) return;
   targetId.value = id;
 }
 

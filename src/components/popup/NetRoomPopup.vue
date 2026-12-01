@@ -17,14 +17,14 @@
         <span class="net-label">房间类型</span>
         <button
           :class="['popup-footer-btn', { confirm: modeChoice === 'coop' }]"
-          :disabled="busy"
+          :disabled="busy || spectatorJoin"
           @click="modeChoice = 'coop'"
         >
           协作副本
         </button>
         <button
           :class="['popup-footer-btn', { confirm: modeChoice === 'pvp' }]"
-          :disabled="busy"
+          :disabled="busy || spectatorJoin"
           @click="modeChoice = 'pvp'"
         >
           对战（1 对 1）
@@ -44,10 +44,18 @@
       </div>
 
       <div v-if="joinPanelOpen" class="net-block">
-        <p class="net-hint">粘贴房主给你的「邀请连接码」，生成应答码后再发回给房主。</p>
+        <label class="net-row net-check">
+          <input v-model="spectatorJoin" type="checkbox" :disabled="busy" />
+          <span>以观战身份加入</span>
+        </label>
+        <p v-if="spectatorJoin" class="net-hint">
+          观战不占战斗席位（观战席上限 {{ NET_MAX_SPECTATORS }} 人），可进入任意房型，
+          只读观看战斗镜像与聊天，不能行动或开局；对战房第三人也能以观战身份进入。
+        </p>
+        <p v-else class="net-hint">粘贴房主给你的「邀请连接码」，生成应答码后再发回给房主。</p>
         <textarea v-model="offerInput" class="net-code-area" placeholder="粘贴邀请连接码"></textarea>
         <button class="popup-footer-btn confirm" :disabled="busy || !offerInput.trim()" @click="onJoinRoom">
-          生成应答码
+          {{ spectatorJoin ? '生成观战应答码' : '生成应答码' }}
         </button>
       </div>
 
@@ -129,7 +137,7 @@
     <!-- ==================== 房间内 ==================== -->
     <div v-else class="net-body">
       <div class="net-row net-status">
-        <span class="net-tag">{{ room.isHost ? '房主' : '队友' }}</span>
+        <span class="net-tag">{{ room.isHost ? '房主' : room.isSpectator ? '观战' : '队友' }}</span>
         <span class="net-tag">{{ phaseLabel }}</span>
         <span class="net-tag">{{ room.mode === 'coop' ? '协作副本' : '对战' }}</span>
         <span class="net-tag">房间号 {{ room.roomId }}</span>
@@ -137,12 +145,15 @@
 
       <!-- 成员表 -->
       <div class="net-block">
-        <h3 class="net-section-title">成员（{{ room.memberCount }} / {{ room.capacity }}）</h3>
+        <h3 class="net-section-title">
+          选手 {{ room.playerCount }} / {{ room.capacity }} · 观战 {{ room.spectatorCount }} / {{ NET_MAX_SPECTATORS }}
+        </h3>
         <ul class="net-members">
           <li v-for="m in room.members" :key="m.peerId" class="net-member">
             <span :class="['net-lamp', `lamp-${m.connectionState}`]"></span>
             <span class="net-member-name">{{ m.nick }}</span>
             <span v-if="m.isHost" class="net-badge">房主</span>
+            <span v-if="m.spectator" class="net-badge">观战中</span>
             <span v-if="m.isSelf" class="net-badge net-badge-self">我</span>
             <span v-if="m.character" class="net-member-sub">Lv.{{ m.character.level }} {{ m.character.className }}</span>
             <span class="net-member-latency">{{ latencyLabel(m) }}</span>
@@ -167,13 +178,16 @@
           <p v-if="duelBlockReason" class="net-hint">{{ duelBlockReason }}</p>
           <p v-else-if="duelHint" class="net-hint">{{ duelHint }}</p>
         </template>
+        <p v-else-if="room.isSpectator" class="net-hint">你以观战身份观看本局对战，不能行动。</p>
         <p v-else class="net-hint">等房主点「开始对战」；对局中可在战斗镜像里投降。</p>
       </div>
 
       <!-- 房主：邀请码 -->
       <div v-if="room.isHost" class="net-block">
         <h3 class="net-section-title">邀请</h3>
-        <p v-if="!room.canInvite" class="net-hint">房间已满（上限 {{ room.capacity }} 人）。</p>
+        <p v-if="!room.canInvite" class="net-hint">
+          席位已满（选手 {{ room.capacity }} 人、观战 {{ NET_MAX_SPECTATORS }} 人全部占满）。
+        </p>
         <button v-else class="popup-footer-btn confirm" :disabled="busy" @click="onCreateInvite">
           新建邀请码
         </button>
@@ -267,7 +281,7 @@
 
       <div class="net-actions">
         <button
-          v-if="!room.isHost && room.phase === 'dungeon'"
+          v-if="!room.isHost && !room.isSpectator && room.phase === 'dungeon'"
           class="popup-footer-btn confirm"
           @click="$emit('openGrid')"
         >
@@ -296,6 +310,7 @@ import { useNetDuel } from '@/composables/useNetDuel';
 import {
   createNetRelayRoomCode,
   NET_DEFAULT_STUN,
+  NET_MAX_SPECTATORS,
   buildCharacterSnapshot,
   useNetRoomStore,
   type NetInvite,
@@ -327,6 +342,8 @@ const nickInput = ref('');
 const offerInput = ref('');
 const chatInput = ref('');
 const joinPanelOpen = ref(false);
+/** 以观战身份加入（N6 余项：只读席位，不进战斗成员容量，房型无关） */
+const spectatorJoin = ref(false);
 /** 异步动作进行中（建房 / 加房 / 生成信令都要 await，期间禁用按钮防重复触发） */
 const busy = ref(false);
 /** 每条邀请对应的应答码输入 */
@@ -470,7 +487,9 @@ function onJoinRoom(): void {
     const snapshot = buildCharacterSnapshot(nickInput.value.trim());
     if (!snapshot) return;
     room.setSelfCharacter(snapshot);
-    await room.joinRoom(offerInput.value, nickInput.value.trim() || snapshot.name);
+    await room.joinRoom(offerInput.value, nickInput.value.trim() || snapshot.name, {
+      spectator: spectatorJoin.value
+    });
     joinPanelOpen.value = false;
   });
 }
@@ -518,6 +537,16 @@ function onLeave(): void {
   min-width: 76px;
   color: @text-primary;
   font-size: @font-small;
+}
+
+.net-check {
+  cursor: pointer;
+  font-size: @font-small;
+  color: @text-primary;
+
+  input {
+    cursor: pointer;
+  }
 }
 
 .net-input {

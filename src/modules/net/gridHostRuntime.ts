@@ -404,6 +404,11 @@ export function createNetGridHostRuntime(): NetGridHostRuntime {
       room.sendIntentReject(peerId, 'not_member', envelope.seq);
       return;
     }
+    // 观战只读收口（N6 余项）：观战者不在场，探索意图与战斗意图同口径显式拒绝
+    if (member.spectator === true) {
+      room.sendIntentReject(peerId, 'read_only', envelope.seq);
+      return;
+    }
 
     const raw = envelope.payload as Partial<NetExploreIntent> | null;
     const x = sanitizeCoord(raw?.x);
@@ -454,6 +459,9 @@ export function createNetGridHostRuntime(): NetGridHostRuntime {
   const unsubscribe = room.subscribe(handleMessage);
 
   eventBus.onGroup(GROUP, GameEvents.NET_PEER_CONNECTED, ({ peerId }) => {
+    // 观战者不落探索落点（N6 余项）：v1 观战是战斗观战，观战者不在共享地图上，
+    // 给它落点会在队友视野里立一个不存在的「幽灵队员」
+    if (room.members.find(m => m.peerId === peerId)?.spectator === true) return;
     // 新链路就绪：按房主当前位置落点（同点出发），并把整幅共享视图补发给它
     if (!peerPositions.has(peerId)) {
       peerPositions.set(peerId, { x: exploration.playerPosition.x, y: exploration.playerPosition.y });

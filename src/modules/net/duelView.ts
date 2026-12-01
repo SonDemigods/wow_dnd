@@ -168,6 +168,20 @@ export function duelOutcomeTitle(outcome: NetDuelOutcome): string {
 }
 
 /**
+ * 对局结果（房主视角原值）→ 观战中立标题（N6 余项）
+ *
+ * 观战帧的 `outcome` 恒为**房主视角**且**不得取反**（见 `NetDuelResultPayload`
+ * 注释），故文案必须用「房主 / 客方」这对视角中立的角色词，与
+ * `NET_DUEL_END_REASONS` 同一词表——观战端取反就会把胜负看反。
+ */
+export function duelOutcomeTitleForSpectator(outcome: NetDuelOutcome): string {
+  if (outcome === 'win') return '房主获胜';
+  if (outcome === 'lose') return '客方获胜';
+  if (outcome === 'interrupted') return '对战中断';
+  return '对战平局';
+}
+
+/**
  * 对局结果 → 冒险日志文案（战绩条目，双端各记各的）
  *
  * 末尾固定注明「本局不计收益」：对战是友谊赛，不发放经验 / 金币 / 掉落，

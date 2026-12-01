@@ -571,6 +571,8 @@ export function createNetHostRuntime(): NetHostRuntime {
     if (!room.isHost) return { ok: false, message: '只有房主能开始对战' };
     if (!isDuelRoom()) return { ok: false, message: '当前房间不是对战房间' };
     if (combat.isInCombat) return { ok: false, message: '已在战斗或对局中' };
+    // 人数门禁读 `guestMembers`（选手视图，N6 余项）：观战者已被该 computed 过滤，
+    // 「一个对手」的判定天然无视围观人数，观战多寡不挡开局
     const guests = room.guestMembers;
     if (guests.length !== 1) return { ok: false, message: '对战需要一名对手，当前没有已连入的对手' };
     const guest = guests[0];
@@ -624,6 +626,20 @@ export function createNetHostRuntime(): NetHostRuntime {
       skillIds: [...snap.skillIds]
     });
     if (!sent) return { ok: false, message: '开局通知发送失败，请检查对手链路' };
+    // N6 余项：观战者同发开局帧（`spectator: true` → 观战运行时不进 duel 视角翻转，
+    // myUnitId / skillIds 对其无意义，仅用于对局横幅与规则徽标）；
+    // 尽力而为——观战链路失败不影响对局本身
+    for (const watcher of room.spectatorMembers) {
+      room.sendDuelStart(watcher.peerId, {
+        combatId: combat.combatId,
+        myUnitId: '',
+        opponentName: room.nick || '房主',
+        opponentLevel: character.level,
+        consumablesDisabled: NET_PVP_CONSUMABLES_DISABLED,
+        skillIds: [],
+        spectator: true
+      });
+    }
     return { ok: true };
   }
 
@@ -802,6 +818,12 @@ export function createNetHostRuntime(): NetHostRuntime {
 
   function handleIntent(envelope: NetEnvelope, peerId: string): void {
     if (envelope.type !== 'intent') return;
+    // 观战只读收口（N6 余项）：观战者没有任何单位，一切战斗意图显式拒绝
+    // （`read_only`，绝不静默丢弃）；放在房型分叉之前，两种房型的判据只此一处
+    if (room.members.find(m => m.peerId === peerId)?.spectator === true) {
+      room.sendIntentReject(peerId, 'read_only', envelope.seq);
+      return;
+    }
     if (isDuelRoom()) {
       handleDuelIntent(envelope, peerId);
       return;
@@ -914,6 +936,16 @@ export function createNetHostRuntime(): NetHostRuntime {
             combatId: combat.combatId,
             outcome,
             ...(duelEndReason ? { reason: duelEndReason } : {})
+          });
+        }
+        // N6 余项：观战者同收结果帧。`outcome` 恒为房主视角原值 + `spectator: true`
+        // 标记——观战运行时以「房主胜 / 客方胜 / 平局」中立词渲染，**不得**取反
+        for (const watcher of room.spectatorMembers) {
+          room.sendDuelResult(watcher.peerId, {
+            combatId: combat.combatId,
+            outcome,
+            ...(duelEndReason ? { reason: duelEndReason } : {}),
+            spectator: true
           });
         }
       }

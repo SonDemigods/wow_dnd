@@ -16,6 +16,7 @@ export {
   NET_ERROR_MESSAGES,
   NET_HEARTBEAT_INTERVAL_MS,
   NET_MAX_MEMBERS,
+  NET_MAX_SPECTATORS,
   NET_AVATAR_UNIT_PREFIX,
   NET_PET_UNIT_PREFIX,
   NET_PVP_MAX_MEMBERS,
@@ -125,6 +126,8 @@ export { createNetHostRuntime, getActiveNetHostRuntime, toPartyUnit } from './ho
 export type { NetDuelStartResult, NetHostRuntime } from './hostRuntime';
 export { createNetGuestRuntime, getActiveGuestRuntime } from './guestRuntime';
 export type { NetGuestRuntime } from './guestRuntime';
+export { createNetSpectatorRuntime, getActiveNetSpectatorRuntime } from './spectatorRuntime';
+export type { NetSpectatorRuntime } from './spectatorRuntime';
 
 // ==================== 共享网格（N2 探索协作） ====================
 export { NET_SELF_UNIT_ID, gridCellKey, useNetGridStore } from './gridStore';
@@ -183,6 +186,7 @@ export {
   duelInterruptedLogText,
   duelOutcomeForGuest,
   duelOutcomeFromCombatResult,
+  duelOutcomeTitleForSpectator,
   duelOutcomeLogText,
   duelOutcomeTitle,
   projectDuelView,
