@@ -35,7 +35,7 @@ import { useEnemyStore } from '../enemy';
 import { validateIntent } from './protocol';
 import { createNetGridHostRuntime, type NetGridHostRuntime } from './gridHostRuntime';
 import { avatarMaxMana, buildAvatarEnemy, buildRemotePetEnemy } from './netAvatar';
-import { verifyDuelPanel, type NetPanelVerifyResult, type NetVerifiedPet } from './panelVerify';
+import { verifyDuelPanel, verifyPetBuild, type NetPanelVerifyResult, type NetVerifiedPet } from './panelVerify';
 import {
   NET_DUEL_END_REASONS,
   duelOutcomeFromCombatResult,
@@ -816,6 +816,91 @@ export function createNetHostRuntime(): NetHostRuntime {
     combat.finishRemoteEnemyTurn(enemyId);
   }
 
+  /**
+   * 协作召唤意图（N6 收尾：协作客侧宠物并入房主引擎）
+   *
+   * 与对战召唤同一套引擎原语（宠物实体挂 enemyStore + `remotePetUnits` 注册表 +
+   * 房主 AI 代走 + 轮头 tick + 重召冷却），差别只在**信任模型**与**阵营**：
+   * 协作队友的数值按既有口径直接采信自报快照（与队友单位同一处理，不过四道
+   * 面板复算），因此这里只做第五道 `verifyPetBuild` 的结构合法性校验（职业 /
+   * 解锁集归属 / 养成区间），派生值现算现用、不缓存上下文。
+   *
+   * 门禁次序与 `handleDuelSummon` 逐字对齐：结构 → 白名单 → 在场唯一 → 冷却，
+   * 任一不过即显式回执且**保留回合**（客侧可改走普攻 / 防御 / 技能）。
+   *
+   * @param unitId - 该 peer 的玩家侧队友单位 ID（召唤成立即结束该回合）
+   */
+  function handleCoopSummon(
+    peerId: string,
+    seq: number,
+    unitId: string,
+    petId: string | undefined,
+    member: NetMember
+  ): void {
+    const rejectSummon = (): void => {
+      room.sendIntentReject(peerId, 'illegal_intent', seq);
+    };
+    const snap = member.character;
+    const build = snap?.build;
+    if (!snap || !build || !petId) {
+      rejectSummon();
+      return;
+    }
+    const verified = verifyPetBuild(build);
+    const pet = verified.ok ? verified.pet : null;
+    if (!pet || !pet.unlockedPets.includes(petId)) {
+      rejectSummon();
+      return;
+    }
+    if (combat.findRemotePetUnitByPeer(peerId) || combat.getRemotePetResummonCooldown(peerId) > 0) {
+      rejectSummon();
+      return;
+    }
+    const growth = pet.growthByPetId[petId] ?? { exp: 0, bonusLevel: 0, affinity: 0 };
+    const petType = petId as PetType;
+    const instance = createPetInstance(petType, snap.level + growth.bonusLevel, growth);
+    const damageType = getPetDamageType(pet.owner);
+    const petEnemyId = petUnitId(peerId);
+    const nick = (member.nick || '').trim();
+    const enemy = buildRemotePetEnemy({
+      enemyId: petEnemyId,
+      pet: instance,
+      icon: getPetDefinition(petType).icon,
+      nick,
+      critChance: calculatePetCritChance(pet.owner, snap.stats),
+      attackType: damageType,
+      friendly: true
+    });
+    if (!enemyStore.registerEnemyInstance(enemy)) {
+      rejectSummon();
+      return;
+    }
+    const unit: CombatRemotePetUnit = {
+      enemyId: petEnemyId,
+      peerId,
+      avatarEnemyId: unitId,
+      petId: petType,
+      owner: pet.owner,
+      instance,
+      attackBonus: calculatePetOwnerAttackBonus(pet.owner, snap.attributes),
+      damageType,
+      petDamageMultiplier: calculateTalentEffects(build.classId, build.talentAllocations).petDamageMultiplier ?? 0,
+      side: 'friendly',
+      ownerName: nick || '队友'
+    };
+    const result = combat.summonRemotePet(unit);
+    if (!result.success) {
+      enemyStore.deleteEnemy(petEnemyId);
+      rejectSummon();
+      return;
+    }
+    // 与 `handleDuelSummon` 同一时序教训：清理动作放在门禁全过、召唤已成立之后，
+    // 合法拒绝的回合原样留在客侧手里
+    clearTurnTimer();
+    awaitingUnitId = '';
+    combat.finishRemotePartyTurn(unitId);
+  }
+
   function handleIntent(envelope: NetEnvelope, peerId: string): void {
     if (envelope.type !== 'intent') return;
     // 观战只读收口（N6 余项）：观战者没有任何单位，一切战斗意图显式拒绝
@@ -847,9 +932,13 @@ export function createNetHostRuntime(): NetHostRuntime {
       room.sendIntentReject(peerId, check.code, envelope.seq);
       return;
     }
-    // N6 余项：协作模式下 `validateIntent` 已把 summon/surrender 挡在门外
-    // （`illegal_intent`）；这里显式收窄四动作再交给引擎，协议面扩种不牵动协作执行面
+    // N6 余项：协作执行面只认四动作；N6 收尾：summon 已对协作放行（客侧宠物并入），
+    // 在收窄之前单独分流——合法拒绝要保留回合，回合消费由 `handleCoopSummon` 自行完成
     const coopIntent = check.data;
+    if (coopIntent.kind === 'summon') {
+      handleCoopSummon(peerId, envelope.seq, unitId, coopIntent.petId, member);
+      return;
+    }
     if (coopIntent.kind !== 'attack' && coopIntent.kind !== 'skill' && coopIntent.kind !== 'defend' && coopIntent.kind !== 'skip') {
       room.sendIntentReject(peerId, 'illegal_intent', envelope.seq);
       return;
@@ -911,6 +1000,12 @@ export function createNetHostRuntime(): NetHostRuntime {
   eventBus.onGroup(GROUP, GameEvents.NET_PEER_CONNECTED, ({ peerId }) => catchUpPeer(peerId));
   // N5：对战中对手永久离线 → 按中断收场（否则回合永远挂在它身上）
   eventBus.onGroup(GROUP, GameEvents.NET_PEER_LEFT, ({ peerId }) => {
+    // 协作（N6 收尾）：队友携宠离场 → 立刻摘掉宠物（先攻序里不能留一个
+    // 永远等不到意图的顺位）。协作没有「按中断收场」的对局语义，摘宠即收口
+    if (!isDuelRoom()) {
+      combat.removeRemotePetForOwnerExit(peerId);
+      return;
+    }
     if (!duelEnemyId || duelAborted) return;
     const unit = combat.remoteEnemyUnits.find(u => u.enemyId === duelEnemyId);
     if (unit && unit.peerId === peerId) abortDuel();

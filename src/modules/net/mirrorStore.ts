@@ -20,11 +20,20 @@ import type {
   NetCombatSnapshot,
   NetDuelResultPayload,
   NetDuelStartPayload,
+  NetEnemyState,
   NetSettlementPayload
 } from './types';
 
 /** 日志尾巴上限（弱网下房主可能连续下发上百条，超出后丢弃最早的） */
 const LOG_LIMIT = 200;
+
+/**
+ * 队友单位 ID 前缀（与房主运行时 `PARTY_PREFIX`、快照 `turnOwner` 同一口径）
+ *
+ * 本 Store 需要它反解「我是谁」（`myUnitId` = `party:<peerId>`），
+ * 用来把协作快照里的队友宠物分成「我的」与「队友的」。
+ */
+const PARTY_UNIT_PREFIX = 'party:';
 
 export const useNetMirrorStore = defineStore('netMirror', () => {
   // ==================== 状态 ====================
@@ -113,6 +122,54 @@ export const useNetMirrorStore = defineStore('netMirror', () => {
   );
   /** 对战可用技能 ID（开局通知下发，与房主意图白名单同源） */
   const duelSkillIds = computed<string[]>(() => duelStart.value?.skillIds ?? []);
+
+  // -------------------- 协作宠物（N6 收尾） --------------------
+
+  /**
+   * 本机的 peerId（协作）
+   *
+   * 协作下本端单位 ID 是 `party:<peerId>`，反解即得；对战（化身 ID）与未开战返回空串。
+   */
+  const selfPeerId = computed(() =>
+    myUnitId.value.startsWith(PARTY_UNIT_PREFIX) ? myUnitId.value.slice(PARTY_UNIT_PREFIX.length) : ''
+  );
+
+  /**
+   * 协作快照里的宠物分区
+   *
+   * 协作快照的敌人条目混着队友宠物（房主引擎里宠物与野怪同库同列，靠
+   * `pet.ownerPeerId` 辨认）：它们既不能被 AI 打、也被房主侧守卫禁止误伤，
+   * 因此镜像必须把它们从「敌方」区摘出来——我的渲染在我方宠物位并参与
+   * 「场上是否已有我的宠」的召唤入口判据，队友的只做只读展示。
+   *
+   * 对战不走这里（由 `view` 的视角翻转承担），观战 `selfPeerId` 为空即全部归队友，
+   * 恰好是「只读、不可召唤」的正确形态。
+   */
+  const coopPets = computed<{ mine: NetEnemyState[]; allies: NetEnemyState[] }>(() => {
+    const mine: NetEnemyState[] = [];
+    const allies: NetEnemyState[] = [];
+    if (isDuel.value) return { mine, allies };
+    const self = selfPeerId.value;
+    for (const enemy of enemies.value) {
+      if (!enemy.pet) continue;
+      if (self && enemy.pet.ownerPeerId === self) mine.push(enemy);
+      else allies.push(enemy);
+    }
+    return { mine, allies };
+  });
+
+  /**
+   * 协作可选目标（敌方列表减去宠物）
+   *
+   * 与房主引擎的 `attackableEnemies` 同一口径的**展示侧**镜像：本机若把宠物当目标
+   * 上报，房主会以 `illegal_intent` 拒绝（回合保留），不如一开始就不让它被点中。
+   */
+  const attackableEnemies = computed<NetEnemyState[]>(() => {
+    if (isDuel.value) return enemies.value;
+    const petIds = new Set(enemies.value.filter(entry => entry.pet).map(entry => entry.id));
+    if (petIds.size === 0) return enemies.value;
+    return enemies.value.filter(entry => !petIds.has(entry.id));
+  });
 
   // ==================== 动作 ====================
 
@@ -229,6 +286,9 @@ export const useNetMirrorStore = defineStore('netMirror', () => {
     view,
     duelLogs,
     duelSkillIds,
+    selfPeerId,
+    coopPets,
+    attackableEnemies,
     turnCount,
     hasContent,
     // 动作

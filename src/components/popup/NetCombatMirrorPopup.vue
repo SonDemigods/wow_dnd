@@ -29,17 +29,17 @@
               <span class="rm-bar-text">{{ unit.mana }} / {{ unit.maxMana }}</span>
             </div>
           </li>
-          <!-- 我的宠物（N6 余项）：房主引擎里的敌方侧实体，按归属翻回我方渲染 -->
-          <li v-for="pet in ourPets" :key="pet.id" class="rm-unit">
+          <!-- 宠物卡（N6 余项我的宠物 / N6 收尾队友宠物）：房主引擎里的敌方侧实体，按归属翻回我方渲染 -->
+          <li v-for="entry in sidePets" :key="entry.pet.id" class="rm-unit">
             <div class="rm-unit-head">
-              <span class="rm-unit-name">{{ pet.name }}</span>
-              <span class="rm-badge">宠物</span>
-              <span v-if="mirror.snapshot?.turnOwner === pet.id" class="rm-badge rm-badge-turn">行动中</span>
-              <span v-if="!pet.alive" class="rm-badge rm-badge-dead">阵亡</span>
+              <span class="rm-unit-name">{{ entry.pet.name }}</span>
+              <span class="rm-badge">{{ entry.mine ? '宠物' : '队友宠物' }}</span>
+              <span v-if="mirror.snapshot?.turnOwner === entry.pet.id" class="rm-badge rm-badge-turn">行动中</span>
+              <span v-if="!entry.pet.alive" class="rm-badge rm-badge-dead">阵亡</span>
             </div>
             <div class="rm-bar">
-              <div class="rm-bar-fill hp" :style="{ width: percent(pet.hp, pet.maxHp) }"></div>
-              <span class="rm-bar-text">{{ pet.hp }} / {{ pet.maxHp }}</span>
+              <div class="rm-bar-fill hp" :style="{ width: percent(entry.pet.hp, entry.pet.maxHp) }"></div>
+              <span class="rm-bar-text">{{ entry.pet.hp }} / {{ entry.pet.maxHp }}</span>
             </div>
           </li>
         </ul>
@@ -199,16 +199,28 @@ const ourSkills = computed(() => {
 
 /** 我方单位：对战走视角翻转投影（自己是玩家侧），协作走成员表 */
 const ourUnits = computed(() => (mirror.isDuel ? mirror.view.myUnits : mirror.members));
-/** 我的宠物卡（N6 余项：投影把我的宠物翻回我方；协作恒为空） */
-const ourPets = computed(() => (mirror.isDuel ? mirror.view.myPetUnits : []));
 /**
- * 本机已解锁宠物（召唤候选，N6 余项）
+ * 我方一侧的宠物卡（含队友的，N6 收尾）
+ *
+ * 对战：视角翻转把「我的宠物」从敌方侧翻回我方（对战没有队友，`mine` 恒真）。
+ * 协作：宠物在快照里是敌人条目，按归属分区后一并渲染在我方区——队友的宠物
+ * 只做**只读**展示（`mine: false`），既不可点选也不是我的召唤位。
+ */
+const sidePets = computed(() => [
+  ...mirror.view.myPetUnits.map(pet => ({ pet, mine: true as const })),
+  ...mirror.coopPets.mine.map(pet => ({ pet, mine: true as const })),
+  ...mirror.coopPets.allies.map(pet => ({ pet, mine: false as const }))
+]);
+/** 我的宠物（召唤入口据此判断「场上已有我的宠」；队友宠不占我的召唤位） */
+const ourPets = computed(() => sidePets.value.filter(entry => entry.mine).map(entry => entry.pet));
+/**
+ * 本机可召唤的宠物（N6 余项：对战；N6 收尾：协作同样开放）
  *
  * 数据源是本机 petStore（解锁集在入房快照里已按第五道送房主校验过，这里只做展示）；
- * 非召唤职业恒为空数组，召唤入口随之整体隐藏。
+ * 非召唤职业恒为空数组，召唤入口随之整体隐藏。观战没有行动条（`isMyTurn` 恒假），
+ * 本列表再长也不会出现召唤按钮。
  */
 const summonablePets = computed(() => {
-  if (!mirror.isDuel) return [];
   if (!getPetOwnerByClassId(characterStore.character?.classId ?? '')) return [];
   return petStore.unlockedPets;
 });
@@ -225,8 +237,8 @@ function onSummon(): void {
   if (!petId) return;
   getActiveGuestRuntime()?.summon(petId);
 }
-/** 对手单位（协作即敌人列表） */
-const foeUnits = computed(() => (mirror.isDuel ? mirror.view.opponentUnits : mirror.enemies));
+/** 对手单位（协作即敌人列表，已减去双方宠物） */
+const foeUnits = computed(() => (mirror.isDuel ? mirror.view.opponentUnits : mirror.attackableEnemies));
 /** 是否需要选目标：对战只有一个可达目标，由房主侧单点决定，本机不必选 */
 const needTarget = computed(() => !mirror.isDuel);
 
@@ -267,11 +279,14 @@ const waitingLabel = computed(() => {
     const member = mirror.members.find(unit => unit.id === owner);
     return `等待 ${member?.name ?? '队友'} 行动…`;
   }
-  // N6 余项：宠物顺位由房主引擎代走（不等网络意图），按归属给出中立的等待文案
+  // N6 余项：宠物顺位由房主引擎代走（不等网络意图），按归属给出中立的等待文案；
+  // N6 收尾：协作宠也在同一前缀下，按 `coopPets` 分区区分我的 / 队友的
   if (owner.startsWith(NET_PET_UNIT_PREFIX)) {
-    return mirror.view.myPetUnits.some(pet => pet.id === owner)
+    return sidePets.value.some(entry => entry.mine && entry.pet.id === owner)
       ? '我的宠物行动中…'
-      : '对手的宠物行动中…';
+      : mirror.isDuel
+        ? '对手的宠物行动中…'
+        : '队友的宠物行动中…';
   }
   return '等待敌方行动…';
 });
@@ -370,11 +385,13 @@ watch(
 );
 
 // 目标被击败后自动换到下一个存活敌人，避免按钮一直因「目标不存在」被拒
+// N6 收尾：回落集合取 `attackableEnemies`（已减去宠物）——宠物不是可打目标，
+// 回落上去会让「攻击」按钮把 targetId 指向友方宠，被房主以 `illegal_intent` 拒绝
 watch(
   () => mirror.snapshot,
-  snapshot => {
-    if (!snapshot || mirror.isDuel) return;
-    const alive = snapshot.enemies.filter(enemy => enemy.alive);
+  () => {
+    if (mirror.isDuel) return;
+    const alive = mirror.attackableEnemies.filter(enemy => enemy.alive);
     if (!alive.some(enemy => enemy.id === targetId.value)) {
       targetId.value = alive[0]?.id ?? '';
     }

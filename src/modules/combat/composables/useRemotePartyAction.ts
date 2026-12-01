@@ -101,6 +101,14 @@ export function useRemotePartyAction(
     const target = state.enemies.value.find(e => e.id === targetId);
     if (!target || target.hp <= 0) return reject('目标不存在或已被击败');
 
+    // N6 收尾：协作队友的宠物与野怪同库同列（为的是复用整条敌人链路），
+    // 而客侧 targetId 不可信 → 房主侧必须有权威守卫。命中友宠即拒，
+    // 且 `reject` 不推进回合（回合留在该队友手里），客侧收到 `illegal_intent`
+    // 后可改选真目标，不会被一次误点白白耗掉回合。
+    if (state.remotePetUnits.value.some(u => u.side === 'friendly' && u.enemyId === targetId)) {
+      return reject('不能攻击友方宠物');
+    }
+
     // 闪避由被攻击方判定，与房主普攻同口径（dodgeChance 是百分比整数）
     if (rollDodge((target.dodgeChance || 0) / 100)) {
       log.addCombatLog({
@@ -304,6 +312,25 @@ export function useRemotePartyAction(
     }
   }
 
+  /**
+   * 召唤成立后的队友回合收口（N6 收尾：协作客侧宠物「召唤 = 本回合行动」）
+   *
+   * 对位对战的 `finishRemoteEnemyTurn`：校验回合归属后直接走 `settleTurn`
+   * （判胜负 + 推进），**不写**「没有采取行动」日志——召唤不是跳过，
+   * 召唤播报由 `summonRemotePet` 单点发出。归属校验与 `applyRemotePartyAction`
+   * 同款：先攻序才是回合归属的唯一权威；不校验存活（召唤者可能在等待窗口内阵亡，
+   * 宠物既已成立就照常收回合，与对战口径一致）。
+   */
+  function finishUnitTurn(unitId: string): RemotePartyActionResult {
+    if (state.state.value !== 'fighting') return reject('当前不在战斗中');
+    const unit = state.findPartyUnit(unitId);
+    if (!unit) return reject('队友单位不存在');
+    const currentUnit = state.initiativeOrder.value[state.currentInitiativeIndex.value];
+    if (currentUnit !== unitId) return reject('现在不是该队友的行动回合');
+    settleTurn();
+    return { success: true, message: '召唤已作为该队友的本回合行动' };
+  }
+
   /** 队友是否已阵亡（供 net 运行时同步快照里的 alive 标记） */
   function isPartyUnitAlive(unitId: string): boolean {
     const unit = state.findPartyUnit(unitId);
@@ -323,6 +350,7 @@ export function useRemotePartyAction(
 
   return {
     applyRemotePartyAction,
+    finishUnitTurn,
     isPartyUnitAlive,
     runUnitTurn
   };

@@ -466,5 +466,13 @@ export interface CombatRemotePetUnit {
   damageType: 'physical' | 'magical';
   /** 宠物天赋伤害倍率原值（执行时再钳 `TALENT_PET_DAMAGE_MULTIPLIER_MAX`） */
   petDamageMultiplier: number;
+  /**
+   * 阵营向（N6 收尾：协作客侧宠物并入）：`hostile` 主人是敌方侧化身（对战，缺省）、
+   * `friendly` 主人是玩家侧队友（协作）。决定执行方向（打玩家侧还是打敌人）、
+   * 玩家侧目标守卫与快照归属渲染；缺省 = hostile，旧构造逐字不变。
+   */
+  side?: 'hostile' | 'friendly';
+  /** 主人昵称（协作播报名回落：协作主人不在敌库，名查不到时用此字段） */
+  ownerName?: string;
 }
 

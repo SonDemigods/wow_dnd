@@ -139,6 +139,17 @@ export function remotePetDisplayName(petName: string, nick: string): string {
 }
 
 /**
+ * 协作远宠展示名（N6 收尾：协作客侧宠物并入）
+ *
+ * 协作宠物是**友方**，不能带「对手」字样：`<宠物名>·<昵称>` 直接关联主人，
+ * 昵称缺失时回落「队友的宠物」。
+ */
+export function remotePartyPetDisplayName(petName: string, nick: string): string {
+  const trimmed = (nick || '').trim();
+  return trimmed ? `${petName}·${trimmed}` : `${petName}·队友的宠物`;
+}
+
+/**
  * 构造客侧宠物的敌人实例入参
  *
  * 数值全部来自房主复算出的 `PetInstance`（`createPetInstance` 产出），
@@ -165,6 +176,14 @@ export interface NetRemotePetEnemyInput {
   critChance: number;
   /** 伤害类型（`getPetDamageType` 口径） */
   attackType: 'physical' | 'magical';
+  /**
+   * 是否友方宠（N6 收尾：协作模式客侧宠物）
+   *
+   * 缺省 false = 对战对手的宠（展示名带「对手」字样）。协作宠挂同一敌人 store
+   * 但属于我方阵营，只差这一位展示名口径；阵营判定本身走 combat 侧
+   * `CombatRemotePetUnit.side`，不在此字段承担。
+   */
+  friendly?: boolean;
 }
 
 /**
@@ -185,7 +204,9 @@ export function buildRemotePetEnemy(input: NetRemotePetEnemyInput): EnemyInstanc
   return {
     id: input.enemyId,
     dataId: '',
-    name: remotePetDisplayName(input.pet.name, input.nick),
+    name: input.friendly
+      ? remotePartyPetDisplayName(input.pet.name, input.nick)
+      : remotePetDisplayName(input.pet.name, input.nick),
     icon: input.icon || NET_REMOTE_PET_ICON,
     maxHp,
     // 定值伤害区间（与化身同口径）：宠物不走敌方 AI 普攻，此字段仅作

@@ -206,7 +206,9 @@ export const useCombatStore = defineStore('combat', () => {
       // 两者独立写入，互不干扰，避免职责混乱
       state.state.value = 'ended';
 
-      const enemyNames = state.enemies.value.map(e => e.name).join('、');
+      // N6 收尾：文案与奖励口径统一走 `outcomeEnemies`（已剔除客侧宠物）——
+      // 宠物不是「被打败的对手」，协作队友的宠物更不该出现在「击败 XXX」里
+      const enemyNames = state.outcomeEnemies.value.map(e => e.name).join('、');
 
       // P20-014：按来源分流。机制召唤物/分裂体的 dataId 与区域野怪模板同 id
       // （boss_undead_knight 召的正是 mob_skeleton），只凭 dataId 无从区分，
@@ -221,7 +223,7 @@ export const useCombatStore = defineStore('combat', () => {
         // 不掉任何东西、不上报击杀类任务——即便化身数值本就是 0，`gainExp(0)` 仍会
         // 触发一次角色写档，结算面板还会出现「获得 0 经验值」这种误导性文案。
         const duel = state.noRewards.value;
-        const rewards = calculateVictoryRewards(state.enemies.value);
+        const rewards = calculateVictoryRewards(state.outcomeEnemies.value);
         // 对战显式归零（不只是靠化身零数值）：P15-013 的既定口径是「弹窗展示值 == 实际入账值」，
         // 而本分支下面向实际入账被跳过（见下方 gainExp/gainGold），展示值若仍按数据累加，
         // 一旦化身数值被改出非零收益（复用化身构造函数等），弹窗就会谎报一笔从未到账的经验金币。
@@ -276,8 +278,11 @@ export const useCombatStore = defineStore('combat', () => {
         // handleLoot 内部分两条互斥路径：Boss 消费自身 drops，普通怪物只 roll 区域 lootPool，
         // 普通怪物模板上的 drops 不参与结算（详见 useLootHandler.handleLoot）。
         // P2-36 修复：通过 playerHolder 延迟引用 player，避免 TDZ 风险
+        // N6 收尾：掉落循环同样只认 `outcomeEnemies`。`handleLoot` 对普通怪是
+        // **逐个 roll 区域 lootPool**（不看死亡与否、不看 drops），一只活着的协作宠物
+        // 会凭空多 roll 一份区域掉落——幻影战利品必须由口径本身挡住。
         if (!duel) {
-          for (const e of state.enemies.value) {
+          for (const e of state.outcomeEnemies.value) {
             playerHolder.current?.handleLoot(e, state.lootPool.value);
           }
         }
@@ -450,6 +455,7 @@ export const useCombatStore = defineStore('combat', () => {
     log,
     ctx,
     enemy,
+    boss,
     endCombat,
     () => initiative.advanceToNextUnit(),
     (enemyId: string) => initiative.removeUnitFromOrderAndAdvance(enemyId),
@@ -475,7 +481,10 @@ export const useCombatStore = defineStore('combat', () => {
     if (state.findRemotePetUnitByPeer(unit.peerId)) return { success: false, message: '该玩家已有存活宠物' };
     state.enemyIds.value.push(unit.enemyId);
     state.addRemotePetUnit(unit);
-    const avatarName = ctx.enemy.getEnemyById(unit.avatarEnemyId)?.name ?? '对手';
+    // 主人名三档回落（N6 收尾）：对战主人是敌人化身（查实例名）→ 协作主人是
+    // 队友单位（不在敌库，用 net 侧传入的昵称）→ 都没有才兜「对手」
+    const avatarName =
+      ctx.enemy.getEnemyById(unit.avatarEnemyId)?.name ?? unit.ownerName ?? '对手';
     log.addCombatLog({
       actorType: 'system', actorId: 'system', actorName: '系统',
       eventType: 'combat_event', isCrit: false, isDodge: false,
@@ -1155,6 +1164,8 @@ export const useCombatStore = defineStore('combat', () => {
     setPartyUnits: state.setPartyUnits,
     /** 执行一条远程队友意图（net 房主运行时唯一入口） */
     applyRemotePartyAction: remoteParty.applyRemotePartyAction,
+    /** 结束队友单位当前回合（协作召唤占回合：行动已另行落地、只差收回合） */
+    finishRemotePartyTurn: remoteParty.finishUnitTurn,
     // N5：远控敌方单位（PvP 对手化身）集合与注入口
     // 空数组即「非对战模式」，先攻序的远控分支与敌人 AI 守卫都由它把关
     remoteEnemyUnits: state.remoteEnemyUnits,
@@ -1183,6 +1194,8 @@ export const useCombatStore = defineStore('combat', () => {
     getRemotePetResummonCooldown: state.getRemotePetResummonCooldown,
     /** 宠物召唤落地（net 房主运行时唯一入口；门禁在 net 侧，见函数注释） */
     summonRemotePet,
+    /** 主人离房即摘宠（协作队友携宠离场；无冷却无播报，见该函数注释） */
+    removeRemotePetForOwnerExit: remotePet.removePetForOwnerExit,
     /** 当前顺位的行动单位 ID（net 运行时校验回合归属用） */
     currentTurnUnitId: computed(
       () => state.initiativeOrder.value[state.currentInitiativeIndex.value] ?? ''

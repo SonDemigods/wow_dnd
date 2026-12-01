@@ -408,7 +408,7 @@ export interface NetIntentCheck {
    * 对战模式下 `unitId` 是化身敌人实例 ID（不再是 `party:<peerId>`），
    * 且 `attack` **不要求** `targetId`：客侧可达目标（房主本体 / 房主宠物）由
    * `selectEnemyAttackTarget` 在房主侧单点决定，采信客侧传来的 targetId 只会
-   * 增加作弊面。`summon` 仅对战放行（协作的客侧宠物未并入引擎）。
+   * 增加作弊面。`summon` 房型无关放行（协作与对战的客侧宠物均已并入引擎）。
    */
   mode?: NetRoomMode;
 }
@@ -437,9 +437,8 @@ export function validateIntent(check: NetIntentCheck): NetResult<NetCombatIntent
     return { ok: true, data: { unitId: check.unitId, kind } };
   }
   if (kind === 'summon') {
-    // 协作的客侧宠物没有并入房主引擎（敌方 AI 都不选队友单位），语义即非法；
-    // petId 是否合法（解锁集/定义表）是玩法层裁决，本层只管形状
-    if (!duel) return fail('illegal_intent');
+    // 房型无关（N6 收尾）：协作客侧宠物已并入房主引擎，两房型统一放行；
+    // petId 是否合法（解锁集/定义表/职业匹配）是玩法层裁决，本层只管形状
     if (!isNonEmptyString(raw.petId)) return fail('illegal_intent');
     return { ok: true, data: { unitId: check.unitId, kind, petId: raw.petId } };
   }

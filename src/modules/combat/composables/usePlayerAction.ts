@@ -74,7 +74,7 @@ export function usePlayerAction(
   // P3-82 修复说明：passive 参数原本为预留扩展点，现已用于 stat_modifier 接入。
   // onAttack/onKill 等触发钩子仍由 store.ts 在玩家行动完成后调用。
   const { addCombatLog, createPlayerEffectContext, createEnemyEffectContext } = log;
-  const { aliveEnemies, currentTarget, playerEffects, enemyEffects, effectRegistry, hasBossEnemy } = state;
+  const { attackableEnemies, currentTarget, playerEffects, enemyEffects, effectRegistry, hasBossEnemy } = state;
 
   // ==================== 内部辅助：效果施加 ====================
 
@@ -141,7 +141,7 @@ export function usePlayerAction(
     if (targetType === 'self' || targetType === 'ally') {
       dispelFrom(playerEffects.value, createPlayerEffectContext());
     } else if (targetType === 'all_enemies') {
-      for (const e of aliveEnemies.value) {
+      for (const e of attackableEnemies.value) {
         dispelFrom(enemyEffects.value[e.id] ??= createEmptyContainer(), createEnemyEffectContext(e));
       }
     } else {
@@ -197,7 +197,7 @@ export function usePlayerAction(
     // P7-009 修复：移除 targetType !== 'self' 限制，自施放型混合技能的敌方减益也需生效
     if (enemyBuffs.length > 0) {
       if (targetType === 'all_enemies') {
-        const livingEnemies = aliveEnemies.value;
+        const livingEnemies = attackableEnemies.value;
         for (const e of livingEnemies) {
           applyDebuffToEnemy(e, enemyBuffs, sourceName);
         }

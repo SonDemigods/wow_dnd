@@ -71,7 +71,7 @@ export function usePetAction(
   ownerStatModifiers?: (targetId?: string) => ReadonlyArray<StatModifierEntry>,
 ) {
   const { addCombatLog, createEnemyEffectContext, createPlayerEffectContext } = log;
-  const { aliveEnemies, currentTarget, enemyEffects, playerEffects, effectRegistry } = state;
+  const { attackableEnemies, currentTarget, enemyEffects, playerEffects, effectRegistry } = state;
 
   // ============================================================
   // 内部辅助
@@ -112,7 +112,7 @@ export function usePetAction(
    * 策略无匹配目标时回退玩家当前目标，再回退第一个存活敌人。
    */
   function selectPetTarget(): EnemyInstance | null {
-    const alive = aliveEnemies.value;
+    const alive = attackableEnemies.value;
     if (alive.length === 0) return null;
 
     // P3-1：指令目标优先（目标存活期间持续集火）
@@ -311,7 +311,7 @@ export function usePetAction(
     // 存活敌人。原实现全程单目标——selectPetTarget 选一只 → 一次管线 → 一次 takeDamage，
     // 而图鉴与召唤窗按范围收益定价（火焰之雨 1.5×、原始凶暴 1.3×、恐惧咆哮降低全体属性），
     // 玩家按 AOE 选宠 / 选目标全部落空。单体技能仍取 selectPetTarget 的策略目标（含指令集火）。
-    const targets = skill.aoe ? [...aliveEnemies.value] : [primaryTarget];
+    const targets = skill.aoe ? [...attackableEnemies.value] : [primaryTarget];
 
     // 检查敌人闪避（dodgeChance 是百分比，如 3 表示 3%）
     // P0-2：仅面向敌方的技能（伤害/敌方效果/驱散敌方）参与闪避判定，

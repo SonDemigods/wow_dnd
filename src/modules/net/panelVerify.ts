@@ -108,14 +108,14 @@ function diffAttributes(declared: NetAttributes, computed: NetAttributes): strin
 }
 
 /**
- * 宠物道校验（N6 余项：客侧宠物并入对战）
+ * 宠物道校验（N6 余项：客侧宠物并入；N6 收尾导出供协作召唤复用）
  *
  * 三条判定：非召唤职业不得携带宠物构建；解锁集必须全部归属该职业定义表
  * （表外/跨职业即拒）；养成两值必须落在单机同款的合法区间
  * （`bonusLevelCap` / 亲密度上下限）。解锁集本身与装备槽位同一信任级——
  * 是「构建输入」而非「结果数值」，驯服所得无法从表复算，按声明采信。
  */
-function verifyPetBuild(
+export function verifyPetBuild(
   build: NetCharacterBuild
 ): { ok: true; pet: NetVerifiedPet | null } | { ok: false; reason: string } {
   const owner = getPetOwnerByClassId(build.classId);

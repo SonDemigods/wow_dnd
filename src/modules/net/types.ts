@@ -145,9 +145,10 @@ export type NetConnectCodeKind = 'offer' | 'answer';
 /**
  * 战斗意图类型（v1 支持面，消耗品与治疗型技能不在 v1 队友可用范围内）
  *
- * `summon` 仅对战可用（N6 余项）：客侧召唤职业（猎人/术士）召唤宠物，占该玩家
- * 一个回合，与单机 `summonPet` 对称；宠物随后是**房主引擎里的 AI 自动单位**，
- * 客侧不下达宠物行动意图。协作模式下房主直接以 `illegal_intent` 拒收。
+ * `summon`（N6 余项落地对战、N6 收尾放行协作）：客侧召唤职业（猎人/术士）召唤宠物，
+ * 占该玩家一个回合，与单机 `summonPet` 对称；宠物随后是**房主引擎里的 AI 自动单位**，
+ * 客侧不下达宠物行动意图。两种房型只差进攻方向（对战宠打房主玩家侧、
+ * 协作宠打敌人），协议字段与门禁次序完全同一套。
  */
 export type NetCombatIntentKind = 'attack' | 'skill' | 'defend' | 'skip' | 'summon';
 

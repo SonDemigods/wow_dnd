@@ -195,6 +195,27 @@ export function useCombatState(ctx: ICombatContext) {
   const aliveEnemies = computed(() => enemies.value.filter(e => e.hp > 0));
 
   /**
+   * 「我方」可攻击的存活敌人集合（N6 收尾：协作客侧宠物并入房主引擎）
+   *
+   * 协作模式下队友的宠物与野怪同库同列（为的是白嫖点选 / AOE / 快照投影 / 死亡清理
+   * 整条敌人链路），代价是它会出现在**每一个**「取存活敌人」的入口：锁定目标、
+   * 目标回落、技能 AOE 全体、本机宠物的策略目标与范围技能。本 computed 是这些
+   * 入口的唯一收口：只剔 `side === 'friendly'` 的宠物，其余逐帧不变。
+   *
+   * 与 `outcomeEnemies` 的分工：那个管「胜负看谁」，本 computed 管「谁能被打」。
+   *
+   * 无友方宠（单机 / 对战 / 协作尚未召宠）时**恒等返回原引用**——既省一次数组拷贝，
+   * 也让测试能直接断言 `attackableEnemies === aliveEnemies` 钉住「零改动」。
+   */
+  const attackableEnemies = computed<EnemyInstance[]>(() => {
+    if (!remotePetUnits.value.some(u => u.side === 'friendly')) return aliveEnemies.value;
+    const friendlyIds = new Set(
+      remotePetUnits.value.filter(u => u.side === 'friendly').map(u => u.enemyId)
+    );
+    return aliveEnemies.value.filter(e => !friendlyIds.has(e.id));
+  });
+
+  /**
    * 胜负判定用的敌人集合（N6：客侧宠物不参与「全敌死亡」的胜负口径）
    *
    * 对战语义：胜负只看**化身**生死。客侧宠物是敌方侧实体、可被点选与集火，
@@ -224,7 +245,7 @@ export function useCombatState(ctx: ICombatContext) {
    * 玩家连点「普通攻击」时伤害全打在灰化尸体上、本回合白耗。
    */
   const currentTarget = computed(
-    () => aliveEnemies.value.find(e => e.id === targetEnemyId.value) || aliveEnemies.value[0] || null
+    () => attackableEnemies.value.find(e => e.id === targetEnemyId.value) || attackableEnemies.value[0] || null
   );
 
   // ==================== 内部：目标回落 ====================
@@ -234,21 +255,26 @@ export function useCombatState(ctx: ICombatContext) {
    *
    * P20-001 修复：击杀来源有玩家普攻/技能/AOE/物品/宠物撕咬/DOT/荆棘反伤/调试命令等多条路径，
    * 在每个死亡点各写一遍回落逻辑必然漂移，故本函数是全库唯一的「目标回落」写入点，
-   * 统一由下方 watch(aliveEnemies) 触发（敌人实例删除、Boss 复活后再死也都会触发）。
+   * 统一由下方 watch(attackableEnemies) 触发（敌人实例删除、Boss 复活后再死也都会触发）。
    *
    * 只在「当前锁定的目标已不存活」时回落：targetEnemyId 为 null 表示玩家尚未手动锁定，
-   * 自动目标由 currentTarget 的 `|| aliveEnemies[0]` 兜底提供，此处不代为选中，
+   * 自动目标由 currentTarget 的 `|| attackableEnemies[0]` 兜底提供，此处不代为选中，
    * 以免每次存活集合变化就覆盖玩家的手动选择。
+   *
+   * N6 收尾：判据同样跑在 `attackableEnemies` 上——协作宠物也在 `aliveEnemies` 里，
+   * 若仍按存活集合判定，锁定过宠物的玩家会「回落」到一只打不得的友方宠身上。
    */
   function retargetIfDead(): void {
     const lockedId = targetEnemyId.value;
     if (lockedId === null) return;
-    if (aliveEnemies.value.some(e => e.id === lockedId)) return;
-    targetEnemyId.value = aliveEnemies.value[0]?.id ?? null;
+    if (attackableEnemies.value.some(e => e.id === lockedId)) return;
+    targetEnemyId.value = attackableEnemies.value[0]?.id ?? null;
   }
 
   // P20-001：存活集合变化（任意来源的死亡 / 实例删除 / Boss 复活后再死亡）即回落锁定目标
-  watch(aliveEnemies, retargetIfDead);
+  // N6 收尾：源换成 `attackableEnemies`（无友方宠时与 `aliveEnemies` 恒等同一引用），
+  // 友方宠的召入 / 离场因此也能触发一次回落校正
+  watch(attackableEnemies, retargetIfDead);
 
   // ==================== 内部：重置核心状态 ====================
 
@@ -550,6 +576,7 @@ export function useCombatState(ctx: ICombatContext) {
     isInCombat,
     enemies,
     aliveEnemies,
+    attackableEnemies,
     alivePartyUnits,
     outcomeEnemies,
     hasBossEnemy,

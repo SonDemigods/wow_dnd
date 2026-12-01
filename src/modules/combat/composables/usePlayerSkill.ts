@@ -94,7 +94,7 @@ export function usePlayerSkill(
   setBonusHooks?: ReturnType<typeof useSetBonusHooks>,
 ) {
   const { addCombatLog, createPlayerEffectContext, createEnemyEffectContext } = log;
-  const { aliveEnemies, currentTarget, playerEffects, enemyEffects, effectRegistry, resourceSystems } = state;
+  const { attackableEnemies, currentTarget, playerEffects, enemyEffects, effectRegistry, resourceSystems } = state;
   const { applySkillBuffs, applyDebuffToEnemy, applySkillDispel } = helpers;
 
   /**
@@ -337,7 +337,7 @@ export function usePlayerSkill(
     if (result.damage && (result.type === 'physical_damage' || result.type === 'magic_damage')) {
       if (targetType === 'all_enemies') {
         // AOE：对所有活着的敌人使用管线计算伤害（每个敌人独立计算攻防修正效果）
-        const livingEnemies = aliveEnemies.value;
+        const livingEnemies = attackableEnemies.value;
         const damageType: DamageType = result.type === 'magic_damage' ? 'magical' : 'physical';
         const aoeHits: AoeHitInfo[] = [];
 
@@ -737,7 +737,7 @@ export function usePlayerSkill(
         // 减益技能：对敌人施加效果
         if (targetType === 'all_enemies') {
           // 对全体敌人施加
-          const livingEnemies = aliveEnemies.value;
+          const livingEnemies = attackableEnemies.value;
           for (const e of livingEnemies) {
             applyDebuffToEnemy(e, result.appliedEffects, effectSourceName);
           }
