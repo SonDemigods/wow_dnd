@@ -15,14 +15,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
 import { useRemotePetAction } from '@/modules/combat/composables/useRemotePetAction';
 import { PET_SUMMON_CONFIG } from '@/modules/combat/pets';
-import { resolveCombatOutcome } from '@/modules/combat/service';
+import { resolveCombatOutcome, rollCritical, rollDodge } from '@/modules/combat/service';
 import type { CombatRemotePetUnit } from '@/modules/combat/types';
 import type { PetInstance, PetSkill } from '@/modules/combat/pets';
 import type { EnemyInstance } from '@/modules/enemy';
 import type { ICombatContext } from '@/modules/combat/combatContext';
 
 vi.mock('@/modules/combat/service', () => ({
-  resolveCombatOutcome: vi.fn(() => null)
+  resolveCombatOutcome: vi.fn(() => null),
+  // N6 收尾：友方宠执行体用闪避 / 暴击判定，夹具给可控返回值
+  rollDodge: vi.fn(() => false),
+  rollCritical: vi.fn(() => false)
 }));
 
 const PET_ID = 'net-pet:p2';
@@ -97,6 +100,7 @@ interface Harness {
   log: any;
   ctx: any;
   enemy: any;
+  boss: any;
   endCombat: any;
   advance: any;
   removeDeadUnit: any;
@@ -110,31 +114,63 @@ function makeHarness(opts: {
   petEnemy?: EnemyInstance;
   outcome?: string | null;
   cooldowns?: Record<string, number>;
+  /** N6 收尾：协作友方宠（主人是玩家侧队友，进攻方向反转） */
+  friendly?: boolean;
+  /** 友方宠的敌方目标集合（仅 `friendly` 用） */
+  foes?: EnemyInstance[];
 } = {}): Harness {
   const skills = opts.skills ?? [makeSkill()];
   const petEnemy = opts.petEnemy ?? makePetEnemy();
   const avatar = makePetEnemy({ id: AVATAR_ID, name: '对手·阿呆' });
+  /** 协作队友单位（友方宠的主人；`owner` 类附带效果的落点） */
+  const partyUnit = {
+    id: 'party:p2',
+    name: '阿呆',
+    hp: 120,
+    maxHp: 120,
+    physicalAttack: 40,
+    physicalDefense: 12,
+    magicAttack: 10,
+    magicDefense: 10,
+    speed: 11,
+    alive: true
+  };
+  /** 友方宠的可打目标：防御归零，让管线成为恒等通道，数值断言只反映宠物侧公式 */
+  const foes = opts.foes ?? [makePetEnemy({ id: 'e1', name: '骷髅', hp: 200, maxHp: 200, critChance: 0, physicalDefense: 0, magicDefense: 0 })];
   const unit: CombatRemotePetUnit = {
     enemyId: PET_ID,
     peerId: PEER,
-    avatarEnemyId: AVATAR_ID,
+    avatarEnemyId: opts.friendly ? partyUnit.id : AVATAR_ID,
     petId: 'imp',
     owner: 'warlock',
     instance: makePet(skills),
     attackBonus: 10,
     damageType: 'magical',
-    petDamageMultiplier: 0.25
+    petDamageMultiplier: 0.25,
+    ...(opts.friendly ? { side: 'friendly' as const, ownerName: '阿呆' } : {})
   };
   const state = {
     state: ref('fighting'),
     remotePetUnits: ref([unit]),
     // 胜负判定集合：本套件按真实 store 口径给引用（宠物已剔除）
-    outcomeEnemies: ref([avatar]),
+    outcomeEnemies: ref(opts.friendly ? foes : [avatar]),
+    // N6 收尾：友方宠执行体的目标集合与当前目标（单体技能打房主锁定的目标）
+    attackableEnemies: ref(opts.friendly ? foes : [avatar]),
+    enemies: ref(opts.friendly ? foes : [avatar, petEnemy]),
+    currentTarget: ref(opts.friendly ? (foes[0] ?? null) : avatar),
+    findPartyUnit: vi.fn((id: string) => (id === partyUnit.id ? partyUnit : undefined)),
+    getPositionDamageMultiplier: vi.fn(() => 1),
     playerEffects: ref({ effects: [] }),
     enemyEffects: ref<Record<string, any>>({}),
-    // 效果注册表用空 Map：附带效果只验证「容器落位」，未注册类型由 applyEffect 显式空转
-    effectRegistry: new Map(),
+    // 效果注册表用中性替身：无注册类型（`get` → undefined，附带效果只验容器落位），
+    // 管线三项聚合按「无修正」返回（友方宠路径跑真实管线，数值才可比）
+    effectRegistry: {
+      get: vi.fn(() => undefined),
+      reduceMultiplier: vi.fn(() => 1),
+      reduceSum: vi.fn(() => 0)
+    },
     findRemotePetUnit: vi.fn((id: string) => (id === PET_ID ? unit : undefined)),
+    findRemotePetUnitByPeer: vi.fn((peerId: string) => (peerId === PEER ? unit : undefined)),
     removeRemotePetUnit: vi.fn((id: string) => {
       if (id !== PET_ID) return undefined;
       state.remotePetUnits.value = [];
@@ -145,18 +181,44 @@ function makeHarness(opts: {
   };
   const log = {
     addCombatLog: vi.fn((_entry: { message: string }) => undefined),
-    createEnemyEffectContext: vi.fn(() => ({})),
+    // 与真实 `useCombatLog.createEnemyEffectContext` 同形状：友方宠路径跑真实管线，
+    // 需要 `baseStats` 参与防御减免（对战路径由攻击原语内部自理，不吃这里）
+    createEnemyEffectContext: vi.fn((enemy: EnemyInstance) => ({
+      ownerId: enemy.id,
+      ownerType: 'enemy',
+      baseStats: {
+        physicalAttack: enemy.physicalAttack ?? 0,
+        physicalDefense: enemy.physicalDefense ?? 0,
+        magicAttack: enemy.magicAttack ?? 0,
+        magicDefense: enemy.magicDefense ?? 0,
+        speed: enemy.stats?.dex ?? 0
+      },
+      currentHp: enemy.hp,
+      maxHp: enemy.maxHp
+    })),
     createPlayerEffectContext: vi.fn(() => ({}))
   };
   const ctx = {
     character: { hp: 200, name: '房主' },
     enemy: {
-      getEnemyById: vi.fn((id: string) => (id === petEnemy.id ? petEnemy : id === AVATAR_ID ? avatar : undefined)),
-      deleteEnemy: vi.fn()
+      getEnemyById: vi.fn((id: string) => (
+        id === petEnemy.id ? petEnemy
+          : id === AVATAR_ID ? avatar
+            : foes.find(foe => foe.id === id)
+      )),
+      deleteEnemy: vi.fn(),
+      // 友方宠路径承伤 / 击杀都走这里（返回「是否致死」）
+      takeDamage: vi.fn(() => false)
     }
   };
   const enemy = {
     enemyAttackWithSkill: vi.fn(() => ({ success: true, type: 'skill', message: '命中', damage: 60 }))
+  };
+  const boss = {
+    // 夹具默认无 Boss 机制：防御不减伤、反击不触发（Boss 分支在 store 层用例覆盖）
+    applyBossDefenseMechanics: vi.fn((_target: EnemyInstance, damage: number) => ({ damage })),
+    applyBossCounterMechanics: vi.fn(),
+    checkBossRevive: vi.fn()
   };
   const endCombat = vi.fn();
   const advance = vi.fn();
@@ -168,6 +230,7 @@ function makeHarness(opts: {
     log,
     ctx as unknown as ICombatContext,
     enemy,
+    boss,
     endCombat,
     advance,
     removeDeadUnit,
@@ -178,6 +241,7 @@ function makeHarness(opts: {
     log,
     ctx,
     enemy,
+    boss,
     endCombat,
     advance,
     removeDeadUnit,
@@ -190,6 +254,11 @@ function makeHarness(opts: {
 beforeEach(() => {
   vi.mocked(resolveCombatOutcome).mockClear();
   vi.mocked(resolveCombatOutcome).mockReturnValue(null);
+  // 友方宠路径的闪避 / 暴击默认全不成立（闪避用例按需改写）
+  vi.mocked(rollDodge).mockReset();
+  vi.mocked(rollDodge).mockReturnValue(false);
+  vi.mocked(rollCritical).mockReset();
+  vi.mocked(rollCritical).mockReturnValue(false);
 });
 
 describe('useRemotePetAction.runUnitTurn：行动执行', () => {
@@ -363,5 +432,202 @@ describe('useRemotePetAction.tickUnits：每轮开始的宠物 tick', () => {
     h.runner.tickUnits();
 
     expect(h.state.tickRemotePetResummonCooldowns).not.toHaveBeenCalled();
+  });
+});
+
+describe('useRemotePetAction：协作友方宠（N6 收尾，进攻方向反转）', () => {
+  /** 取本次执行对某目标落账的伤害（`enemy.takeDamage` 的第二参） */
+  function hitOn(h: Harness, enemyId: string): number {
+    const call = h.ctx.enemy.takeDamage.mock.calls.find(item => item[0] === enemyId);
+    return (call?.[1] as number) ?? 0;
+  }
+
+  it('单体技能打敌人实体（不碰房主玩家侧），逐目标暴击 / 事件 / 日志齐全，回合推进一格', () => {
+    const h = makeHarness({ friendly: true });
+
+    h.runner.runUnitTurn(PET_ID);
+
+    // 对战原语一次都不该被调用（那是「宠打玩家侧」的路径）
+    expect(h.enemy.enemyAttackWithSkill).not.toHaveBeenCalled();
+    const damage = hitOn(h, 'e1');
+    // (20 伤害 + 10 继承) × 1.8 = 54 基数进管线，天赋 ×1.25（管线自身的攻防减免不在此断言）
+    expect(damage).toBeGreaterThan(0);
+    expect(h.boss.applyBossDefenseMechanics).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'e1' }),
+      damage
+    );
+    const messages = h.messages().join('\n');
+    expect(messages).toContain('小鬼·对手·阿呆 的回合');
+    expect(messages).toContain(`对 骷髅 造成 ${damage} 点伤害`);
+    expect(h.advance).toHaveBeenCalledTimes(1);
+  });
+
+  it('范围技能：逐目标结算且每目标吃 0.8 分摊（单价低于单体，不是「敌人数 × 倍率」）', () => {
+    const foes = [
+      makePetEnemy({ id: 'e1', name: '骷髅', hp: 200, maxHp: 200, physicalDefense: 0, magicDefense: 0 }),
+      makePetEnemy({ id: 'e2', name: '僵尸', hp: 200, maxHp: 200, physicalDefense: 0, magicDefense: 0 })
+    ];
+    const single = makeHarness({ friendly: true, foes: [...foes] });
+    single.runner.runUnitTurn(PET_ID);
+    const singleDamage = hitOn(single, 'e1');
+
+    const h = makeHarness({ friendly: true, foes, skills: [makeSkill({ id: 'rain', name: '火焰之雨', aoe: true })] });
+    h.runner.runUnitTurn(PET_ID);
+
+    expect(h.ctx.enemy.takeDamage.mock.calls.map(call => call[0])).toEqual(['e1', 'e2']);
+    const aoe = hitOn(h, 'e1');
+    expect(hitOn(h, 'e2')).toBe(aoe);
+    // 分摊系数 0.8 的两处取整之间允许 1 点误差
+    expect(aoe).toBeGreaterThanOrEqual(Math.floor(singleDamage * 0.8) - 1);
+    expect(aoe).toBeLessThan(singleDamage);
+  });
+
+  it('闪避逐目标判定：被闪避的目标单独落空，其余照常结算', () => {
+    const foes = [
+      makePetEnemy({ id: 'e1', name: '骷髅', hp: 200, maxHp: 200, dodgeChance: 100, physicalDefense: 0, magicDefense: 0 }),
+      makePetEnemy({ id: 'e2', name: '僵尸', hp: 200, maxHp: 200, physicalDefense: 0, magicDefense: 0 })
+    ];
+    const h = makeHarness({ friendly: true, foes, skills: [makeSkill({ id: 'rain', name: '火焰之雨', aoe: true })] });
+    // 闪避概率传的是小数（0-1），夹具按「满闪避」判定，逐目标各判一次
+    vi.mocked(rollDodge).mockImplementation(prob => prob >= 1);
+
+    h.runner.runUnitTurn(PET_ID);
+
+    expect(h.ctx.enemy.takeDamage.mock.calls.map(call => call[0])).toEqual(['e2']);
+    expect(h.messages().join('\n')).toContain('被 骷髅 闪避了');
+  });
+
+  it('无敌方可打目标：只播报「找不到攻击目标」，不碰敌人也不碰原语', () => {
+    const h = makeHarness({ friendly: true, foes: [] });
+
+    h.runner.runUnitTurn(PET_ID);
+
+    expect(h.messages()).toContain('小鬼·对手·阿呆 找不到攻击目标');
+    expect(h.ctx.enemy.takeDamage).not.toHaveBeenCalled();
+    expect(h.enemy.enemyAttackWithSkill).not.toHaveBeenCalled();
+  });
+
+  it('附带效果落点：enemy → 目标容器、self → 宠物容器、owner → 队友容器', () => {
+    const h = makeHarness({
+      friendly: true,
+      skills: [makeSkill({
+        id: 'combo',
+        name: '魔血契约',
+        damageMultiplier: 0,
+        effects: [
+          { target: 'enemy', type: 'defense_down', value: 5, turns: 2 },
+          { target: 'self', type: 'attack_up', value: 5, turns: 2 },
+          { target: 'owner', type: 'attack_up', value: 7, turns: 2 }
+        ]
+      })]
+    });
+
+    h.runner.runUnitTurn(PET_ID);
+
+    const containers = h.state.enemyEffects.value;
+    expect(containers['e1']?.effects.map((e: { type: string }) => e.type)).toContain('defense_down');
+    expect(containers[PET_ID]?.effects.map((e: { type: string }) => e.type)).toContain('attack_up');
+    // 主人是玩家侧队友：落 `party:<peer>` 容器（与 `useRemotePartyAction.runDefend` 同一落点）
+    expect(containers['party:p2']?.effects).toHaveLength(1);
+  });
+
+  it('主人（队友）已不在场：owner 类效果跳过，不留孤儿容器', () => {
+    const h = makeHarness({
+      friendly: true,
+      skills: [makeSkill({
+        id: 'buff',
+        name: '主人增益',
+        damageMultiplier: 0,
+        effects: [{ target: 'owner', type: 'attack_up', value: 7, turns: 2 }]
+      })]
+    });
+    h.state.findPartyUnit.mockImplementation(() => undefined);
+
+    h.runner.runUnitTurn(PET_ID);
+
+    expect(h.state.enemyEffects.value['party:p2']).toBeUndefined();
+  });
+
+  it('Boss 反击回调落到宠物实体（友方宠唯一掉血来源）', () => {
+    const h = makeHarness({ friendly: true });
+    h.boss.applyBossCounterMechanics.mockImplementation(
+      (_target: EnemyInstance, _damage: number, onDamage?: (amount: number) => void) => {
+        onDamage?.(15);
+      }
+    );
+
+    h.runner.runUnitTurn(PET_ID);
+
+    expect(h.ctx.enemy.takeDamage).toHaveBeenCalledWith(PET_ID, 15);
+    // 反击名播报按宠物名（不是房主名）
+    expect(h.boss.applyBossCounterMechanics).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'e1' }),
+      expect.any(Number),
+      expect.any(Function),
+      '小鬼·对手·阿呆'
+    );
+  });
+
+  it('范围技能中途被反击打死：已阵亡的宠不再对后续目标输出（单机同口径 break）', () => {
+    const foes = [
+      makePetEnemy({ id: 'e1', name: '骷髅', hp: 200, maxHp: 200, physicalDefense: 0, magicDefense: 0 }),
+      makePetEnemy({ id: 'e2', name: '僵尸', hp: 200, maxHp: 200, physicalDefense: 0, magicDefense: 0 })
+    ];
+    const petEnemy = makePetEnemy();
+    const h = makeHarness({ friendly: true, foes, petEnemy, skills: [makeSkill({ id: 'rain', name: '火焰之雨', aoe: true })] });
+    h.boss.applyBossCounterMechanics.mockImplementation(
+      (_target: EnemyInstance, _damage: number, onDamage?: (amount: number) => void) => {
+        petEnemy.hp = 0;
+        onDamage?.(999);
+      }
+    );
+
+    h.runner.runUnitTurn(PET_ID);
+
+    expect(h.ctx.enemy.takeDamage.mock.calls.map(call => call[0])).toEqual(['e1', PET_ID]);
+  });
+
+  it('击杀目标后检查 Boss 复活', () => {
+    const h = makeHarness({ friendly: true });
+    h.ctx.enemy.takeDamage.mockReturnValue(true);
+
+    h.runner.runUnitTurn(PET_ID);
+
+    expect(h.boss.checkBossRevive).toHaveBeenCalledWith(expect.objectContaining({ id: 'e1' }));
+  });
+
+  it('无存活敌人不改变胜负口径：结算吃 outcomeEnemies 后仍推进', () => {
+    const h = makeHarness({ friendly: true, outcome: 'victory' });
+
+    h.runner.runUnitTurn(PET_ID);
+
+    expect(h.endCombat).toHaveBeenCalledWith('victory');
+    expect(h.advance).not.toHaveBeenCalled();
+  });
+});
+
+describe('useRemotePetAction.removePetForOwnerExit：主人离房收口', () => {
+  it('摘注册表 + 删实例 + 摘顺位，不写重召冷却也不播报', () => {
+    const h = makeHarness({ friendly: true });
+
+    expect(h.runner.removePetForOwnerExit(PEER)).toBe(true);
+
+    expect(h.state.remotePetUnits.value).toEqual([]);
+    expect(h.ctx.enemy.deleteEnemy).toHaveBeenCalledWith(PET_ID);
+    expect(h.removeUnitFromOrderOnly).toHaveBeenCalledWith(PET_ID);
+    expect(h.state.setRemotePetResummonCooldown).not.toHaveBeenCalled();
+    expect(h.log.addCombatLog).not.toHaveBeenCalled();
+    expect(h.removeDeadUnit).not.toHaveBeenCalled();
+    expect(h.advance).not.toHaveBeenCalled();
+  });
+
+  it('该 peer 无宠：返回 false 且不碰任何清理', () => {
+    const h = makeHarness({ friendly: true });
+
+    expect(h.runner.removePetForOwnerExit('peer-别人')).toBe(false);
+
+    expect(h.state.remotePetUnits.value).toHaveLength(1);
+    expect(h.ctx.enemy.deleteEnemy).not.toHaveBeenCalled();
+    expect(h.removeUnitFromOrderOnly).not.toHaveBeenCalled();
   });
 });

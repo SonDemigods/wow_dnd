@@ -154,6 +154,8 @@ function makeFixtures(opts: { enemies: EnemyInstance[]; target?: EnemyInstance |
     effectRegistry: registry,
     resourceSystems: ref<unknown[]>([]),
     aliveEnemies: { value: enemies },
+    // N6 收尾：可攻击集合（无友方宠时与存活集合恒等）
+    attackableEnemies: { value: enemies },
     // P20-020：胜负判定 resolveCombatOutcome 需要全量敌人列表
     enemies: { value: enemies },
     // N6：胜负判定集合（无客侧宠物时恒等 enemies）

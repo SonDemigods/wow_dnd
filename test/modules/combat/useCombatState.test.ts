@@ -668,4 +668,85 @@ describe('useCombatState - 战斗状态 Composable', () => {
         .toEqual({ row: 'front', col: 0 });
     });
   });
+
+  /**
+   * N6 收尾：协作客侧宠物与野怪同库同列（白嫖整条敌人链路），代价是它会出现在
+   * 每一个「取存活敌人」的入口。`attackableEnemies` 是这些入口的唯一收口，
+   * 本组用例钉住两件事：无友方宠时**逐帧零改动**（引用恒等），有友方宠时
+   * 目标锁定 / 回落都不会落到宠物身上。
+   */
+  describe('attackableEnemies：可打集合剔除友方宠物（N6 收尾）', () => {
+    /** 注册记录只用到 enemyId / side，其余字段与本组用例无关 */
+    function petUnit(enemyId: string, side?: 'hostile' | 'friendly') {
+      return { enemyId, peerId: 'p1', side } as never;
+    }
+
+    /** e1 与宠物存活、e2 死亡的同库格局 */
+    function setupMixed() {
+      const store = useEnemyStore();
+      store.$patch({
+        enemiesCache: {
+          e1: makeEnemy({ id: 'e1', hp: 50 }),
+          'net-pet:p1': makeEnemy({ id: 'net-pet:p1', name: '小鬼·阿呆', hp: 60, maxHp: 60 }),
+          e2: makeEnemy({ id: 'e2', hp: 0 }),
+        },
+      });
+      const s = useCombatState(createCombatContext());
+      s.enemyIds.value = ['e1', 'net-pet:p1', 'e2'];
+      return s;
+    }
+
+    it('无客侧宠物时恒等返回 aliveEnemies 引用（单机 / 协作未召宠逐帧零改动）', () => {
+      const s = setupMixed();
+      expect(s.attackableEnemies.value).toBe(s.aliveEnemies.value);
+      // 恒等即「宠物照样可打」——对战路径的宠物就是要点选的靶子
+      expect(s.attackableEnemies.value.map(e => e.id)).toEqual(['e1', 'net-pet:p1']);
+    });
+
+    it('仅有对战（hostile）宠物时同样恒等，side 缺省不误伤 pvp 语义', () => {
+      const s = setupMixed();
+      s.remotePetUnits.value = [petUnit('net-pet:p1'), petUnit('net-pet:p9', 'hostile')];
+      expect(s.attackableEnemies.value).toBe(s.aliveEnemies.value);
+    });
+
+    it('有友方宠时只剔除友方宠，野怪不受影响', () => {
+      const s = setupMixed();
+      s.remotePetUnits.value = [petUnit('net-pet:p1', 'friendly')];
+      expect(s.attackableEnemies.value.map(e => e.id)).toEqual(['e1']);
+      // 存活集合本身不变：宠物仍在（血条、快照投影、AI 目标集各自另有口径）
+      expect(s.aliveEnemies.value.map(e => e.id)).toEqual(['e1', 'net-pet:p1']);
+    });
+
+    it('currentTarget：锁定友方宠时不返回它，兜底到首个可打野怪', () => {
+      const s = setupMixed();
+      s.remotePetUnits.value = [petUnit('net-pet:p1', 'friendly')];
+      s.targetEnemyId.value = 'net-pet:p1';
+      expect(s.currentTarget.value?.id).toBe('e1');
+    });
+
+    it('目标回落不把锁定交给友方宠', async () => {
+      const store = useEnemyStore();
+      /** 整表覆写（`$patch` 对 `enemiesCache` 是整体替换，不能只给单只） */
+      const patch = (hp: Record<string, number>) => {
+        store.$patch({
+          enemiesCache: {
+            e1: makeEnemy({ id: 'e1', hp: hp.e1 }),
+            'net-pet:p1': makeEnemy({ id: 'net-pet:p1', name: '小鬼·阿呆', hp: hp.pet, maxHp: 60 }),
+            e3: makeEnemy({ id: 'e3', hp: hp.e3 }),
+          },
+        });
+      };
+      patch({ e1: 50, pet: 60, e3: 50 });
+      const s = useCombatState(createCombatContext());
+      s.remotePetUnits.value = [petUnit('net-pet:p1', 'friendly')];
+      // 顺位上宠物排在 e3 之前：若回落仍按存活集合取首个，就会选中宠物
+      s.enemyIds.value = ['e1', 'net-pet:p1', 'e3'];
+      s.targetEnemyId.value = 'e1';
+
+      patch({ e1: 0, pet: 60, e3: 50 });
+      await nextTick();
+
+      expect(s.targetEnemyId.value).toBe('e3');
+    });
+  });
 });

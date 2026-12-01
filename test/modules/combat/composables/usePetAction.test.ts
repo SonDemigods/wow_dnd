@@ -187,6 +187,8 @@ function makeStateMock(enemies: EnemyInstance[] = [], target: EnemyInstance | nu
     combatLogs: ref<unknown[]>([]),
     enemies: ref(enemies),
     aliveEnemies: ref(enemies.filter(e => e.hp > 0)),
+    // N6 收尾：可攻击集合（无友方宠时与存活集合恒等）
+    attackableEnemies: ref(enemies.filter(e => e.hp > 0)),
     currentTarget: ref(target),
     hasBossEnemy: ref(false),
     playerEffects: ref<EffectContainer>(createEmptyContainer()),

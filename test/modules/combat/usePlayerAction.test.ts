@@ -206,6 +206,12 @@ function makeStateMock(opts: { target?: EnemyInstance | null; alive?: EnemyInsta
    */
   const allEnemies: EnemyInstance[] = [...alive];
   if (target && !allEnemies.includes(target)) allEnemies.push(target);
+  /**
+   * N6 收尾：夹具把 `attackableEnemies` 与 `aliveEnemies` 指向同一对象，
+   * 表达「场上无友方宠」时二者恒等，也让测试里 `state.aliveEnemies.value = []`
+   * 这类击杀收口同时作用于可攻击集合。
+   */
+  const aliveRef = { value: alive };
   return {
     playerEffects: ref<EffectContainer>(createEmptyContainer()),
     enemyEffects: ref<Record<string, EffectContainer>>({}),
@@ -214,7 +220,8 @@ function makeStateMock(opts: { target?: EnemyInstance | null; alive?: EnemyInsta
       get: vi.fn(() => undefined), // 无 handler，跳过 onApply 回调
     } as never,
     resourceSystems: ref<unknown[]>([]),
-    aliveEnemies: { value: alive },
+    aliveEnemies: aliveRef,
+    attackableEnemies: aliveRef,
     enemies: { value: allEnemies },
     // N6：胜负判定集合（无客侧宠物时恒等 enemies）
     outcomeEnemies: { value: allEnemies },

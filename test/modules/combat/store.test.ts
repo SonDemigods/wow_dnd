@@ -244,6 +244,11 @@ function createCombatStateMock() {
 
   const isInCombat = computed(() => state.value === 'fighting');
   const aliveEnemies = computed(() => enemies.value.filter(e => e.hp > 0));
+  // N6 收尾：`attackableEnemies`（可攻击集合）与 `outcomeEnemies`（胜负 / 结算集合）
+  // 在无客侧宠物的夹具下与存活 / 全量集合恒等；宠物相关的分支由
+  // `test/modules/combat/useRemotePetAction.test.ts` 与 net 侧用例覆盖
+  const attackableEnemies = computed(() => aliveEnemies.value);
+  const outcomeEnemies = computed(() => enemies.value);
   const hasBossEnemy = computed(() => enemies.value.some(e => Boolean(e.isBoss)));
   const currentTarget = computed(
     () => enemies.value.find(e => e.id === targetEnemyId.value) || aliveEnemies.value[0] || null,
@@ -290,7 +295,9 @@ function createCombatStateMock() {
     initiativeOrder, currentInitiativeIndex, combatSpeed,
     playerEffects, enemyEffects, enemyPositions, bossIntros,
     resourceSystems, lootPool, turnTimerId, bossIntroTimerId, bossPhaseManagers, bossInstances, effectRegistry,
-    enemies, isInCombat, aliveEnemies, hasBossEnemy, currentTarget,
+    enemies, isInCombat, aliveEnemies, attackableEnemies, outcomeEnemies, hasBossEnemy, currentTarget,
+    // N6：客侧宠物（夹具恒为空集合，宠物分支由 net / useRemotePetAction 用例覆盖）
+    remotePetUnits: ref<unknown[]>([]),
     cleanup, reset, addEffectToPlayer,
   };
 }

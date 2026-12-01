@@ -220,3 +220,71 @@ describe('net/mirrorStore 开战与结算', () => {
     expect(mirror.turnRemainMs).toBe(-1);
   });
 });
+
+/**
+ * N6 收尾：协作快照里的敌人条目混着队友宠物（房主引擎里宠物与野怪同库同列）
+ *
+ * 镜像必须把它们从「敌方」区摘出来：我的渲染在我方宠物位并参与召唤入口判据，
+ * 队友的只读展示，二者都不该被点成攻击目标。
+ */
+describe('net/mirrorStore 协作宠物分区（N6 收尾）', () => {
+  /** 带宠物标注的敌人条目 */
+  function petEntry(id: string, ownerPeerId: string) {
+    return { id, name: '小鬼·阿呆', icon: 'imp', hp: 60, maxHp: 60, alive: true, pet: { ownerPeerId } };
+  }
+
+  it('按 ownerPeerId 与本机 peerId 把我宠与队友宠分开', () => {
+    const mirror = useNetMirrorStore();
+    mirror.setMyUnitId(MY_UNIT);
+    mirror.applySnapshot(
+      snapshot({
+        enemies: [
+          { id: 'enemy-1', name: '哥布林', icon: 'goblin', hp: 5, maxHp: 20, alive: true },
+          petEntry('net-pet:peer-me', 'peer-me'),
+          petEntry('net-pet:peer-x', 'peer-x')
+        ]
+      })
+    );
+
+    expect(mirror.selfPeerId).toBe('peer-me');
+    expect(mirror.coopPets.mine.map(e => e.id)).toEqual(['net-pet:peer-me']);
+    expect(mirror.coopPets.allies.map(e => e.id)).toEqual(['net-pet:peer-x']);
+    // 可选目标把两类宠物一并摘掉
+    expect(mirror.attackableEnemies.map(e => e.id)).toEqual(['enemy-1']);
+  });
+
+  it('未写入本端单位 ID 时（观战席位）selfPeerId 为空，宠物全归队友——只读、不可召唤', () => {
+    const mirror = useNetMirrorStore();
+    mirror.applySnapshot(snapshot({ enemies: [petEntry('net-pet:peer-a', 'peer-a')] }));
+
+    expect(mirror.selfPeerId).toBe('');
+    expect(mirror.coopPets.mine).toEqual([]);
+    expect(mirror.coopPets.allies.map(e => e.id)).toEqual(['net-pet:peer-a']);
+  });
+
+  it('对战不做协作分区（视角归属由 view 的翻转承担），且敌人列表原样可打', () => {
+    const mirror = useNetMirrorStore();
+    mirror.setMyUnitId('net-avatar:peer-x');
+    mirror.beginDuel({
+      combatId: 'c-duel',
+      myUnitId: 'net-avatar:peer-x',
+      opponentName: '对手',
+      opponentLevel: 14,
+      consumablesDisabled: true,
+      skillIds: []
+    });
+    mirror.applySnapshot(snapshot({ enemies: [petEntry('net-pet:peer-x', 'peer-x')] }));
+
+    expect(mirror.coopPets).toEqual({ mine: [], allies: [] });
+    // 对战宠物就是要被点选的靶子，展示侧不摘（胜负与侧向另有口径）
+    expect(mirror.attackableEnemies).toBe(mirror.enemies);
+  });
+
+  it('无宠物条目时 attackableEnemies 恒等返回原引用（协作零改动）', () => {
+    const mirror = useNetMirrorStore();
+    mirror.setMyUnitId(MY_UNIT);
+    mirror.applySnapshot(snapshot());
+
+    expect(mirror.attackableEnemies).toBe(mirror.enemies);
+  });
+});

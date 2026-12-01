@@ -110,12 +110,13 @@ describe('validateIntent：协作路径回归（缺省 mode 逐字不变）', ()
     if (!r.ok) expect(r.code).toBe('illegal_intent');
   });
 
-  it('summon 在协作模式必然被拒（客侧宠物未并入协作引擎，N6 余项口径）', () => {
-    const r = validateIntent(
-      coopCheck({ payload: { unitId: COOP, kind: 'summon', petId: 'imp' } })
-    );
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.code).toBe('illegal_intent');
+  it('summon 房型无关放行，但 petId 必填（N6 收尾：协作客侧宠物已并入房主引擎）', () => {
+    const ok = validateIntent(coopCheck({ payload: { unitId: COOP, kind: 'summon', petId: 'imp' } }));
+    expect(ok.ok).toBe(true);
+    if (ok.ok) expect(ok.data.petId).toBe('imp');
+    const missing = validateIntent(coopCheck({ payload: { unitId: COOP, kind: 'summon' } }));
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.code).toBe('illegal_intent');
   });
 });
 

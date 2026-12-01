@@ -103,7 +103,10 @@ const combatView = reactive({
   findRemotePetUnitByPeer: vi.fn((): { enemyId: string; peerId: string } | undefined => undefined),
   getRemotePetResummonCooldown: vi.fn(() => 0),
   summonRemotePet: vi.fn(() => ({ success: true, message: '召唤成功' })),
-  finishRemoteEnemyTurn: vi.fn(() => ({ success: true, message: '' }))
+  finishRemoteEnemyTurn: vi.fn(() => ({ success: true, message: '' })),
+  // N6 收尾：协作召唤成立时收掉队友回合；离房摘宠（归属 `useRemotePetAction`）
+  finishRemotePartyTurn: vi.fn(() => ({ success: true, message: '' })),
+  removeRemotePetForOwnerExit: vi.fn(() => true)
 });
 
 const characterView = reactive({ hp: 90, maxHp: 100, mana: 30, maxMana: 50, level: 20 });
@@ -122,7 +125,14 @@ const panelVerifyView = {
     ok: true as const,
     stats: snapshot.stats,
     attributes: snapshot.attributes
-  }))
+  })),
+  /**
+   * 宠物道结构校验替身（N6 收尾：协作召唤直接调它，对战由 `verifyDuelPanel` 内联）
+   *
+   * 默认「构建合法且不带宠物」，宠物用例改成 `{ ok: true, pet: {...} }`；
+   * 公式本体（解锁集归属 / 养成区间）在 panelVerify.test 钉死，不在这里重复。
+   */
+  verifyPetBuild: vi.fn(() => ({ ok: true as const, pet: null }))
 };
 
 vi.mock('@/modules/combat', () => ({ useCombatStore: () => combatView }));
@@ -175,7 +185,8 @@ vi.mock('@/modules/net/panelVerify', () => ({
     snapshot: { stats: unknown; attributes: unknown },
     build: unknown,
     tables: unknown
-  ) => panelVerifyView.verifyDuelPanel(snapshot, build, tables)
+  ) => panelVerifyView.verifyDuelPanel(snapshot, build, tables),
+  verifyPetBuild: (build: unknown) => panelVerifyView.verifyPetBuild(build)
 }));
 
 // ============================================================================
@@ -430,6 +441,11 @@ beforeEach(() => {
   combatView.summonRemotePet.mockImplementation(() => ({ success: true, message: '召唤成功' }));
   combatView.finishRemoteEnemyTurn.mockReset();
   combatView.finishRemoteEnemyTurn.mockImplementation(() => ({ success: true, message: '' }));
+  // N6 收尾：协作召唤成立时收队友回合 / 离房摘宠
+  combatView.finishRemotePartyTurn.mockReset();
+  combatView.finishRemotePartyTurn.mockImplementation(() => ({ success: true, message: '' }));
+  combatView.removeRemotePetForOwnerExit.mockReset();
+  combatView.removeRemotePetForOwnerExit.mockImplementation(() => true);
 
   combatView.setPartyUnits.mockReset();
   combatView.setPartyUnits.mockImplementation((units: CombatPartyUnit[]) => {
@@ -1768,6 +1784,167 @@ describe('net/hostRuntime 客侧宠物召唤（N6 余项）', () => {
 // ============================================================================
 // 观战席位（N6 余项：只读、不算人、结果按房主视角下发）
 // ============================================================================
+
+describe('net/hostRuntime 协作客侧宠物（N6 收尾）', () => {
+  /**
+   * 武装协作术士宠物：构建声明 + 第五道结构校验放行
+   *
+   * 与对战的 `armWarlockPet` 同一形状，差别在协作路径直接调 `verifyPetBuild`
+   * （不做四道面板复算，队友数值按自报采信），因此这里只改宠物道替身。
+   * 必须在 `createHostHarness` **之前**调用——hello 报文在夹具内即序列化。
+   */
+  function armCoopPet(): void {
+    PEER_CHARACTER.build = {
+      ...PEER_BUILD_BASE,
+      classId: 'warlock',
+      pet: { unlockedPets: ['imp'], growth: [{ petId: 'imp', bonusLevel: 2, affinity: 50 }] }
+    };
+    panelVerifyView.verifyPetBuild.mockImplementation(() => ({
+      ok: true as const,
+      pet: {
+        owner: 'warlock',
+        unlockedPets: ['imp'],
+        growthByPetId: { imp: { exp: 0, bonusLevel: 2, affinity: 50 } }
+      }
+    }));
+  }
+
+  it('召唤成立链：派生自报面板 → 注册友方实例（名称不带「对手」）→ 引擎落地 → 收队友回合', async () => {
+    armCoopPet();
+    const { sendUp, lastOf } = await createHostHarness();
+    createNetHostRuntime();
+    combatView.currentTurnUnitId = PEER_UNIT;
+    // 替身代真实引擎收口回合：召唤成立即把先攻推进到下一位（协作没有对战那条
+    // `awaitingUnitId` 幂等闸，回合归属的唯一权威就是 `currentTurnUnitId`）
+    combatView.finishRemotePartyTurn.mockImplementationOnce(() => {
+      combatView.currentTurnUnitId = 'player';
+      return { success: true, message: '' };
+    });
+
+    sendUp('intent', { unitId: PEER_UNIT, kind: 'summon', petId: 'imp' } as never);
+
+    expect(enemyStoreView.registerEnemyInstance).toHaveBeenCalledTimes(1);
+    expect(enemyStoreView.registerEnemyInstance.mock.calls[0]?.[0]).toMatchObject({
+      id: PET_UNIT,
+      name: '宠物·imp·队友',
+      dataId: '',
+      level: 14, // 自报等级 12 + 养成 bonusLevel 2
+      attackType: 'magical',
+      critChance: 10,
+      expReward: 0,
+      drops: []
+    });
+    expect(combatView.summonRemotePet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        enemyId: PET_UNIT,
+        peerId: PEER_ID,
+        avatarEnemyId: PEER_UNIT, // 主人是玩家侧队友单位（对战此处是化身 ID）
+        petId: 'imp',
+        owner: 'warlock',
+        attackBonus: 20,
+        damageType: 'magical',
+        petDamageMultiplier: 0.25,
+        side: 'friendly',
+        ownerName: '队友'
+      })
+    );
+    // 召唤占队友回合：收掉该顺位（无 skip 日志），且同一回合的第二条意图按 not_your_turn 拒
+    expect(combatView.finishRemotePartyTurn).toHaveBeenCalledWith(PEER_UNIT);
+    expect(lastOf('intent_reject')).toBeUndefined();
+    sendUp('intent', { unitId: PEER_UNIT, kind: 'defend' });
+    expect(lastOf('intent_reject')?.payload.code).toBe('not_your_turn');
+    expect(combatView.applyRemotePartyAction).not.toHaveBeenCalled();
+  });
+
+  it('第五道不过（非召唤职业带宠 / 跨职业）：拒且回合保留', async () => {
+    armCoopPet();
+    panelVerifyView.verifyPetBuild.mockImplementation(() => ({ ok: false as const, reason: '跨职业' }));
+    const { sendUp, lastOf } = await createHostHarness();
+    createNetHostRuntime();
+    combatView.currentTurnUnitId = PEER_UNIT;
+
+    sendUp('intent', { unitId: PEER_UNIT, kind: 'summon', petId: 'imp' } as never);
+
+    expect(lastOf('intent_reject')?.payload.code).toBe('illegal_intent');
+    expect(enemyStoreView.registerEnemyInstance).not.toHaveBeenCalled();
+    expect(combatView.finishRemotePartyTurn).not.toHaveBeenCalled();
+    // 合法拒绝保留回合：防御仍能受理
+    sendUp('intent', { unitId: PEER_UNIT, kind: 'defend' });
+    expect(combatView.applyRemotePartyAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('petId 不在解锁集：拒且不碰敌库，回合保留', async () => {
+    armCoopPet();
+    const { sendUp, lastOf } = await createHostHarness();
+    createNetHostRuntime();
+    combatView.currentTurnUnitId = PEER_UNIT;
+
+    sendUp('intent', { unitId: PEER_UNIT, kind: 'summon', petId: 'voidwalker' } as never);
+
+    expect(lastOf('intent_reject')?.payload.code).toBe('illegal_intent');
+    expect(enemyStoreView.registerEnemyInstance).not.toHaveBeenCalled();
+    expect(combatView.summonRemotePet).not.toHaveBeenCalled();
+  });
+
+  it('构建缺失 / 非召唤职业（pet 为 null）/ 已有存活宠 / 冷却未清：逐个拒', async () => {
+    /** 每轮各建一套夹具并即时释放运行时（成员表与回合态互不污染） */
+    async function rejectOnce(prepare: () => void): Promise<void> {
+      prepare();
+      const { sendUp, lastOf } = await createHostHarness();
+      const runtime = createNetHostRuntime();
+      combatView.currentTurnUnitId = PEER_UNIT;
+
+      sendUp('intent', { unitId: PEER_UNIT, kind: 'summon', petId: 'imp' } as never);
+
+      expect(lastOf('intent_reject')?.payload.code).toBe('illegal_intent');
+      expect(combatView.summonRemotePet).not.toHaveBeenCalled();
+      runtime.dispose();
+    }
+
+    // 构建缺失（队友未上报原始构建数据）
+    await rejectOnce(() => { PEER_CHARACTER.build = undefined; });
+    // 第五道放行但无宠物：非召唤职业
+    await rejectOnce(() => {
+      armCoopPet();
+      panelVerifyView.verifyPetBuild.mockImplementation(() => ({ ok: true as const, pet: null }));
+    });
+    // 已有存活宠（v1 一人一宠）
+    await rejectOnce(() => {
+      armCoopPet();
+      combatView.findRemotePetUnitByPeer.mockImplementationOnce(() => ({ enemyId: PET_UNIT, peerId: PEER_ID }));
+    });
+    // 重召冷却未清
+    await rejectOnce(() => {
+      armCoopPet();
+      combatView.getRemotePetResummonCooldown.mockImplementationOnce(() => 2);
+    });
+  });
+
+  it('引擎侧拒绝（不在战斗中等）：回滚刚注册的敌人实例', async () => {
+    armCoopPet();
+    combatView.summonRemotePet.mockImplementationOnce(() => ({ success: false, message: '当前不在战斗中' }));
+    const { sendUp, lastOf } = await createHostHarness();
+    createNetHostRuntime();
+    combatView.currentTurnUnitId = PEER_UNIT;
+
+    sendUp('intent', { unitId: PEER_UNIT, kind: 'summon', petId: 'imp' } as never);
+
+    expect(enemyStoreView.deleteEnemy).toHaveBeenCalledWith(PET_UNIT);
+    expect(lastOf('intent_reject')?.payload.code).toBe('illegal_intent');
+    expect(combatView.finishRemotePartyTurn).not.toHaveBeenCalled();
+  });
+
+  it('队友携宠离房：摘宠收口（无冷却、无对局语义）', async () => {
+    await createHostHarness();
+    const runtime = createNetHostRuntime();
+    combatView.removeRemotePetForOwnerExit.mockClear();
+
+    eventBus.emit(GameEvents.NET_PEER_LEFT, { peerId: PEER_ID });
+
+    expect(combatView.removeRemotePetForOwnerExit).toHaveBeenCalledWith(PEER_ID);
+    runtime.dispose();
+  });
+});
 
 describe('net/hostRuntime 观战席位（N6 余项）', () => {
   it('观战者的战斗意图显式拒 read_only，引擎一次也不执行（协作）', async () => {

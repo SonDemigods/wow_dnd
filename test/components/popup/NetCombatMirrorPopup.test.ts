@@ -29,12 +29,34 @@ const fakeRuntime = vi.hoisted(() => ({
   castSkill: vi.fn(),
   defend: vi.fn(),
   skip: vi.fn(),
+  summon: vi.fn(),
   dispose: vi.fn()
 }));
 
 vi.mock('@/modules/net', async importOriginal => {
   const actual = await importOriginal<typeof import('@/modules/net')>();
   return { ...actual, getActiveGuestRuntime: () => fakeRuntime };
+});
+
+/**
+ * 角色职业 / 宠物解锁集（N6 收尾：协作也开召唤入口）
+ *
+ * 默认是「非召唤职业 + 零解锁」，让原有用例的行动条按钮集合零改动；
+ * 需要召唤入口的用例在自身内部改写这两个字段。
+ */
+const petMock = vi.hoisted(() => ({
+  classId: '',
+  unlockedPets: [] as { id: string; name: string }[]
+}));
+
+vi.mock('@/modules/character', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/modules/character')>();
+  return { ...actual, useCharacterStore: () => ({ character: { classId: petMock.classId } }) };
+});
+
+vi.mock('@/modules/combat/pets', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/modules/combat/pets')>();
+  return { ...actual, usePetStore: () => ({ unlockedPets: petMock.unlockedPets }) };
 });
 
 /** 技能列表替身：组件只用到 id / name / type，治疗型用于验证被过滤掉 */
@@ -82,6 +104,8 @@ function actionButtons(wrapper: ReturnType<typeof mountMirror>) {
 describe('NetCombatMirrorPopup 队友侧远程战斗镜像', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    petMock.classId = '';
+    petMock.unlockedPets = [];
     pinia = createPinia();
     setActivePinia(pinia);
     const mirror = useNetMirrorStore();
@@ -310,5 +334,133 @@ describe('NetCombatMirrorPopup 队友侧远程战斗镜像', () => {
     expect(wrapper.find('.rm-error').text()).toContain('未到账');
     expect(wrapper.text()).toContain('已撤离');
     expect(wrapper.findAll('.rm-settle-line').map(item => item.text())).toEqual(['经验 +0 / 金币 +0']);
+  });
+});
+
+/**
+ * N6 收尾：协作快照的敌人条目混着队友宠物（房主引擎里宠物与野怪同库同列）
+ *
+ * 镜像必须把它们从「敌方」区摘出来：我的渲染在我方区并占用我的召唤位判据，
+ * 队友的只读展示，二者都不可被点成攻击目标。
+ */
+describe('NetCombatMirrorPopup 协作宠物（N6 收尾）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    petMock.classId = '';
+    petMock.unlockedPets = [];
+    pinia = createPinia();
+    setActivePinia(pinia);
+    const mirror = useNetMirrorStore();
+    mirror.begin();
+    mirror.setMyUnitId(MY_UNIT_ID);
+  });
+
+  afterEach(() => {
+    useNetMirrorStore().reset();
+  });
+
+  /** 宠物条目（`MY_UNIT_ID` = `party:p2`，故 owner `p2` 是我的、`p3` 是队友的） */
+  function petEntry(id: string, ownerPeerId: string, name: string) {
+    return { id, name, icon: 'imp', hp: 60, maxHp: 60, alive: true, pet: { ownerPeerId } };
+  }
+
+  it('我的宠与队友宠渲染在我方区并带徽标，敌方区不含宠物', () => {
+    const mirror = useNetMirrorStore();
+    mirror.applySnapshot(
+      makeSnapshot({
+        enemies: [
+          petEntry('net-pet:p2', 'p2', '霜狼'),
+          petEntry('net-pet:p3', 'p3', '小鬼'),
+          { id: 'enemy-1', name: '哥布林', icon: 'goblin', hp: 10, maxHp: 30, alive: true }
+        ]
+      })
+    );
+    const wrapper = mountMirror();
+
+    const units = wrapper.findAll('.rm-unit');
+    expect(units).toHaveLength(4);
+    expect(units[2].text()).toContain('霜狼');
+    expect(units[2].findAll('.rm-badge').map(item => item.text())).toEqual(['宠物']);
+    expect(units[3].text()).toContain('小鬼');
+    expect(units[3].findAll('.rm-badge').map(item => item.text())).toEqual(['队友宠物']);
+
+    const enemies = wrapper.findAll('.rm-enemy');
+    expect(enemies).toHaveLength(1);
+    expect(enemies[0].text()).toContain('哥布林');
+  });
+
+  it('默认目标与点击都只落在野怪上（宠物不可被点成目标）', async () => {
+    const mirror = useNetMirrorStore();
+    mirror.applySnapshot(
+      makeSnapshot({
+        turnOwner: MY_UNIT_ID,
+        enemies: [
+          petEntry('net-pet:p3', 'p3', '小鬼'),
+          { id: 'enemy-1', name: '哥布林', icon: 'goblin', hp: 10, maxHp: 30, alive: true }
+        ]
+      })
+    );
+    const wrapper = mountMirror();
+
+    // 顺位上宠物排在敌人之前，回落集合已把它摘掉
+    await actionButtons(wrapper)[0].trigger('click');
+    expect(fakeRuntime.attack).toHaveBeenCalledWith('enemy-1');
+  });
+
+  it('召唤入口对协作同样开放，成立即上行 petId', async () => {
+    petMock.classId = 'hunter';
+    petMock.unlockedPets = [{ id: 'wolf', name: '霜狼' }];
+    const mirror = useNetMirrorStore();
+    mirror.applySnapshot(makeSnapshot({ turnOwner: MY_UNIT_ID }));
+    const wrapper = mountMirror();
+
+    const buttons = actionButtons(wrapper);
+    expect(buttons.map(item => item.text())).toEqual(['攻击', '防御', '跳过', '召唤宠物']);
+    await buttons[3].trigger('click');
+    expect(fakeRuntime.summon).toHaveBeenCalledWith('wolf');
+  });
+
+  it('场上已有我的宠时收起召唤入口；队友宠不占我的召唤位', async () => {
+    petMock.classId = 'hunter';
+    petMock.unlockedPets = [{ id: 'wolf', name: '霜狼' }];
+    const mirror = useNetMirrorStore();
+    mirror.applySnapshot(
+      makeSnapshot({ turnOwner: MY_UNIT_ID, enemies: [petEntry('net-pet:p3', 'p3', '小鬼')] })
+    );
+    const wrapper = mountMirror();
+    expect(actionButtons(wrapper).map(item => item.text())).toContain('召唤宠物');
+
+    mirror.applySnapshot(
+      makeSnapshot({
+        turnOwner: MY_UNIT_ID,
+        enemies: [
+          petEntry('net-pet:p2', 'p2', '霜狼'),
+          petEntry('net-pet:p3', 'p3', '小鬼')
+        ]
+      })
+    );
+    await flushPromises();
+    expect(actionButtons(wrapper).map(item => item.text())).toEqual(['攻击', '防御', '跳过']);
+  });
+
+  it('宠物顺位的等待文案区分我的 / 队友的', async () => {
+    const mirror = useNetMirrorStore();
+    mirror.applySnapshot(
+      makeSnapshot({
+        turnOwner: 'net-pet:p2',
+        enemies: [petEntry('net-pet:p2', 'p2', '霜狼'), petEntry('net-pet:p3', 'p3', '小鬼')]
+      })
+    );
+    const wrapper = mountMirror();
+    expect(wrapper.find('.rm-wait').text()).toBe('我的宠物行动中…');
+
+    mirror.applySnapshot(
+      makeSnapshot({
+        turnOwner: 'net-pet:p3',
+        enemies: [petEntry('net-pet:p2', 'p2', '霜狼'), petEntry('net-pet:p3', 'p3', '小鬼')]
+      })
+    );
+    await flushPromises();
+    expect(wrapper.find('.rm-wait').text()).toBe('队友的宠物行动中…');
   });
 });
