@@ -1,0 +1,271 @@
+/**
+ * @fileoverview 3D 探索场景投影
+ * @description 3D 化改造 D1：把 exploration Store 的网格状态投影成"该渲染什么"的纯数据，
+ *   渲染层只消费投影结果，不改任何业务状态。
+ *
+ *   三条性能口径（设计稿 §2 原则 4）：
+ *   1. **仅渲染已揭示 + 前沿格**：未揭示且不与任何可见格相邻的格子不进入实例化缓冲；
+ *   2. **实例化渲染**：地面瓦 / 迷雾瓦 / 墙段各用一个 InstancedMesh，一次 draw call 画完整张地图；
+ *   3. **可视上限**：按到玩家的曼哈顿距离裁剪到画质档给的 `maxVisibleTiles`，作为极端区域的硬保险丝。
+ *
+ *   坐标映射：格子 (x, y) → 世界 (x · TILE, 0, y · TILE)，Y 轴向上。
+ *   2D 侧的等距投影不再复用 —— 3D 下由相机俯仰角负责"等距感"，网格本身保持正交更省心。
+ * @module components/three/composables/useExplorationScene
+ */
+
+import type { ExplorationCell, ExplorationState } from '@/modules/exploration';
+
+/** 单个瓦片的边长（世界单位） */
+export const TILE_SIZE = 1;
+/** 迷雾瓦相对地面的抬升（避免与地面 z-fighting） */
+export const FOG_TILE_Y = 0.02;
+/** 墙段厚度 */
+export const WALL_THICKNESS = 0.12;
+/** 墙段高度 */
+export const WALL_HEIGHT = 0.72;
+
+/** 瓦片可见性三态（与 2D 侧 explored / discovered / 未知 一一对应） */
+export type TileVisibility = 'explored' | 'discovered' | 'hidden';
+
+/** 渲染计划里的一条瓦片 */
+export interface TilePlan {
+  /** 格子列 */
+  x: number;
+  /** 格子行 */
+  y: number;
+  /** 可见性 */
+  visibility: TileVisibility;
+  /** 格子类型（未知格也带类型，但渲染层只在 explored 上放道具体） */
+  cellType: string;
+  /** 上边（y-1 方向）是否有墙 */
+  wallTop: boolean;
+  /** 左边（x-1 方向）是否有墙 */
+  wallLeft: boolean;
+  /** 是否为封印中的 Boss 格（渲染锁门而不是传送门） */
+  sealedBoss: boolean;
+}
+
+/** 实例化缓冲的一份数据 */
+export interface InstanceField {
+  /** 每个实例的 4×4 矩阵（列主序，长度 = count × 16） */
+  matrices: Float32Array;
+  /** 实例数 */
+  count: number;
+}
+
+/** 场景渲染计划 */
+export interface ScenePlan {
+  /** 需要渲染的瓦片（已按可见性与上限裁剪） */
+  tiles: TilePlan[];
+  /** 玩家所在格 */
+  player: { x: number; y: number } | null;
+  /** 是否全部揭示完毕 */
+  complete: boolean;
+}
+
+/** 格子坐标 → 世界坐标（XZ 平面） */
+export function gridToWorld(x: number, y: number): [number, number] {
+  return [x * TILE_SIZE, y * TILE_SIZE];
+}
+
+/** 判定单格可见性（与 2D 侧渲染条件同口径：explored ⊇ discovered ⊇ 未知） */
+export function cellVisibility(cell: ExplorationCell): TileVisibility {
+  if (cell.explored) return 'explored';
+  if (cell.discovered) return 'discovered';
+  return 'hidden';
+}
+
+/** 只有已揭示格才摆道具体（模糊可见格保持"看得见形状、看不清内容"的悬念） */
+export function shouldRenderProp(visibility: TileVisibility, cellType: string): boolean {
+  return visibility === 'explored' && cellType !== 'empty';
+}
+
+/** 该格是否需要渲染实体（未揭示且不与任何已揭示格相邻的格子整块跳过） */
+function isFrontier(grid: ExplorationCell[][], x: number, y: number): boolean {
+  const neighbours: Array<[number, number]> = [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]];
+  for (const [nx, ny] of neighbours) {
+    const cell = grid[ny]?.[nx];
+    if (!cell) continue;
+    if (cell.explored || cell.discovered) return true;
+  }
+  return false;
+}
+
+/** 到玩家的曼哈顿距离（用于可视上限裁剪） */
+function distanceTo(player: { x: number; y: number }, x: number, y: number): number {
+  return Math.abs(player.x - x) + Math.abs(player.y - y);
+}
+
+/**
+ * 生成场景渲染计划（纯函数）
+ *
+ * @param grid - `explorationStore.state.grid`（二维 [y][x]）
+ * @param playerPosition - 玩家当前格
+ * @param maxTiles - 可视瓦片上限（来自画质档）
+ * @param bossSealBroken - Boss 封印是否已解除（决定 Boss 格画传送门还是画锁门）
+ */
+export function planScene(
+  grid: ExplorationCell[][],
+  playerPosition: { x: number; y: number } | null,
+  maxTiles: number,
+  bossSealBroken = true,
+): ScenePlan {
+  const tiles: TilePlan[] = [];
+  let complete = true;
+
+  for (let y = 0; y < grid.length; y++) {
+    const row = grid[y];
+    if (!row) continue;
+    for (let x = 0; x < row.length; x++) {
+      const cell = row[x];
+      if (!cell) continue;
+      const visibility = cellVisibility(cell);
+      if (visibility === 'hidden' && !isFrontier(grid, x, y)) {
+        complete = false;
+        continue;
+      }
+      if (visibility === 'hidden') complete = false;
+      tiles.push({
+        x,
+        y,
+        visibility,
+        cellType: cell.type,
+        wallTop: cell.walls?.top === true,
+        wallLeft: cell.walls?.left === true,
+        sealedBoss: cell.type === 'boss' && cell.sealed === true && !bossSealBroken,
+      });
+    }
+  }
+
+  const limit = Math.max(1, Math.floor(maxTiles));
+  if (tiles.length > limit && playerPosition) {
+    tiles.sort((a, b) => distanceTo(playerPosition, a.x, a.y) - distanceTo(playerPosition, b.x, b.y));
+    tiles.length = limit;
+  }
+
+  return { tiles, player: playerPosition, complete };
+}
+
+/** 平移到实例矩阵数组的偏移量 */
+const MATRIX_STRIDE = 16;
+
+/**
+ * 写入一个实例矩阵（平移 × 缩放，不含旋转 —— 瓦片与墙段的朝向由各自的基础几何决定）
+ *
+ * 直接手写列主序 4×4，避开每帧 `new THREE.Matrix4()` 的分配压力。
+ */
+export function writeInstanceMatrix(
+  target: Float32Array,
+  index: number,
+  position: [number, number, number],
+  scale: [number, number, number],
+): void {
+  const offset = index * MATRIX_STRIDE;
+  target[offset] = scale[0];
+  target[offset + 1] = 0;
+  target[offset + 2] = 0;
+  target[offset + 3] = 0;
+  target[offset + 4] = 0;
+  target[offset + 5] = scale[1];
+  target[offset + 6] = 0;
+  target[offset + 7] = 0;
+  target[offset + 8] = 0;
+  target[offset + 9] = 0;
+  target[offset + 10] = scale[2];
+  target[offset + 11] = 0;
+  target[offset + 12] = position[0];
+  target[offset + 13] = position[1];
+  target[offset + 14] = position[2];
+  target[offset + 15] = 1;
+}
+
+/** 屏幕坐标 → 归一化设备坐标（-1..1），供射线拾取用 */
+export function screenToNdc(
+  clientX: number,
+  clientY: number,
+  rect: { left: number; top: number; width: number; height: number },
+): { x: number; y: number } {
+  if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
+  const x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  const y = -(((clientY - rect.top) / rect.height) * 2 - 1);
+  // 归一化 -0 为 +0：调用方常拿它做矩阵/向量分量，-0 会让断言与序列化意外不等
+  return { x: x === 0 ? 0 : x, y: y === 0 ? 0 : y };
+}
+
+/**
+ * 把实例索引还原成格子坐标
+ *
+ * 实例缓冲按 `plan.tiles` 的顺序填充，因此 `instanceId` 直接索引计划数组即可，
+ * 无需额外查表 —— 这是"点击揭示"复用 2D 侧 `handleCellClick` 入口的桥。
+ */
+export function tileAtInstanceId(plan: ScenePlan, instanceId: number | undefined): TilePlan | null {
+  if (instanceId === undefined || instanceId < 0) return null;
+  return plan.tiles[instanceId] ?? null;
+}
+
+/** 四类实例场的缓冲与计数 */
+export interface InstanceFieldSets {
+  groundMatrices: Float32Array;
+  groundCount: number;
+  fogMatrices: Float32Array;
+  fogCount: number;
+  wallTopMatrices: Float32Array;
+  wallTopCount: number;
+  wallLeftMatrices: Float32Array;
+  wallLeftCount: number;
+}
+
+/** 单类实例的容量上限（一次分配够 20×20 全图，避免每帧重新分配 typed array） */
+const FIELD_CAPACITY = 400;
+
+/**
+ * 把渲染计划摊平成四类实例缓冲（纯函数）
+ *
+ * 地面实例 = 已揭示 + 已发现格（迷雾实例只给未知格），保证"揭开迷雾"在视觉上是一次点亮；
+ * 墙段按格子 `walls` 字段拆成上墙 / 左墙两批，各自一次 draw call。
+ */
+export function buildInstanceFields(plan: ScenePlan): InstanceFieldSets {
+  const capacity = FIELD_CAPACITY;
+  const groundMatrices = new Float32Array(capacity * MATRIX_STRIDE);
+  const fogMatrices = new Float32Array(capacity * MATRIX_STRIDE);
+  const wallTopMatrices = new Float32Array(capacity * MATRIX_STRIDE);
+  const wallLeftMatrices = new Float32Array(capacity * MATRIX_STRIDE);
+  let groundCount = 0;
+  let fogCount = 0;
+  let wallTopCount = 0;
+  let wallLeftCount = 0;
+
+  for (const tile of plan.tiles) {
+    const [wx, wz] = gridToWorld(tile.x, tile.y);
+    if (tile.visibility === 'hidden') {
+      if (fogCount < capacity) writeInstanceMatrix(fogMatrices, fogCount++, [wx, 0, wz], [1, 1, 1]);
+    } else if (groundCount < capacity) {
+      writeInstanceMatrix(groundMatrices, groundCount++, [wx, 0, wz], [1, 1, 1]);
+    }
+    if (tile.wallTop && wallTopCount < capacity) {
+      writeInstanceMatrix(wallTopMatrices, wallTopCount++, [wx, WALL_HEIGHT / 2, wz - TILE_SIZE / 2], [1, 1, 1]);
+    }
+    if (tile.wallLeft && wallLeftCount < capacity) {
+      writeInstanceMatrix(wallLeftMatrices, wallLeftCount++, [wx - TILE_SIZE / 2, WALL_HEIGHT / 2, wz], [1, 1, 1]);
+    }
+  }
+
+  return {
+    groundMatrices,
+    groundCount,
+    fogMatrices,
+    fogCount,
+    wallTopMatrices,
+    wallTopCount,
+    wallLeftMatrices,
+    wallLeftCount,
+  };
+}
+
+/** 从探索状态取出渲染所需的原始输入（把 Store 结构差异收敛在这里） */
+export function readGridInput(state: ExplorationState): {
+  grid: ExplorationCell[][];
+  player: { x: number; y: number };
+} {
+  return { grid: state.grid, player: { x: state.playerPosition.x, y: state.playerPosition.y } };
+}

@@ -1,0 +1,235 @@
+/**
+ * @fileoverview 3D 探索场景装配层
+ * @description 3D 化改造 D1：把 Store 投影、实例场、相机与拾取粘合成 `ExplorationScene3D.vue`
+ *   模板需要的东西。组件本身只留模板与一行装配调用，逻辑全部收敛在这里（对齐项目
+ *   "组件逻辑超 50 行抽 composable"的规范）。
+ *
+ *   渲染层只读：本文件 import Store 读投影、只把点击意图转交给 `useExplorationMove`，
+ *   不写任何业务状态，也不新增 EventBus 事件。
+ * @module components/three/composables/useExplorationScene3D
+ */
+
+import { computed, onScopeDispose, ref, shallowRef, watch, type ComputedRef, type Ref, type ShallowRef } from 'vue';
+import * as THREE from 'three';
+import { useExplorationStore, type ExplorationCell } from '@/modules/exploration';
+import { useCharacterStore } from '@/modules/character';
+import { useGameStore } from '@/modules/game';
+import { useExplorationMove } from '@/composables/useExplorationMove';
+import { resolveEnvironmentByArea, qualityPreset, type QualityPreset, type SceneEnvironment } from '../registry/stylePresets';
+import { resolveCharacterModel, resolveModel } from '../registry/ModelRegistry';
+import { buildInstanceFields, planScene, screenToNdc, tileAtInstanceId, gridToWorld, type ScenePlan } from './useExplorationScene';
+import { createSceneStatics, disposeSceneStatics, pickInstanceId, type SceneStaticObjects } from '../primitives/sceneObjects';
+import { useSceneCamera, poseToEye } from './useSceneCamera';
+import type { ModelEntry } from '../registry/model-types';
+
+/** 场景内一件可挂模型的道具 */
+export interface ScenePropItem {
+  /** v-for 稳定键 */
+  key: string;
+  entry: ModelEntry;
+  x: number;
+  z: number;
+  rotationY: number;
+}
+
+/** 装配结果（模板直接消费） */
+export interface ExplorationScene3DHandle {
+  /** 场景环境（背景 / 雾 / 灯光 / 地面色） */
+  env: ComputedRef<SceneEnvironment>;
+  /** 画质档 */
+  preset: ComputedRef<QualityPreset>;
+  /** 交给 TresCanvas 的相机实例 */
+  camera: THREE.PerspectiveCamera;
+  /** 实例场（网格状态变化时重建） */
+  statics: ShallowRef<SceneStaticObjects | null>;
+  /** 道具模型清单 */
+  propItems: ComputedRef<ScenePropItem[]>;
+  /** 玩家棋子模型 */
+  playerEntry: ComputedRef<ModelEntry | null>;
+  /** 玩家棋子坐标 */
+  playerWorld: ComputedRef<[number, number]>;
+  /** 探索进度百分比 */
+  progress: ComputedRef<number>;
+  /** 绑定手势的容器（由模板的回调 ref 写入） */
+  hostRef: Ref<HTMLDivElement | null>;
+  /**
+   * 每帧推进相机
+   * @param dtMs 帧间隔（TresCanvas `@loop` 的 delta）
+   * @param width 画布宽度（TresCanvas `@loop` 的 sizes.width）
+   * @param height 画布高度
+   */
+  onLoop: (dtMs: number, width: number, height: number) => void;
+  /** 是否已完成全部揭示 */
+  complete: ComputedRef<boolean>;
+}
+
+/** 拾取判定用的拖拽阈值（像素）：超过它视为转视角而不是点格子 */
+const PICK_DRAG_THRESHOLD = 6;
+
+/** 装配 3D 探索场景 */
+export function useExplorationScene3D(): ExplorationScene3DHandle {
+  const explorationStore = useExplorationStore();
+  const characterStore = useCharacterStore();
+  const gameStore = useGameStore();
+  const explorationMove = useExplorationMove();
+
+  const hostRef = ref<HTMLDivElement | null>(null);
+  const statics = shallowRef<SceneStaticObjects | null>(null);
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 220);
+  const controls = useSceneCamera();
+
+  const env = computed(() => resolveEnvironmentByArea(explorationStore.currentAreaId));
+  const preset = computed(() => qualityPreset(gameStore.gameSettings?.renderQuality));
+
+  const plan = shallowRef<ScenePlan>({ tiles: [], player: null, complete: false });
+
+  function rebuild(): void {
+    const grid = explorationStore.state.grid as ExplorationCell[][];
+    plan.value = planScene(grid, explorationStore.playerPosition, preset.value.maxVisibleTiles, explorationStore.bossSealBroken);
+    const fields = buildInstanceFields(plan.value);
+    disposeSceneStatics(statics.value);
+    statics.value = createSceneStatics({
+      ...fields,
+      surfaceColor: env.value.surfaceColor,
+      fogTileColor: env.value.fogTileColor,
+      wallColor: env.value.wallColor,
+      shadows: preset.value.shadows,
+    });
+  }
+
+  watch(
+    () => [
+      explorationStore.currentAreaId,
+      explorationStore.state.grid,
+      explorationStore.playerPosition.x,
+      explorationStore.playerPosition.y,
+      explorationStore.bossSealBroken,
+      preset.value.maxVisibleTiles,
+      env.value.surfaceColor,
+    ],
+    rebuild,
+    { immediate: true, deep: false },
+  );
+
+  const propItems = computed<ScenePropItem[]>(() => {
+    const items: ScenePropItem[] = [];
+    if (!preset.value.decorations) return items;
+    for (const tile of plan.value.tiles) {
+      if (tile.visibility !== 'explored' || tile.cellType === 'empty') continue;
+      const resolved = resolveModel('prop', tile.sealedBoss ? 'boss' : tile.cellType);
+      if (resolved.entry.invisible) continue;
+      const [wx, wz] = gridToWorld(tile.x, tile.y);
+      items.push({
+        key: `${tile.x},${tile.y}`,
+        entry: resolved.entry,
+        x: wx,
+        z: wz,
+        rotationY: ((tile.x * 7 + tile.y * 13) % 8) * (Math.PI / 4),
+      });
+    }
+    return items;
+  });
+
+  const playerEntry = computed<ModelEntry | null>(() => {
+    const role = characterStore.getCharacterData();
+    if (!role) return null;
+    return resolveCharacterModel(role.raceId, role.classId, {}).body;
+  });
+  const playerWorld = computed<[number, number]>(() => {
+    const p = explorationStore.playerPosition;
+    return gridToWorld(p.x, p.y);
+  });
+
+  const progress = computed(() => {
+    const grid = explorationStore.state.grid as ExplorationCell[][];
+    let total = 0;
+    let explored = 0;
+    for (const row of grid) {
+      for (const cell of row) {
+        total++;
+        if (cell.explored) explored++;
+      }
+    }
+    return total ? Math.round((explored / total) * 100) : 0;
+  });
+
+  // 相机跟随玩家
+  watch(
+    () => `${explorationStore.playerPosition.x},${explorationStore.playerPosition.y}`,
+    () => {
+      const [wx, wz] = playerWorld.value;
+      controls.followTo(wx, wz);
+    },
+    { immediate: true },
+  );
+
+  function onLoop(dtMs: number, width: number, height: number): void {
+    controls.tick(Number.isFinite(dtMs) ? Math.max(0, dtMs) : 16);
+    if (width > 0 && height > 0) {
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+    }
+    const pose = controls.pose.value;
+    const [ex, ey, ez] = poseToEye(pose);
+    camera.position.set(ex, ey, ez);
+    camera.lookAt(pose.targetX, 0, pose.targetZ);
+  }
+
+  // 点击拾取：自己管射线，避免把交互语义压在第三方指针事件实现上
+  const raycaster = new THREE.Raycaster();
+  let downX = 0;
+  let downY = 0;
+
+  const onPointerDown = (event: PointerEvent): void => {
+    downX = event.clientX;
+    downY = event.clientY;
+  };
+
+  const onClick = (event: MouseEvent): void => {
+    if (Math.hypot(event.clientX - downX, event.clientY - downY) > PICK_DRAG_THRESHOLD) return;
+    const element = hostRef.value;
+    const field = statics.value?.ground ?? null;
+    if (!element || !field) return;
+    const ndc = screenToNdc(event.clientX, event.clientY, element.getBoundingClientRect());
+    raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), camera);
+    const instanceId = pickInstanceId(raycaster, field);
+    const tile = tileAtInstanceId(plan.value, instanceId ?? undefined);
+    if (!tile) return;
+    const cell = explorationStore.state.grid[tile.y]?.[tile.x];
+    if (!cell) return;
+    void explorationMove.moveTo(cell);
+  };
+
+  // 手势只在容器出现后绑定一次（模板 ref 在 setup 阶段还是 null，必须走 watch）
+  watch(hostRef, element => {
+    if (!element) return;
+    controls.attach(element);
+    element.addEventListener('pointerdown', onPointerDown);
+    element.addEventListener('click', onClick);
+  });
+
+  onScopeDispose(() => {
+    disposeSceneStatics(statics.value);
+    statics.value = null;
+    const element = hostRef.value;
+    if (element) {
+      element.removeEventListener('pointerdown', onPointerDown);
+      element.removeEventListener('click', onClick);
+    }
+    camera.dispose();
+  });
+
+  return {
+    env,
+    preset,
+    camera,
+    statics,
+    propItems,
+    playerEntry,
+    playerWorld,
+    progress,
+    hostRef,
+    onLoop,
+    complete: computed(() => plan.value.complete),
+  };
+}

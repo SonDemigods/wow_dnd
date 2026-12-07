@@ -1,0 +1,590 @@
+/**
+ * @fileoverview 程序化低模部件库（骨架原型 → 基元清单）
+ * @description 3D 化改造 D0/D3：以 three 内置基元拼装人形 / 四足 / 龙形 / 元素 / 道具等低模。
+ *
+ *   为什么程序化而不是下载 glb：
+ *   1. 无人工美术验收环节，程序化基元能保证全局风格统一（同一套哑光低模语言）；
+ *   2. 零二进制资产 → 包体不增、无 Draco 解码器运行依赖、CI 体积闸天然满足；
+ *   3. 配方是纯数据，可被单测全量遍历（glb 内容无法在 jsdom 断言）。
+ *   `ModelEntry.path` 字段保留，未来逐条替换为 glb 即可无缝过渡。
+ *
+ *   坐标约定：Y 轴向上、模型面朝 +Z、脚底在 y=0，`height` 为标称身高（世界单位）。
+ * @module components/three/registry/parts
+ */
+
+import type { BodyArchetype, ModelPalette, ModelPart, PaletteKey } from './model-types';
+
+/** 基元缺省参数（配方未显式给 args 时兜底，保证 builder 永不越界取参） */
+export const PART_DEFAULT_ARGS: Record<string, number[]> = {
+  box: [0.2, 0.2, 0.2],
+  sphere: [0.15, 16, 12],
+  capsule: [0.08, 0.4, 4, 12],
+  cylinder: [0.1, 0.1, 0.4, 12],
+  cone: [0.12, 0.3, 12],
+  icosahedron: [0.16, 0],
+  torus: [0.3, 0.05, 8, 20],
+  plane: [0.5, 0.5],
+};
+
+/** 缺省调色板（原型独立调用时兜底） */
+export const NEUTRAL_PALETTE: ModelPalette = {
+  body: '#8a8a92',
+  secondary: '#5a5a64',
+  accent: '#c8a24a',
+};
+
+/** 部件构造器（收敛对象字面量噪音） */
+function part(shape: ModelPart['shape'], opts: Partial<ModelPart> = {}): ModelPart {
+  return { shape, ...opts };
+}
+
+/** 四肢（沿 Y 轴的胶囊，总高 = length + 2×radius） */
+function limb(radius: number, length: number, x: number, y: number, z: number, color: PaletteKey): ModelPart {
+  return part('capsule', { args: [radius, length, 4, 10], position: [x, y, z], color });
+}
+
+/** 双腿（左右对称，脚底落在 y=0） */
+function legs(radius: number, length: number, spread: number, color: PaletteKey): ModelPart[] {
+  const y = (length + radius * 2) / 2;
+  return [
+    limb(radius, length, -spread, y, 0, color),
+    limb(radius, length, spread, y, 0, color),
+  ];
+}
+
+/** 单条手臂（可绕 X 轴前摆） */
+function armSide(x: number, radius: number, length: number, y: number, color: PaletteKey, tiltX = 0): ModelPart {
+  const node = limb(radius, length, x, y, 0, color);
+  if (tiltX !== 0) node.rotation = [tiltX, 0, 0];
+  return node;
+}
+
+/** 角（左右对称锥体） */
+function horns(color: PaletteKey, spread: number, y: number, size: number): ModelPart[] {
+  return ([-1, 1] as const).map(side =>
+    part('cone', { args: [size, size * 3.2, 6], position: [side * spread, y, 0], rotation: [-0.4, 0, side * -0.4], color }),
+  );
+}
+
+/** 尾巴（向 -Z 后方斜伸的胶囊） */
+function tail(radius: number, length: number, y: number, color: PaletteKey): ModelPart {
+  return part('capsule', {
+    args: [radius, length, 4, 8],
+    position: [0, y, -(length / 2 + radius)],
+    rotation: [Math.PI / 2.35, 0, 0],
+    color,
+  });
+}
+
+/** 蝠翼（左右对称压扁锥体） */
+function batWings(color: PaletteKey, y: number, span: number): ModelPart[] {
+  return ([-1, 1] as const).map(side =>
+    part('cone', {
+      args: [span * 0.42, span, 4],
+      position: [side * (span * 0.5 + 0.12), y, -0.16],
+      rotation: [0.25, 0, side * -Math.PI / 2.1],
+      scale: [1, 1, 0.18],
+      color,
+    }),
+  );
+}
+
+/** 鸟翼（左右对称压扁盒） */
+function birdWings(color: PaletteKey, y: number, span: number): ModelPart[] {
+  return ([-1, 1] as const).map(side =>
+    part('box', {
+      args: [span, 0.06, span * 0.72],
+      position: [side * (span * 0.5 + 0.08), y, -0.02],
+      rotation: [0, 0, side * 0.35],
+      color,
+    }),
+  );
+}
+
+/** 四足兽腿组（前后各一对） */
+function fourLegs(
+  radius: number,
+  length: number,
+  sideSpread: number,
+  frontZ: number,
+  backZ: number,
+  color: PaletteKey,
+): ModelPart[] {
+  const y = (length + radius * 2) / 2;
+  return [
+    limb(radius, length, -sideSpread, y, frontZ, color),
+    limb(radius, length, sideSpread, y, frontZ, color),
+    limb(radius, length, -sideSpread, y, backZ, color),
+    limb(radius, length, sideSpread, y, backZ, color),
+  ];
+}
+
+/** 躯干盒（可选俯仰角，用于佝偻 / 前倾） */
+function torso(w: number, h: number, d: number, y: number, color: PaletteKey, tiltX = 0): ModelPart {
+  const node = part('box', { args: [w, h, d], position: [0, y, 0], color });
+  if (tiltX !== 0) node.rotation = [tiltX, 0, 0];
+  return node;
+}
+
+/** 头部（球体 + 双眼点缀），可覆盖落点 */
+function head(radius: number, position: [number, number, number], color: PaletteKey, eyeColor: PaletteKey = 'accent'): ModelPart {
+  return part('sphere', {
+    args: [radius, 14, 10],
+    position,
+    color,
+    children: [
+      part('sphere', { args: [radius * 0.2, 6, 6], position: [-radius * 0.42, radius * 0.15, radius * 0.82], color: eyeColor, emissiveIntensity: 0.6 }),
+      part('sphere', { args: [radius * 0.2, 6, 6], position: [radius * 0.42, radius * 0.15, radius * 0.82], color: eyeColor, emissiveIntensity: 0.6 }),
+    ],
+  });
+}
+
+/** 标准人形部件组（身高参数化） */
+function humanoid(opts: {
+  height: number;
+  bulk: number;
+  lean?: number;
+  headColor?: PaletteKey;
+  limbColor?: PaletteKey;
+  bodyColor?: PaletteKey;
+}): ModelPart[] {
+  const { height, bulk, lean = 0 } = opts;
+  const bodyColor = opts.bodyColor ?? 'secondary';
+  const limbColor = opts.limbColor ?? 'secondary';
+  const headColor = opts.headColor ?? 'body';
+  const legLen = height * 0.44;
+  const torsoH = height * 0.36;
+  const halfW = 0.19 * bulk;
+  const shoulderY = legLen + torsoH * 0.86;
+  return [
+    torso(halfW * 2.3, torsoH, halfW * 1.5, legLen + torsoH / 2, bodyColor, lean),
+    head(height * 0.098, [0, legLen + torsoH + height * 0.09, 0], headColor),
+    armSide(-halfW * 1.35, 0.072 * bulk, height * 0.34, shoulderY - height * 0.17, limbColor, lean * 1.4),
+    armSide(halfW * 1.35, 0.072 * bulk, height * 0.34, shoulderY - height * 0.17, limbColor, lean * 1.4),
+    ...legs(0.095 * bulk, legLen, halfW * 0.62, limbColor),
+    part('box', { args: [halfW * 2.4, height * 0.055, halfW * 1.6], position: [0, legLen + torsoH * 0.06, 0], color: 'accent' }),
+  ];
+}
+
+/** 人形通用挂点 */
+function humanoidSockets(height: number): Record<string, [number, number, number]> {
+  return {
+    helm: [0, height * 0.93, 0],
+    weapon: [-0.36, height * 0.55, 0.16],
+    chest: [0, height * 0.66, 0.14],
+  };
+}
+
+/** 四足兽躯干组（含四肢与尾，供 quadruped / centaur / dragon 复用） */
+function quadrupedBase(opts: { height: number; bulk: number; headAt: [number, number, number]; headRadius: number }): ModelPart[] {
+  const { height, bulk } = opts;
+  const bodyLen = height * 1.15 * bulk;
+  const bodyH = height * 0.42;
+  const legLen = height * 0.45;
+  const bodyY = legLen + bodyH / 2;
+  const sideSpread = 0.14 * bulk;
+  return [
+    part('box', { args: [0.3 * bulk, bodyH, bodyLen], position: [0, bodyY, 0], color: 'body' }),
+    ...fourLegs(0.075 * bulk, legLen, sideSpread, bodyLen * 0.32, -bodyLen * 0.32, 'body'),
+    tail(0.055 * bulk, height * 0.4, bodyY + bodyH * 0.2, 'body'),
+    head(opts.headRadius, opts.headAt, 'body'),
+  ];
+}
+
+/** 长身节段（龙尾 / 蛇身共用：沿 -Z 递减的球体串） */
+function segments(count: number, startRadius: number, step: number, y: number, spacing: number, color: PaletteKey): ModelPart[] {
+  const out: ModelPart[] = [];
+  for (let i = 0; i < count; i++) {
+    out.push(part('sphere', { args: [Math.max(0.03, startRadius - i * step), 10, 8], position: [0, y, -(i + 1) * spacing], color }));
+  }
+  return out;
+}
+
+/** 环绕核心分布的碎块（元素 / 触须共用） */
+function ring(count: number, radius: number, shape: ModelPart['shape'], size: number, y: number, color: PaletteKey): ModelPart[] {
+  return Array.from({ length: count }, (_, i) => {
+    const angle = (i / count) * Math.PI * 2;
+    return part(shape, {
+      args: shape === 'cone' ? [size, size * 4, 5] : [size, 0],
+      position: [Math.cos(angle) * radius, y, Math.sin(angle) * radius],
+      color,
+    });
+  });
+}
+
+/** 骨架原型规格 */
+export interface ArchetypeSpec {
+  /** 部件工厂（按调色板展开部件树） */
+  build: (palette: ModelPalette) => ModelPart[];
+  /** 标称高度（世界单位，脚底到头顶） */
+  height: number;
+  /** 挂点表（socket 名 → 局部坐标） */
+  sockets?: Record<string, [number, number, number]>;
+}
+
+const HUMAN_H = 1.72;
+const STOCKY_H = 1.28;
+const TALL_H = 2.15;
+
+/** 原型总表（新增原型必须在此登记，否则 `Record<BodyArchetype,…>` 会被 tsc 拦下） */
+export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
+  // ==================== 人形系 ====================
+  biped: {
+    height: HUMAN_H,
+    sockets: humanoidSockets(HUMAN_H),
+    build: () => humanoid({ height: HUMAN_H, bulk: 1 }),
+  },
+  biped_stocky: {
+    height: STOCKY_H,
+    sockets: humanoidSockets(STOCKY_H),
+    build: () => humanoid({ height: STOCKY_H, bulk: 1.25 }),
+  },
+  biped_tall: {
+    height: TALL_H,
+    sockets: humanoidSockets(TALL_H),
+    build: () => humanoid({ height: TALL_H, bulk: 1.12 }),
+  },
+  undead: {
+    height: 1.66,
+    sockets: humanoidSockets(1.66),
+    build: () => [
+      ...humanoid({ height: 1.66, bulk: 0.86, lean: 0.28, headColor: 'body', limbColor: 'body' }),
+      part('box', { args: [0.5, 0.03, 0.3], position: [0, 1.02, 0.15], color: 'accent', opacity: 0.85 }),
+    ],
+  },
+  demon: {
+    height: 2.0,
+    sockets: humanoidSockets(2.0),
+    build: () => [
+      ...humanoid({ height: 2.0, bulk: 1.18, headColor: 'body', limbColor: 'body' }),
+      ...horns('accent', 0.11, 1.92, 0.07),
+      tail(0.06, 0.7, 0.78, 'body'),
+      ...batWings('secondary', 1.25, 0.95),
+    ],
+  },
+  giant: {
+    height: 3.1,
+    sockets: humanoidSockets(3.1),
+    build: () => [
+      ...humanoid({ height: 3.1, bulk: 1.45, limbColor: 'body' }),
+      part('box', { args: [0.9, 0.16, 0.42], position: [0, 2.35, 0.18], color: 'accent' }),
+    ],
+  },
+  // ==================== 兽形系 ====================
+  quadruped: {
+    height: 0.95,
+    build: () => [
+      ...quadrupedBase({ height: 0.95, bulk: 1, headAt: [0, 0.78, 0.52], headRadius: 0.14 }),
+      part('cylinder', { args: [0.07, 0.09, 0.28, 8], position: [0, 0.66, 0.42], rotation: [0.55, 0, 0], color: 'body' }),
+    ],
+  },
+  quadruped_low: {
+    height: 0.6,
+    build: () => quadrupedBase({ height: 0.6, bulk: 1.05, headAt: [0, 0.42, 0.46], headRadius: 0.13 }),
+  },
+  centaur: {
+    height: 2.3,
+    sockets: humanoidSockets(2.3),
+    build: () => [
+      ...quadrupedBase({ height: 0.78, bulk: 1.15, headAt: [0, 0.62, 0.5], headRadius: 0.12 }),
+      torso(0.46, 0.62, 0.3, 1.32, 'secondary', -0.08),
+      head(0.17, [0, 1.78, 0], 'body'),
+      armSide(-0.3, 0.075, 0.46, 1.36, 'body', 0.2),
+      armSide(0.3, 0.075, 0.46, 1.36, 'body', 0.2),
+    ],
+  },
+  bird: {
+    height: 1.15,
+    build: () => [
+      part('sphere', { args: [0.26, 14, 10], position: [0, 0.62, 0], scale: [1, 1.15, 1.3], color: 'body' }),
+      head(0.15, [0, 0.98, 0], 'body'),
+      part('cone', { args: [0.07, 0.24, 6], position: [0, 0.96, 0.24], rotation: [Math.PI / 2, 0, 0], color: 'accent' }),
+      ...birdWings('secondary', 0.62, 0.5),
+      limb(0.035, 0.36, -0.09, 0.21, 0, 'accent'),
+      limb(0.035, 0.36, 0.09, 0.21, 0, 'accent'),
+      part('box', { args: [0.12, 0.3, 0.05], position: [0, 0.62, -0.3], rotation: [0.5, 0, 0], color: 'secondary' }),
+    ],
+  },
+  insect: {
+    height: 0.55,
+    build: () => [
+      part('sphere', { args: [0.19, 12, 8], position: [0, 0.26, 0.24], color: 'body' }),
+      part('sphere', { args: [0.22, 12, 8], position: [0, 0.26, 0], color: 'body' }),
+      part('sphere', { args: [0.26, 12, 8], position: [0, 0.26, -0.3], color: 'secondary' }),
+      ...[0.16, 0, -0.18].flatMap(z =>
+        ([-1, 1] as const).map(side =>
+          part('cylinder', { args: [0.022, 0.016, 0.42, 5], position: [side * 0.24, 0.14, z], rotation: [0, 0, side * 0.75], color: 'secondary' }),
+        ),
+      ),
+      ...horns('accent', 0.09, 0.4, 0.03),
+    ],
+  },
+  serpent: {
+    height: 0.8,
+    build: () => [
+      part('torus', { args: [0.3, 0.09, 8, 18], position: [0, 0.1, -0.05], rotation: [Math.PI / 2, 0, 0], color: 'body' }),
+      part('torus', { args: [0.2, 0.08, 8, 16], position: [0, 0.26, -0.02], rotation: [Math.PI / 2.2, 0, 0], color: 'body' }),
+      ...segments(3, 0.09, 0.015, 0.44, 0.16, 'body'),
+      head(0.13, [0, 0.62, 0.06], 'body'),
+      part('cone', { args: [0.05, 0.2, 5], position: [0, 0.6, 0.22], rotation: [Math.PI / 2, 0, 0], color: 'accent' }),
+    ],
+  },
+  // ==================== 龙形系 ====================
+  dragon: {
+    height: 1.9,
+    build: () => [
+      part('box', { args: [0.5, 0.5, 1.0], position: [0, 0.82, 0], color: 'body' }),
+      ...fourLegs(0.11, 0.5, 0.24, 0.3, -0.32, 'body'),
+      part('cylinder', { args: [0.12, 0.16, 0.6, 8], position: [0, 1.18, 0.42], rotation: [0.75, 0, 0], color: 'body' }),
+      head(0.19, [0, 1.42, 0.52], 'body'),
+      part('cone', { args: [0.08, 0.26, 5], position: [0, 1.4, 0.72], rotation: [Math.PI / 2, 0, 0], color: 'secondary' }),
+      ...horns('accent', 0.13, 1.58, 0.07),
+      ...segments(5, 0.16, 0.025, 0.78, 0.24, 'body'),
+      tail(0.09, 0.7, 0.62, 'body'),
+      ...batWings('secondary', 1.18, 1.25),
+    ],
+  },
+  wyrm: {
+    height: 1.3,
+    build: () => [
+      ...segments(8, 0.2, 0.018, 0.28, 0.26, 'body'),
+      part('cylinder', { args: [0.13, 0.17, 0.5, 8], position: [0, 0.7, 0.12], rotation: [0.6, 0, 0], color: 'body' }),
+      head(0.19, [0, 0.98, 0.24], 'body'),
+      ...horns('accent', 0.12, 1.12, 0.06),
+      ...[0.2, -0.2].flatMap(z =>
+        ([-1, 1] as const).map(side =>
+          part('cone', { args: [0.06, 0.3, 4], position: [side * 0.2, 0.16, z], rotation: [0, 0, side * -0.5], color: 'secondary' }),
+        ),
+      ),
+    ],
+  },
+  // ==================== 元素 / 构造 ====================
+  slime: {
+    height: 0.62,
+    build: () => [
+      part('sphere', { args: [0.32, 16, 12], position: [0, 0.26, 0], scale: [1.15, 0.8, 1.15], color: 'body', opacity: 0.82 }),
+      part('sphere', { args: [0.14, 12, 10], position: [0, 0.28, 0], color: 'emissive', emissiveIntensity: 0.9 }),
+      part('sphere', { args: [0.05, 6, 6], position: [-0.11, 0.36, 0.26], color: 'accent' }),
+      part('sphere', { args: [0.05, 6, 6], position: [0.11, 0.36, 0.26], color: 'accent' }),
+    ],
+  },
+  elemental: {
+    height: 1.35,
+    build: () => [
+      part('sphere', { args: [0.24, 16, 12], position: [0, 0.72, 0], color: 'emissive', emissiveIntensity: 1.1 }),
+      ...ring(6, 0.44, 'icosahedron', 0.11, 0.55, 'body'),
+      ...ring(4, 0.3, 'icosahedron', 0.08, 1.0, 'body'),
+      part('torus', { args: [0.4, 0.03, 6, 20], position: [0, 0.72, 0], rotation: [Math.PI / 2, 0, 0], color: 'accent', opacity: 0.7 }),
+    ],
+  },
+  construct: {
+    height: 1.8,
+    build: () => [
+      part('box', { args: [0.62, 0.7, 0.44], position: [0, 1.05, 0], color: 'secondary' }),
+      part('box', { args: [0.4, 0.34, 0.34], position: [0, 1.58, 0], color: 'body' }),
+      part('box', { args: [0.24, 0.6, 0.24], position: [-0.46, 1.05, 0], color: 'secondary' }),
+      part('box', { args: [0.24, 0.6, 0.24], position: [0.46, 1.05, 0], color: 'secondary' }),
+      part('box', { args: [0.26, 0.7, 0.26], position: [-0.2, 0.35, 0], color: 'secondary' }),
+      part('box', { args: [0.26, 0.7, 0.26], position: [0.2, 0.35, 0], color: 'secondary' }),
+      part('sphere', { args: [0.07, 8, 8], position: [0, 1.6, 0.18], color: 'emissive', emissiveIntensity: 1.2 }),
+    ],
+  },
+  orb: {
+    height: 1.1,
+    build: () => [
+      part('sphere', { args: [0.3, 18, 14], position: [0, 0.75, 0], color: 'emissive', emissiveIntensity: 1.0 }),
+      part('torus', { args: [0.42, 0.035, 6, 22], position: [0, 0.75, 0], rotation: [Math.PI / 2.4, 0.3, 0], color: 'accent', opacity: 0.85 }),
+      part('cone', { args: [0.12, 0.3, 5], position: [0, 0.34, 0], rotation: [Math.PI, 0, 0], color: 'secondary', opacity: 0.75 }),
+    ],
+  },
+  aberration: {
+    height: 1.0,
+    build: () => [
+      part('sphere', { args: [0.32, 16, 12], position: [0, 0.6, 0], scale: [1, 1.2, 1], color: 'body' }),
+      part('sphere', { args: [0.13, 12, 10], position: [0, 0.66, 0.26], color: 'accent', emissiveIntensity: 0.8 }),
+      ...ring(8, 0.26, 'cone', 0.055, 0.24, 'secondary'),
+    ],
+  },
+  // ==================== 场景道具 ====================
+  wall: {
+    height: 0.9,
+    build: () => [
+      part('box', { args: [1, 0.78, 0.16], position: [0, 0.39, 0], color: 'body' }),
+      part('box', { args: [1.04, 0.1, 0.22], position: [0, 0.82, 0], color: 'secondary' }),
+      part('box', { args: [0.92, 0.06, 0.18], position: [0, 0.3, 0], color: 'secondary', opacity: 0.5 }),
+    ],
+  },
+  chest: {
+    height: 0.5,
+    build: () => [
+      part('box', { args: [0.56, 0.28, 0.36], position: [0, 0.16, 0], color: 'body' }),
+      part('cylinder', { args: [0.18, 0.18, 0.56, 10], position: [0, 0.33, 0], rotation: [0, 0, Math.PI / 2], color: 'body' }),
+      part('box', { args: [0.1, 0.14, 0.06], position: [0, 0.24, 0.19], color: 'accent', metalness: 0.7, roughness: 0.3 }),
+      part('box', { args: [0.58, 0.04, 0.06], position: [0, 0.28, 0.16], color: 'accent' }),
+    ],
+  },
+  campfire: {
+    height: 0.6,
+    build: () => [
+      ...[0, 1, 2, 3].map(i => {
+        const angle = (i / 4) * Math.PI;
+        return part('cylinder', {
+          args: [0.045, 0.045, 0.5, 6],
+          position: [Math.cos(angle) * 0.12, 0.07, Math.sin(angle) * 0.12],
+          rotation: [Math.PI / 2.4, angle, 0],
+          color: 'secondary',
+        });
+      }),
+      part('cone', { args: [0.19, 0.46, 7], position: [0, 0.28, 0], color: 'emissive', emissiveIntensity: 1.6 }),
+      part('cone', { args: [0.1, 0.26, 6], position: [0, 0.42, 0], color: 'accent', emissiveIntensity: 1.2 }),
+      ...ring(6, 0.34, 'icosahedron', 0.06, 0.04, 'secondary'),
+    ],
+  },
+  signpost: {
+    height: 1.15,
+    build: () => [
+      part('cylinder', { args: [0.045, 0.05, 1.1, 6], position: [0, 0.55, 0], color: 'secondary' }),
+      part('box', { args: [0.52, 0.3, 0.05], position: [0, 0.92, 0.03], color: 'body' }),
+      part('box', { args: [0.4, 0.04, 0.02], position: [0, 0.96, 0.06], color: 'accent' }),
+      part('box', { args: [0.3, 0.04, 0.02], position: [-0.05, 0.87, 0.06], color: 'accent' }),
+    ],
+  },
+  trap: {
+    height: 0.3,
+    build: () => [
+      part('cylinder', { args: [0.34, 0.36, 0.06, 12], position: [0, 0.03, 0], color: 'secondary', metalness: 0.6 }),
+      ...ring(6, 0.2, 'cone', 0.045, 0.16, 'accent'),
+    ],
+  },
+  shrine: {
+    height: 1.25,
+    build: () => [
+      part('cylinder', { args: [0.34, 0.4, 0.18, 8], position: [0, 0.09, 0], color: 'secondary' }),
+      part('cylinder', { args: [0.24, 0.28, 0.6, 8], position: [0, 0.48, 0], color: 'secondary' }),
+      part('cylinder', { args: [0.32, 0.3, 0.14, 8], position: [0, 0.85, 0], color: 'secondary' }),
+      part('icosahedron', { args: [0.17, 0], position: [0, 1.08, 0], color: 'emissive', emissiveIntensity: 1.3 }),
+    ],
+  },
+  shop_stall: {
+    height: 1.9,
+    build: () => [
+      part('box', { args: [1.1, 0.55, 0.5], position: [0, 0.28, 0], color: 'body' }),
+      part('box', { args: [1.16, 0.08, 0.58], position: [0, 0.58, 0], color: 'secondary' }),
+      ...[-1, 1].flatMap(side =>
+        [-0.2, 0.2].map(z =>
+          part('cylinder', { args: [0.04, 0.04, 1.3, 6], position: [side * 0.5, 1.22, z], color: 'secondary' }),
+        ),
+      ),
+      part('box', { args: [1.24, 0.1, 0.66], position: [0, 1.82, 0], color: 'accent' }),
+      part('sphere', { args: [0.09, 8, 8], position: [-0.28, 0.68, 0.02], color: 'emissive', emissiveIntensity: 0.6 }),
+      part('box', { args: [0.16, 0.22, 0.12], position: [0.26, 0.72, 0], color: 'secondary' }),
+    ],
+  },
+  portal: {
+    height: 2.2,
+    build: () => [
+      part('torus', { args: [0.85, 0.1, 10, 28], position: [0, 1.1, 0], color: 'secondary', metalness: 0.5 }),
+      ...[-1, 1].map(side => part('box', { args: [0.24, 0.36, 0.24], position: [side * 0.82, 0.18, 0], color: 'secondary' })),
+      part('plane', { args: [1.6, 1.6], position: [0, 1.1, -0.02], color: 'emissive', emissiveIntensity: 1.4, opacity: 0.6 }),
+    ],
+  },
+  crystal: {
+    height: 1.0,
+    build: () => [
+      part('cone', { args: [0.2, 0.9, 6], position: [0, 0.45, 0], color: 'emissive', emissiveIntensity: 1.2, opacity: 0.9 }),
+      part('cone', { args: [0.11, 0.44, 6], position: [0.22, 0.22, 0.1], rotation: [0, 0, -0.35], color: 'body', emissiveIntensity: 0.5 }),
+      part('cone', { args: [0.09, 0.36, 6], position: [-0.2, 0.18, -0.08], rotation: [0, 0, 0.4], color: 'body', emissiveIntensity: 0.5 }),
+      part('cylinder', { args: [0.3, 0.34, 0.08, 8], position: [0, 0.04, 0], color: 'secondary' }),
+    ],
+  },
+  pillar: {
+    height: 1.7,
+    build: () => [
+      part('box', { args: [0.5, 0.14, 0.5], position: [0, 0.07, 0], color: 'secondary' }),
+      part('cylinder', { args: [0.19, 0.21, 1.4, 8], position: [0, 0.84, 0], color: 'body' }),
+      part('box', { args: [0.46, 0.14, 0.46], position: [0, 1.61, 0], color: 'secondary' }),
+    ],
+  },
+  rock: {
+    height: 0.55,
+    build: () => [
+      part('icosahedron', { args: [0.3, 0], position: [0, 0.22, 0], scale: [1.3, 0.85, 1.1], color: 'body' }),
+      part('icosahedron', { args: [0.14, 0], position: [0.28, 0.11, 0.16], color: 'secondary' }),
+    ],
+  },
+  tree: {
+    height: 2.4,
+    build: () => [
+      part('cylinder', { args: [0.12, 0.17, 1.1, 7], position: [0, 0.55, 0], color: 'secondary' }),
+      part('icosahedron', { args: [0.52, 0], position: [0, 1.55, 0], scale: [1, 1.15, 1], color: 'body' }),
+      part('icosahedron', { args: [0.34, 0], position: [0.34, 1.24, 0.1], color: 'body' }),
+      part('icosahedron', { args: [0.3, 0], position: [-0.3, 1.34, -0.12], color: 'body' }),
+    ],
+  },
+  // ==================== 装备挂件 ====================
+  weapon: {
+    height: 0.9,
+    sockets: { grip: [0, 0.12, 0] },
+    build: () => [
+      part('box', { args: [0.07, 0.62, 0.025], position: [0, 0.56, 0], color: 'accent', metalness: 0.85, roughness: 0.22 }),
+      part('cone', { args: [0.045, 0.12, 4], position: [0, 0.92, 0], color: 'accent', metalness: 0.85, roughness: 0.22 }),
+      part('box', { args: [0.26, 0.05, 0.06], position: [0, 0.24, 0], color: 'secondary', metalness: 0.6 }),
+      part('cylinder', { args: [0.032, 0.032, 0.2, 6], position: [0, 0.12, 0], color: 'body' }),
+      part('sphere', { args: [0.045, 8, 8], position: [0, 0.02, 0], color: 'secondary' }),
+    ],
+  },
+  shield: {
+    height: 0.7,
+    build: () => [
+      part('cylinder', { args: [0.3, 0.24, 0.06, 8], position: [0, 0.36, 0], rotation: [Math.PI / 2, 0, 0], color: 'accent', metalness: 0.6, roughness: 0.35 }),
+      part('cone', { args: [0.12, 0.2, 6], position: [0, 0.36, 0.08], rotation: [Math.PI / 2, 0, 0], color: 'secondary', metalness: 0.7 }),
+      part('torus', { args: [0.29, 0.03, 6, 18], position: [0, 0.36, 0], color: 'secondary', metalness: 0.5 }),
+    ],
+  },
+  plate: {
+    height: 0.36,
+    build: () => [
+      part('box', { args: [0.34, 0.26, 0.14], position: [0, 0.16, 0], color: 'accent', metalness: 0.65, roughness: 0.35 }),
+      part('box', { args: [0.38, 0.05, 0.18], position: [0, 0.3, 0], color: 'secondary', metalness: 0.6 }),
+      part('sphere', { args: [0.04, 8, 8], position: [0, 0.2, 0.09], color: 'secondary', metalness: 0.8 }),
+    ],
+  },
+  helm: {
+    height: 0.34,
+    build: () => [
+      part('sphere', { args: [0.2, 14, 10], position: [0, 0.12, 0], scale: [1, 0.85, 1], color: 'accent', metalness: 0.7, roughness: 0.3 }),
+      part('box', { args: [0.06, 0.2, 0.26], position: [0, 0.28, -0.02], color: 'secondary' }),
+      part('box', { args: [0.34, 0.05, 0.06], position: [0, 0.16, 0.18], color: 'secondary' }),
+    ],
+  },
+  // ==================== 显式占位 ====================
+  fallback: {
+    height: 1.0,
+    build: () => [
+      part('capsule', { args: [0.22, 0.5, 4, 12], position: [0, 0.47, 0], color: 'secondary' }),
+      head(0.17, [0, 0.94, 0], 'body', 'body'),
+      part('torus', { args: [0.3, 0.03, 6, 16], position: [0, 0.03, 0], rotation: [Math.PI / 2, 0, 0], color: 'accent', opacity: 0.6 }),
+    ],
+  },
+};
+
+/** 原型名合法性判定（对外提供，避免调用方直接索引表） */
+export function isKnownArchetype(name: string): name is BodyArchetype {
+  return Object.prototype.hasOwnProperty.call(ARCHETYPE_BUILDERS, name);
+}
+
+/** 原型名 → 部件清单（非法原型名回退占位体而不是抛错） */
+export function buildArchetypeParts(archetype: BodyArchetype, palette: ModelPalette): ModelPart[] {
+  const spec = ARCHETYPE_BUILDERS[archetype] ?? ARCHETYPE_BUILDERS.fallback;
+  return spec.build(palette ?? NEUTRAL_PALETTE);
+}
+
+/** 原型标称高度（非法原型名回退占位体高度） */
+export function archetypeHeight(archetype: BodyArchetype): number {
+  return (ARCHETYPE_BUILDERS[archetype] ?? ARCHETYPE_BUILDERS.fallback).height;
+}
+
+/** 原型挂点表 */
+export function archetypeSockets(archetype: BodyArchetype): Record<string, [number, number, number]> | undefined {
+  return (ARCHETYPE_BUILDERS[archetype] ?? ARCHETYPE_BUILDERS.fallback).sockets;
+}

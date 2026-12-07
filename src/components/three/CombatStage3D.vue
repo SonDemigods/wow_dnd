@@ -1,0 +1,274 @@
+<template>
+  <div :ref="bindHost" class="combat-stage-3d">
+    <TresCanvas
+      :camera="camera"
+      clear-color="#0d0d16"
+      :antialias="preset.antialias"
+      :shadows="preset.shadows"
+      :dpr="preset.maxPixelRatio"
+      @loop="ctx => onLoop(ctx.delta, ctx.sizes.width.value, ctx.sizes.height.value)"
+    >
+      <TresAmbientLight color="#a8a8c0" :intensity="0.85" />
+      <TresDirectionalLight
+        :position="[6, 12, 8]"
+        color="#fff2d8"
+        :intensity="1.5"
+        :cast-shadow="preset.shadows"
+      />
+      <TresHemisphereLight :args="['#8ab0ff', '#2a2a38', 0.4]" />
+      <TresFog attach="fog" :args="['#0d0d16', 16, 48]" />
+
+      <!-- 站位地台：一条横版对峙的地板，给两军一个共同的水平面 -->
+      <TresMesh :position="[0, -0.08, 0]">
+        <TresBoxGeometry :args="[22, 0.16, 9]" />
+        <TresMeshStandardMaterial color="#23232f" :roughness="0.92" :metalness="0.04" />
+      </TresMesh>
+
+      <ProceduralModel
+        v-for="view in views"
+        :key="view.unitId"
+        :entry="view.entry"
+        :x="view.position[0]"
+        :y="view.position[1]"
+        :z="view.position[2]"
+        :rotation-y="view.rotationY"
+        :cast-shadow="preset.shadows"
+      />
+    </TresCanvas>
+
+    <!-- billboard 血条与名字：DOM 覆盖在 Canvas 上，按世界坐标投影定位 -->
+    <div
+      v-for="view in views"
+      :key="`hp-${view.unitId}`"
+      class="unit-label"
+      :class="{ 'is-acting': view.acting, 'is-dead': !view.alive, 'is-target': view.targeted }"
+      :style="labelStyle(view)"
+    >
+      <div class="unit-name">{{ view.label }}</div>
+      <div class="unit-hp"><i :style="{ width: `${view.hpPercent * 100}%` }"></i></div>
+      <div v-if="view.float" :class="['unit-float', `tone-${view.float.tone}`]">{{ view.float.text }}</div>
+    </div>
+
+    <!-- 点选目标：用投影位置上的透明热区代替射线拾取，触屏与低帧率下同样可靠 -->
+    <button
+      v-for="view in views"
+      :key="`hit-${view.unitId}`"
+      v-show="view.selectable && view.screen"
+      type="button"
+      class="unit-hit"
+      :class="{ 'is-target': view.targeted }"
+      :style="hitStyle(view)"
+      :aria-label="`攻击 ${view.label}`"
+      @click="emit('select-enemy', view.unitId)"
+    ></button>
+
+    <div v-if="stageBanner" class="stage-banner">{{ stageBanner?.payload?.text ?? '阶段转换' }}</div>
+    <div v-if="ending" class="stage-ending" :class="`is-${ending}`">
+      {{ ending === 'victory' ? '胜利' : '败北' }}
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+/**
+ * @fileoverview 3D 战斗舞台
+ * @description 3D 化改造 D2：横版对峙舞台 —— 我方在左、敌方在右，站位由先攻序投影决定；
+ *   战斗事件经 `useEventAnimDirector` 翻译成冲锋 / 受击抖动 / 暴击顿帧 / 震屏 / 胜负演出。
+ *
+ *   混合渲染口径：血条与名字是 DOM 覆盖层（按世界坐标投影定位），日志 / 技能栏 / 物品栏
+ *   等既有 HTML 面板完全不动，符合设计稿"DOM 面板覆盖在 Canvas 之上"的推荐模式。
+ *
+ *   数值零漂移：本组件不订阅任何结算入口，只读 Store 投影 + 播放事件，
+ *   因此同种子 RNG 下 2D / 3D 两档的战斗结果必然一致。
+ * @module components/three/CombatStage3D
+ */
+
+import { TresCanvas } from '@tresjs/core';
+import { useCombatStage3D, type StageUnitView } from './composables/useCombatStage3D';
+import ProceduralModel from './ProceduralModel.vue';
+
+/** 目标热区尺寸（像素）：按触屏手指可点面积取，不随模型高度缩放 */
+const HIT_WIDTH = 96;
+const HIT_HEIGHT = 132;
+
+const props = withDefaults(
+  defineProps<{
+    /** 当前攻击目标 id（宿主面板持有，决定哪个敌方单位描金边） */
+    targetEnemyId?: string | null;
+  }>(),
+  { targetEnemyId: null },
+);
+
+const emit = defineEmits<{
+  /** 点击敌方热区请求选中该单位（宿主负责校验回合与存活后写 Store） */
+  (e: 'select-enemy', enemyId: string): void;
+}>();
+
+const { preset, camera, views, hostRef, onLoop, stageBanner, ending } = useCombatStage3D({
+  targetEnemyId: () => props.targetEnemyId,
+});
+
+/** 容器绑定（回调 ref）：血条投影需要容器尺寸，装配层在 onLoop 里读 hostRef */
+function bindHost(el: unknown): void {
+  hostRef.value = el instanceof HTMLDivElement ? el : null;
+}
+
+/** 血条标签定位：世界坐标已投影成容器内像素，标签自身居中并上浮一点让出模型头顶 */
+function labelStyle(view: StageUnitView): Record<string, string> {
+  if (!view.screen) return { display: 'none' };
+  return {
+    transform: `translate(-50%, -100%) translate(${view.screen.x.toFixed(1)}px, ${(view.screen.y - 8).toFixed(1)}px)`,
+  };
+}
+
+/**
+ * 目标热区定位
+ *
+ * `screen` 是模型头顶的投影点，热区要盖住整具身体，因此从头顶向下偏移半个热区高度；
+ * 尺寸取固定值而非按模型高度换算 —— 触屏手指面积优先于像素级贴合。
+ */
+function hitStyle(view: StageUnitView): Record<string, string> {
+  if (!view.screen) return { display: 'none' };
+  return {
+    width: `${HIT_WIDTH}px`,
+    height: `${HIT_HEIGHT}px`,
+    transform: `translate(-50%, -50%) translate(${view.screen.x.toFixed(1)}px, ${(view.screen.y + HIT_HEIGHT / 2 - 6).toFixed(1)}px)`,
+  };
+}
+</script>
+
+<style scoped lang="less">
+.combat-stage-3d {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 200px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #0d0d16;
+}
+
+.unit-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  min-width: 64px;
+  padding: 2px 6px;
+  font-size: 11px;
+  color: #fff;
+  text-align: center;
+  white-space: nowrap;
+  pointer-events: none;
+  text-shadow: 0 1px 2px #000;
+
+  &.is-acting .unit-name {
+    color: #ffd76a;
+  }
+
+  &.is-dead {
+    opacity: 0.35;
+  }
+}
+
+.unit-name {
+  line-height: 1.2;
+}
+
+.unit-hp {
+  height: 4px;
+  margin-top: 2px;
+  background: rgba(0, 0, 0, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 2px;
+  overflow: hidden;
+
+  i {
+    display: block;
+    height: 100%;
+    background: linear-gradient(to right, #d24a4a, #7ad24a);
+    transition: width 0.2s ease;
+  }
+}
+
+/* 当前攻击目标的标签描金边，替代 2D 档的 .targeted 高亮 */
+.unit-label.is-target .unit-name {
+  color: #ffd76a;
+  text-shadow: 0 0 6px rgba(255, 215, 106, 0.9), 0 1px 2px #000;
+}
+
+.unit-float {
+  position: absolute;
+  left: 50%;
+  top: -14px;
+  font-size: 13px;
+  font-weight: 700;
+  animation: unit-float-rise 0.9s ease-out forwards;
+
+  &.tone-damage { color: #ff6b6b; }
+  &.tone-crit { color: #ffd166; font-size: 16px; }
+  &.tone-heal { color: #7ad24a; }
+  &.tone-miss { color: #b9c4d0; }
+  &.tone-info { color: #9fb6ff; }
+}
+
+/* 点选目标的透明热区：DOM 覆盖层，不做射线拾取 */
+.unit-hit {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 0;
+  border: 1px dashed transparent;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+
+  &:hover {
+    border-color: rgba(255, 255, 255, 0.35);
+  }
+
+  &.is-target {
+    border-color: rgba(255, 215, 106, 0.8);
+    background: rgba(255, 215, 106, 0.08);
+  }
+}
+
+@keyframes unit-float-rise {
+  from { opacity: 1; transform: translate(-50%, 0); }
+  to { opacity: 0; transform: translate(-50%, -22px); }
+}
+
+.stage-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 14px;
+  font-size: 13px;
+  color: #ffd76a;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 215, 106, 0.4);
+  border-radius: 14px;
+  pointer-events: none;
+}
+
+.stage-ending {
+  position: absolute;
+  top: 42%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: 8px;
+  pointer-events: none;
+  text-shadow: 0 4px 18px #000;
+
+  &.is-victory {
+    color: #ffd76a;
+  }
+
+  &.is-defeat {
+    color: #d24a4a;
+  }
+}
+</style>
