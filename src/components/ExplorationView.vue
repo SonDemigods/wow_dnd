@@ -98,7 +98,9 @@ import { AREA_THEME_MAP, DEFAULT_AREA_THEME, type AreaTheme } from '@/config/exp
 import { ISO_TILE_W, ISO_TILE_H } from '@/config/exploration';
 import type { ExplorationCell } from '@/modules/exploration';
 // N2 联机：共享网格的队友落点角标 + 联机副本内改走房主侧统一移动入口（收益均分代理）
-import { getActiveNetGridHostRuntime, useNetGridStore, useNetRoomStore } from '@/modules/net';
+import { useNetGridStore, useNetRoomStore } from '@/modules/net';
+// 3D 化改造 D1：移动意图与封印门禁判定抽到共用组合式，2D / 3D 两条渲染路径共用同一入口
+import { isCellBossSealed, useExplorationMove } from '@/composables/useExplorationMove';
 
 const explorationStore = useExplorationStore();
 const characterStore = useCharacterStore();
@@ -106,6 +108,8 @@ const mapStore = useMapStore();
 const netRoom = useNetRoomStore();
 const netGrid = useNetGridStore();
 const toast = useToast();
+// 3D 化改造 D1：点击格子的移动意图统一走共用入口（3D 场景用同一个 composable）
+const explorationMove = useExplorationMove();
 
 /**
  * N2：队友在共享网格上的落点角标（键 `x,y`，值为昵称）
@@ -200,7 +204,8 @@ const bossSealBroken = computed(() => explorationStore.bossSealBroken);
  * 判断 Boss 格是否处于封印状态（阶段四）
  */
 function isBossSealed(cell: ExplorationCell): boolean {
-  return cell.type === 'boss' && cell.sealed === true && !bossSealBroken.value;
+  // 判定口径与 3D 场景共用同一纯函数，避免两条渲染路径演化出不同的封印门禁
+  return isCellBossSealed(cell, bossSealBroken.value);
 }
 
 /**
@@ -551,27 +556,8 @@ function cancelAreaSwitch(): void {
 }
 
 async function handleCellClick(cell: ExplorationCell) {
-    // 阶段四：封印 Boss 格点击提示——解锁前不触发战斗，toast 提示"封印尚未解除"
-    if (isBossSealed(cell)) {
-      toast.show({
-        message: '封印尚未解除，继续探索以解锁 Boss 挑战',
-        type: 'warning',
-        icon: 'game-icons:padlock',
-        duration: 2500,
-      });
-      return;
-    }
-    // 阶段二：改为移动式交互，由 movePlayer 校验 4 邻域 + isPassable
-    try {
-      // N2：联机副本内改走房主侧运行时（同一套 movePlayer 校验，额外把本格收益按在场人数
-      // 均分给队友）；未建房时该入口为空，行为与单机完全一致。
-      const hostGrid = getActiveNetGridHostRuntime();
-      if (hostGrid) await hostGrid.moveAsHost(cell.x, cell.y);
-      else await explorationStore.movePlayer(cell.x, cell.y);
-    } catch (err) {
-      console.error('[ExplorationView] handleCellClick 失败:', err);
-      toast.show({ message: '移动失败，请重试', type: 'danger' });
-    }
+    // 3D 化改造 D1：门禁提示与移动意图交给共用入口，本组件只负责"被点了一下"这件事
+    await explorationMove.moveTo(cell);
   }
 
 onMounted(async () => {

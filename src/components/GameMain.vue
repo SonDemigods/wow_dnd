@@ -47,6 +47,7 @@
         </div>
         <template v-else-if="!loading">
           <MapView v-if="currentContentTab === 'map'" key="map-view" @enter-zone="currentContentTab = 'explore'" />
+          <ExplorationScene3D v-else-if="exploreIn3D" key="explore-view-3d" />
           <ExplorationView v-else key="explore-view" />
         </template>
       </div>
@@ -175,8 +176,11 @@
  * @description 游戏的核心枢纽页面，集成地图/探索两个标签页，以及底部导航栏的角色、背包、技能、任务、日志等弹出面板
  */
 
-import { defineAsyncComponent, h, onMounted, onUnmounted, shallowRef } from 'vue';
+import { computed, defineAsyncComponent, h, onMounted, onUnmounted, shallowRef } from 'vue';
 import { useGameActions } from '@/composables/useGameActions';
+// 3D 化改造 D0：只取档位决策，直接从组合式文件导入 —— 若走 components/three 桶文件，
+// 桶内的场景组件会把 three + TresJS 拉进首屏 chunk，懒加载就失去意义
+import { useRenderMode } from '@/components/three/composables/useRenderMode';
 import ResourceBar from './common/ResourceBar.vue';
 import ClassResourceBar from './common/ClassResourceBar.vue';
 import MenuBadge from './common/MenuBadge.vue';
@@ -209,6 +213,14 @@ const ExplorationView = defineAsyncComponent({
   errorComponent: AsyncPopupError,
   delay: 200,
   timeout: 10000,
+});
+// 3D 化改造 D0/D1：3D 场景单独懒加载 —— three + TresJS 约 600KB，只在渲染档位命中 3D 时才进网络
+const ExplorationScene3D = defineAsyncComponent({
+  loader: () => import('./three/ExplorationScene3D.vue'),
+  loadingComponent: AsyncPopupLoading,
+  errorComponent: AsyncPopupError,
+  delay: 200,
+  timeout: 20000,
 });
 const InventoryPopup = defineAsyncComponent({
   loader: () => import('./popup/InventoryPopup.vue'),
@@ -316,6 +328,16 @@ const {
   handleEventChoice, handleMultiOptionEventClose,
   init, cleanup,
 } = useGameActions(() => emit('exit'));
+
+/**
+ * 3D 化改造 D0：探索视图的渲染档位
+ *
+ * 只有「档位为 3D」且「设备确实拿得到 WebGL2 上下文」才挂载 TresJS 场景：
+ * 用户强制 3D 而设备不支持时落回 2D 等距网格，界面始终可用。
+ * 两条路径共用同一套 Store 与 `useExplorationMove` 移动入口，数值零差异。
+ */
+const render = useRenderMode();
+const exploreIn3D = computed(() => render.is3D.value && render.webgl2Supported.value);
 
 /**
  * 战斗弹窗错误占位（P15-1001 修复）
