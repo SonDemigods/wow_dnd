@@ -5,16 +5,19 @@
  *   "组件逻辑超 50 行抽 composable"的规范）。
  *
  *   渲染层只读：本文件 import Store 读投影、只把点击意图转交给 `useExplorationMove`，
- *   不写任何业务状态，也不新增 EventBus 事件。
+ *   不自己写任何业务状态，也不新增 EventBus 事件。唯一的 Store 写入是经由
+ *   `useExplorationSession` 触发 `enterArea` 生成网格 —— 与 2D 档走同一个入口，
+ *   避免"3D 档没人初始化，场景恒为空网格"（详见该组合式的 fileoverview）。
  * @module components/three/composables/useExplorationScene3D
  */
 
-import { computed, onScopeDispose, ref, shallowRef, watch, type ComputedRef, type Ref, type ShallowRef } from 'vue';
+import { computed, onMounted, onScopeDispose, ref, shallowRef, watch, type ComputedRef, type Ref, type ShallowRef } from 'vue';
 import * as THREE from 'three';
 import { useExplorationStore, type ExplorationCell } from '@/modules/exploration';
 import { useCharacterStore } from '@/modules/character';
 import { useGameStore } from '@/modules/game';
 import { useExplorationMove } from '@/composables/useExplorationMove';
+import { useExplorationSession } from '@/composables/useExplorationSession';
 import { resolveEnvironmentByArea, qualityPreset, type QualityPreset, type SceneEnvironment } from '../registry/stylePresets';
 import { resolveCharacterModel, resolveModel } from '../registry/ModelRegistry';
 import { buildInstanceFields, planScene, screenToNdc, tileAtInstanceId, gridToWorld, type ScenePlan } from './useExplorationScene';
@@ -61,6 +64,12 @@ export interface ExplorationScene3DHandle {
   onLoop: (dtMs: number, width: number, height: number) => void;
   /** 是否已完成全部揭示 */
   complete: ComputedRef<boolean>;
+  /** 是否展示区域切换覆盖确认弹窗（与 2D 档同一套 P15-601 语义） */
+  showAreaSwitchConfirm: ComputedRef<boolean>;
+  /** 用户确认放弃未完成进度后执行区域切换 */
+  confirmAreaSwitch: () => Promise<void>;
+  /** 取消区域切换（回退地图侧当前区域） */
+  cancelAreaSwitch: () => void;
 }
 
 /** 拾取判定用的拖拽阈值（像素）：超过它视为转视角而不是点格子 */
@@ -72,6 +81,17 @@ export function useExplorationScene3D(): ExplorationScene3DHandle {
   const characterStore = useCharacterStore();
   const gameStore = useGameStore();
   const explorationMove = useExplorationMove();
+  /**
+   * 3D 化改造 D1：网格由共用会话生成
+   *
+   * 3D 档不挂载 ExplorationView，而"载入进度 + 按当前区域 enterArea 生成网格"原先只写在
+   * 它的 onMounted 里 —— 不在这里 start()，Store 的 grid 恒为空，四类实例场 count 全 0，
+   * 画面只剩玩家棋子与一片空地（实测：亮像素 0.35%）。
+   */
+  const session = useExplorationSession();
+  onMounted(() => {
+    void session.start();
+  });
 
   const hostRef = ref<HTMLDivElement | null>(null);
   const statics = shallowRef<SceneStaticObjects | null>(null);
@@ -231,5 +251,8 @@ export function useExplorationScene3D(): ExplorationScene3DHandle {
     hostRef,
     onLoop,
     complete: computed(() => plan.value.complete),
+    showAreaSwitchConfirm: session.showAreaSwitchConfirm,
+    confirmAreaSwitch: session.confirmAreaSwitch,
+    cancelAreaSwitch: session.cancelAreaSwitch,
   };
 }

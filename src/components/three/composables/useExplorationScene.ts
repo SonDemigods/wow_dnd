@@ -111,7 +111,8 @@ export function planScene(
   bossSealBroken = true,
 ): ScenePlan {
   const tiles: TilePlan[] = [];
-  let complete = true;
+  // 空网格（尚未进入任何区域）不算"已探明" —— 否则 3D 档在未初始化时会误显「区域已探明」
+  let complete = grid.length > 0;
 
   for (let y = 0; y < grid.length; y++) {
     const row = grid[y];

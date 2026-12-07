@@ -53,6 +53,17 @@
       <span v-if="complete" class="scene-complete">区域已探明</span>
       <span class="scene-hint">拖拽转视角 · 滚轮缩放 · 右键平移 · 点击格子移动</span>
     </div>
+
+    <!-- P15-601：与 2D 档同一条区域切换进度覆盖确认（会话逻辑共用，弹窗两档各自挂载） -->
+    <ConfirmPopup
+      :visible="showAreaSwitchConfirm"
+      title="切换区域"
+      message="切换到其他区域将丢弃当前未完成的探索进度，确定继续？"
+      type="danger"
+      action="switch_area"
+      @confirm="confirmAreaSwitch"
+      @cancel="cancelAreaSwitch"
+    />
   </div>
 </template>
 
@@ -71,6 +82,7 @@
  */
 
 import { TresCanvas } from '@tresjs/core';
+import ConfirmPopup from '@/components/common/ConfirmPopup.vue';
 import { useExplorationScene3D } from './composables/useExplorationScene3D';
 import ProceduralModel from './ProceduralModel.vue';
 
@@ -86,6 +98,9 @@ const {
   hostRef,
   onLoop,
   complete,
+  showAreaSwitchConfirm,
+  confirmAreaSwitch,
+  cancelAreaSwitch,
 } = useExplorationScene3D();
 
 /**

@@ -88,9 +88,7 @@
 
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useExplorationStore, isPassable, shouldShowEnemyAlert } from '@/modules/exploration';
-import { useCharacterStore } from '@/modules/character';
 import { useMapStore } from '@/modules/map';
-import { useToast } from '@/composables/useToast';
 import BaseIcon from '@/components/common/BaseIcon.vue';
 import ConfirmPopup from '@/components/common/ConfirmPopup.vue';
 import { CELL_ICONS, CELL_ICON_FALLBACK, COMMON_ICONS } from '@/config/icons';
@@ -101,13 +99,13 @@ import type { ExplorationCell } from '@/modules/exploration';
 import { useNetGridStore, useNetRoomStore } from '@/modules/net';
 // 3D 化改造 D1：移动意图与封印门禁判定抽到共用组合式，2D / 3D 两条渲染路径共用同一入口
 import { isCellBossSealed, useExplorationMove } from '@/composables/useExplorationMove';
+// 3D 化改造 D1：探索会话初始化（载入进度 + 生成网格 + 切换确认）同样两档共用
+import { useExplorationSession } from '@/composables/useExplorationSession';
 
 const explorationStore = useExplorationStore();
-const characterStore = useCharacterStore();
 const mapStore = useMapStore();
 const netRoom = useNetRoomStore();
 const netGrid = useNetGridStore();
-const toast = useToast();
 // 3D 化改造 D1：点击格子的移动意图统一走共用入口（3D 场景用同一个 composable）
 const explorationMove = useExplorationMove();
 
@@ -491,69 +489,13 @@ function onTouchEnd() {
   touchStartTarget = null;
 }
 
-/** P15-601：待确认切换的目标区域（非空表示已弹出覆盖确认，等待用户决定） */
-const pendingSwitchAreaId = ref<string | null>(null);
-/** 是否展示区域切换覆盖确认弹窗 */
-const showAreaSwitchConfirm = computed(() => pendingSwitchAreaId.value !== null);
-
-async function initExploration() {
-  const currentLocation = mapStore.getCurrentLocation;
-  
-  // 未选择区域时无需操作（computed grid 会自动返回空数组）
-  if (!currentLocation) {
-    return;
-  }
-  
-  const targetArea = currentLocation.id;
-  
-  // 只有切换区域时才重新生成探索网格
-  const currentAreaId = explorationStore.currentAreaId;
-  if (currentAreaId !== targetArea) {
-    // P15-601 修复：char_exploration 每角色单行，enterArea 会直接覆盖旧区域进度；
-    // 有未完成进度时先弹确认，用户放弃则保持原区域进度不被清除
-    if (explorationStore.hasIncompleteExploration) {
-      pendingSwitchAreaId.value = targetArea;
-      return;
-    }
-    // P15-955 修复：enterArea 在区域关键内容查询异常时会抛错并保持未落库，
-    // 此处与 confirmAreaSwitch 同口径捕获，避免未处理的 Promise 拒绝并提示玩家重试
-    try {
-      await explorationStore.enterArea(targetArea);
-    } catch (err) {
-      console.error('[ExplorationView] 进入区域 enterArea 失败:', err);
-      toast.show({ message: '进入区域失败，请重试', type: 'danger' });
-    }
-  }
-}
-
-/** 用户确认放弃未完成进度后执行区域切换（取消则不调用 enterArea） */
-async function confirmAreaSwitch(): Promise<void> {
-  const targetArea = pendingSwitchAreaId.value;
-  pendingSwitchAreaId.value = null;
-  if (!targetArea) return;
-  try {
-    await explorationStore.enterArea(targetArea);
-  } catch (err) {
-    console.error('[ExplorationView] 切换区域 enterArea 失败:', err);
-    toast.show({ message: '进入区域失败，请重试', type: 'danger' });
-  }
-}
-
 /**
- * 取消区域切换：把地图侧的「当前区域」回退到仍在探索的区域（P18-008）
+ * 3D 化改造 D1：会话初始化抽到 useExplorationSession
  *
- * 进入流程是「地图页确认 → enterZone 已改 currentLocation 并落库 → 探索页才弹进度确认」，
- * 因此只把 pendingSwitchAreaId 置空并不等于取消：顶栏「区域:」与进度弹窗仍显示新区域，
- * 网格与配色主题仍是旧区域，且每次切回探索页都会重复弹同一确认。
+ * 2D 与 3D 两条档必须跑同一份「载入进度 + 按当前区域生成网格 + 切换确认」逻辑，
+ * 否则 3D 档（不挂载本组件）拿不到网格，场景只剩玩家棋子与空地。
  */
-function cancelAreaSwitch(): void {
-  pendingSwitchAreaId.value = null;
-  const stillExploringAreaId = explorationStore.currentAreaId;
-  if (!stillExploringAreaId) return;
-  if (!mapStore.revertLocation(stillExploringAreaId)) {
-    toast.show({ message: '区域回退失败，请重新进入该区域', type: 'warning' });
-  }
-}
+const { showAreaSwitchConfirm, start: startExplorationSession, confirmAreaSwitch, cancelAreaSwitch } = useExplorationSession();
 
 async function handleCellClick(cell: ExplorationCell) {
     // 3D 化改造 D1：门禁提示与移动意图交给共用入口，本组件只负责"被点了一下"这件事
@@ -561,26 +503,7 @@ async function handleCellClick(cell: ExplorationCell) {
   }
 
 onMounted(async () => {
-  // P5-017 修复：包裹 try/catch，避免初始化失败导致未捕获 rejection
-  try {
-    const characterId = characterStore.currentCharacterId;
-    if (characterId) {
-      // P15-1022 修复：init 会从 DB 重载并整体覆盖内存网格。若此前 persistState 落库失败
-      // （内存有未写入 DB 的进度），此次重载会把网格回滚成 DB 旧快照且无任何提示。
-      // 择小方案：不改回滚逻辑，仅在检测到失败标记时 toast 告知玩家"进度可能未完全保存"，
-      // 并清除标记，避免同一失败每次切回探索页重复提示。
-      const hadPersistError = explorationStore.persistFailed;
-      await explorationStore.init(characterId);
-      if (hadPersistError) {
-        toast.show({ message: '探索进度可能未完全保存', type: 'warning' });
-        explorationStore.clearPersistError();
-      }
-    }
-    await initExploration();
-  } catch (err) {
-    console.error('[ExplorationView] 初始化失败:', err);
-    toast.show({ message: '探索初始化失败', type: 'danger' });
-  }
+  await startExplorationSession();
 });
 
 // P2-68 修复：组件卸载时清理 rafId，避免卸载后回调执行导致错误
@@ -970,7 +893,7 @@ onUnmounted(() => {
   border-radius: 3px;
   background: @primary-bg;
   color: @accent-color;
-  font-size: @font-tiny;
+  font-size: @font-2xs;
   line-height: 1.4;
   white-space: nowrap;
   pointer-events: none;

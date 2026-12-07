@@ -149,6 +149,14 @@ describe('探索场景渲染计划', () => {
     expect(planScene(grid, { x: 0, y: 0 }, 400).complete).toBe(true);
   });
 
+  it('空网格（尚未进入区域）不算已探明，避免误显「区域已探明」', () => {
+    // 3D 档下网格由 useExplorationSession 生成；初始化前 grid 长度 0，
+    // 若 complete 仍为 true，HUD 会在 0% 进度时打出「区域已探明」
+    const plan = planScene([], null, 400);
+    expect(plan.complete).toBe(false);
+    expect(plan.tiles).toHaveLength(0);
+  });
+
   it('超上限时按到玩家的曼哈顿距离裁剪', () => {
     const grid = makeGrid(9, () => ({ explored: true, discovered: true }));
     const plan = planScene(grid, { x: 4, y: 4 }, 9);
