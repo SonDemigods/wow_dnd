@@ -194,20 +194,25 @@ export function screenToNdc(
 }
 
 /**
- * 把实例索引还原成格子坐标
+ * 把地面实例索引还原成格子
  *
- * 实例缓冲按 `plan.tiles` 的顺序填充，因此 `instanceId` 直接索引计划数组即可，
- * 无需额外查表 —— 这是"点击揭示"复用 2D 侧 `handleCellClick` 入口的桥。
+ * 必须用 `buildInstanceFields` 产出的 `groundTiles`，**不能**直接索引 `plan.tiles`：
+ * 未知格只进迷雾场、不进地面场，地面实例序号与 `plan.tiles` 下标会随前沿隐藏格数量
+ * 整体错位（实测 10×10 新图 planLen=13 / groundCount=6，序号 4 的实例几何在 (0,1)
+ * 却被认成 (4,0)），点击于是导向错误的格子。这是"点击揭示"复用 2D 侧
+ * `handleCellClick` 入口的桥，映射错一次就是移错格。
  */
-export function tileAtInstanceId(plan: ScenePlan, instanceId: number | undefined): TilePlan | null {
+export function tileAtInstanceId(groundTiles: TilePlan[], instanceId: number | undefined): TilePlan | null {
   if (instanceId === undefined || instanceId < 0) return null;
-  return plan.tiles[instanceId] ?? null;
+  return groundTiles[instanceId] ?? null;
 }
 
 /** 四类实例场的缓冲与计数 */
 export interface InstanceFieldSets {
   groundMatrices: Float32Array;
   groundCount: number;
+  /** 地面实例 → 格子的映射（下标即 instanceId），未知格不进地面场故不能直接用 plan.tiles */
+  groundTiles: TilePlan[];
   fogMatrices: Float32Array;
   fogCount: number;
   wallTopMatrices: Float32Array;
@@ -235,6 +240,8 @@ export function buildInstanceFields(plan: ScenePlan): InstanceFieldSets {
   let fogCount = 0;
   let wallTopCount = 0;
   let wallLeftCount = 0;
+  /** 地面实例对应的格子（下标 = 地面实例序号），射线拾取靠它回映射 */
+  const groundTiles: TilePlan[] = [];
 
   for (const tile of plan.tiles) {
     const [wx, wz] = gridToWorld(tile.x, tile.y);
@@ -242,6 +249,8 @@ export function buildInstanceFields(plan: ScenePlan): InstanceFieldSets {
       if (fogCount < capacity) writeInstanceMatrix(fogMatrices, fogCount++, [wx, 0, wz], [1, 1, 1]);
     } else if (groundCount < capacity) {
       writeInstanceMatrix(groundMatrices, groundCount++, [wx, 0, wz], [1, 1, 1]);
+      // 与 groundMatrices 严格同步 push（含容量夹取），实例序号即此数组下标
+      groundTiles.push(tile);
     }
     if (tile.wallTop && wallTopCount < capacity) {
       writeInstanceMatrix(wallTopMatrices, wallTopCount++, [wx, WALL_HEIGHT / 2, wz - TILE_SIZE / 2], [1, 1, 1]);
@@ -254,6 +263,7 @@ export function buildInstanceFields(plan: ScenePlan): InstanceFieldSets {
   return {
     groundMatrices,
     groundCount,
+    groundTiles,
     fogMatrices,
     fogCount,
     wallTopMatrices,

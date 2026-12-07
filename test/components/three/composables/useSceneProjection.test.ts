@@ -9,6 +9,7 @@ import {
   CAMERA_LIMITS,
   clampPose,
   defaultPose,
+  isOverlayTarget,
   orbitBy,
   panBy,
   poseToEye,
@@ -27,6 +28,7 @@ import type { CombatStageSnapshot } from '@/components/three/composables/useComb
 import { floaterOfPayload } from '@/components/three/composables/useCombatStage3D';
 import {
   TILE_SIZE,
+  buildInstanceFields,
   cellVisibility,
   gridToWorld,
   planScene,
@@ -185,13 +187,43 @@ describe('探索场景渲染计划', () => {
     expect(buffer[0]).toBe(0);
   });
 
-  it('实例索引直接映射回格子（点击揭示的桥）', () => {
+  it('实例索引映射回格子（点击揭示的桥）', () => {
     const grid = makeGrid(2, () => ({ explored: true, discovered: true }));
     const plan = planScene(grid, { x: 0, y: 0 }, 100);
-    expect(tileAtInstanceId(plan, 0)).toMatchObject({ x: 0, y: 0 });
-    expect(tileAtInstanceId(plan, -1)).toBeNull();
-    expect(tileAtInstanceId(plan, undefined)).toBeNull();
-    expect(tileAtInstanceId(plan, 9999)).toBeNull();
+    const { groundTiles } = buildInstanceFields(plan);
+    expect(tileAtInstanceId(groundTiles, 0)).toMatchObject({ x: 0, y: 0 });
+    expect(tileAtInstanceId(groundTiles, -1)).toBeNull();
+    expect(tileAtInstanceId(groundTiles, undefined)).toBeNull();
+    expect(tileAtInstanceId(groundTiles, 9999)).toBeNull();
+  });
+
+  it('地面实例序号必须跳过未知格计数，不能拿 plan.tiles 直接索引', () => {
+    // 未知格只进迷雾场：若按 plan.tiles 下标回映射，序号会随前沿隐藏格数量整体错位，
+    // 点击于是导向错误的格子（实测 10×10 新图 groundCount=6 时序号 4 指错格）
+    const grid = makeGrid(3, (x, y) => {
+      if (x === 1 && y === 0) return {};                                  // 未知（迷雾）
+      if (x === 0 && y === 1) return {};                                  // 未知（迷雾）
+      return { explored: true, discovered: true };
+    });
+    const plan = planScene(grid, { x: 0, y: 0 }, 100);
+    const fields = buildInstanceFields(plan);
+    const groundIndices = fields.groundTiles.map(t => `${t.x},${t.y}`);
+
+    // 与地面实例矩阵逐一对应：第 i 个实例的平移分量就是 groundTiles[i] 的世界坐标
+    expect(fields.groundCount).toBe(groundIndices.length);
+    expect(groundIndices).not.toContain('1,0');
+    expect(groundIndices).not.toContain('0,1');
+    for (let i = 0; i < fields.groundCount; i += 1) {
+      const tile = fields.groundTiles[i];
+      const offset = i * 16;
+      expect([fields.groundMatrices[offset + 12], fields.groundMatrices[offset + 14]]).toEqual([
+        tile.x * TILE_SIZE,
+        tile.y * TILE_SIZE,
+      ]);
+    }
+    // 用 plan.tiles 直接索引会拿到隐藏格，正是这个 bug 的形态
+    const wrong = plan.tiles.find(t => t.visibility === 'hidden');
+    expect(wrong).toBeTruthy();
   });
 
   it('从探索状态读取网格与玩家位置', () => {
@@ -345,5 +377,46 @@ describe('动画指令键别名与飘字', () => {
     expect(floaterOfPayload(undefined)).toBeNull();
     expect(floaterOfPayload({})).toBeNull();
     expect(floaterOfPayload({ amount: 0 })).toBeNull();
+  });
+});
+
+describe('场景浮层手势判定', () => {
+  /** 场景容器里内嵌一个确认弹窗（BasePopup 无 Teleport，就在容器内部） */
+  function mountOverlayDom(): { container: HTMLElement; button: HTMLElement; sceneCanvas: HTMLElement } {
+    const container = document.createElement('div');
+    container.className = 'exploration-scene-3d';
+    container.innerHTML = `
+      <canvas></canvas>
+      <div class="scene-hud" data-scene-ui><span>探索进度</span></div>
+      <div class="popup-overlay"><div class="popup-content"><div class="popup-footer">
+        <button class="popup-footer-btn cancel">取消</button>
+      </div></div></div>
+    `;
+    const button = container.querySelector('.popup-footer-btn.cancel') as HTMLElement;
+    const sceneCanvas = container.querySelector('canvas') as HTMLElement;
+    return { container, button, sceneCanvas };
+  }
+
+  it('弹窗按钮及其内部子节点算浮层（不能捕获指针，否则 click 被重定向到容器）', () => {
+    const { button } = mountOverlayDom();
+    expect(isOverlayTarget(button)).toBe(true);
+    // 事件起点常是按钮里的文字节点所在元素，closest 要能往上找到 button
+    const inner = document.createElement('span');
+    button.appendChild(inner);
+    expect(isOverlayTarget(inner)).toBe(true);
+  });
+
+  it('画布与空容器不算浮层（正常转视角 / 拾取）', () => {
+    const { container, sceneCanvas } = mountOverlayDom();
+    expect(isOverlayTarget(sceneCanvas)).toBe(false);
+    expect(isOverlayTarget(container.parentElement)).toBe(false);
+    expect(isOverlayTarget(null)).toBe(false);
+    expect(isOverlayTarget('plain string')).toBe(false);
+  });
+
+  it('显式标 data-scene-ui 的区域算浮层', () => {
+    const { container } = mountOverlayDom();
+    const hud = container.querySelector('.scene-hud') as HTMLElement;
+    expect(isOverlayTarget(hud)).toBe(true);
   });
 });

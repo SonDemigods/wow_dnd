@@ -20,9 +20,9 @@ import { useExplorationMove } from '@/composables/useExplorationMove';
 import { useExplorationSession } from '@/composables/useExplorationSession';
 import { resolveEnvironmentByArea, qualityPreset, type QualityPreset, type SceneEnvironment } from '../registry/stylePresets';
 import { resolveCharacterModel, resolveModel } from '../registry/ModelRegistry';
-import { buildInstanceFields, planScene, screenToNdc, tileAtInstanceId, gridToWorld, type ScenePlan } from './useExplorationScene';
+import { buildInstanceFields, planScene, screenToNdc, tileAtInstanceId, gridToWorld, type ScenePlan, type TilePlan } from './useExplorationScene';
 import { createSceneStatics, disposeSceneStatics, pickInstanceId, type SceneStaticObjects } from '../primitives/sceneObjects';
-import { useSceneCamera, poseToEye } from './useSceneCamera';
+import { useSceneCamera, poseToEye, isOverlayTarget } from './useSceneCamera';
 import type { ModelEntry } from '../registry/model-types';
 
 /** 场景内一件可挂模型的道具 */
@@ -102,11 +102,14 @@ export function useExplorationScene3D(): ExplorationScene3DHandle {
   const preset = computed(() => qualityPreset(gameStore.gameSettings?.renderQuality));
 
   const plan = shallowRef<ScenePlan>({ tiles: [], player: null, complete: false });
+  /** 地面实例序号 → 格子（射线拾取的回映射表，与地面场严格同序） */
+  const groundTiles = shallowRef<TilePlan[]>([]);
 
   function rebuild(): void {
     const grid = explorationStore.state.grid as ExplorationCell[][];
     plan.value = planScene(grid, explorationStore.playerPosition, preset.value.maxVisibleTiles, explorationStore.bossSealBroken);
     const fields = buildInstanceFields(plan.value);
+    groundTiles.value = fields.groundTiles;
     disposeSceneStatics(statics.value);
     statics.value = createSceneStatics({
       ...fields,
@@ -206,6 +209,8 @@ export function useExplorationScene3D(): ExplorationScene3DHandle {
   };
 
   const onClick = (event: MouseEvent): void => {
+    // 点弹窗按钮 / 表单等浮层时不做格子拾取，否则会顺带触发一次 moveTo
+    if (isOverlayTarget(event.target)) return;
     if (Math.hypot(event.clientX - downX, event.clientY - downY) > PICK_DRAG_THRESHOLD) return;
     const element = hostRef.value;
     const field = statics.value?.ground ?? null;
@@ -213,7 +218,7 @@ export function useExplorationScene3D(): ExplorationScene3DHandle {
     const ndc = screenToNdc(event.clientX, event.clientY, element.getBoundingClientRect());
     raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), camera);
     const instanceId = pickInstanceId(raycaster, field);
-    const tile = tileAtInstanceId(plan.value, instanceId ?? undefined);
+    const tile = tileAtInstanceId(groundTiles.value, instanceId ?? undefined);
     if (!tile) return;
     const cell = explorationStore.state.grid[tile.y]?.[tile.x];
     if (!cell) return;

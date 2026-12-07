@@ -118,6 +118,22 @@ export interface SceneCameraHandle {
 /** 注视点缓动系数（每 16ms 收敛比例，0.18 ≈ 120ms 量级到位） */
 const FOLLOW_LERP = 0.18;
 
+/**
+ * 自带点击语义的浮层：弹窗按钮、链接、表单控件，以及显式标了 `data-scene-ui` 的场景 UI
+ *
+ * 为什么手势要让开它们：`BasePopup` 不用 Teleport，确认弹窗就地渲染在手势容器
+ * （`.exploration-scene-3d`）内部。一旦在按钮上起手并 `setPointerCapture`，按 Pointer
+ * Events 规范，后续的 mouseup / **click** 会被重定向到捕获元素（容器），`<button>` 上的
+ * `@click` 永远收不到 —— 实测表现为「确认/取消点了都没反应」。命中测试看起来完全正常
+ * （`elementFromPoint` 就是那个按钮），所以只有从事件派发这一层拦才修得掉。
+ */
+const OVERLAY_SELECTOR = '.popup-overlay, button, a[href], input, select, textarea, [data-scene-ui]';
+
+/** 判断指针事件的起点是否落在浮层（此时不该进入拖拽 / 不该捕获指针 / 不该做格子拾取） */
+export function isOverlayTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(OVERLAY_SELECTOR) !== null;
+}
+
 /** 创建相机控制（DOM 手势 + 缓动状态） */
 export function useSceneCamera(initial?: Partial<CameraPose>): SceneCameraHandle {
   const pose = ref<CameraPose>(clampPose({ ...defaultPose(), ...initial }));
@@ -131,6 +147,8 @@ export function useSceneCamera(initial?: Partial<CameraPose>): SceneCameraHandle
     let pinchStart = 0;
 
     const onPointerDown = (event: PointerEvent): void => {
+      // 浮层（弹窗按钮等）起手不当作转视角手势，也不捕获指针 —— 见 `isOverlayTarget`
+      if (isOverlayTarget(event.target)) return;
       dragging = true;
       lastX = event.clientX;
       lastY = event.clientY;
