@@ -169,12 +169,15 @@ src/components/three/
 | LQ-6 | 战斗事件键 = 站位键（隐含假设） | 新增 `stageCommandKeys(unit)` 别名集合：敌方认 `enemy:<名字>`/`enemy:<实例id>`/裸 id，宠物认 `pet`/`pet:<名字>`/`pet:pet` | 实测发现 `COMBAT_DEAL_DAMAGE` 多数发射点**只带 targetName 不带 enemyId**，而站位键来自先攻序的实例 id；不对齐则敌人与宠物的出手/受击动画永远匹配不上 |
 | LQ-7 | §3.5 "WebGL2 → `high\|low\|off` 三档" | 拆成两个正交设置：`renderMode`(`auto/2d/3d`) + `renderQuality`(`high/medium/low`)；能力探测**只认 WebGL2**（three r163 起弃 WebGL1），`auto` 按能力落档、强制 3D 而设备不支持时落回 2D | 画质与能力是两件事，合并成三档会让"弱机但支持 WebGL2"无档可選；设置项进系统弹窗"画面渲染"区块 |
 | LQ-8 | 画质档 dpr 在 `@ready` 里 `renderer.setPixelRatio` | 走 `TresCanvas :dpr` prop 声明式设置 | `TresContext.renderer` 是 `UseRendererManagerReturn` 而非 renderer 实例，手写 `setPixelRatio` 既类型不符也易与 TresJS 自身的尺寸同步打架 |
+| LQ-9 | 探索页初始化（载入进度 + `enterArea` 生成网格 + 区域切换确认）留在 `ExplorationView.onMounted` | 抽 `src/composables/useExplorationSession.ts`，2D/3D 两档各自在挂载时调 `start()` | 实测首轮 3D 场景是**空的**：3D 档不挂载 `ExplorationView`，没人调 `enterArea`，Store 的 `grid` 长度 0 → 四类实例场 count 全 0，画布亮像素仅 0.35%（只剩玩家棋子）。修后 ground count 7 / visible true，亮像素 50.4%，进度 4% |
+
+**dev 环境注意（易踩）**：3D 层整条链是懒加载的（`defineAsyncComponent`），three 与 TresJS 不在静态入口图上，Vite 依赖扫描器扫不到 —— 浏览器首次请求 3D chunk 时才"发现新依赖"并触发二次预打包，期间对 `deps/@tresjs_core.js` 的在途请求返回 **504 Outdated Optimize Dep**，`defineAsyncComponent` 落到 `errorComponent` → 界面显示「加载失败」。因此 `vite.config.ts` 必须保留 `optimizeDeps.include: ['three', '@tresjs/core', 'GLTFLoader', 'DRACOLoader']`；同时因 `TresCanvas` 只从 `@tresjs/core` 具名导入，未使用的 `@tresjs/cientos` 已从依赖中移除（相机与 DOM 覆盖层均为自建，见 LQ-3/LQ-4）。
 
 **混合渲染的落地边界**（§3.3"DOM 面板保持 HTML 覆盖"的具体切分）：3D 档下 `CombatPopup` 只把**敌人 3×2 网格、VS 分隔、玩家头像/名字/飘字**三块演出层交给 `CombatStage3D`；资源条、职业资源条、宠物血条与指令面板、战斗日志、技能栏、物品栏一律保留既有 DOM。因此战斗的操作语义在两档下完全相同。
 
 **尚未验证 / 遗留**：
 
-1. 3D 表现尚未在真实浏览器人工验收（jsdom 无 WebGL，渲染断言按设计稿不进 CI）——D1/D2 的"表现完整"验收标准待人工清单执行。
+1. 探索场景已在真实浏览器（headless Chromium + WebGL2/SwiftShader）人工验收通过：网格 / 墙体 / 迷雾 / 道具实例场正常渲染，HUD 进度正确，0 控制台报错。**战斗舞台与相机交互（拖拽转视角 / 滚轮缩放 / 热区点选目标）尚未逐项验收**，D1/D2 的"表现完整"验收标准仍待人工清单执行。
 2. 联机镜像的战斗舞台适配器未写（`CombatStageSnapshot` 接缝已留，本机路径已按该形状适配）。
 3. `ModelViewer.vue` 已可用但尚未接入角色面板与三类图鉴（D3 剩余项）。
 4. 移动端触控与加载过渡未做（D4 剩余项）。
