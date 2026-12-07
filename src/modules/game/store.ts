@@ -45,6 +45,9 @@ function extractGameSettings(state: GameStateStorage | null): GameSettings {
       bgmEnabled: gs.bgmEnabled ?? DEFAULT_GAME_SETTINGS.bgmEnabled,
       autoSave: gs.autoSave ?? DEFAULT_GAME_SETTINGS.autoSave,
       difficulty: gs.difficulty ?? DEFAULT_GAME_SETTINGS.difficulty,
+      // 3D 化改造 D0：渲染档位逐字段兜底，旧存档缺字段时落回默认档而不是丢失
+      renderMode: gs.renderMode ?? DEFAULT_GAME_SETTINGS.renderMode,
+      renderQuality: gs.renderQuality ?? DEFAULT_GAME_SETTINGS.renderQuality,
     };
   }
 
