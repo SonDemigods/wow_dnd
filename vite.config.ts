@@ -72,6 +72,25 @@ export default defineConfig({
   },
 
   /**
+   * 依赖预打包（dev）
+   *
+   * 3D 层整条链是懒加载的（GameMain / CombatPopup 用 `defineAsyncComponent` 挂场景组件），
+   * 因此 three 与 TresJS 不在静态入口图上，Vite 的依赖扫描器扫不到它们。等到浏览器真的
+   * 请求 3D chunk 时才发现新依赖并触发二次预打包，此时对 `deps/@tresjs_core.js` 的在途
+   * 请求直接返回 **504 Outdated Optimize Dep**，`defineAsyncComponent` 落到 errorComponent
+   * → 界面显示「加载失败」。写进 include 让它们首帧就预打包好，同时覆盖 GLTF/DRACO
+   * 两个运行时动态 import（useModelLoader 里走 `import('three/examples/jsm/...')`）。
+   */
+  optimizeDeps: {
+    include: [
+      'three',
+      '@tresjs/core',
+      'three/examples/jsm/loaders/GLTFLoader.js',
+      'three/examples/jsm/loaders/DRACOLoader.js',
+    ],
+  },
+
+  /**
    * 构建配置
    *
    * P3-142：新增 manualChunks 分包策略，将第三方依赖拆分为独立 vendor chunk，
@@ -96,9 +115,9 @@ export default defineConfig({
           'vendor-iconify': ['@iconify/vue'],
           // Tone.js：配合 P3-141 动态导入，独立 chunk 避免与其他 vendor 混合
           'vendor-tone': ['tone'],
-          // 3D 化改造 D0：three + TresJS 体积最大（约 600KB 级别），必须独立 chunk，
+          // 3D 化改造 D0：three + TresJS 体积最大（806KB / gzip 211KB），必须独立 chunk，
           // 且只在渲染档位命中 3D 时被懒加载（GameMain 用 defineAsyncComponent 挂载场景组件）
-          'vendor-three': ['three', '@tresjs/core', '@tresjs/cientos'],
+          'vendor-three': ['three', '@tresjs/core'],
         },
       },
     },
