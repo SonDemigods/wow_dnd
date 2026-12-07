@@ -35,9 +35,16 @@
       </div>
 
       <!-- 战斗区域：敌人 + 玩家 -->
-      <div class="combat-arena">
+      <div class="combat-arena" :class="{ 'is-3d': combatIn3D }">
+        <!-- 3D 档：敌人网格 / VS 分隔 / 玩家头像三块演出层交给 TresJS 舞台，点热区即选目标 -->
+        <CombatStage3D
+          v-if="combatIn3D"
+          class="combat-stage-slot"
+          :target-enemy-id="combatStore.targetEnemyId"
+          @select-enemy="selectTarget"
+        />
         <!-- 敌人区域（3×2 网格，程序区分前后排） -->
-        <div class="enemy-grid">
+        <div v-else class="enemy-grid">
           <div v-for="row in (['back', 'front'] as const)" :key="row" class="enemy-row">
             <div
               v-for="col in 3"
@@ -104,13 +111,13 @@
           </div>
         </div>
 
-        <!-- VS 分隔 -->
-        <div ref="vsDividerRef" class="vs-divider" :class="{ 'flash': vsFlash }"><BaseIcon :name="COMMON_ICONS.crossedSwords" gradient="physical" :size="20" /></div>
+        <!-- VS 分隔（3D 档由舞台的两军对峙构图承担，不再放分隔线） -->
+        <div v-if="!combatIn3D" ref="vsDividerRef" class="vs-divider" :class="{ 'flash': vsFlash }"><BaseIcon :name="COMMON_ICONS.crossedSwords" gradient="physical" :size="20" /></div>
 
-        <!-- 玩家区域 -->
+        <!-- 玩家区域：3D 档只留状态条与宠物指令（头像 / 名字 / 飘字交给舞台的 billboard） -->
         <div class="combatant player-side" :class="{ 'shake': playerShake, 'crit-shake': playerCritShake, 'dodge-blink': playerDodgeBlink }">
-          <div class="combatant-avatar"><BaseIcon :name="playerIcon" :size="28" /></div>
-          <div class="combatant-info">
+          <div v-if="!combatIn3D" class="combatant-avatar"><BaseIcon :name="playerIcon" :size="28" /></div>
+          <div v-if="!combatIn3D" class="combatant-info">
             <div class="combatant-name">{{ playerName }}</div>
             <div class="combatant-level">Lv.{{ playerLevel }}</div>
           </div>
@@ -162,8 +169,8 @@
               </div>
             </template>
           </div>
-          <!-- 浮动伤害数字 -->
-          <div v-show="playerFloating" :class="['floating-damage', playerFloating?.type || '']">
+          <!-- 浮动伤害数字（3D 档由舞台的 billboard 飘字承担，避免同一条伤害飘两次） -->
+          <div v-show="playerFloating && !combatIn3D" :class="['floating-damage', playerFloating?.type || '']">
             {{ playerFloating?.text || '' }}
           </div>
         </div>
@@ -348,7 +355,7 @@
  * @description 回合制战斗界面，支持普通攻击、技能释放、物品使用和逃跑等行动，包含回合日志、伤害浮动数字和战斗结果展示
  */
 
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent } from 'vue';
 import { errorHandler } from '@/services/ErrorHandler';
 import { useToast } from '@/composables/useToast';
 import { useCombatStore } from '@/modules/combat';
@@ -378,10 +385,30 @@ import PetSummonPopup from '@/components/popup/PetSummonPopup.vue';
 import { animateResultPopup } from '@/modules/animation';
 // QA-5 阶段四：抽离的 4 个 composable（通过 combat 模块公共入口导入，符合 ARCH-4 规范）
 import { useCombatSpeed, useCombatAutoClose, useBossIntroOverlay, useCombatAnimations } from '@/modules/combat';
+// 3D 化改造 D2：只取档位决策，直接从组合式文件导入 —— 走 components/three 桶文件会把
+// three + TresJS 静态拉进本弹窗 chunk，懒加载就失去意义
+import { useRenderMode } from '@/components/three/composables/useRenderMode';
+
+/** 3D 战斗舞台按需懒加载：three + TresJS 约 600KB，只在 3D 档进网络 */
+const CombatStage3D = defineAsyncComponent({
+  loader: () => import('@/components/three/CombatStage3D.vue'),
+  delay: 200,
+  timeout: 20000,
+});
 
 const emit = defineEmits<{
   (e: 'close', result?: CombatResult): void;
 }>();
+
+/**
+ * 3D 化改造 D2：战斗舞台的渲染档位
+ *
+ * 与 GameMain 同一判据（档位为 3D 且设备真能建出 WebGL2 上下文）。3D 档只替换
+ * **演出层**（敌人网格 / VS 分隔 / 玩家头像）为 TresJS 舞台，资源条、宠物指令、
+ * 战斗日志、技能栏等操作面板一律保留 DOM，两条档位共用同一套 Store 与结算路径。
+ */
+const render = useRenderMode();
+const combatIn3D = computed(() => render.is3D.value && render.webgl2Supported.value);
 
 /** 组件是否已卸载，防止异步回调在卸载后修改状态触发 Vue DOM 错误 */
 const isUnmounted = ref(false);
@@ -1315,6 +1342,26 @@ onUnmounted(() => {
   align-items: stretch;
   padding: 16px;
   gap: @spacing-xl;
+}
+
+/* 3D 档：舞台独占上方演出区，玩家状态条压到舞台下方成一条横排 */
+.combat-arena.is-3d {
+  flex-direction: column;
+  gap: @spacing-lg;
+  padding: 12px;
+
+  .combatant.player-side {
+    flex: none;
+    padding: 10px 12px;
+    gap: @spacing-sm;
+  }
+}
+
+.combat-stage-slot {
+  flex: none;
+  height: 260px;
+  border: 1px solid @color-dark-line;
+  border-radius: @radius-xl;
 }
 
 .combatant {
