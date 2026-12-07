@@ -152,3 +152,29 @@ src/components/three/
 **兼容性**：不改存档、不改业务 Store 语义、不动数据表；删除红线——D4 前不得移除任何 2D 组件与样式；`package.json` 仅新增渲染依赖三项。
 
 > 与《IP 联机方案》的关系：3D 战斗舞台的数据源以"投影接口"实现，天然兼容联机的 `mirrorStore` 只读镜像（其风险表"CombatPopup 深绑本机 store"一条同样受益），两份设计可并行推进，接口对齐点仅在 `CombatStage3D` 数据源协议。
+
+---
+
+## 八、落地口径（实现期对设计稿的偏离）
+
+实现过程中相对本稿 §3 有 8 处口径调整，均为**降低风险或去除人工依赖**，不改变验收标准。逐条记录如下，后续接手者以本节为准。
+
+| 编号 | 设计稿原口径 | 落地口径 | 理由 |
+|---|---|---|---|
+| LQ-1 | §3.1 下载 Quaternius / Kenney 的 `.glb` 低模 | **程序化低模**：`parts.ts` 用 three 基元（box/sphere/capsule/cone/…）按 33 个 `BodyArchetype` 在代码里拼装人形、四足、史莱姆、龙、恶魔、宝箱、篝火等 | 本仓库无人工美术验收环节，混拼两套 CC0 系列必然风格割裂；配方是纯数据可单测、包体 0MB、改数值即改外观。`ModelEntry.path` 字段保留，未来替换 glb 只需填 `path` 走 GLTFLoader 分支，调用方零改动 |
+| LQ-2 | §3.1 校验闸断言"登记路径文件 `fs.existsSync` 存在" | 改为断言**配方非空 + 全量 id 有登记或显式回退 + 部件形状/尺寸合法**（`inspectModelRegistry`，调用点包 `import.meta.env.DEV`） | 没有磁盘文件可校验；等价强度落在"每个 id 都能解析出可渲染部件树"上，且能在 CI 发现配置漂移 |
+| LQ-3 | §3.2 用 cientos `OrbitControls` | **自建 30 行球坐标轨道相机**（`useSceneCamera`：`clampPose`/`poseToEye`/`orbitBy`/`stepZoom`/`panBy` 全纯函数） | 少一个三方运行时依赖；纯函数可单测（俯仰夹 30°~70° 复刻原 2:1 等距观感）；阻尼与跟随系数可逐项调 |
+| LQ-4 | §3.3 血条/飘字用 cientos `Html` 挂世界坐标 | **自建 DOM 覆盖层**：装配层每帧把单位世界坐标 `project(camera)` 成容器像素，DOM 标签按 `transform` 定位 | 不引 cientos 运行时；投影结果是普通数据，可断言；标签样式与既有 HTML 面板同源 |
+| LQ-5 | 点击格子的门禁与联机分支留在 `ExplorationView.vue` | 抽 `src/composables/useExplorationMove.ts` 作为**唯一移动入口**，2D/3D 共用 | 直接支撑验收标准 1"两档跑同一剧本逐字节一致"——两条路径不可能各自漂移出第二套封印判定与联机分支 |
+| LQ-6 | 战斗事件键 = 站位键（隐含假设） | 新增 `stageCommandKeys(unit)` 别名集合：敌方认 `enemy:<名字>`/`enemy:<实例id>`/裸 id，宠物认 `pet`/`pet:<名字>`/`pet:pet` | 实测发现 `COMBAT_DEAL_DAMAGE` 多数发射点**只带 targetName 不带 enemyId**，而站位键来自先攻序的实例 id；不对齐则敌人与宠物的出手/受击动画永远匹配不上 |
+| LQ-7 | §3.5 "WebGL2 → `high\|low\|off` 三档" | 拆成两个正交设置：`renderMode`(`auto/2d/3d`) + `renderQuality`(`high/medium/low`)；能力探测**只认 WebGL2**（three r163 起弃 WebGL1），`auto` 按能力落档、强制 3D 而设备不支持时落回 2D | 画质与能力是两件事，合并成三档会让"弱机但支持 WebGL2"无档可選；设置项进系统弹窗"画面渲染"区块 |
+| LQ-8 | 画质档 dpr 在 `@ready` 里 `renderer.setPixelRatio` | 走 `TresCanvas :dpr` prop 声明式设置 | `TresContext.renderer` 是 `UseRendererManagerReturn` 而非 renderer 实例，手写 `setPixelRatio` 既类型不符也易与 TresJS 自身的尺寸同步打架 |
+
+**混合渲染的落地边界**（§3.3"DOM 面板保持 HTML 覆盖"的具体切分）：3D 档下 `CombatPopup` 只把**敌人 3×2 网格、VS 分隔、玩家头像/名字/飘字**三块演出层交给 `CombatStage3D`；资源条、职业资源条、宠物血条与指令面板、战斗日志、技能栏、物品栏一律保留既有 DOM。因此战斗的操作语义在两档下完全相同。
+
+**尚未验证 / 遗留**：
+
+1. 3D 表现尚未在真实浏览器人工验收（jsdom 无 WebGL，渲染断言按设计稿不进 CI）——D1/D2 的"表现完整"验收标准待人工清单执行。
+2. 联机镜像的战斗舞台适配器未写（`CombatStageSnapshot` 接缝已留，本机路径已按该形状适配）。
+3. `ModelViewer.vue` 已可用但尚未接入角色面板与三类图鉴（D3 剩余项）。
+4. 移动端触控与加载过渡未做（D4 剩余项）。
