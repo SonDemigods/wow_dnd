@@ -536,12 +536,12 @@ function onLeave(): void {
 .net-label {
   min-width: 76px;
   color: @text-primary;
-  font-size: @font-small;
+  font-size: @font-sm;
 }
 
 .net-check {
   cursor: pointer;
-  font-size: @font-small;
+  font-size: @font-sm;
   color: @text-primary;
 
   input {
@@ -573,20 +573,20 @@ function onLeave(): void {
 
 .net-section-title {
   margin: 0;
-  font-size: @font-small;
+  font-size: @font-sm;
   color: @accent-color;
 }
 
 .net-hint {
   margin: 0;
-  font-size: @font-small;
+  font-size: @font-sm;
   color: @text-primary;
   opacity: 0.7;
 }
 
 .net-note {
   margin: 0;
-  font-size: @font-small;
+  font-size: @font-sm;
   opacity: 0.6;
 }
 
@@ -599,7 +599,7 @@ function onLeave(): void {
   background: @primary-bg;
   color: @text-primary;
   font-family: monospace;
-  font-size: @font-tiny;
+  font-size: @font-2xs;
   resize: vertical;
 }
 
@@ -612,7 +612,7 @@ function onLeave(): void {
   border-radius: 3px;
   background: @primary-bg;
   border: @border-card;
-  font-size: @font-tiny;
+  font-size: @font-2xs;
   color: @text-primary;
 
   &.state-connected {
@@ -638,7 +638,7 @@ function onLeave(): void {
   display: flex;
   align-items: center;
   gap: @spacing-xs;
-  font-size: @font-small;
+  font-size: @font-sm;
   color: @text-primary;
 }
 
@@ -667,7 +667,7 @@ function onLeave(): void {
 
 .net-member-sub,
 .net-member-latency {
-  font-size: @font-tiny;
+  font-size: @font-2xs;
   opacity: 0.7;
 }
 
@@ -675,7 +675,7 @@ function onLeave(): void {
   padding: 0 4px;
   border-radius: 3px;
   border: @border-card;
-  font-size: @font-tiny;
+  font-size: @font-2xs;
   color: @accent-color;
 }
 
@@ -704,7 +704,7 @@ function onLeave(): void {
   list-style: none;
   .flex-col();
   gap: 2px;
-  font-size: @font-small;
+  font-size: @font-sm;
   color: @text-primary;
 }
 
@@ -721,6 +721,6 @@ function onLeave(): void {
   border: 1px solid @danger-color;
   border-radius: 4px;
   color: @danger-color;
-  font-size: @font-small;
+  font-size: @font-sm;
 }
 </style>

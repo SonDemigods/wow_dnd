@@ -168,7 +168,7 @@ watch(
 .gm-empty {
   padding: @spacing-lg;
   text-align: center;
-  font-size: @font-small;
+  font-size: @font-sm;
   color: @text-primary;
   opacity: 0.7;
 }
@@ -190,7 +190,7 @@ watch(
   border: @border-card;
   border-radius: 3px;
   background: @primary-bg;
-  font-size: @font-tiny;
+  font-size: @font-2xs;
   color: @text-primary;
 }
 
@@ -219,7 +219,7 @@ watch(
   border-radius: 2px;
   background: @primary-bg;
   color: @text-primary;
-  font-size: @font-tiny;
+  font-size: @font-2xs;
 }
 
 .gm-cell-void {
@@ -268,7 +268,7 @@ watch(
 
 .gm-hint {
   margin: 0;
-  font-size: @font-small;
+  font-size: @font-sm;
   color: @text-primary;
   opacity: 0.7;
 }
@@ -284,7 +284,7 @@ watch(
 
 .gm-title {
   margin: 0;
-  font-size: @font-small;
+  font-size: @font-sm;
   color: @accent-color;
 }
 
@@ -296,7 +296,7 @@ watch(
   gap: 2px;
   max-height: 160px;
   overflow-y: auto;
-  font-size: @font-small;
+  font-size: @font-sm;
   color: @text-primary;
 }
 
@@ -311,6 +311,6 @@ watch(
 .gm-error {
   margin-left: @spacing-xs;
   color: @danger-color;
-  font-size: @font-tiny;
+  font-size: @font-2xs;
 }
 </style>

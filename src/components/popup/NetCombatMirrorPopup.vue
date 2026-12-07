@@ -413,7 +413,7 @@ watch(
 
 .rm-title {
   margin: 0;
-  font-size: @font-small;
+  font-size: @font-sm;
   color: @accent-color;
 }
 
@@ -453,7 +453,7 @@ watch(
   display: flex;
   align-items: center;
   gap: @spacing-xs;
-  font-size: @font-small;
+  font-size: @font-sm;
   color: @text-primary;
 }
 
@@ -465,7 +465,7 @@ watch(
   padding: 0 4px;
   border-radius: 3px;
   border: @border-card;
-  font-size: @font-tiny;
+  font-size: @font-2xs;
   color: @accent-color;
 }
 
@@ -504,7 +504,7 @@ watch(
   position: absolute;
   inset: 0;
   .flex-center();
-  font-size: @font-tiny;
+  font-size: @font-2xs;
   color: @text-primary;
 }
 
@@ -525,7 +525,7 @@ watch(
 
 .rm-wait {
   margin: 0;
-  font-size: @font-small;
+  font-size: @font-sm;
   opacity: 0.7;
 }
 
@@ -539,14 +539,14 @@ watch(
 
 .rm-settle-line {
   margin: 0;
-  font-size: @font-small;
+  font-size: @font-sm;
   color: @text-primary;
 }
 
 .rm-logs {
   max-height: 180px;
   overflow-y: auto;
-  font-size: @font-small;
+  font-size: @font-sm;
   color: @text-primary;
 }
 
@@ -569,7 +569,7 @@ watch(
 
 .rm-log-turn {
   margin-right: @spacing-xs;
-  font-size: @font-tiny;
+  font-size: @font-2xs;
   opacity: 0.5;
 }
 
@@ -579,6 +579,6 @@ watch(
   border: 1px solid @danger-color;
   border-radius: 4px;
   color: @danger-color;
-  font-size: @font-small;
+  font-size: @font-sm;
 }
 </style>
