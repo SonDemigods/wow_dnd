@@ -70,12 +70,20 @@ export function useCombatUiHelpers() {
     return Math.max(0, Math.min(100, (e.hp / e.maxHp) * 100));
   }
 
-  function getEnemiesInSlot(row: 'front' | 'back', col: number) {
+  /**
+   * 取某一排（前排 / 后排）的敌人，按列号稳定排序
+   *
+   * 2D 档布局改造：原来是"固定 3×2 六格 + 逐列查询 + 空位画占位卡"，两个敌人时
+   * 画面里一半是灰掉的空位，真正有信息的卡片被挤到一角。改成一排一个容器、
+   * 一排里 N 个敌人 N 张卡，空排整排不渲染，位置语义（前/后排）仍由 `enemyPositions` 决定。
+   */
+  function getEnemiesInRow(row: 'front' | 'back') {
     const positions = combatStore.enemyPositions;
-    return combatStore.enemies.filter(e => {
-      const pos = positions[e.id];
-      return pos && pos.row === row && pos.col === col;
-    });
+    return combatStore.enemies
+      .map(enemy => ({ enemy, pos: positions[enemy.id] }))
+      .filter(item => item.pos && item.pos.row === row)
+      .sort((a, b) => (a.pos?.col ?? 0) - (b.pos?.col ?? 0))
+      .map(item => item.enemy);
   }
 
   function getEnemyEffects(enemyId: string) {
@@ -141,7 +149,7 @@ export function useCombatUiHelpers() {
 
   return {
     getSkillCostText, canCastSkill, getHpPercent,
-    getEnemiesInSlot, getEnemyEffects, getEnemyEffectCount,
+    getEnemiesInRow, getEnemyEffects, getEnemyEffectCount,
     buildItemDescription, getSkillEffectText, getTargetTypeText,
     getDamageTypeClass, getDamageTypeIcon,
     isBuffEffect, isDebuffEffect, formatEffectValue, getEffectIcon,

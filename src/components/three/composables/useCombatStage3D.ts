@@ -16,8 +16,19 @@ import * as THREE from 'three';
 import { useCombatStore } from '@/modules/combat';
 import { useCharacterStore } from '@/modules/character';
 import { useGameStore } from '@/modules/game';
-import { planStageUnits, stageCameraTarget, stageCommandKeys, type CombatStageSnapshot, type StageUnit } from './useCombatStage';
+import { ResourceSystemFactory, RESOURCE_TYPE_NAMES, getResourceTypeName } from '@/modules/combat/resources';
+import {
+  planStageUnits,
+  planStageFraming,
+  stageCommandKeys,
+  type CombatStageSnapshot,
+  type StageBar,
+  type StageResource,
+  type StageUnit,
+} from './useCombatStage';
 import { useEventAnimDirector, type AnimCommand } from './useEventAnimDirector';
+import { planStageEffects, type StageAnchor, type StageEffect } from './stageEffects';
+import { createCombatEffect, applyCombatEffect, type CombatEffectHandle } from '../primitives/combatEffects';
 import { qualityPreset, type QualityPreset } from '../registry/stylePresets';
 import { deltaToMs } from '../loopDelta';
 import type { ModelEntry } from '../registry/model-types';
@@ -42,6 +53,8 @@ export interface StageUnitView {
   selectable: boolean;
   /** 飘字（伤害 / 治疗 / 闪避 / 免疫），无则 null */
   float: { text: string; tone: 'damage' | 'heal' | 'crit' | 'miss' | 'info' } | null;
+  /** 头顶资源条（生命 + 至多一条主资源），由 `planUnitBars` 投影 */
+  bars: StageBar[];
   /** 可接收的动画指令键（由单位键 / 阵营 / 名字推导，见 `stageCommandKeys`） */
   commandKeys: string[];
   /** 屏幕投影位置（血条 / 名字标签用），未投影时为 null */
@@ -67,6 +80,8 @@ export interface CombatStage3DHandle {
   onLoop: (deltaSeconds: number, width: number, height: number) => void;
   /** Boss 阶段横幅（覆盖层用） */
   stageBanner: ComputedRef<AnimCommand | null>;
+  /** 舞台特效节点（挂进 Canvas；随指令生成、到期自动释放） */
+  effectNodes: ShallowRef<THREE.Group[]>;
 }
 
 /** 容器 ref（避免从 vue 再拉一个 Ref 类型别名） */
@@ -93,17 +108,20 @@ export function floaterOfPayload(
 }
 
 /**
- * 相机站位：放在 **+Z** 侧看向原点 —— 此时世界 +X 落在屏幕右侧，
- * `ALLY_X = -3.4` 才真的显示在左、`ENEMY_X = +3.4` 在右（真机验收第一轮放在 -Z 侧，
- * 左右整体反了）。模型朝向由 `FACING_RIGHT/LEFT` 绕 Y 决定，与相机在哪侧无关，
- * 翻相机不影响"我方朝右、敌方朝左"的对峙关系。
+ * 相机放在 **+Z** 侧看向原点 —— 此时世界 +X 落在屏幕右侧，我方才真的显示在左
+ * （真机验收第一轮放在 -Z 侧，左右整体反了）。具体距离与俯角不再写死，
+ * 由 `planStageFraming` 按"最外侧单位 + 最高模型头顶标签"反解，人物才会撑满画面。
  */
-const STAGE_CAMERA_Z = 11.5;
-const STAGE_CAMERA_Y = 4.6;
 
 /** 每类动作的位移幅度（世界单位）：出手前冲、受击后仰 */
 const LUNGE_DISTANCE = 0.9;
 const SHAKE_DISTANCE = 0.28;
+/** 震屏幅度（世界单位）：3D 档的主力反馈交给三维特效，抖动只当配角，大了就晕 */
+const CAMERA_SHAKE = 0.08;
+/** 同屏特效上限（超出回收最老的一件，防事件风暴把场景撑爆） */
+const MAX_EFFECTS = 26;
+/** 模型缺省身高（登记条目缺 height 时兜底，避免取景算出 0 高） */
+const DEFAULT_MODEL_HEIGHT = 1.7;
 
 /** 装配 3D 战斗舞台 */
 export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStage3DHandle {
@@ -116,6 +134,35 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
   const preset = computed(() => qualityPreset(gameStore.gameSettings?.renderQuality));
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120);
   const views = shallowRef<StageUnitView[]>([]);
+
+  /**
+   * 玩家头顶的那一条主资源（法力或职业专属主资源）
+   *
+   * 只给一条：头顶是模型的延伸而不是第二块面板，完整资源面板仍在 2D 侧栏。
+   * 取舍口径与 CombatPopup 的 `showManaBar` 一致 —— 有替代法力的职业资源系统时取
+   * 职业主资源（怒气 / 能量 / 集中值…；连击点、灵魂碎片这类**副资源不占位**），
+   * 否则取法力。名字走 `RESOURCE_TYPE_NAMES` 单源，不在 3D 层另立一张中文表。
+   */
+  const playerResources = computed<StageResource[]>(() => {
+    const classId = characterStore.classId;
+    const systems = combatStore.resourceSystems ?? [];
+    if (!ResourceSystemFactory.replacesMana(classId)) {
+      const maxMana = characterStore.maxMana ?? 0;
+      if (maxMana > 0) {
+        return [{ type: 'mana', label: RESOURCE_TYPE_NAMES.mana, current: characterStore.mana ?? 0, max: maxMana }];
+      }
+    }
+    const primary = systems.find(system => !system.isSecondary) ?? systems[0];
+    if (!primary || !(primary.maxValue > 0)) return [];
+    return [
+      {
+        type: primary.type,
+        label: getResourceTypeName(primary.type) ?? '资源',
+        current: primary.currentValue,
+        max: primary.maxValue,
+      },
+    ];
+  });
 
   /** 本机战斗 → 舞台快照（联机镜像走同一形状的另一个适配器） */
   const snapshot = computed<CombatStageSnapshot>(() => {
@@ -131,6 +178,7 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
         raceId: data?.raceId,
         classId: data?.classId,
         alive: (data?.hp ?? 0) > 0,
+        resources: playerResources.value,
       },
       pet: pet
         ? { petId: pet.petId, name: pet.name, hp: pet.hp, maxHp: pet.maxHp || 1, alive: pet.hp > 0 }
@@ -163,10 +211,15 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
   let stopLeft = 0;
   /** 舞台累计时长（驱动待机呼吸，避免所有模型同相位） */
   let elapsedTotal = 0;
+  /** 正在播放的三维特效（指令驱动，到期释放材质） */
+  const effectItems: Array<{ effect: StageEffect; handle: CombatEffectHandle }> = [];
+  const effectNodes = shallowRef<THREE.Group[]>([]);
+  let effectSeq = 0;
 
-  function baseViews(): StageUnitView[] {
+  /** 站位单位 → 模板视图（`units` 由调用方给出，避免同帧内重复投影） */
+  function viewsOf(units: StageUnit[]): StageUnitView[] {
     const targetId = options.targetEnemyId?.() ?? null;
-    return planStageUnits(snapshot.value).map((unit: StageUnit) => ({
+    return units.map((unit: StageUnit) => ({
       unitId: unit.unitId,
       entry: unit.entry,
       position: [unit.position[0], unit.position[1], unit.position[2]],
@@ -179,9 +232,72 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
       targeted: unit.side === 'enemy' && unit.unitId === targetId && unit.alive,
       selectable: unit.side === 'enemy' && unit.alive,
       float: null,
+      bars: unit.bars,
       commandKeys: stageCommandKeys(unit),
       screen: null,
     }));
+  }
+
+  function baseViews(): StageUnitView[] {
+    return viewsOf(planStageUnits(snapshot.value));
+  }
+
+  /** 指令键 → 特效锚点索引（一个单位的所有别名键都指向同一个锚点） */
+  function anchorIndex(list: StageUnitView[]): Map<string, StageAnchor> {
+    const index = new Map<string, StageAnchor>();
+    for (const view of list) {
+      const anchor: StageAnchor = {
+        x: view.position[0],
+        y: 0,
+        z: view.position[2],
+        height: view.entry?.recipe?.height ?? DEFAULT_MODEL_HEIGHT,
+      };
+      for (const key of view.commandKeys) {
+        if (!index.has(key)) index.set(key, anchor);
+      }
+    }
+    return index;
+  }
+
+  /** 把一批指令变成舞台特效（起点取出手方、终点取对面受击方，见 `planStageEffects`） */
+  function spawnEffects(commands: readonly AnimCommand[], list: StageUnitView[]): void {
+    if (!commands.length || !list.length) return;
+    const index = anchorIndex(list);
+    const planned = planStageEffects(
+      commands.map(command => ({
+        targetId: command.targetId,
+        action: command.action,
+        payload: command.payload
+          ? { damageType: command.payload.damageType, amount: command.payload.amount }
+          : undefined,
+      })),
+      targetId => index.get(targetId) ?? null,
+      () => (effectSeq += 1),
+    );
+    for (const effect of planned) {
+      effectItems.push({ effect, handle: createCombatEffect(effect) });
+    }
+    // 事件风暴保险：超出上限先回收最老的一件
+    while (effectItems.length > MAX_EFFECTS) {
+      effectItems.shift()?.handle.dispose();
+    }
+  }
+
+  /** 推进并回收特效（顿帧期间也不冻结特效，否则法术会僵在半空） */
+  function tickEffects(dt: number): void {
+    if (!effectItems.length) return;
+    for (let i = effectItems.length - 1; i >= 0; i -= 1) {
+      const item = effectItems[i];
+      if (!item) continue;
+      item.effect.elapsed += dt;
+      if (!(item.effect.elapsed < item.effect.duration)) {
+        item.handle.dispose();
+        effectItems.splice(i, 1);
+        continue;
+      }
+      applyCombatEffect(item.handle, item.effect);
+    }
+    effectNodes.value = effectItems.map(item => item.handle.group);
   }
 
   // 战斗状态变化时重建站位（先攻序、血量、召唤物增减都走这里）
@@ -200,9 +316,13 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
     { immediate: true },
   );
 
-  /** 把导演指令派发到对应单位的动画状态 */
-  function consumeCommands(): void {
-    for (const command of director.next()) {
+  /** 把导演指令派发到对应单位的动画状态，并据此生成三维特效 */
+  function consumeCommands(list: StageUnitView[]): void {
+    const commands = director.next();
+    if (!commands.length) return;
+    // 特效先按"出手 + 受击成对"的整批指令规划，单独派发就找不到飞行物的对侧终点
+    spawnEffects(commands, list);
+    for (const command of commands) {
       // 胜负指令不再在这里另开一条 DOM 横幅：战斗结果文案由 CombatPopup 既有的
       // .result-overlay 结算面板单一来源承担（真机实测本层横幅从未显示），
       // 指令本身照常进入 playing，留给舞台做胜利/败北动作
@@ -253,7 +373,9 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
 
   function onLoop(deltaSeconds: number, width: number, height: number): void {
     const dt = deltaToMs(deltaSeconds);
-    consumeCommands();
+    const units = planStageUnits(snapshot.value);
+    const frame = viewsOf(units);
+    consumeCommands(frame);
 
     if (stopLeft > 0) {
       // 顿帧：冻结动画推进但继续渲染，做出"卡一帧"的打击感
@@ -278,20 +400,23 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
       camera.updateProjectionMatrix();
     }
 
-    const current = baseViews();
-    const target = stageCameraTarget(planStageUnits(snapshot.value));
-    const shake = shakeLeft > 0 ? (Math.random() - 0.5) * 0.22 : 0;
+    // 取景按当前全场单位反解：单位增减 / 站位摊开时自动拉远拉近，人物不再固定小成一撮
+    const framing = planStageFraming(units, camera.fov, camera.aspect);
+    const shake = shakeLeft > 0 ? (Math.random() - 0.5) * CAMERA_SHAKE : 0;
     if (shakeLeft > 0) shakeLeft -= dt;
-    camera.position.set(target[0] + shake, STAGE_CAMERA_Y + shake, STAGE_CAMERA_Z);
-    camera.lookAt(target[0], target[1], target[2]);
+    camera.position.set(framing.position[0] + shake, framing.position[1] + shake, framing.position[2]);
+    camera.lookAt(framing.lookAt[0], framing.lookAt[1], framing.lookAt[2]);
 
-    views.value = current.map(view => {
+    tickEffects(dt);
+
+    views.value = frame.map(view => {
       const [dx, dz] = offsetOf(view);
       const x = view.position[0] + dx;
       const z = view.position[2] + dz;
       // 待机呼吸：让静止的模型也有微起伏，避免"纸片立牌"感（按单位键错相位）
       const idle = Math.sin(elapsedTotal / 420 + view.unitId.length) * 0.02;
-      projected.set(x, view.entry.recipe.height * 1.05 + idle, z).project(camera);
+      const height = view.entry?.recipe?.height ?? DEFAULT_MODEL_HEIGHT;
+      projected.set(x, height * 1.05 + idle, z).project(camera);
       const host = hostRef.value;
       const screen = host && Number.isFinite(projected.x)
         ? {
@@ -308,6 +433,8 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
   onScopeDispose(() => {
     playing.clear();
     floaters.clear();
+    while (effectItems.length) effectItems.pop()?.handle.dispose();
+    effectNodes.value = [];
     director.reset();
     camera.dispose();
   });
@@ -319,5 +446,6 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
     hostRef,
     onLoop,
     stageBanner: director.stageBanner,
+    effectNodes,
   };
 }

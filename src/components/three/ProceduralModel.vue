@@ -32,29 +32,46 @@ const props = defineProps<{
 }>();
 
 const object = shallowRef<THREE.Group | null>(null);
+/** 条目自带的基准缩放（复用节点时必须整体重设，累乘会在几百帧后把模型缩没） */
+let baseScale = 1;
+/** 阴影标记是否已经刷过（重复 traverse 只是浪费，没必要每帧走一遍模型树） */
+let shadowed = false;
 
-function sync(): void {
+/** 只在"换条目"时重建节点：acquire 是 clone(true)，每帧调一次就是每帧深拷一棵模型树 */
+function rebuild(): void {
+  object.value?.removeFromParent();
+  shadowed = false;
   if (!props.entry) {
-    object.value?.removeFromParent();
     object.value = null;
     return;
   }
   const group = getSharedModelLoader().acquire(props.entry);
+  baseScale = props.entry.scale ?? 1;
+  object.value = group;
+  applyTransform();
+}
+
+/** 位置 / 朝向 / 缩放 / 阴影：战斗动画每帧都在变，这里必须便宜到可以直接调 */
+function applyTransform(): void {
+  const group = object.value;
+  if (!group) return;
   group.position.set(props.x ?? 0, props.y ?? 0, props.z ?? 0);
   group.rotation.y = props.rotationY ?? 0;
-  if (props.scale !== undefined && props.scale !== 1) group.scale.multiplyScalar(props.scale);
-  if (props.castShadow) {
+  group.scale.setScalar(baseScale * (props.scale ?? 1));
+  if (props.castShadow && !shadowed) {
     group.traverse(node => {
       const mesh = node as THREE.Mesh;
       if (mesh.isMesh && mesh.visible) mesh.castShadow = true;
     });
+    shadowed = true;
   }
-  object.value = group;
 }
 
+// 条目变化 → 重建；其余变换属性变化 → 原地改。战斗舞台每帧都推动画位移，
+// 两者混在一个 watch 里会让每次前冲 / 受击都重新深拷一棵模型树（实测掉帧主因）。
+watch(() => props.entry, rebuild, { immediate: true });
 watch(
-  () => [props.entry, props.x, props.y, props.z, props.rotationY, props.scale, props.castShadow] as const,
-  sync,
-  { immediate: true },
+  () => [props.x, props.y, props.z, props.rotationY, props.scale, props.castShadow] as const,
+  applyTransform,
 );
 </script>

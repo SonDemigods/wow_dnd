@@ -43,15 +43,19 @@
           :target-enemy-id="combatStore.targetEnemyId"
           @select-enemy="selectTarget"
         />
-        <!-- 敌人区域（3×2 网格，程序区分前后排） -->
+        <!-- 敌人区域：一排一个容器，一排 N 个敌人 N 张卡（空排整排不渲染）。
+             与 3D 档同一构图 —— 我方在左、敌方在右，左右关系见 .combat-arena 的 order -->
         <div v-else class="enemy-grid">
-          <div v-for="row in (['back', 'front'] as const)" :key="row" class="enemy-row">
+          <div
+            v-for="group in enemyRows"
+            :key="group.row"
+            :class="['enemy-row', `enemy-row-${group.row}`]"
+          >
             <div
-              v-for="col in 3"
-              :key="`${row}-${col}`"
+              v-for="e in group.enemies"
+              :key="e.id"
               class="enemy-slot"
             >
-              <template v-for="e in getEnemiesInSlot(row, col - 1)" :key="e.id">
                 <div
                   :class="['combatant', 'enemy-side', {
                     'shake': enemyShakes[e.id],
@@ -101,12 +105,6 @@
                     {{ enemyFloatings[e.id]?.text || '' }}
                   </div>
                 </div>
-              </template>
-              <!-- 空槽位占位符 -->
-              <div v-if="getEnemiesInSlot(row, col - 1).length === 0" class="combatant enemy-side enemy-empty">
-                <div class="empty-avatar">⬛</div>
-                <div class="empty-text">空位</div>
-              </div>
             </div>
           </div>
         </div>
@@ -592,11 +590,23 @@ const showManaBar = computed(() => !ResourceSystemFactory.replacesMana(character
 // P3-163：UI 辅助函数抽离到 useCombatUiHelpers composable
 const {
   getSkillCostText, canCastSkill, getHpPercent,
-  getEnemiesInSlot, getEnemyEffects, getEnemyEffectCount,
+  getEnemiesInRow, getEnemyEffects, getEnemyEffectCount,
   buildItemDescription, getSkillEffectText, getTargetTypeText,
   getDamageTypeClass, getDamageTypeIcon,
   isBuffEffect, formatEffectValue, getEffectIcon, getEffectTypeName,
 } = useCombatUiHelpers();
+
+/**
+ * 2D 档的敌人排布（后排在上、前排在下，与"我方在左、敌方在右"的对峙构图配套）
+ *
+ * 只有真的有敌人的排才出现在列表里：旧版固定渲染 3×2 六格并给空位画"空位"占位卡，
+ * 遭遇一两只怪时画面一半是灰卡，信息密度极低。
+ */
+const enemyRows = computed<Array<{ row: 'back' | 'front'; enemies: ReturnType<typeof getEnemiesInRow> }>>(() =>
+  (['back', 'front'] as const)
+    .map(row => ({ row, enemies: getEnemiesInRow(row) }))
+    .filter(group => group.enemies.length > 0),
+);
 
 /**
  * P20-024：敌人卡站位标签文案（前排 / 后排）。
@@ -1336,12 +1346,26 @@ onUnmounted(() => {
 .combat-title { font-size: @font-xl; font-weight: @font-weight-bold; color: @color-danger-accent; }
 .combat-turn { font-size: 13px; color: @color-dodge; }
 
-/* 战斗区域 */
+/* 战斗区域：与 3D 档同一构图 —— 我方在左、敌方在右
+ * （DOM 顺序仍是"演出层在前"，3D 档的舞台要占第一块，所以左右关系用 order 表达） */
 .combat-arena {
   display: flex;
   align-items: stretch;
   padding: 16px;
   gap: @spacing-xl;
+
+  .player-side {
+    order: 1;
+    flex: 0 0 260px;
+  }
+
+  .vs-divider {
+    order: 2;
+  }
+
+  .enemy-grid {
+    order: 3;
+  }
 }
 
 /* 3D 档：舞台独占上方演出区，玩家状态条压到舞台下方成一条横排 */
@@ -1359,7 +1383,9 @@ onUnmounted(() => {
 
 .combat-stage-slot {
   flex: none;
-  height: 260px;
+  /* 舞台要给足高度：人物大小由取景距离决定，但画面越扁人物相对越小 */
+  height: 300px;
+  min-height: 240px;
   border: 1px solid @color-dark-line;
   border-radius: @radius-xl;
 }
@@ -1386,57 +1412,34 @@ onUnmounted(() => {
   gap: @spacing-sm;
 }
 
+/* 一排一个容器：列数由该排实际敌人数量决定（旧的固定三列在两只怪时留两格空白），
+ * 后排在上、前排在下，读起来就是"敌方阵型" */
 .enemy-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: @spacing-sm;
 }
 
 /* 敌人槽位 */
 .enemy-slot {
-  min-height: 100px;
+  min-height: 96px;
   display: flex;
   align-items: stretch;
 }
 
 .enemy-slot .combatant {
   flex: 1;
-  min-width: 100px;
-  padding: @spacing-lg;
-  gap: @spacing-sm;
+  min-width: 96px;
+  /* 卡片收紧一档：敌人卡与玩家卡抢纵向空间是 2D 档布局的老毛病 */
+  padding: @spacing-md;
+  gap: @spacing-xs;
   cursor: pointer;
   transition: border-color 0.2s, box-shadow 0.2s, transform 0.1s;
 }
 
 .enemy-slot .combatant:hover {
   border-color: @damage-physical;
-}
-
-/* 空槽位占位符 */
-.enemy-slot .combatant.enemy-empty {
-  cursor: default;
-  opacity: @opacity-disabled;
-  border-style: dashed;
-  border-color: @white-18;
-  background: @white-03;
-  .flex-col-center();
-  justify-content: center;
-  gap: @spacing-xs;
-}
-
-.enemy-slot .combatant.enemy-empty:hover {
-  border-color: @white-18;
-}
-
-.enemy-slot .combatant.enemy-empty .empty-avatar {
-  font-size: @font-6xl;
-  opacity: @opacity-subtle;
-}
-
-.enemy-slot .combatant.enemy-empty .empty-text {
-  font-size: 13px;
-  opacity: @opacity-subtle;
-  color: rgba(255, 255, 255, 0.5);
 }
 
 /* 选中目标高亮 */

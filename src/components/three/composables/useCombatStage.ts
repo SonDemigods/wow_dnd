@@ -10,16 +10,64 @@
 import { resolveCharacterModel, resolveEnemyModel, resolveModel } from '../registry/ModelRegistry';
 import type { ModelEntry } from '../registry/model-types';
 
-/** 我方站位 X（横版对峙，我方在左） */
+/** 我方站位带的中心 X（横版对峙，我方在左） */
 export const ALLY_X = -3.4;
-/** 敌方站位 X（敌方在右） */
+/** 敌方站位带的中心 X（敌方在右） */
 export const ENEMY_X = 3.4;
-/** 同侧单位沿 Z 轴的间隔 */
-export const UNIT_SPACING = 2.2;
+/**
+ * 同侧单位沿**屏幕横向（世界 X）**的间距
+ *
+ * 旧口径把同侧单位沿 Z 轴（= 相机视轴方向）排开，于是多个单位在屏幕上叠成一列、
+ * 剪影完全重合（真机验收第 2 轮「人物太小且有重叠」的直接来源）。对峙构图里
+ * "一排"应该走屏幕横向，Z 只用来做很小的前后错落。
+ */
+export const SIDE_SPACING = 1.5;
+/** 同侧单位前后错开的深度（世界 Z），让相邻剪影不完全压在一起 */
+export const DEPTH_STAGGER = 0.55;
+/** 两军站位带之间至少保留的水平间隙（单位很多时靠收窄同侧间距来保证） */
+export const MIN_FRONT_GAP = 1.2;
 /** 单位朝向：面朝 +X（我方） */
 export const FACING_RIGHT = Math.PI / 2;
 /** 单位朝向：面朝 -X（敌方） */
 export const FACING_LEFT = -Math.PI / 2;
+/** 取景时的单位水平半径（比实际剪影宽一点，避免贴着画面边） */
+export const UNIT_HALF_WIDTH = 0.75;
+/** 头顶 billboard 标签需要的竖直余量（世界单位） */
+export const LABEL_HEADROOM = 1.15;
+/** 取景距离下限（再近就顶到模型，透视也失真） */
+export const MIN_FRAME_DISTANCE = 5.6;
+/** 取景距离上限（再远人物就小成一撮） */
+export const MAX_FRAME_DISTANCE = 15;
+/** 相机相对注视点抬高的比例（决定俯视角度） */
+export const CAMERA_ELEVATION_RATIO = 0.34;
+/** 取景余量系数（给受击位移、特效留呼吸空间） */
+export const FRAME_MARGIN = 1.16;
+
+/** 头顶资源条的一条（生命 / 法力 / 职业专属资源） */
+export interface StageBar {
+  /** v-for 稳定键 */
+  key: string;
+  /** 中文名（生命 / 法力 / 怒气…，来自 `RESOURCE_TYPE_NAMES` 单源） */
+  label: string;
+  /** 当前值（已净化为非负有限数） */
+  current: number;
+  /** 上限（已净化；非法时为 0，此时条按空条渲染） */
+  max: number;
+  /** 0~1 填充比例 */
+  percent: number;
+  /** 配色语义：生命 / 法力 / 职业资源 */
+  tone: 'hp' | 'mp' | 'resource';
+}
+
+/** 单条资源（由 Store 适配器给出，只带展示所需的三个数） */
+export interface StageResource {
+  /** 资源类型（`rage` / `energy` / `mana` …） */
+  type: string;
+  /** 中文名 */
+  label: string;
+  current: number;
+  max: number;
+}
 
 /** 舞台单位（渲染层拿到即可直接摆位） */
 export interface StageUnit {
@@ -43,6 +91,8 @@ export interface StageUnit {
   alive: boolean;
   /** 是否轮到它行动 */
   acting: boolean;
+  /** 头顶资源条（生命 + 至多一条主资源），由 `planUnitBars` 产出 */
+  bars: StageBar[];
 }
 
 /** 舞台输入单位（由 Store 适配器产出，不含模型与坐标） */
@@ -60,6 +110,8 @@ export interface StageUnitInput {
   alive: boolean;
   /** 穿戴摘要（仅角色需要，决定武器 / 盾 / 头盔挂件） */
   equipment?: StageEquipment;
+  /** 头顶资源条用的资源（仅我方角色给；敌方只有一条生命条） */
+  resources?: StageResource[];
 }
 
 /** 穿戴摘要（3D 只需要"有没有武器 / 盾 / 头盔"与稀有度档） */
@@ -85,6 +137,8 @@ export interface CombatStageSnapshot {
     classId?: string;
     alive?: boolean;
     equipment?: StageEquipment;
+    /** 法力 / 职业专属资源（怒气、能量…）；缺省只画生命条 */
+    resources?: StageResource[];
   };
   /** 敌方（含 Boss 召唤物与分裂体） */
   enemies: Array<{
@@ -153,6 +207,7 @@ export function planStageUnits(snapshot: CombatStageSnapshot): StageUnit[] {
     maxHp: snapshot.player?.maxHp ?? 1,
     alive: snapshot.player?.alive ?? true,
     equipment: snapshot.player?.equipment,
+    resources: snapshot.player?.resources,
   });
 
   const pet = snapshot.pet;
@@ -199,24 +254,142 @@ export function planStageUnits(snapshot: CombatStageSnapshot): StageUnit[] {
   const allies = inputs.filter(u => u.side === 'ally').sort((a, b) => orderIndex(order, a.unitId) - orderIndex(order, b.unitId));
   const enemies = inputs.filter(u => u.side === 'enemy').sort((a, b) => orderIndex(order, a.unitId) - orderIndex(order, b.unitId));
 
-  const place = (list: StageUnitInput[], side: 'ally' | 'enemy'): StageUnit[] =>
-    list.map((unit, index) => {
-      const offset = (index - (list.length - 1) / 2) * UNIT_SPACING;
+  /** 同侧间距：单位多到快要撞上对面那一侧时自动收窄，保证两军始终有对峙间隙 */
+  function sideSpacing(count: number): number {
+    if (count <= 1) return SIDE_SPACING;
+    const maxSpread = Math.abs(ENEMY_X - ALLY_X) - MIN_FRONT_GAP;
+    return Math.min(SIDE_SPACING, Math.max(0.6, maxSpread / (count - 1)));
+  }
+
+  /**
+   * 同侧站位：以站位带中心为轴沿**屏幕横向（世界 X）**摊开，Z 只做轻微前后错落
+   *
+   * 相机在 +Z 侧看原点，世界 X 才是屏幕左右、世界 Z 是进深。旧口径把同侧单位沿 Z
+   * 排开（`UNIT_SPACING = 2.2`），于是三个敌人在屏幕上叠成一列、互相遮挡。
+   */
+  const place = (list: StageUnitInput[], side: 'ally' | 'enemy'): StageUnit[] => {
+    const center = side === 'ally' ? ALLY_X : ENEMY_X;
+    const spacing = sideSpacing(list.length);
+    return list.map((unit, index) => {
+      const offset = (index - (list.length - 1) / 2) * spacing;
+      // 前后错落只在多单位时生效，孤身一个就站在中线上
+      const depth = list.length > 1 ? (index % 2 === 0 ? -1 : 1) * DEPTH_STAGGER : 0;
       return {
         unitId: unit.unitId,
         side,
         kind: unit.kind,
         label: unit.label,
         entry: unitEntry(unit),
-        position: [side === 'ally' ? ALLY_X : ENEMY_X, 0, offset],
+        position: [center + offset, 0, depth],
         facing: side === 'ally' ? FACING_RIGHT : FACING_LEFT,
         hpPercent: clampHpPercent(unit.hp, unit.maxHp),
         alive: unit.alive,
         acting: snapshot.activeUnitId === unit.unitId,
+        bars: planUnitBars(unit.hp, unit.maxHp, unit.resources),
       };
     });
+  };
 
   return [...place(allies, 'ally'), ...place(enemies, 'enemy')];
+}
+
+/** 展示用数值净化：非有限 → 0，负数 → 0，小数截断（血条不显示半格） */
+function toDisplayAmount(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+}
+
+/**
+ * 头顶资源条投影（纯函数）
+ *
+ * 口径：生命条永远存在；资源条**至多一条**（我方角色的主资源 —— 法力或职业专属资源），
+ * 三条一起堆在头顶会把模型压没，资源的完整面板仍由 2D 侧栏承担。
+ * 敌方与宠物没有资源输入，因此只有生命条。
+ */
+export function planUnitBars(hp: number, maxHp: number, resources?: readonly StageResource[]): StageBar[] {
+  const bars: StageBar[] = [
+    {
+      key: 'hp',
+      label: '生命',
+      current: toDisplayAmount(hp),
+      max: toDisplayAmount(maxHp),
+      percent: clampHpPercent(hp, maxHp),
+      tone: 'hp',
+    },
+  ];
+  const primary = (resources ?? []).find(item => item && Number.isFinite(item.max) && item.max > 0);
+  if (primary) {
+    const current = toDisplayAmount(primary.current);
+    const max = toDisplayAmount(primary.max);
+    bars.push({
+      key: `res:${primary.type}`,
+      label: primary.label || '资源',
+      current,
+      max,
+      percent: max > 0 ? Math.min(1, Math.max(0, current / max)) : 0,
+      tone: primary.type === 'mana' ? 'mp' : 'resource',
+    });
+  }
+  return bars;
+}
+
+/** 舞台取景结果（相机摆放参数，装配层直接拿来用） */
+export interface StageFraming {
+  /** 相机世界坐标 */
+  position: [number, number, number];
+  /** 注视点 */
+  lookAt: [number, number, number];
+  /** 相机到注视点的距离（真机调参与单测断言用） */
+  distance: number;
+}
+
+/** 夹取到合法范围的竖直视野角（度） */
+function safeFov(fovDeg: number): number {
+  return Number.isFinite(fovDeg) ? Math.min(90, Math.max(20, fovDeg)) : 42;
+}
+
+/** 夹取到合法范围的宽高比 */
+function safeAspect(aspect: number): number {
+  return Number.isFinite(aspect) && aspect > 0.4 ? Math.min(8, aspect) : 1.6;
+}
+
+/**
+ * 按全场单位算出"把两军都框进画面且人物尽量大"的相机位（纯函数）
+ *
+ * 旧实现把相机固定在 z = 11.5 / y = 4.6，两个毛病：人物只占画面高度约 18%（真机验收
+ * 反馈"太小"），且敌人一变多就不再居中。这里按"最外侧单位 + 最高模型头顶标签"反解
+ * 距离，再夹在 [MIN_FRAME_DISTANCE, MAX_FRAME_DISTANCE] 之间，远近都不会失控。
+ *
+ * @param units - `planStageUnits` 的产物
+ * @param fovDeg - 相机竖直视野角（度）
+ * @param aspect - 画布宽高比（战斗舞台是宽扁条，横向通常不是约束）
+ */
+export function planStageFraming(units: readonly StageUnit[], fovDeg: number, aspect: number): StageFraming {
+  const lookAt = stageCameraTarget([...units]);
+  if (!units.length) {
+    const distance = MIN_FRAME_DISTANCE;
+    return { position: [0, lookAt[1] + distance * CAMERA_ELEVATION_RATIO, distance], lookAt, distance };
+  }
+
+  let halfWidth = 1.6;
+  let top = 1;
+  for (const unit of units) {
+    halfWidth = Math.max(halfWidth, Math.abs(unit.position[0] - lookAt[0]) + UNIT_HALF_WIDTH);
+    top = Math.max(top, (unit.entry?.recipe?.height ?? 1.8) + LABEL_HEADROOM);
+  }
+
+  const tan = Math.tan((safeFov(fovDeg) * Math.PI) / 360);
+  const verticalNeed = Math.max(top - lookAt[1], 1.2) * FRAME_MARGIN;
+  const byHeight = verticalNeed / tan;
+  const byWidth = (halfWidth * FRAME_MARGIN) / (tan * safeAspect(aspect));
+  const distance = Math.min(MAX_FRAME_DISTANCE, Math.max(MIN_FRAME_DISTANCE, Math.max(byHeight, byWidth)));
+  const elevation = distance * CAMERA_ELEVATION_RATIO;
+  const forward = Math.sqrt(Math.max(0.01, distance * distance - elevation * elevation));
+
+  return {
+    position: [lookAt[0], lookAt[1] + elevation, lookAt[2] + forward],
+    lookAt,
+    distance,
+  };
 }
 
 /**

@@ -16,19 +16,39 @@ import {
   stepZoom,
 } from '@/components/three/composables/useSceneCamera';
 import {
+  ALLY_X,
+  DEPTH_STAGGER,
   FACING_LEFT,
   FACING_RIGHT,
-  UNIT_SPACING,
+  LABEL_HEADROOM,
+  MAX_FRAME_DISTANCE,
+  MIN_FRONT_GAP,
+  SIDE_SPACING,
+  UNIT_HALF_WIDTH,
   clampHpPercent,
+  planStageFraming,
   planStageUnits,
+  planUnitBars,
   stageCameraTarget,
   stageCommandKeys,
 } from '@/components/three/composables/useCombatStage';
 import type { CombatStageSnapshot } from '@/components/three/composables/useCombatStage';
+import {
+  EFFECT_DURATIONS,
+  clampUnit,
+  easeInOutQuad,
+  easeOutCubic,
+  effectProgress,
+  effectTransform,
+  lerpPoint,
+  planStageEffects,
+} from '@/components/three/composables/stageEffects';
+import type { StageAnchor, StageEffect, StageEffectCommand } from '@/components/three/composables/stageEffects';
 import { floaterOfPayload } from '@/components/three/composables/useCombatStage3D';
 import { deltaToMs } from '@/components/three/loopDelta';
 import {
   TILE_SIZE,
+  WALL_HEIGHT,
   buildInstanceFields,
   cellVisibility,
   gridToWorld,
@@ -178,6 +198,87 @@ describe('探索场景渲染计划', () => {
     expect(planScene(grid as ExplorationCell[][], { x: 0, y: 0 }, 100, true).tiles[1]?.sealedBoss).toBe(false);
   });
 
+  it('地图外边界：最右列 wallRight、最下行 wallBottom，内部格两者皆 false', () => {
+    const grid = makeGrid(3, () => ({ explored: true, discovered: true }));
+    const plan = planScene(grid, { x: 1, y: 1 }, 100);
+    expect(plan.tiles).toHaveLength(9);
+    for (const tile of plan.tiles) {
+      // 迷宫生成只在界内邻居之间开通路，最右列 / 最下行的外边界必然封墙，
+      // 而渲染层内部墙只画 top / left，右与下两条边界必须按索引边界补齐
+      expect(tile.wallRight).toBe(tile.x === 2);
+      expect(tile.wallBottom).toBe(tile.y === 2);
+    }
+    expect(plan.tiles.find(t => t.x === 1 && t.y === 1)).toMatchObject({ wallRight: false, wallBottom: false });
+  });
+
+  it('右 / 下边界实例场只收外边界，实例数与矩阵平移分量逐一对应', () => {
+    // 每格四面全封墙：上墙 / 左墙照旧逐格取 walls 字段（3×3 共 9 + 9），
+    // 右墙 / 下墙只认索引边界（内部右墙 = 右邻格左墙，重复画会共面 Z-fighting）
+    const grid = makeGrid(3, () => ({
+      explored: true,
+      discovered: true,
+      walls: { top: true, right: true, bottom: true, left: true },
+    }));
+    const plan = planScene(grid, { x: 1, y: 1 }, 100);
+    const fields = buildInstanceFields(plan);
+    expect(fields.wallTopCount).toBe(9);
+    expect(fields.wallLeftCount).toBe(9);
+    expect(fields.wallRightCount).toBe(3);
+    expect(fields.wallBottomCount).toBe(3);
+
+    // 实例按行主序产出：右墙依次为 (2,0)(2,1)(2,2)，下墙依次为 (0,2)(1,2)(2,2)
+    // 矩阵落在 Float32Array 上，高度分量按 Float32 精度比对（0.72/2 存不进 float32）
+    const wallY = new Float32Array([WALL_HEIGHT / 2])[0];
+    for (let i = 0; i < fields.wallRightCount; i += 1) {
+      const offset = i * 16;
+      expect([
+        fields.wallRightMatrices[offset + 12],
+        fields.wallRightMatrices[offset + 13],
+        fields.wallRightMatrices[offset + 14],
+      ]).toEqual([2 * TILE_SIZE + TILE_SIZE / 2, wallY, i * TILE_SIZE]);
+      // 单位缩放（与上墙 / 左墙同一套矩阵写法）
+      expect(fields.wallRightMatrices[offset]).toBe(1);
+      expect(fields.wallRightMatrices[offset + 15]).toBe(1);
+    }
+    for (let i = 0; i < fields.wallBottomCount; i += 1) {
+      const offset = i * 16;
+      expect([
+        fields.wallBottomMatrices[offset + 12],
+        fields.wallBottomMatrices[offset + 13],
+        fields.wallBottomMatrices[offset + 14],
+      ]).toEqual([i * TILE_SIZE, wallY, 2 * TILE_SIZE + TILE_SIZE / 2]);
+      expect(fields.wallBottomMatrices[offset]).toBe(1);
+      expect(fields.wallBottomMatrices[offset + 15]).toBe(1);
+    }
+    // 高度确实是墙高中点（不是贴地也不是浮空），排除"写错 Y 分量却恰好通过"的假绿
+    expect(wallY).toBeCloseTo(WALL_HEIGHT / 2, 6);
+  });
+
+  it('边界墙实例场不影响地面场与 groundTiles 的严格同序关系', () => {
+    // 地面场是点击落格的回映射表，新增两个墙场不得扰动它的下标语义
+    const grid = makeGrid(3, (x, y) => {
+      if (x === 2 && y === 2) return {};                                  // 未知前沿格（迷雾）
+      return { explored: true, discovered: true, walls: { top: true, right: true, bottom: true, left: true } };
+    });
+    const plan = planScene(grid, { x: 0, y: 0 }, 100);
+    const fields = buildInstanceFields(plan);
+    expect(fields.groundCount).toBe(fields.groundTiles.length);
+    expect(fields.groundTiles.map(t => `${t.x},${t.y}`)).not.toContain('2,2');
+    for (let i = 0; i < fields.groundCount; i += 1) {
+      const tile = fields.groundTiles[i];
+      const offset = i * 16;
+      expect([fields.groundMatrices[offset + 12], fields.groundMatrices[offset + 14]]).toEqual([
+        tile.x * TILE_SIZE,
+        tile.y * TILE_SIZE,
+      ]);
+    }
+    // 未知前沿格仍在迷雾场里（能看见形状、点得进去）
+    expect(fields.fogCount).toBe(1);
+    // 未知前沿格的边界墙照样画（与既有上墙 / 左墙在未知格上的表现一致）
+    expect(fields.wallRightCount).toBe(3);
+    expect(fields.wallBottomCount).toBe(3);
+  });
+
   it('实例矩阵按列主序写入缩放与平移', () => {
     const buffer = new Float32Array(16 * 2);
     writeInstanceMatrix(buffer, 1, [2, 3, 4], [5, 6, 7]);
@@ -275,13 +376,92 @@ describe('战斗舞台站位', () => {
     expect(enemies.every(u => u.facing === FACING_LEFT)).toBe(true);
   });
 
-  it('同侧沿 Z 轴按先攻序居中展开', () => {
+  it('同侧沿屏幕横向（世界 X）展开，Z 只做前后错落', () => {
     const units = planStageUnits(snapshot);
     const allies = units.filter(u => u.side === 'ally');
     expect(allies[0]?.unitId).toBe('player');
     expect(allies[1]?.unitId).toBe('pet');
-    expect(allies[1]!.position[2] - allies[0]!.position[2]).toBeCloseTo(UNIT_SPACING);
-    expect(allies[0]!.position[2]).toBeCloseTo(-UNIT_SPACING / 2);
+    // 相机在 +Z 侧看原点，屏幕左右 = 世界 X。旧口径把同侧单位沿 Z 排开，
+    // 三个敌人在屏幕上叠成一列互相遮挡（真机验收「人物太小且有重叠」）
+    expect(allies[1]!.position[0] - allies[0]!.position[0]).toBeCloseTo(SIDE_SPACING);
+    expect(allies[0]!.position[0]).toBeCloseTo(ALLY_X - SIDE_SPACING / 2);
+    // 前后错落只用来分开剪影，量级必须远小于横向间距
+    expect(allies[0]!.position[2]).toBeCloseTo(-DEPTH_STAGGER);
+    expect(allies[1]!.position[2]).toBeCloseTo(DEPTH_STAGGER);
+  });
+
+  it('孤身一个单位站在站位带中心，不做前后错落', () => {
+    const units = planStageUnits({
+      ...snapshot,
+      pet: null,
+      enemies: [{ id: 'mob_wolf', dataId: 'mob_wolf', name: '恶狼', hp: 10, maxHp: 10 }],
+    });
+    const player = units.find(u => u.unitId === 'player');
+    expect(player?.position[0]).toBeCloseTo(ALLY_X);
+    expect(player?.position[2]).toBe(0);
+  });
+
+  it('单位再多也不越过中线，两军始终保留对峙间隙', () => {
+    const units = planStageUnits({
+      initiativeOrder: [],
+      player: { name: '勇者', hp: 50, maxHp: 100, raceId: 'human', classId: 'warrior' },
+      pet: { petId: 'wolf', name: '灰狼', hp: 30, maxHp: 30 },
+      partyUnits: [
+        { id: 'party:a', name: '甲', hp: 40, maxHp: 40 },
+        { id: 'party:b', name: '乙', hp: 40, maxHp: 40 },
+        { id: 'party:c', name: '丙', hp: 40, maxHp: 40 },
+      ],
+      enemies: [1, 2, 3, 4, 5].map(i => ({ id: `e${i}`, dataId: 'mob_wolf', name: `恶狼${i}`, hp: 10, maxHp: 10 })),
+    });
+    const allyX = units.filter(u => u.side === 'ally').map(u => u.position[0]);
+    const enemyX = units.filter(u => u.side === 'enemy').map(u => u.position[0]);
+    const innerAlly = Math.max(...allyX);
+    const innerEnemy = Math.min(...enemyX);
+    expect(innerAlly).toBeLessThan(0);
+    expect(innerEnemy).toBeGreaterThan(0);
+    expect(innerEnemy - innerAlly).toBeGreaterThanOrEqual(MIN_FRONT_GAP - 1e-6);
+  });
+
+  describe('头顶资源条投影', () => {
+    it('没有资源输入时只有一条生命条，数值净化为非负整数', () => {
+      const bars = planUnitBars(23.7, 40);
+      expect(bars).toHaveLength(1);
+      expect(bars[0]).toMatchObject({ key: 'hp', label: '生命', current: 23, max: 40, tone: 'hp' });
+      expect(bars[0]!.percent).toBeCloseTo(0.5925, 3);
+    });
+
+    it('脏数据不产出 NaN：非有限值归零、上限非法时比例为 0', () => {
+      expect(planUnitBars(Number.NaN, 100)[0]).toMatchObject({ current: 0, percent: 0 });
+      expect(planUnitBars(50, 0)[0]!.percent).toBe(0);
+      expect(planUnitBars(-8, 100)[0]!.current).toBe(0);
+    });
+
+    it('至多带一条主资源，法力按 mp 配色、职业资源按 resource 配色', () => {
+      const bars = planUnitBars(80, 100, [
+        { type: 'mana', label: '法力', current: 40, max: 120 },
+        { type: 'combo_point', label: '连击', current: 3, max: 5 },
+      ]);
+      expect(bars).toHaveLength(2);
+      expect(bars[1]).toMatchObject({ key: 'res:mana', label: '法力', tone: 'mp', current: 40, max: 120 });
+      expect(bars[1]!.percent).toBeCloseTo(1 / 3, 3);
+      const rage = planUnitBars(80, 100, [{ type: 'rage', label: '怒气', current: 55, max: 100 }]);
+      expect(rage[1]!.tone).toBe('resource');
+    });
+
+    it('上限为 0 / 非有限的资源被丢弃，不画空条', () => {
+      expect(planUnitBars(10, 20, [{ type: 'rage', label: '怒气', current: 0, max: 0 }])).toHaveLength(1);
+      expect(planUnitBars(10, 20, [{ type: 'rage', label: '怒气', current: 0, max: Number.NaN }])).toHaveLength(1);
+    });
+
+    it('站位单位自带资源条，敌方仍只有生命条', () => {
+      const units = planStageUnits({
+        ...snapshot,
+        player: { ...snapshot.player, resources: [{ type: 'rage', label: '怒气', current: 30, max: 100 }] },
+      });
+      expect(units.find(u => u.unitId === 'player')?.bars).toHaveLength(2);
+      expect(units.find(u => u.unitId === 'player')?.bars[1]?.label).toBe('怒气');
+      expect(units.find(u => u.unitId === 'mob_gnoll')?.bars).toHaveLength(1);
+    });
   });
 
   it('当前行动单位被标记，死亡单位保留在队列里', () => {
@@ -318,6 +498,207 @@ describe('战斗舞台站位', () => {
     const [x, y, z] = stageCameraTarget(units);
     expect(y).toBe(0.8);
     expect(Number.isFinite(x) && Number.isFinite(z)).toBe(true);
+  });
+});
+
+describe('战斗舞台取景', () => {
+  /** 造 n 个敌人 + 玩家 */
+  const stageOf = (enemyCount: number): ReturnType<typeof planStageUnits> =>
+    planStageUnits({
+      initiativeOrder: [],
+      player: { name: '勇者', hp: 50, maxHp: 100, raceId: 'human', classId: 'warrior' },
+      enemies: Array.from({ length: enemyCount }, (_, i) => ({
+        id: `e${i}`,
+        dataId: 'mob_wolf',
+        name: `恶狼${i}`,
+        hp: 10,
+        maxHp: 10,
+      })),
+    });
+
+  it('相机恒在 +Z 侧且高于注视点（左右朝向与俯视构图靠这条保证）', () => {
+    for (const count of [1, 2, 5]) {
+      const framing = planStageFraming(stageOf(count), 42, 3);
+      expect(framing.position[2]).toBeGreaterThan(0);
+      expect(framing.position[1]).toBeGreaterThan(framing.lookAt[1]);
+      expect(framing.distance).toBeGreaterThanOrEqual(5);
+      expect(framing.distance).toBeLessThanOrEqual(MAX_FRAME_DISTANCE);
+    }
+  });
+
+  it('场面越宽取景越远，人物不会挤成一团也不会顶出画面', () => {
+    const narrow = planStageFraming(stageOf(1), 42, 3);
+    const wide = planStageFraming(stageOf(5), 42, 3);
+    expect(wide.distance).toBeGreaterThan(narrow.distance);
+  });
+
+  it('取景高度按最高模型的头顶标签留余量', () => {
+    const units = stageOf(1);
+    const tallest = Math.max(...units.map(u => u.entry.recipe.height ?? 0));
+    const framing = planStageFraming(units, 42, 3);
+    // 竖直方向需要覆盖"注视点 → 头顶 + 标签余量"，因此距离至少与该高度成正比
+    expect(framing.distance).toBeGreaterThanOrEqual((tallest + LABEL_HEADROOM - framing.lookAt[1]) * 1.5);
+  });
+
+  it('空单位集与脏参数都不产出 NaN', () => {
+    const empty = planStageFraming([], 42, 3);
+    expect(Number.isFinite(empty.distance) && Number.isFinite(empty.position[1])).toBe(true);
+    for (const framing of [planStageFraming(stageOf(2), 0, 0), planStageFraming(stageOf(2), Number.NaN, Number.NaN)]) {
+      expect(Number.isFinite(framing.distance)).toBe(true);
+      expect(framing.position.every(Number.isFinite)).toBe(true);
+    }
+  });
+
+  it('取景中心取两军中点（多单位时不再偏向一侧）', () => {
+    const units = stageOf(3);
+    const framing = planStageFraming(units, 42, 3);
+    const [targetX, , targetZ] = stageCameraTarget(units);
+    expect(framing.lookAt[0]).toBeCloseTo(targetX);
+    expect(framing.lookAt[2]).toBeCloseTo(targetZ);
+    // 半宽超过画面宽度时按横向约束拉开：最外侧单位要留在画面内
+    const outermost = Math.max(...units.map(u => Math.abs(u.position[0] - targetX))) + UNIT_HALF_WIDTH;
+    expect(framing.distance).toBeGreaterThanOrEqual(outermost / (Math.tan((42 * Math.PI) / 360) * 3));
+  });
+});
+
+describe('战斗舞台特效投影', () => {
+  /** 造一个锚点 */
+  const anchor = (x: number, height = 1.7): StageAnchor => ({ x, y: 0, z: 0, height });
+  const command = (targetId: string, action: string, payload?: StageEffectCommand['payload']): StageEffectCommand => ({
+    targetId,
+    action,
+    payload,
+  });
+  /** 左我右敌的固定索引 */
+  const index = new Map<string, StageAnchor>([
+    ['player', anchor(-3.4)],
+    ['enemy:恶狼', anchor(3.4)],
+  ]);
+  const locate = (targetId: string): StageAnchor | null => index.get(targetId) ?? null;
+  const idSeq = (() => {
+    let n = 0;
+    return () => (n += 1);
+  })();
+
+  it('物理攻击 = 出手弧光 + 受击爆点，各归各的位置', () => {
+    const effects = planStageEffects(
+      [command('player', 'attack'), command('enemy:恶狼', 'hurt', { amount: 12, damageType: 'physical' })],
+      locate,
+      idSeq,
+    );
+    expect(effects.map(e => e.kind)).toEqual(['slash', 'impact']);
+    expect(effects[0]!.from[0]).toBeCloseTo(-3.4);
+    expect(effects[1]!.from[0]).toBeCloseTo(3.4);
+    expect(effects[1]!.tone).toBe('physical');
+  });
+
+  it('法术出手在攻击方与受击方之间拉出一条法球轨迹', () => {
+    const effects = planStageEffects(
+      [command('player', 'cast'), command('enemy:恶狼', 'hurt', { amount: 20, damageType: 'magic' })],
+      locate,
+      idSeq,
+    );
+    const projectile = effects.find(e => e.kind === 'projectile');
+    expect(projectile).toBeTruthy();
+    expect(projectile!.from[0]).toBeLessThan(0);
+    expect(projectile!.to[0]).toBeGreaterThan(0);
+    expect(projectile!.tone).toBe('magic');
+    // 发射点举到手的高度，落点落在胸口
+    expect(projectile!.from[1]).toBeCloseTo(1.7 * 0.72);
+    expect(projectile!.to[1]).toBeCloseTo(1.7 * 0.52);
+  });
+
+  it('找不到对面锚点时退化成原地特效，绝不猜坐标', () => {
+    const effects = planStageEffects([command('player', 'cast')], locate, idSeq);
+    expect(effects).toHaveLength(1);
+    expect(effects[0]!.kind).toBe('rune');
+    expect(effects[0]!.from).toEqual(effects[0]!.to);
+  });
+
+  it('暴击走更大的爆裂、治疗走光柱、召唤与阶段各成一套', () => {
+    expect(planStageEffects([command('enemy:恶狼', 'crit_react', { amount: 40 })], locate, idSeq)[0]).toMatchObject({
+      kind: 'crit_burst',
+      tone: 'crit',
+    });
+    expect(planStageEffects([command('player', 'heal', { amount: 30 })], locate, idSeq)[0]).toMatchObject({
+      kind: 'heal',
+      tone: 'heal',
+    });
+    expect(planStageEffects([command('player', 'summon')], locate, idSeq)[0]?.kind).toBe('rune');
+    const stage = planStageEffects([command('stage', 'phase')], () => anchor(0), idSeq);
+    expect(stage[0]?.kind).toBe('stage_ring');
+  });
+
+  it('零伤害（吸收 / 免疫）不炸火花，改画护盾圈', () => {
+    const effects = planStageEffects([command('player', 'hurt', { amount: 0 })], locate, idSeq);
+    expect(effects[0]?.kind).toBe('shield');
+  });
+
+  it('抖动 / 顿帧 / 胜负这类舞台指令不产出三维特效', () => {
+    expect(planStageEffects([command('stage', 'shake_camera'), command('stage', 'hit_stop'), command('stage', 'victory')], locate, idSeq)).toHaveLength(0);
+  });
+
+  it('认不出的单位键直接跳过，不产出悬空特效', () => {
+    expect(planStageEffects([command('enemy:不存在的怪', 'hurt', { amount: 5 })], locate, idSeq)).toHaveLength(0);
+  });
+
+  it('每种特效的时长都取自单源时长表', () => {
+    const effects = planStageEffects([command('player', 'cast'), command('enemy:恶狼', 'hurt', { amount: 3 })], locate, idSeq);
+    for (const effect of effects) expect(effect.duration).toBe(EFFECT_DURATIONS[effect.kind]);
+  });
+
+  /** 造一件特效 */
+  const fx = (kind: StageEffect['kind'], duration = 400, scale = 1): StageEffect => ({
+    id: 1,
+    kind,
+    tone: 'magic',
+    from: [-3.4, 1, 0],
+    to: [3.4, 1, 0],
+    duration,
+    elapsed: 0,
+    scale,
+  });
+
+  it('进度与缓动都夹在 0~1，脏时长直接算播完', () => {
+    expect(clampUnit(-1)).toBe(0);
+    expect(clampUnit(2)).toBe(1);
+    expect(clampUnit(Number.NaN)).toBe(0);
+    expect(easeOutCubic(0)).toBe(0);
+    expect(easeOutCubic(1)).toBe(1);
+    expect(easeInOutQuad(0.5)).toBeCloseTo(0.5);
+    const effect = fx('impact');
+    expect(effectProgress({ ...effect, elapsed: 200 })).toBeCloseTo(0.5);
+    expect(effectProgress({ ...effect, elapsed: 9999 })).toBe(1);
+    expect(effectProgress({ ...effect, duration: 0 })).toBe(1);
+    expect(lerpPoint([0, 0, 0], [10, 2, -4], 0.5)).toEqual([5, 1, -2]);
+  });
+
+  it('飞行物沿轨迹推进并在中段最大，末端淡出', () => {
+    const effect = fx('projectile');
+    const mid = effectTransform(effect, 0.5);
+    expect(mid.position[0]).toBeGreaterThan(-3.4);
+    expect(mid.position[0]).toBeLessThan(3.4);
+    expect(mid.opacity).toBe(1);
+    const tail = effectTransform(effect, 1);
+    expect(tail.position[0]).toBeCloseTo(3.4);
+    expect(tail.opacity).toBeLessThan(1);
+  });
+
+  it('扩散类特效单调放大并淡出，原地类特效贴地', () => {
+    const impact = fx('impact');
+    expect(effectTransform(impact, 0.2).scale).toBeLessThan(effectTransform(impact, 0.9).scale);
+    expect(effectTransform(impact, 0.2).opacity).toBeGreaterThan(effectTransform(impact, 0.9).opacity);
+    expect(effectTransform(fx('rune'), 0.5).position[1]).toBeLessThan(0.2);
+    expect(effectTransform(fx('dust'), 0.5).position[1]).toBeLessThan(0.2);
+  });
+
+  it('脏数值只让特效看不见，不会把 NaN 写进矩阵', () => {
+    const broken = fx('impact', Number.NaN, Number.NaN);
+    const frame = effectTransform({ ...broken, elapsed: Number.NaN }, 0.5);
+    expect(frame.position.every(Number.isFinite)).toBe(true);
+    expect(Number.isFinite(frame.scale)).toBe(true);
+    expect(frame.scale).toBeGreaterThan(0);
+    expect(Number.isFinite(frame.opacity)).toBe(true);
   });
 });
 

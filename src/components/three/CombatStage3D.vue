@@ -16,11 +16,11 @@
         :cast-shadow="preset.shadows"
       />
       <TresHemisphereLight :args="['#8ab0ff', '#2a2a38', 0.4]" />
-      <TresFog attach="fog" :args="['#0d0d16', 16, 48]" />
+      <TresFog attach="fog" :args="['#0d0d16', 13, 34]" />
 
       <!-- 站位地台：一条横版对峙的地板，给两军一个共同的水平面 -->
       <TresMesh :position="[0, -0.08, 0]">
-        <TresBoxGeometry :args="[22, 0.16, 9]" />
+        <TresBoxGeometry :args="[26, 0.16, 14]" />
         <TresMeshStandardMaterial color="#23232f" :roughness="0.92" :metalness="0.04" />
       </TresMesh>
 
@@ -34,9 +34,12 @@
         :rotation-y="view.rotationY"
         :cast-shadow="preset.shadows"
       />
+
+      <!-- 三维特效（法球 / 弧光 / 爆点 / 光柱 / 法阵）：节点由装配层持有并逐帧推进 -->
+      <primitive v-for="node in effectNodes" :key="node.name" :object="node" />
     </TresCanvas>
 
-    <!-- billboard 血条与名字：DOM 覆盖在 Canvas 上，按世界坐标投影定位 -->
+    <!-- billboard 资源条与名字：DOM 覆盖在 Canvas 上，按世界坐标投影定位 -->
     <div
       v-for="view in views"
       :key="`hp-${view.unitId}`"
@@ -45,7 +48,11 @@
       :style="labelStyle(view)"
     >
       <div class="unit-name">{{ view.label }}</div>
-      <div class="unit-hp"><i :style="{ width: `${view.hpPercent * 100}%` }"></i></div>
+      <div v-for="bar in view.bars" :key="bar.key" :class="['unit-bar', `bar-${bar.tone}`]">
+        <span class="bar-name">{{ bar.label }}</span>
+        <span class="bar-track"><i :style="{ width: `${bar.percent * 100}%` }"></i></span>
+        <span class="bar-num">{{ bar.current }}/{{ bar.max }}</span>
+      </div>
       <div v-if="view.float" :class="['unit-float', `tone-${view.float.tone}`]">{{ view.float.text }}</div>
     </div>
 
@@ -102,7 +109,7 @@ const emit = defineEmits<{
   (e: 'select-enemy', enemyId: string): void;
 }>();
 
-const { preset, camera, views, hostRef, onLoop, stageBanner } = useCombatStage3D({
+const { preset, camera, views, hostRef, onLoop, stageBanner, effectNodes } = useCombatStage3D({
   targetEnemyId: () => props.targetEnemyId,
 });
 
@@ -150,7 +157,7 @@ function hitStyle(view: StageUnitView): Record<string, string> {
   position: absolute;
   top: 0;
   left: 0;
-  min-width: 64px;
+  min-width: 104px;
   padding: 2px 6px;
   font-size: 11px;
   color: #fff;
@@ -172,20 +179,52 @@ function hitStyle(view: StageUnitView): Record<string, string> {
   line-height: 1.2;
 }
 
-.unit-hp {
-  height: 4px;
+/* 头顶资源条：名字下面一行一条，"名称 + 条 + 数值"三段，
+ * 数值必须显式出来（真机验收反馈"资源条要正确显示内容"），只靠条长读不出还剩多少 */
+.unit-bar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
   margin-top: 2px;
-  background: rgba(0, 0, 0, 0.6);
-  border: 1px solid rgba(255, 255, 255, 0.25);
+  font-size: 10px;
+  line-height: 1.2;
+}
+
+.bar-name {
+  opacity: 0.72;
+}
+
+.bar-track {
+  flex: 1 1 auto;
+  min-width: 44px;
+  height: 5px;
+  background: rgba(0, 0, 0, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   border-radius: 2px;
   overflow: hidden;
 
   i {
     display: block;
     height: 100%;
-    background: linear-gradient(to right, #d24a4a, #7ad24a);
     transition: width 0.2s ease;
   }
+}
+
+.bar-hp .bar-track i {
+  background: linear-gradient(to right, #d24a4a, #7ad24a);
+}
+
+.bar-mp .bar-track i {
+  background: linear-gradient(to right, #2f6fd0, #6ec6ff);
+}
+
+.bar-resource .bar-track i {
+  background: linear-gradient(to right, #c98a1e, #ffd76a);
+}
+
+.bar-num {
+  opacity: 0.92;
+  font-variant-numeric: tabular-nums;
 }
 
 /* 当前攻击目标的标签描金边，替代 2D 档的 .targeted 高亮 */

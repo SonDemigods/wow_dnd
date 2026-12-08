@@ -20,6 +20,9 @@ const storeMocks = vi.hoisted(() => ({
     // P20-002：canCastSkill 新增形态门禁委托——本文件测资源消耗口径，与形态无关，恒放行
     // （形态门禁的自身用例在 test/modules/combat/store.test.ts P20-002 节）
     isSkillAllowedInForm: vi.fn(() => true),
+    // getEnemiesInRow 的用例直接喂站位投影数据，其余用例不读这两个字段
+    enemies: [] as Array<{ id: string; name: string }>,
+    enemyPositions: {} as Record<string, { row: 'front' | 'back'; col: number }>,
   },
   character: { mana: 100 },
   talent: { effectSummary: { resourceCostReduction: 0 } },
@@ -216,5 +219,51 @@ describe('useCombatUiHelpers - 效果徽章文案（P20-023）', () => {
     }
     expect(getEffectTypeName('taunt')).toBe('嘲讽');
     expect(getEffectTypeName('unknown_effect')).toBe('unknown_effect');
+  });
+});
+
+describe('useCombatUiHelpers - 2D 档敌人排布', () => {
+  /** 喂一批敌人及其站位 */
+  function seed(entries: Array<{ id: string; row: 'front' | 'back'; col: number }>): void {
+    storeMocks.combat.enemies = entries.map(entry => ({ id: entry.id, name: entry.id }));
+    storeMocks.combat.enemyPositions = Object.fromEntries(
+      entries.map(entry => [entry.id, { row: entry.row, col: entry.col }]),
+    );
+  }
+
+  it('按排取出敌人并按列号稳定排序（下发顺序乱了也不乱排）', () => {
+    // Arrange
+    seed([
+      { id: 'c', row: 'front', col: 2 },
+      { id: 'a', row: 'front', col: 0 },
+      { id: 'b', row: 'front', col: 1 },
+      { id: 'd', row: 'back', col: 0 },
+    ]);
+    const { getEnemiesInRow } = useCombatUiHelpers();
+
+    // Act & Assert
+    expect(getEnemiesInRow('front').map(e => e.id)).toEqual(['a', 'b', 'c']);
+    expect(getEnemiesInRow('back').map(e => e.id)).toEqual(['d']);
+  });
+
+  it('没有站位数据的敌人不计入任何一排（不把未知站位塞进画面）', () => {
+    // Arrange
+    seed([{ id: 'a', row: 'front', col: 0 }]);
+    storeMocks.combat.enemies = [...storeMocks.combat.enemies, { id: 'ghost', name: '幽灵' }];
+    const { getEnemiesInRow } = useCombatUiHelpers();
+
+    // Act & Assert
+    expect(getEnemiesInRow('front').map(e => e.id)).toEqual(['a']);
+    expect(getEnemiesInRow('back')).toHaveLength(0);
+  });
+
+  it('空排返回空数组，供上层把整排不渲染掉', () => {
+    // Arrange
+    seed([]);
+    const { getEnemiesInRow } = useCombatUiHelpers();
+
+    // Act & Assert
+    expect(getEnemiesInRow('front')).toEqual([]);
+    expect(getEnemiesInRow('back')).toEqual([]);
   });
 });
