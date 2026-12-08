@@ -36,13 +36,16 @@
 
       <!-- 战斗区域：敌人 + 玩家 -->
       <div class="combat-arena" :class="{ 'is-3d': combatIn3D }">
-        <!-- 3D 档：敌人网格 / VS 分隔 / 玩家头像三块演出层交给 TresJS 舞台，点热区即选目标 -->
-        <CombatStage3D
-          v-if="combatIn3D"
-          class="combat-stage-slot"
-          :target-enemy-id="combatStore.targetEnemyId"
-          @select-enemy="selectTarget"
-        />
+        <!-- 3D 档：敌人网格 / VS 分隔 / 玩家头像三块演出层交给 TresJS 舞台，点热区即选目标。
+             尺寸必须由**外层槽位容器**给：直接把 .combat-stage-slot 挂到组件根节点上，
+             会与子组件自己的 .combat-stage-3d{height:100%} 同元素竞争（同特异性、子样式表
+             在后），300px 被压成 min-height 的 200px，人物跟着小一圈 -->
+        <div v-if="combatIn3D" class="combat-stage-slot">
+          <CombatStage3D
+            :target-enemy-id="combatStore.targetEnemyId"
+            @select-enemy="selectTarget"
+          />
+        </div>
         <!-- 敌人区域：一排一个容器，一排 N 个敌人 N 张卡（空排整排不渲染）。
              与 3D 档同一构图 —— 我方在左、敌方在右，左右关系见 .combat-arena 的 order -->
         <div v-else class="enemy-grid">
@@ -1388,6 +1391,7 @@ onUnmounted(() => {
   min-height: 240px;
   border: 1px solid @color-dark-line;
   border-radius: @radius-xl;
+  overflow: hidden;
 }
 
 .combatant {
