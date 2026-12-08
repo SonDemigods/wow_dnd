@@ -16,10 +16,14 @@ import { describe, it, expect } from 'vitest';
 import { mount } from '@vue/test-utils';
 import PetCodexPopup from '@/components/popup/PetCodexPopup.vue';
 import { WARLOCK_PETS, HUNTER_PETS } from '@/modules/combat/pets';
+import { createStubPinia } from '../../utils/setup';
 
 function makeWrapper(unlockedIds: string[] = ['imp'], classId = 'warlock') {
+  // D3：组件经 useRenderMode 读 gameSettings 决定 3D 预览档，挂载需激活 Pinia。
+  // jsdom 无 WebGL2 → 档位落回 2D → 预览窗（懒加载的 ModelViewer）不渲染，卡片保持 2D 原样。
   return mount(PetCodexPopup, {
     props: { visible: true, unlockedIds, classId },
+    global: { plugins: [createStubPinia()] },
   });
 }
 
@@ -92,5 +96,19 @@ describe('PetCodexPopup 宠物图鉴弹窗（P2-3 / P21-008）', () => {
     const wrapper = makeWrapper();
     await wrapper.find('.codex-close').trigger('click');
     expect(wrapper.emitted('close')).toHaveLength(1);
+  });
+
+  it('点选宠物卡片进入选中态，再次点击取消（2D 档下不渲染预览窗但选中逻辑照常）', async () => {
+    const wrapper = makeWrapper([], 'warlock');
+    const card = wrapper.find('.codex-pet-card');
+    expect(card.classes()).not.toContain('is-selected');
+    // jsdom 无 WebGL2 → previewIn3D 为 false → 详情预览窗不挂载（懒加载的 ModelViewer 不触发）
+    expect(wrapper.find('.codex-pet-preview').exists()).toBe(false);
+
+    await card.trigger('click');
+    expect(wrapper.find('.codex-pet-card').classes()).toContain('is-selected');
+
+    await wrapper.find('.codex-pet-card').trigger('click');
+    expect(wrapper.find('.codex-pet-card').classes()).not.toContain('is-selected');
   });
 });

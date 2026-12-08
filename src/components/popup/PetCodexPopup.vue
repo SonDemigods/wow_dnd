@@ -20,6 +20,8 @@
             v-for="pet in group.pets"
             :key="pet.id"
             class="codex-pet-card"
+            :class="{ 'is-selected': selectedPetId === pet.id }"
+            @click="selectPet(pet.id)"
           >
             <div class="codex-pet-icon"><BaseIcon :name="pet.icon" :size="26" /></div>
             <div class="codex-pet-info">
@@ -49,6 +51,10 @@
             <div class="codex-pet-cost">
               <span class="codex-cost-badge">{{ getCostText(pet) }}</span>
             </div>
+            <!-- 选中宠物后的 3D 详情区：按 petType 出模型；2D 档 / 未选中时不渲染，卡片保持原样 -->
+            <div v-if="previewIn3D && selectedPetId === pet.id && selectedEntry" class="codex-pet-preview">
+              <ModelViewer :entry="selectedEntry" :height-px="180" :spin-speed="0.6" />
+            </div>
           </div>
         </div>
       </div>
@@ -64,10 +70,11 @@
  *              收集进度分母同为本职业宠物数，不再恒为两职业之和。
  *              展示型组件，宠物静态数据直接读取，收集状态经 props 传入。
  */
-import { computed } from 'vue';
+import { computed, defineAsyncComponent, ref } from 'vue';
 import BaseIcon from '@/components/common/BaseIcon.vue';
 import { COMMON_ICONS } from '@/config/icons';
 import { WARLOCK_PETS, HUNTER_PETS, getPetOwnerByClassId, type Pet, type PetOwner } from '@/modules/combat/pets';
+import { useModelPreview3D, petPreviewEntry } from '@/composables/useModelPreview';
 
 const props = defineProps<{
   /** 是否显示弹窗 */
@@ -81,6 +88,26 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void;
 }>();
+
+/**
+ * 3D 预览窗（D3）：懒加载渲染层的通用预览组件，避免把 three + TresJS 静态拉进本弹窗 chunk。
+ * 点选某只宠物 → 在该卡片的详情区挂一个预览窗，按 petType（即 pet.id）出模型；
+ * 只有 3D 档真正可用且已选中宠物时才挂载，否则卡片按 2D 原样显示图标。
+ */
+const ModelViewer = defineAsyncComponent({
+  loader: () => import('@/components/three/ModelViewer.vue'),
+  delay: 200,
+  timeout: 20000,
+});
+const previewIn3D = useModelPreview3D();
+/** 当前选中的宠物类型（pet.id）；再次点击同一张卡片则取消选中 */
+const selectedPetId = ref<string | null>(null);
+const selectedEntry = computed(() => petPreviewEntry(selectedPetId.value));
+
+/** 点选 / 取消选中某只宠物（同键再点即收起预览窗） */
+function selectPet(petId: string): void {
+  selectedPetId.value = selectedPetId.value === petId ? null : petId;
+}
 
 /** AI 行为中文标签 */
 const aiLabels: Record<string, string> = {
@@ -130,8 +157,9 @@ function getCostText(pet: Pet): string {
   return pet.resourceType === 'soul_shard' ? `${pet.cost} 灵魂碎片` : `${pet.cost} 集中值`;
 }
 
-/** 关闭弹窗 */
+/** 关闭弹窗（同时收起选中态，避免重开时残留上一次的预览窗） */
 function handleClose(): void {
+  selectedPetId.value = null;
   emit('close');
 }
 </script>
@@ -217,6 +245,7 @@ function handleClose(): void {
 
 .codex-pet-card {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: @spacing-md;
   padding: 10px 12px;
@@ -224,6 +253,20 @@ function handleClose(): void {
   background: @white-03;
   border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: @radius-sm;
+  cursor: pointer;
+  transition: border-color 0.2s ease;
+
+  &.is-selected {
+    border-color: rgba(167, 139, 250, 0.5);
+  }
+}
+
+.codex-pet-preview {
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: @radius-sm;
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .codex-pet-icon {

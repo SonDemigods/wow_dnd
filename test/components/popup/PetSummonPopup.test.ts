@@ -13,12 +13,15 @@ import { describe, it, expect } from 'vitest';
 import { mount } from '@vue/test-utils';
 import PetSummonPopup from '@/components/popup/PetSummonPopup.vue';
 import { getAllPetDefinitions } from '@/modules/combat/pets';
+import { createStubPinia } from '../../utils/setup';
 
 const pets = getAllPetDefinitions('warlock');
 /** 足够召唤任意宠物的资源量 */
 const RICH_RESOURCE = 999;
 
 function makeWrapper(props: Record<string, unknown> = {}) {
+  // 子组件 PetCodexPopup（D3）经 useRenderMode 读 gameSettings 决定 3D 预览档，
+  // 挂载需激活 Pinia；jsdom 无 WebGL2 → 落回 2D，预览窗（懒加载的 ModelViewer）不渲染。
   return mount(PetSummonPopup, {
     props: {
       unlockedPets: pets,
@@ -30,6 +33,7 @@ function makeWrapper(props: Record<string, unknown> = {}) {
       classId: 'warlock',
       ...props,
     },
+    global: { plugins: [createStubPinia()] },
   });
 }
 

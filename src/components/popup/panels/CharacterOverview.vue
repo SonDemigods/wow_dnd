@@ -15,6 +15,11 @@
         <Tag type="race" :text="getRaceName(character.raceId)" />
         <Tag type="class" :text="getClassName(character.classId)" :color="getClassColor(character.classId)" />
       </div>
+      <!-- 3D 预览小窗：展示当前角色的种族职业体 + 已穿戴武器 / 盾 / 头盔挂件；
+           2D 档或设备不支持时整块不渲染，上方 2D 头像照常显示 -->
+      <div v-if="previewIn3D && previewEntry" class="char-preview">
+        <ModelViewer :entry="previewEntry" :height-px="220" />
+      </div>
     </div>
 
     <!-- 次级属性 -->
@@ -100,8 +105,9 @@
  *              职业被动 / 已选天赋 / 已穿套装三类词条不再只进结算不进面板。
  *              三项均带悬浮提示，给出各来源的贡献值。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue';
 import { useCharacterStore } from '@/modules/character';
+import { useModelPreview3D, toCharacterEquipSummary, characterPreviewEntry } from '@/composables/useModelPreview';
 import type { Attributes, PassiveSkill } from '@/modules/character';
 import { useTalentStore } from '@/modules/character/talents';
 import { useBaseStore } from '@/modules/base';
@@ -131,6 +137,26 @@ const toast = useToast();
 
 const character = computed(() => characterStore.character);
 const attributes = computed<Attributes>(() => characterStore.attributes);
+
+/**
+ * 3D 预览窗（D3）：懒加载渲染层的通用预览组件，避免把 three + TresJS 静态拉进本弹窗 chunk。
+ * 只有 3D 档真正可用（最终档位 3D 且设备支持 WebGL2）且已创建角色时才挂载，
+ * 否则下面的头像 / 图标按 2D 原样显示。取数沿用本面板既有的 characterStore（种族 / 职业）
+ * 与 equipmentStore（已穿戴三槽挂件），不新增取数路径。
+ */
+const ModelViewer = defineAsyncComponent({
+  loader: () => import('@/components/three/ModelViewer.vue'),
+  delay: 200,
+  timeout: 20000,
+});
+const previewIn3D = useModelPreview3D();
+const previewEntry = computed(() =>
+  characterPreviewEntry(
+    character.value?.raceId,
+    character.value?.classId,
+    toCharacterEquipSummary(equipmentStore.equipment),
+  ),
+);
 const showManaBar = computed(() => !ResourceSystemFactory.replacesMana(character.value?.classId || ''));
 
 /**
@@ -339,6 +365,13 @@ onMounted(async () => {
   display: flex;
   gap: @spacing-xs;
   flex-wrap: wrap;
+}
+
+.char-preview {
+  width: 100%;
+  overflow: hidden;
+  border-radius: @radius-md;
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .secondary-section h3 {
