@@ -32,6 +32,7 @@ import {
   type StageResource,
   type StageUnit,
 } from './useCombatStage';
+import { netStageSnapshot, type NetStageSource } from './netStageSnapshot';
 import { useEventAnimDirector, type AnimCommand } from './useEventAnimDirector';
 import { planStageEffects, type StageAnchor, type StageEffect } from './stageEffects';
 import { createCombatEffect, applyCombatEffect, type CombatEffectHandle } from '../primitives/combatEffects';
@@ -114,6 +115,15 @@ export type RefLike = { value: HTMLDivElement | null };
 export interface CombatStage3DOptions {
   /** 当前攻击目标 id（决定哪个敌方单位描金边），由宿主提供 */
   targetEnemyId?: () => string | null | undefined;
+  /**
+   * 联机镜像数据源（提供即进入**镜像模式**，本机 combatStore 一律不参与站位）
+   *
+   * 队友侧不跑战斗引擎，本机 `combatStore` 在联机战斗期间保持 `idle`；此时若仍按
+   * 本机投影站位，舞台会摆出一个根本没在打的"我"。因此这个入口的语义是**整条数据源
+   * 的替换**而不是补充，且返回的对象必须是稳定引用（宿主用 `computed` 给出），
+   * 否则站位 watch 每轮都判定为变化。
+   */
+  netSource?: () => NetStageSource | null | undefined;
 }
 
 /** 飘字存活时长（毫秒） */
@@ -189,8 +199,8 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
     ];
   });
 
-  /** 本机战斗 → 舞台快照（联机镜像走同一形状的另一个适配器） */
-  const snapshot = computed<CombatStageSnapshot>(() => {
+  /** 本机战斗 → 舞台快照（联机镜像走 `netStageSnapshot` 这另一个适配器） */
+  const localSnapshot = computed<CombatStageSnapshot>(() => {
     const data = characterStore.getCharacterData();
     const pet = combatStore.activePet;
     return {
@@ -225,6 +235,18 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
         alive: member.alive,
       })),
     };
+  });
+
+  /**
+   * 舞台快照的唯一入口：有联机数据源就走镜像适配器，否则走本机投影
+   *
+   * 返回 `null` 表示"镜像还没开局"，此时舞台渲染成空场（只有地台）——
+   * 不能退回本机投影，那会把一场没在打的本机战斗摆进联机界面。
+   */
+  const snapshot = computed<CombatStageSnapshot | null>(() => {
+    const net = options.netSource?.();
+    if (net) return netStageSnapshot(net);
+    return localSnapshot.value;
   });
 
   /** 动画状态：单位键 → 当前动作与剩余时间 */
@@ -268,7 +290,8 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
   }
 
   function baseViews(): StageUnitView[] {
-    return viewsOf(planStageUnits(snapshot.value));
+    const stage = snapshot.value;
+    return stage ? viewsOf(planStageUnits(stage)) : [];
   }
 
   /** 指令键 → 特效锚点索引（一个单位的所有别名键都指向同一个锚点） */
@@ -340,6 +363,8 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
       combatStore.currentInitiativeIndex,
       combatStore.activePet,
       combatStore.partyUnits,
+      // 联机模式：镜像的快照引用（宿主以 computed 给，稳定引用，不会每轮都判定为变化）
+      options.netSource?.(),
     ],
     () => {
       views.value = baseViews();
@@ -404,7 +429,8 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
 
   function onLoop(deltaSeconds: number, width: number, height: number): void {
     const dt = deltaToMs(deltaSeconds);
-    const units = planStageUnits(snapshot.value);
+    const stage = snapshot.value;
+    const units = stage ? planStageUnits(stage) : [];
     const frame = viewsOf(units);
     consumeCommands(frame);
 

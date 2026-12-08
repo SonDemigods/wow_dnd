@@ -320,6 +320,27 @@ export interface StageEquipment {
   rarities?: { weapon1?: string; weapon2?: string; helm?: string };
 }
 
+/**
+ * 舞台上的宠物单位（除 `CombatStageSnapshot.pet` 那条以外的宠物）
+ *
+ * 本机路径不用这个字段（出战宠永远走 `pet`）。联机镜像必须用它：
+ * 房主引擎里**所有**宠物都是敌人实体，镜像若照搬进 `enemies`，队友的宠物与
+ * 对手的宠物就会站到对面去、还被渲染成可点选的进攻目标（协作侧房主守卫会拒
+ * 这类意图，等于给玩家一个点了也打不出的按钮）。带上 `side` 才能按归属归位。
+ */
+export interface StagePetEntry {
+  /** 单位键（联机取房主侧的宠物敌人实例 ID，一位玩家至多一只存活宠） */
+  id: string;
+  /** 模型 id（宠物类型）；解析不到时由 Registry 落显式占位 */
+  petId: string;
+  name: string;
+  hp: number;
+  maxHp: number;
+  alive?: boolean;
+  /** 归属侧：决定站哪条站位带、能否被点选 */
+  side: 'ally' | 'enemy';
+}
+
 /** 战斗舞台快照（本机与联机镜像各自的适配目标） */
 export interface CombatStageSnapshot {
   /** 先攻序（与 `combatStore.initiativeOrder` 同形：`player` / `pet` / `party:*` / 敌人 id） */
@@ -347,9 +368,19 @@ export interface CombatStageSnapshot {
     hp: number;
     maxHp: number;
     alive?: boolean;
+    /**
+     * 敌方实体的种类（缺省 `monster`）
+     *
+     * 对战镜像需要它：客侧玩家在房主引擎里挂在**敌人列表**里（那是房主权威引擎的
+     * 布局，不是视角结论），照 `monster` 解析会把一个玩家渲染成红色晶体。
+     * 标成 `character` 后按人形兜底外观渲染。
+     */
+    kind?: 'monster' | 'character';
   }>;
   /** 宠物（当前出战的一只） */
   pet?: { petId: string; name: string; hp: number; maxHp: number; alive?: boolean } | null;
+  /** 其它宠物（联机：队友宠 / 对手宠），见 `StagePetEntry`；本机路径不填 */
+  pets?: StagePetEntry[];
   /** 联机队友 */
   partyUnits?: Array<{ id: string; name: string; hp: number; maxHp: number; raceId?: string; classId?: string; alive?: boolean }>;
 }
@@ -438,6 +469,19 @@ export function planStageUnits(snapshot: CombatStageSnapshot): StageUnit[] {
     });
   }
 
+  for (const companion of snapshot.pets ?? []) {
+    inputs.push({
+      unitId: companion.id,
+      side: companion.side,
+      kind: 'pet',
+      modelId: companion.petId,
+      label: companion.name,
+      hp: companion.hp,
+      maxHp: companion.maxHp,
+      alive: companion.alive ?? true,
+    });
+  }
+
   for (const member of snapshot.partyUnits ?? []) {
     inputs.push({
       unitId: member.id,
@@ -453,11 +497,13 @@ export function planStageUnits(snapshot: CombatStageSnapshot): StageUnit[] {
   }
 
   for (const enemy of snapshot.enemies ?? []) {
+    const humanoid = enemy.kind === 'character';
     inputs.push({
       unitId: enemy.id,
       side: 'enemy',
-      kind: 'monster',
-      modelId: enemy.dataId ?? enemy.id,
+      kind: humanoid ? 'character' : 'monster',
+      // 人形敌方（对战里的对手化身）没有外观字段过网，按默认人形渲染
+      modelId: humanoid ? 'human' : enemy.dataId ?? enemy.id,
       label: enemy.name,
       hp: enemy.hp,
       maxHp: enemy.maxHp,

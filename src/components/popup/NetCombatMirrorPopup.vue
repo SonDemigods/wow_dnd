@@ -8,6 +8,19 @@
     @close="$emit('close')"
   >
     <div class="rm-body">
+      <!-- ==================== 战场（3D 档：TresJS 舞台，替掉下面两张单位列表） ==================== -->
+      <!-- 两军对峙的空间关系（谁在打谁、谁已倒地、轮到谁）由舞台的站位与 billboard 承担；
+           列表在 3D 档整体让位，避免同一批单位渲染两遍。操作面板（行动/投降/结算/日志）不动 -->
+      <div v-if="stageIn3D" class="rm-section">
+        <h3 class="rm-title">{{ mirror.spectator ? '战场（只读席位）' : '战场（点击敌方模型选中目标）' }}</h3>
+        <!-- 尺寸由外层槽位容器给：挂到组件根节点上会与子组件自己的 .combat-stage-3d{height:100%}
+             同元素竞争，高度被 min-height 压掉一档，人物跟着小一圈 -->
+        <div class="rm-stage-slot">
+          <CombatStage3D :target-enemy-id="pickedTarget" :net="netSource" @select-enemy="onPickTarget" />
+        </div>
+        <p class="rm-wait">{{ targetSummary }}</p>
+      </div>
+      <template v-else>
       <!-- ==================== 本方成员（房主 + 队友） ==================== -->
       <div class="rm-section">
         <!-- 观战视角中立：没有「我方」，直接按房主引擎的真实布局分区 -->
@@ -67,6 +80,8 @@
           </li>
         </ul>
       </div>
+
+      </template>
 
       <!-- ==================== 行动条（仅轮到本机时可用） ==================== -->
       <div v-if="mirror.isMyTurn && !mirror.settlement && !mirror.duelResult" class="rm-actions">
@@ -161,15 +176,29 @@
  *              波及单人路径；这里用「日志流 + 最小快照」渲染（设计稿 7 章既定取舍：
  *              不追求逐帧演出一致）。
  */
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import BasePopup from '../common/BasePopup.vue';
+import Scene3DStatus from '@/components/common/Scene3DStatus.vue';
 import { useSkillStore } from '@/modules/skill';
 import { useCharacterStore } from '@/modules/character';
 import { getPetOwnerByClassId, usePetStore } from '@/modules/combat/pets';
 import { duelOutcomeTitle, duelOutcomeTitleForSpectator, getActiveGuestRuntime, NET_PET_UNIT_PREFIX, toDuelLogView, useNetMirrorStore } from '@/modules/net';
+// 3D 化改造 D2 余项：只取档位决策与适配器**类型**（`import type` 编译期即擦除），
+// 走 components/three 桶文件或静态引入适配器会把 three + TresJS 静态拉进本弹窗 chunk
+import { useRenderMode } from '@/components/three/composables/useRenderMode';
+import type { NetStageSource } from '@/components/three/composables/netStageSnapshot';
 
 defineProps<{ visible: boolean }>();
 defineEmits<{ (e: 'close'): void }>();
+
+/** 3D 战场按需懒加载：three + TresJS 约 600KB，只在 3D 档进网络（占位与失败出口同 `CombatPopup`） */
+const CombatStage3D = defineAsyncComponent({
+  loader: () => import('@/components/three/CombatStage3D.vue'),
+  loadingComponent: Scene3DStatus,
+  errorComponent: Scene3DStatus,
+  delay: 200,
+  timeout: 20000,
+});
 
 const mirror = useNetMirrorStore();
 const skillStore = useSkillStore();
@@ -241,6 +270,38 @@ function onSummon(): void {
 const foeUnits = computed(() => (mirror.isDuel ? mirror.view.opponentUnits : mirror.attackableEnemies));
 /** 是否需要选目标：对战只有一个可达目标，由房主侧单点决定，本机不必选 */
 const needTarget = computed(() => !mirror.isDuel);
+
+/**
+ * 3D 战场档位（D2 余项：联机镜像复用本机的 `CombatStage3D`）
+ *
+ * 与 `CombatPopup` 同一判据（档位为 3D 且设备真能建出 WebGL2 上下文），
+ * 数据源从本机 combatStore 换成 `mirrorStore` 的四个展示字段，站位/取景/标签排布
+ * 全部由舞台自己按同一套纯函数投影 —— 两个战斗界面共用一个组件，没有第二套 3D 场景。
+ *
+ * 已知取舍：房主只下发实例 ID 与展示名，因此
+ * ① 怪物模型靠展示名唯一命中数据表，重名（如「幼龙」既是小怪也是 Boss）落显式占位；
+ * ② 玩家外观（种族 / 职业 / 穿戴）不过网，双方一律渲染成默认人形；
+ * ③ 战斗事件不过网（只有日志文本），因此 3D 档不播冲锋 / 受击 / 法术特效，
+ *    血条、站位、倒地、行动高亮随快照实时刷新。
+ */
+const render = useRenderMode();
+const stageIn3D = computed(() => render.is3D.value && render.webgl2Supported.value);
+/** 镜像切片（必须是 `computed`：稳定引用才能让舞台的站位 watch 不在每轮都判定为变化） */
+const netSource = computed<NetStageSource>(() => ({
+  snapshot: mirror.snapshot,
+  myUnitId: mirror.myUnitId,
+  isDuel: mirror.isDuel,
+  spectator: mirror.spectator,
+}));
+/** 传给舞台描金边的目标键（未选中给 null，空串会让热区永远不描边但也永远不为 null） */
+const pickedTarget = computed<string | null>(() => targetId.value || null);
+/** 3D 档的目标提示：列表被舞台替掉后，"选没选中目标"只剩这一行能说清 */
+const targetSummary = computed(() => {
+  if (mirror.spectator) return '观战席位：只读镜像，点模型不下目标';
+  if (mirror.isDuel) return '对战只有一个对手，目标由房主侧单点决定';
+  const picked = foeUnits.value.find(enemy => enemy.id === targetId.value);
+  return picked ? `当前目标：${picked.name}` : '尚未选中目标：点击右侧敌方模型选中';
+});
 
 /** 日志显示条目：对战按 actorId 判侧向 + 做代名词映射，协作原样展示 */
 const logEntries = computed(() =>
@@ -415,6 +476,22 @@ watch(
   margin: 0;
   font-size: @font-sm;
   color: @accent-color;
+}
+
+/* 3D 战场槽位：高度必须由**外层容器**给（子组件根节点是 height:100%，需要参照物）。
+ * 观战与对战共用同一尺寸口径，窄屏加高 —— 舞台变窄时两军横向挤拢，靠竖直余量把
+ * 头顶标签的贪心分档空间换回来（见 planLabelLifts 的竖直预算） */
+.rm-stage-slot {
+  width: 100%;
+  height: 320px;
+  min-height: 240px;
+}
+
+@media (max-width: 640px) {
+  .rm-stage-slot {
+    height: 420px;
+    min-height: 320px;
+  }
 }
 
 .rm-units,

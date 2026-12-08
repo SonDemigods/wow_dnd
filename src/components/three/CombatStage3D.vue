@@ -91,6 +91,7 @@
 
 import { TresCanvas } from '@tresjs/core';
 import { useCombatStage3D, type StageUnitView } from './composables/useCombatStage3D';
+import type { NetStageSource } from './composables/netStageSnapshot';
 import ProceduralModel from './ProceduralModel.vue';
 
 /** 目标热区高度（像素）：按触屏手指可点面积取，不随模型高度缩放；宽度见 `planHitWidths` */
@@ -100,8 +101,14 @@ const props = withDefaults(
   defineProps<{
     /** 当前攻击目标 id（宿主面板持有，决定哪个敌方单位描金边） */
     targetEnemyId?: string | null;
+    /**
+     * 联机镜像数据源（传入即进入镜像模式，本机战斗状态一律不参与站位）
+     *
+     * 同一个舞台服务两种战斗：本机战斗不传，队友侧镜像传 `mirrorStore` 的四个展示字段。
+     */
+    net?: NetStageSource | null;
   }>(),
-  { targetEnemyId: null },
+  { targetEnemyId: null, net: null },
 );
 
 const emit = defineEmits<{
@@ -111,6 +118,7 @@ const emit = defineEmits<{
 
 const { preset, camera, views, hostRef, ready, compactLabels, onLoop, stageBanner, effectNodes } = useCombatStage3D({
   targetEnemyId: () => props.targetEnemyId,
+  netSource: () => props.net,
 });
 
 /** 容器绑定（回调 ref）：血条投影需要容器尺寸，装配层在 onLoop 里读 hostRef */
