@@ -18,11 +18,13 @@
       <TresHemisphereLight :args="[env.directionalColor, env.surfaceColor, 0.35]" />
       <TresFog v-if="preset.fog" attach="fog" :args="[env.fogColor, 18, 64]" />
 
-      <!-- 四类实例场：地面 / 迷雾 / 上墙 / 左墙，各一次 draw call -->
+      <!-- 六类实例场：地面 / 迷雾 / 上墙 / 左墙 / 右边界墙 / 下边界墙，各一次 draw call -->
       <primitive v-if="statics" :object="statics.ground" />
       <primitive v-if="statics" :object="statics.fogTiles" />
       <primitive v-if="statics" :object="statics.wallTop" />
       <primitive v-if="statics" :object="statics.wallLeft" />
+      <primitive v-if="statics" :object="statics.wallRight" />
+      <primitive v-if="statics" :object="statics.wallBottom" />
 
       <!-- 已揭示格子的道具体（宝箱 / 篝火 / 陷阱 / 封印门…） -->
       <ProceduralModel

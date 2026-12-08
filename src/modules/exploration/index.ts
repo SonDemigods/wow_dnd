@@ -41,6 +41,7 @@ export {
   isPassable,
   computeVision,
   applyVision,
+  isFrontierCell,
   shouldShowEnemyAlert,
   GRID_SIZE
 } from './service';

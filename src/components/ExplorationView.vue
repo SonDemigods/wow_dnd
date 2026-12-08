@@ -27,34 +27,39 @@
         >
           <div class="grid iso-grid" :class="areaThemeClass" :style="isoGridStyle">
             <template v-for="(row, y) in grid" :key="y">
-              <div
-                v-for="(cell, x) in row"
-                :key="x"
-                :class="cellRenderData[y][x].classes"
-                :data-x="x"
-                :data-y="y"
-                :style="cellRenderData[y][x].style"
-              >
-                <!-- 立体墙面层（只画 top 和 left） -->
-                <div v-if="cell.walls?.top" class="wall-face wall-top"></div>
-                <div v-if="cell.walls?.left" class="wall-face wall-left"></div>
-                <!-- 瓦片顶面内容 -->
-                <div class="cell-surface">
-                  <!-- N2 联机：队友落点角标（同房主自己的金色标记区分，只显示昵称） -->
-                  <span v-if="cellRenderData[y][x].peerLabel" class="peer-marker">{{ cellRenderData[y][x].peerLabel }}</span>
-                  <!-- 玩家位置标记（金色人物图标） -->
-                  <BaseIcon v-if="isPlayerPosition(x, y)" name="position-marker" gradient="gold" :size="20" class="player-marker" />
-                  <!-- 可通行格：无图标，仅绿色呼吸背景 -->
-                  <template v-else-if="cell.accessible && !cell.discovered && !cell.explored"></template>
-                  <!-- 阶段四：封印门 Boss 格 -->
-                  <BaseIcon v-else-if="isBossSealed(cell)" :name="COMMON_ICONS.padlock" gradient="dragon" :size="16" class="sealed-icon" />
-                  <BaseIcon v-else-if="cell.explored" :name="getCellIcon(cell.type).name" :gradient="getCellIcon(cell.type).gradient" :size="16" />
-                  <!-- 阶段三：discovered 层模糊图标 -->
-                  <BaseIcon v-else-if="cell.discovered && cell.type === 'trap' && cell.hint" name="caltrops" gradient="shadow" :size="16" class="discovered-icon hint-icon" />
-                  <BaseIcon v-else-if="cell.discovered" :name="COMMON_ICONS.uncertainty" gradient="shadow" :size="16" class="discovered-icon" />
-                  <BaseIcon v-else :name="COMMON_ICONS.uncertainty" gradient="shadow" :size="16" />
+              <template v-for="(cell, x) in row">
+                <!-- 未揭示且不在探索前沿的格子整块不渲染（与 3D 档同口径，见 cellRenderData.render） -->
+                <div
+                  v-if="cellRenderData[y][x].render"
+                  :key="x"
+                  :class="cellRenderData[y][x].classes"
+                  :data-x="x"
+                  :data-y="y"
+                  :style="cellRenderData[y][x].style"
+                >
+                  <!-- 立体墙面层（内部墙只画 top 和 left，右 / 下只补地图外边界） -->
+                  <div v-if="cell.walls?.top" class="wall-face wall-top"></div>
+                  <div v-if="cell.walls?.left" class="wall-face wall-left"></div>
+                  <div v-if="cellRenderData[y][x].wallRight" class="wall-face wall-right"></div>
+                  <div v-if="cellRenderData[y][x].wallBottom" class="wall-face wall-bottom"></div>
+                  <!-- 瓦片顶面内容 -->
+                  <div class="cell-surface">
+                    <!-- N2 联机：队友落点角标（同房主自己的金色标记区分，只显示昵称） -->
+                    <span v-if="cellRenderData[y][x].peerLabel" class="peer-marker">{{ cellRenderData[y][x].peerLabel }}</span>
+                    <!-- 玩家位置标记（金色人物图标） -->
+                    <BaseIcon v-if="isPlayerPosition(x, y)" name="position-marker" gradient="gold" :size="20" class="player-marker" />
+                    <!-- 可通行格：无图标，仅绿色呼吸背景 -->
+                    <template v-else-if="cell.accessible && !cell.discovered && !cell.explored"></template>
+                    <!-- 阶段四：封印门 Boss 格 -->
+                    <BaseIcon v-else-if="isBossSealed(cell)" :name="COMMON_ICONS.padlock" gradient="dragon" :size="16" class="sealed-icon" />
+                    <BaseIcon v-else-if="cell.explored" :name="getCellIcon(cell.type).name" :gradient="getCellIcon(cell.type).gradient" :size="16" />
+                    <!-- 阶段三：discovered 层模糊图标 -->
+                    <BaseIcon v-else-if="cell.discovered && cell.type === 'trap' && cell.hint" name="caltrops" gradient="shadow" :size="16" class="discovered-icon hint-icon" />
+                    <BaseIcon v-else-if="cell.discovered" :name="COMMON_ICONS.uncertainty" gradient="shadow" :size="16" class="discovered-icon" />
+                    <BaseIcon v-else :name="COMMON_ICONS.uncertainty" gradient="shadow" :size="16" />
+                  </div>
                 </div>
-              </div>
+              </template>
             </template>
           </div>
         </div>
@@ -87,7 +92,7 @@
  */
 
 import { ref, computed, onMounted, onUnmounted } from 'vue';
-import { useExplorationStore, isPassable, shouldShowEnemyAlert } from '@/modules/exploration';
+import { useExplorationStore, isPassable, shouldShowEnemyAlert, isFrontierCell } from '@/modules/exploration';
 import { useMapStore } from '@/modules/map';
 import BaseIcon from '@/components/common/BaseIcon.vue';
 import ConfirmPopup from '@/components/common/ConfirmPopup.vue';
@@ -214,13 +219,20 @@ function isEnemyAlert(x: number, y: number): boolean {
 }
 
 /**
- * 根据 walls 字段生成墙线 class（只画 top 和 left，避免冗余重叠）
+ * 根据 walls 字段生成墙线 class（内部墙只画 top 和 left，避免与邻格重复重叠）
+ *
+ * 右 / 下两条只补在地图外边界：迷宫生成只在界内邻居之间开通路，最右列的 right 墙与
+ * 最下行的 bottom 墙恒为封死，若每格都画会与邻格的 left / top 墙共面重影。
+ * 外边界墙不依赖 `cell.walls` 是否存在 —— 旧存档没有墙数据，地图边界照样存在。
  */
-function getWallClasses(cell: ExplorationCell): string[] {
-  if (!cell.walls) return [];
+function getWallClasses(cell: ExplorationCell, x: number, y: number): string[] {
   const classes: string[] = [];
-  if (cell.walls.top) classes.push('wall-top');
-  if (cell.walls.left) classes.push('wall-left');
+  if (cell.walls) {
+    if (cell.walls.top) classes.push('wall-top');
+    if (cell.walls.left) classes.push('wall-left');
+  }
+  if (x + 1 >= (grid.value[y]?.length ?? 0)) classes.push('wall-right');
+  if (y + 1 >= grid.value.length) classes.push('wall-bottom');
   return classes;
 }
 
@@ -338,12 +350,30 @@ function getCellClasses(cell: ExplorationCell, x: number, y: number) {
   return classes;
 }
 
-/** 单格渲染数据：预计算的 class 列表与等距定位样式 */
+/** 单格渲染数据：预计算的 class 列表、等距定位样式与渲染门禁 */
 interface CellRenderInfo {
   classes: string[];
   style: Record<string, string>;
   /** N2：该格上的队友昵称角标（空串表示无队友落点） */
   peerLabel: string;
+  /** 该格是否进 DOM（未揭示且不在探索前沿的格子整块不渲染） */
+  render: boolean;
+  /** 是否画地图右外边界墙（与 classes 里的 wall-right 同源，模板据此挂节点） */
+  wallRight: boolean;
+  /** 是否画地图下外边界墙 */
+  wallBottom: boolean;
+}
+
+/**
+ * 该格是否需要进 DOM —— 与 3D 档完全同口径
+ *
+ * 前沿判定收口在模块层的 `isFrontierCell`（`useExplorationScene.planScene` 用的是同一个函数），
+ * 两条渲染路径不会分叉。未揭示且不在前沿的格子整块不渲染：保留暗色菱形等于把整张
+ * 地图的形状与大小直接白送给玩家，也就能提前看出哪里是墙、哪里是通路。
+ */
+function shouldRenderCell(cell: ExplorationCell, x: number, y: number): boolean {
+  if (cell.explored || cell.discovered) return true;
+  return isFrontierCell(grid.value, x, y);
 }
 
 /**
@@ -353,11 +383,17 @@ interface CellRenderInfo {
  */
 const cellRenderData = computed<CellRenderInfo[][]>(() =>
   grid.value.map((row, y) =>
-    row.map((cell, x) => ({
-      classes: [...getCellClasses(cell, x, y), ...getWallClasses(cell)],
-      style: getIsoStyle(x, y),
-      peerLabel: netPeerLabels.value.get(`${x},${y}`) ?? '',
-    }))
+    row.map((cell, x) => {
+      const wallClasses = getWallClasses(cell, x, y);
+      return {
+        classes: [...getCellClasses(cell, x, y), ...wallClasses],
+        style: getIsoStyle(x, y),
+        peerLabel: netPeerLabels.value.get(`${x},${y}`) ?? '',
+        render: shouldRenderCell(cell, x, y),
+        wallRight: wallClasses.includes('wall-right'),
+        wallBottom: wallClasses.includes('wall-bottom'),
+      };
+    })
   )
 );
 
@@ -647,6 +683,24 @@ onUnmounted(() => {
 /* wall-left: 左上边 Left(0,13)→Top(26,0)，法向偏移 (+1,-2) */
 .wall-face.wall-left {
   clip-path: path('M 0 13 L 26 0 L 27 2 L 1 15 Z');
+}
+
+/* ===== 地图外边界墙（右 / 下）
+ * 迷宫生成只在界内邻居之间开通路，最右列的 right 墙与最下行的 bottom 墙恒为封死，
+ * 但渲染层内部墙只画 top / left（右邻的 left、下邻的 top 就是同一面墙），故这两条
+ * 边界只补在最右列与最下行，否则地图右下两侧看着敞着。
+ * 盒高向下多留 6px（bottom: -6px）让墙面垂到菱形外：垂落区落在地图外空白
+ * （最右列右下、最下行左下都没有相邻格），不会被别的格子盖住。 */
+.wall-face.wall-right {
+  bottom: -6px;
+  /* 右下边 Right(52,13)→Bottom(26,26) 垂直下垂 6px */
+  clip-path: path('M 52 13 L 26 26 L 26 32 L 52 19 Z');
+}
+
+.wall-face.wall-bottom {
+  bottom: -6px;
+  /* 左下边 Bottom(26,26)→Left(0,13) 垂直下垂 6px */
+  clip-path: path('M 26 26 L 0 13 L 0 19 L 26 32 Z');
 }
 
 /* ===== 未探索格子 ===== */

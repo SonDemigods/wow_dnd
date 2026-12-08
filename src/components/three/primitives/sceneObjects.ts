@@ -38,6 +38,10 @@ export interface SceneStaticObjects {
   wallTop: THREE.InstancedMesh;
   /** 左边墙实例场 */
   wallLeft: THREE.InstancedMesh;
+  /** 地图右外边界墙实例场（复用沿 Z 的墙几何） */
+  wallRight: THREE.InstancedMesh;
+  /** 地图下外边界墙实例场（复用沿 X 的墙几何） */
+  wallBottom: THREE.InstancedMesh;
   /** 需要释放的几何体 */
   geometries: THREE.BufferGeometry[];
   /** 需要释放的材质 */
@@ -67,8 +71,9 @@ function makeField(
 /**
  * 组装整张地图的实例场
  *
- * 四类实例（地面 / 迷雾 / 上墙 / 左墙）各一个 draw call；每次网格状态变化时重建缓冲，
- * 但几何与材质复用同一份（由调用方持有并负责 dispose）。
+ * 六类实例（地面 / 迷雾 / 上墙 / 左墙 / 右边界墙 / 下边界墙）各一个 draw call；
+ * 每次网格状态变化时重建缓冲，但几何与材质复用同一份（由调用方持有并负责 dispose）：
+ * 右边界墙复用左墙那份沿 Z 的几何，下边界墙复用上墙那份沿 X 的几何，故几何清单仍是四份。
  */
 export function createSceneStatics(input: {
   groundMatrices: Float32Array;
@@ -79,6 +84,10 @@ export function createSceneStatics(input: {
   wallTopCount: number;
   wallLeftMatrices: Float32Array;
   wallLeftCount: number;
+  wallRightMatrices: Float32Array;
+  wallRightCount: number;
+  wallBottomMatrices: Float32Array;
+  wallBottomCount: number;
   surfaceColor: string;
   fogTileColor: string;
   wallColor: string;
@@ -103,9 +112,14 @@ export function createSceneStatics(input: {
   wallTop.name = 'wall-top-field';
   const wallLeft = makeField(wallLeftGeometry, wallMaterial, input.wallLeftMatrices, input.wallLeftCount);
   wallLeft.name = 'wall-left-field';
+  // 地图外边界墙：形状与已有墙段一致，直接复用同一份几何与材质，只多两个 draw call
+  const wallRight = makeField(wallLeftGeometry, wallMaterial, input.wallRightMatrices, input.wallRightCount);
+  wallRight.name = 'wall-right-field';
+  const wallBottom = makeField(wallTopGeometry, wallMaterial, input.wallBottomMatrices, input.wallBottomCount);
+  wallBottom.name = 'wall-bottom-field';
 
   if (input.shadows) {
-    for (const mesh of [ground, fogTiles, wallTop, wallLeft]) {
+    for (const mesh of [ground, fogTiles, wallTop, wallLeft, wallRight, wallBottom]) {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
     }
@@ -116,6 +130,8 @@ export function createSceneStatics(input: {
     fogTiles,
     wallTop,
     wallLeft,
+    wallRight,
+    wallBottom,
     geometries: [groundGeometry, fogGeometry, wallTopGeometry, wallLeftGeometry],
     materials: [groundMaterial, fogMaterial, wallMaterial],
   };
@@ -124,7 +140,14 @@ export function createSceneStatics(input: {
 /** 释放场景静态对象（组件卸载时调用，避免多次进出 3D 场景累积 GPU 资源） */
 export function disposeSceneStatics(objects: SceneStaticObjects | null): void {
   if (!objects) return;
-  for (const mesh of [objects.ground, objects.fogTiles, objects.wallTop, objects.wallLeft]) {
+  for (const mesh of [
+    objects.ground,
+    objects.fogTiles,
+    objects.wallTop,
+    objects.wallLeft,
+    objects.wallRight,
+    objects.wallBottom,
+  ]) {
     mesh.removeFromParent();
     mesh.dispose();
   }

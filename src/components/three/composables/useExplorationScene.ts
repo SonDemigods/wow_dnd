@@ -13,6 +13,7 @@
  * @module components/three/composables/useExplorationScene
  */
 
+import { isFrontierCell } from '@/modules/exploration';
 import type { ExplorationCell, ExplorationState } from '@/modules/exploration';
 
 /** 单个瓦片的边长（世界单位） */
@@ -41,6 +42,15 @@ export interface TilePlan {
   wallTop: boolean;
   /** 左边（x-1 方向）是否有墙 */
   wallLeft: boolean;
+  /**
+   * 是否位于最右列（地图右外边界）
+   *
+   * 只画外边界、不画内部右墙：内部右墙与右邻格的 left 墙是同一面墙，两批实例
+   * 会在同一位置共面重叠 → Z-fighting。
+   */
+  wallRight: boolean;
+  /** 是否位于最下行（地图下外边界），口径同 `wallRight` */
+  wallBottom: boolean;
   /** 是否为封印中的 Boss 格（渲染锁门而不是传送门） */
   sealedBoss: boolean;
 }
@@ -80,17 +90,6 @@ export function shouldRenderProp(visibility: TileVisibility, cellType: string): 
   return visibility === 'explored' && cellType !== 'empty';
 }
 
-/** 该格是否需要渲染实体（未揭示且不与任何已揭示格相邻的格子整块跳过） */
-function isFrontier(grid: ExplorationCell[][], x: number, y: number): boolean {
-  const neighbours: Array<[number, number]> = [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]];
-  for (const [nx, ny] of neighbours) {
-    const cell = grid[ny]?.[nx];
-    if (!cell) continue;
-    if (cell.explored || cell.discovered) return true;
-  }
-  return false;
-}
-
 /** 到玩家的曼哈顿距离（用于可视上限裁剪） */
 function distanceTo(player: { x: number; y: number }, x: number, y: number): number {
   return Math.abs(player.x - x) + Math.abs(player.y - y);
@@ -121,7 +120,8 @@ export function planScene(
       const cell = row[x];
       if (!cell) continue;
       const visibility = cellVisibility(cell);
-      if (visibility === 'hidden' && !isFrontier(grid, x, y)) {
+      // 前沿判定与 2D 侧共用模块层的同一个纯函数，两条渲染路径不允许分叉
+      if (visibility === 'hidden' && !isFrontierCell(grid, x, y)) {
         complete = false;
         continue;
       }
@@ -133,6 +133,10 @@ export function planScene(
         cellType: cell.type,
         wallTop: cell.walls?.top === true,
         wallLeft: cell.walls?.left === true,
+        // 迷宫生成只在界内邻居之间开通路，最右列 / 最下行的外边界墙永远封着，
+        // 渲染层按边界补齐（不读 walls.right / walls.bottom，避免与邻格墙重复）
+        wallRight: x + 1 >= row.length,
+        wallBottom: y + 1 >= grid.length,
         sealedBoss: cell.type === 'boss' && cell.sealed === true && !bossSealBroken,
       });
     }
@@ -207,7 +211,7 @@ export function tileAtInstanceId(groundTiles: TilePlan[], instanceId: number | u
   return groundTiles[instanceId] ?? null;
 }
 
-/** 四类实例场的缓冲与计数 */
+/** 六类实例场的缓冲与计数 */
 export interface InstanceFieldSets {
   groundMatrices: Float32Array;
   groundCount: number;
@@ -219,16 +223,23 @@ export interface InstanceFieldSets {
   wallTopCount: number;
   wallLeftMatrices: Float32Array;
   wallLeftCount: number;
+  /** 地图右外边界墙实例场（用沿 Z 延展的墙几何） */
+  wallRightMatrices: Float32Array;
+  wallRightCount: number;
+  /** 地图下外边界墙实例场（用沿 X 延展的墙几何） */
+  wallBottomMatrices: Float32Array;
+  wallBottomCount: number;
 }
 
 /** 单类实例的容量上限（一次分配够 20×20 全图，避免每帧重新分配 typed array） */
 const FIELD_CAPACITY = 400;
 
 /**
- * 把渲染计划摊平成四类实例缓冲（纯函数）
+ * 把渲染计划摊平成六类实例缓冲（纯函数）
  *
  * 地面实例 = 已揭示 + 已发现格（迷雾实例只给未知格），保证"揭开迷雾"在视觉上是一次点亮；
- * 墙段按格子 `walls` 字段拆成上墙 / 左墙两批，各自一次 draw call。
+ * 墙段拆成四批各一次 draw call：上墙 / 左墙取格子 `walls` 字段（内部墙与外边界一并覆盖），
+ * 右墙 / 下墙只取地图外边界（内部右墙 = 右邻格左墙，重复画会共面 Z-fighting）。
  */
 export function buildInstanceFields(plan: ScenePlan): InstanceFieldSets {
   const capacity = FIELD_CAPACITY;
@@ -236,10 +247,14 @@ export function buildInstanceFields(plan: ScenePlan): InstanceFieldSets {
   const fogMatrices = new Float32Array(capacity * MATRIX_STRIDE);
   const wallTopMatrices = new Float32Array(capacity * MATRIX_STRIDE);
   const wallLeftMatrices = new Float32Array(capacity * MATRIX_STRIDE);
+  const wallRightMatrices = new Float32Array(capacity * MATRIX_STRIDE);
+  const wallBottomMatrices = new Float32Array(capacity * MATRIX_STRIDE);
   let groundCount = 0;
   let fogCount = 0;
   let wallTopCount = 0;
   let wallLeftCount = 0;
+  let wallRightCount = 0;
+  let wallBottomCount = 0;
   /** 地面实例对应的格子（下标 = 地面实例序号），射线拾取靠它回映射 */
   const groundTiles: TilePlan[] = [];
 
@@ -258,6 +273,13 @@ export function buildInstanceFields(plan: ScenePlan): InstanceFieldSets {
     if (tile.wallLeft && wallLeftCount < capacity) {
       writeInstanceMatrix(wallLeftMatrices, wallLeftCount++, [wx - TILE_SIZE / 2, WALL_HEIGHT / 2, wz], [1, 1, 1]);
     }
+    // 外边界墙复用两份墙几何：右边界沿 Z 延展（同左墙形状），下边界沿 X 延展（同上墙形状）
+    if (tile.wallRight && wallRightCount < capacity) {
+      writeInstanceMatrix(wallRightMatrices, wallRightCount++, [wx + TILE_SIZE / 2, WALL_HEIGHT / 2, wz], [1, 1, 1]);
+    }
+    if (tile.wallBottom && wallBottomCount < capacity) {
+      writeInstanceMatrix(wallBottomMatrices, wallBottomCount++, [wx, WALL_HEIGHT / 2, wz + TILE_SIZE / 2], [1, 1, 1]);
+    }
   }
 
   return {
@@ -270,6 +292,10 @@ export function buildInstanceFields(plan: ScenePlan): InstanceFieldSets {
     wallTopCount,
     wallLeftMatrices,
     wallLeftCount,
+    wallRightMatrices,
+    wallRightCount,
+    wallBottomMatrices,
+    wallBottomCount,
   };
 }
 

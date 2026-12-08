@@ -37,9 +37,12 @@ import {
   generateMazeWalls,
   computeVision,
   applyVision,
+  isFrontierCell,
   shouldShowEnemyAlert,
   GRID_SIZE,
 } from '@/modules/exploration/service';
+// 前沿判定是 2D / 3D 两条渲染路径共用的门禁，模块入口必须显式命名导出同一实现
+import { isFrontierCell as isFrontierCellFromEntry } from '@/modules/exploration';
 import type { GridEventProbability, GridGenerationConfig, ExplorationCell, AreaEventTemplate } from '@/modules/exploration/types';
 import { createSeededRng } from '@/utils/rng';
 import {
@@ -2191,5 +2194,73 @@ describe('generateRandomEvent 区域专属事件混合（阶段四）', () => {
     // 走通用事件：0.5 ≤ 0.5 < 0.65 → exp
     expect(result.effect.type).toBe('exp');
     expect(result.message).toContain('经验值');
+  });
+});
+
+describe('isFrontierCell 探索前沿判定（2D / 3D 共用门禁）', () => {
+  /** 在 3×3 全未知网格上按 `x,y` 键覆盖格子状态 */
+  function gridOf(overrides: Record<string, Partial<ExplorationCell>> = {}): ExplorationCell[][] {
+    return makeVisionGrid(3, overrides);
+  }
+
+  it('全未知网格：任何格都不是前沿', () => {
+    const grid = gridOf();
+    for (let y = 0; y < 3; y++) {
+      for (let x = 0; x < 3; x++) {
+        expect(isFrontierCell(grid, x, y)).toBe(false);
+      }
+    }
+  });
+
+  it('未知格的四邻内有 explored 格即为前沿', () => {
+    const grid = gridOf({ '1,1': { explored: true } });
+    expect(isFrontierCell(grid, 0, 1)).toBe(true);
+    expect(isFrontierCell(grid, 2, 1)).toBe(true);
+    expect(isFrontierCell(grid, 1, 0)).toBe(true);
+    expect(isFrontierCell(grid, 1, 2)).toBe(true);
+  });
+
+  it('未知格的四邻内有 discovered（仅模糊可见）格也算前沿', () => {
+    const grid = gridOf({ '1,1': { discovered: true } });
+    expect(isFrontierCell(grid, 1, 0)).toBe(true);
+    expect(isFrontierCell(grid, 0, 1)).toBe(true);
+    // 对角线上的格子不是四邻，仍非前沿
+    expect(isFrontierCell(grid, 0, 0)).toBe(false);
+    expect(isFrontierCell(grid, 2, 2)).toBe(false);
+  });
+
+  it('远距离的已揭示格不影响前沿判定（只认曼哈顿距离 1）', () => {
+    const grid = gridOf({ '0,0': { explored: true } });
+    expect(isFrontierCell(grid, 2, 2)).toBe(false);
+    expect(isFrontierCell(grid, 2, 0)).toBe(false);
+  });
+
+  it('角落 / 边缘格只查界内邻居，越界邻居被忽略且不抛错', () => {
+    // (0,0) 的四个候选邻居里 (1,0) 与 (0,1) 在界内，(-1,0) 与 (0,-1) 越界
+    expect(isFrontierCell(gridOf({ '1,0': { explored: true } }), 0, 0)).toBe(true);
+    expect(isFrontierCell(gridOf({ '0,1': { explored: true } }), 0, 0)).toBe(true);
+    expect(isFrontierCell(gridOf({ '2,2': { explored: true } }), 0, 0)).toBe(false);
+    // 自己不参与判定：孤立在角落的已揭示格对自身返回 false
+    expect(isFrontierCell(gridOf({ '0,0': { explored: true } }), 0, 0)).toBe(false);
+    // 越界坐标（行 / 列不存在）返回 false 而不是崩在 grid[ny][nx] 上
+    expect(isFrontierCell(gridOf({ '0,0': { explored: true } }), 9, 9)).toBe(false);
+    expect(isFrontierCell([], 0, 0)).toBe(false);
+  });
+
+  it('已揭示格自身：本函数不判定自身，只回答"四邻里有没有可见格"', () => {
+    // 被包围在已揭示区里的格子 → true（调用方据 explored 已决定渲染，此结果无副作用）
+    const cluster = gridOf({
+      '1,1': { explored: true },
+      '1,0': { explored: true },
+      '0,1': { discovered: true },
+    });
+    expect(isFrontierCell(cluster, 1, 1)).toBe(true);
+    // 孤立已揭示格（四邻全未知）→ false；调用方不能用它做渲染门禁，须先判 explored/discovered
+    const lone = gridOf({ '1,1': { explored: true } });
+    expect(isFrontierCell(lone, 1, 1)).toBe(false);
+  });
+
+  it('模块入口显式命名导出与 service 是同一个实现（两条渲染路径不分叉）', () => {
+    expect(isFrontierCellFromEntry).toBe(isFrontierCell);
   });
 });

@@ -940,6 +940,31 @@ export function applyVision(
   return newGrid;
 }
 
+/**
+ * 判断某格是否处于「探索前沿」（纯函数）
+ *
+ * 前沿定义：四邻（上下左右）内存在 explored 或 discovered 的格子。
+ * 前沿之外的未揭示格在玩家眼里既看不见也够不着，2D 与 3D 两条渲染路径据此统一门禁，
+ * 未揭示且非前沿的格子整块不渲染（否则 2D 会用暗色菱形画出整张地图轮廓，直接剧透地形）。
+ *
+ * 本函数只回答「邻居里有没有可见格」，不判定自身可见性 —— 调用方须自行先用
+ * explored/discovered 判掉已揭示格（已揭示格无论如何都要画）。
+ *
+ * @param grid - 网格（二维 [y][x]）
+ * @param x - 列
+ * @param y - 行
+ * @returns 四邻内是否存在已揭示或已发现格
+ */
+export function isFrontierCell(grid: ExplorationCell[][], x: number, y: number): boolean {
+  const neighbours: Array<[number, number]> = [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]];
+  for (const [nx, ny] of neighbours) {
+    const cell = grid[ny]?.[nx];
+    if (!cell) continue;
+    if (cell.explored || cell.discovered) return true;
+  }
+  return false;
+}
+
 // ============================================================
 // 迷宫生成（墙结构与通行判定）
 // ============================================================

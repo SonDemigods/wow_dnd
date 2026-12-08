@@ -43,6 +43,17 @@ export function useExplorationSession(): ExplorationSessionHandle {
   const pendingSwitchAreaId = ref<string | null>(null);
   const showAreaSwitchConfirm = computed(() => pendingSwitchAreaId.value !== null);
 
+  /**
+   * 是否有"丢了会疼"的进度（口径与界面右上角的探索进度百分比一致：按已揭开格数算）
+   *
+   * 刚进入区域、一格都没揭开时进度是 0%，此时没有任何可丢弃的东西，
+   * 弹「将丢弃未完成的探索进度」只是摩擦（`hasIncompleteExploration` 只看目标是否达成，
+   * 0% 时同样为 true），因此确认弹窗只在真的揭开过格子后才出现。
+   */
+  function hasDiscardableProgress(): boolean {
+    return explorationStore.state.grid.some(row => row.some(cell => cell.explored));
+  }
+
   /** 载入当前区域网格：仅在区域变化时重新生成，未完成进度先弹确认 */
   async function initExploration(): Promise<void> {
     const currentLocation = mapStore.getCurrentLocation;
@@ -57,7 +68,7 @@ export function useExplorationSession(): ExplorationSessionHandle {
 
     // P15-601 修复：char_exploration 每角色单行，enterArea 会直接覆盖旧区域进度；
     // 有未完成进度时先弹确认，用户放弃则保持原区域进度不被清除
-    if (explorationStore.hasIncompleteExploration) {
+    if (explorationStore.hasIncompleteExploration && hasDiscardableProgress()) {
       pendingSwitchAreaId.value = targetArea;
       return;
     }
