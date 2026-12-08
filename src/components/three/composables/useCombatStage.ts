@@ -279,6 +279,14 @@ export interface StageUnit {
   alive: boolean;
   /** 是否轮到它行动 */
   acting: boolean;
+  /**
+   * 是否可被点选为攻击目标（存活的敌方**非宠物**单位）
+   *
+   * 判据放在站位层而不是渲染组件里：这条规则必须与 2D 侧「敌方列表用 `!u.pet` 过滤」
+   * 同源，而且要能在纯函数单测里钉住。对手的宠物在房主引擎里虽是敌人实体，
+   * 但这个游戏里打不到它 —— 给它一个热区等于发一个点了没反应的按钮。
+   */
+  selectable: boolean;
   /** 头顶资源条（生命 + 至多一条主资源），由 `planUnitBars` 产出 */
   bars: StageBar[];
   /**
@@ -547,6 +555,7 @@ export function planStageUnits(snapshot: CombatStageSnapshot): StageUnit[] {
         hpPercent: clampHpPercent(unit.hp, unit.maxHp),
         alive: unit.alive,
         acting: snapshot.activeUnitId === unit.unitId,
+        selectable: side === 'enemy' && unit.alive && unit.kind !== 'pet',
         bars: planUnitBars(unit.hp, unit.maxHp, unit.resources),
         scale: natural < MIN_VISIBLE_HEIGHT ? MIN_VISIBLE_HEIGHT / natural : 1,
         // 奇偶两档错位：相邻单位一高一低，同层单位之间至少隔 2 × 同侧间距

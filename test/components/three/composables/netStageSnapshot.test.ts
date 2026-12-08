@@ -231,6 +231,26 @@ describe('netStageSnapshot 对战（客侧选手）', () => {
     expect(units.find(u => u.unitId === 'net-pet:p2')?.side).toBe('ally');
   });
 
+  it('对手宠物即便站在敌方位也不可点选，野怪仍可点选', () => {
+    const snap = snapshotOf({
+      self: member('player', '房主'),
+      enemies: [
+        enemy('net-avatar:p9', '挑战者'),
+        enemy('net-pet:p9', '战熊', { pet: { ownerPeerId: 'p9' } }),
+        enemy('mob-1', '骷髅'),
+      ],
+    });
+    const units = planStageUnits(netStageSnapshot(sourceOf({ snapshot: snap, isDuel: true, spectator: true }), FIXTURE_INDEX)!);
+    const pet = units.find(u => u.unitId === 'net-pet:p9');
+    expect(pet?.side).toBe('enemy');
+    expect(pet?.kind).toBe('pet');
+    // 这个游戏里打不到宠物（2D 侧敌方列表用 !u.pet 过滤），热区必须同源关掉
+    expect(pet?.selectable).toBe(false);
+    expect(units.find(u => u.unitId === 'mob-1')?.selectable).toBe(true);
+    // 化身是人形敌方，属于可打目标
+    expect(units.find(u => u.unitId === 'net-avatar:p9')?.selectable).toBe(true);
+  });
+
   it('我的宠物归我方，不进可点选敌人列表', () => {    const stage = netStageSnapshot(sourceOf({ snapshot: duel(), myUnitId: 'net-avatar:p2', isDuel: true }), FIXTURE_INDEX)!;
     expect(stage.pets).toHaveLength(1);
     expect(stage.pets?.[0]).toMatchObject({ id: 'net-pet:p2', side: 'ally', petId: 'pet_wolf' });

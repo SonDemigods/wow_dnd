@@ -16,7 +16,12 @@
         <!-- 尺寸由外层槽位容器给：挂到组件根节点上会与子组件自己的 .combat-stage-3d{height:100%}
              同元素竞争，高度被 min-height 压掉一档，人物跟着小一圈 -->
         <div class="rm-stage-slot">
-          <CombatStage3D :target-enemy-id="pickedTarget" :net="netSource" @select-enemy="onPickTarget" />
+          <CombatStage3D
+            :target-enemy-id="pickedTarget"
+            :net="netSource"
+            :target-pickable="!mirror.spectator"
+            @select-enemy="onPickTarget"
+          />
         </div>
         <p class="rm-wait">{{ targetSummary }}</p>
       </div>

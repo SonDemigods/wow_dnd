@@ -56,7 +56,7 @@ export interface StageUnitView {
   side: 'ally' | 'enemy';
   /** 是否为当前攻击目标（金色描边） */
   targeted: boolean;
-  /** 是否可点选（存活的敌方单位） */
+  /** 是否可点选（存活的敌方非宠物单位，判据见 `StageUnit.selectable`） */
   selectable: boolean;
   /** 飘字（伤害 / 治疗 / 闪避 / 免疫），无则 null */
   float: { text: string; tone: 'damage' | 'heal' | 'crit' | 'miss' | 'info' } | null;
@@ -277,7 +277,7 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
       acting: unit.acting,
       side: unit.side,
       targeted: unit.side === 'enemy' && unit.unitId === targetId && unit.alive,
-      selectable: unit.side === 'enemy' && unit.alive,
+      selectable: unit.selectable,
       float: null,
       bars: unit.bars,
       commandKeys: stageCommandKeys(unit),

@@ -57,11 +57,13 @@
       <div v-if="view.float" :class="['unit-float', `tone-${view.float.tone}`]">{{ view.float.text }}</div>
     </div>
 
-    <!-- 点选目标：用投影位置上的透明热区代替射线拾取，触屏与低帧率下同样可靠 -->
+    <!-- 点选目标：用投影位置上的透明热区代替射线拾取，触屏与低帧率下同样可靠。
+         `target-pickable` 由宿主关闭：观战席位是只读镜像（2D 侧同样整块隐藏选目标 UI），
+         这里若继续摆出带「攻击 ×」文案与手型指针的热区，等于在只读界面上挂假按钮 -->
     <button
       v-for="view in views"
       :key="`hit-${view.unitId}`"
-      v-show="view.selectable && view.screen"
+      v-show="view.selectable && view.screen && targetPickable"
       type="button"
       class="unit-hit"
       :class="{ 'is-target': view.targeted }"
@@ -107,8 +109,15 @@ const props = withDefaults(
      * 同一个舞台服务两种战斗：本机战斗不传，队友侧镜像传 `mirrorStore` 的四个展示字段。
      */
     net?: NetStageSource | null;
+    /**
+     * 是否允许点选目标（缺省 true）
+     *
+     * 只读席位（联机观战）必须关掉：热区带 `aria-label="攻击 ×"` 与手型指针，
+     * 在点不动的界面上呈现可点样式是骗人的。舞台不自判"只读"，由宿主决定。
+     */
+    targetPickable?: boolean;
   }>(),
-  { targetEnemyId: null, net: null },
+  { targetEnemyId: null, net: null, targetPickable: true },
 );
 
 const emit = defineEmits<{
