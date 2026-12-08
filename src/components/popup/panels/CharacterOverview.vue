@@ -128,6 +128,7 @@ import { errorHandler } from '@/services/ErrorHandler';
 import { useToast } from '@/composables/useToast';
 import Tag from '../../common/Tag.vue';
 import BaseIcon from '@/components/common/BaseIcon.vue';
+import Scene3DStatus from '@/components/common/Scene3DStatus.vue';
 
 const characterStore = useCharacterStore();
 const baseStore = useBaseStore();
@@ -140,12 +141,16 @@ const attributes = computed<Attributes>(() => characterStore.attributes);
 
 /**
  * 3D 预览窗（D3）：懒加载渲染层的通用预览组件，避免把 three + TresJS 静态拉进本弹窗 chunk。
+ * 占位用的 Scene3DStatus 是 common 下的纯 DOM 组件（不 import 任何 three / TresJS），
+ * 因此可以静态引用；D4 起加载态有旋转指示、失败态有重新加载与"切回 2D"指引。
  * 只有 3D 档真正可用（最终档位 3D 且设备支持 WebGL2）且已创建角色时才挂载，
  * 否则下面的头像 / 图标按 2D 原样显示。取数沿用本面板既有的 characterStore（种族 / 职业）
  * 与 equipmentStore（已穿戴三槽挂件），不新增取数路径。
  */
 const ModelViewer = defineAsyncComponent({
   loader: () => import('@/components/three/ModelViewer.vue'),
+  loadingComponent: Scene3DStatus,
+  errorComponent: Scene3DStatus,
   delay: 200,
   timeout: 20000,
 });

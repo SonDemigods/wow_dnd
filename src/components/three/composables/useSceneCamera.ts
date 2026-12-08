@@ -103,6 +103,146 @@ export function panBy(pose: CameraPose, dxPixels: number, dyPixels: number): Cam
   });
 }
 
+/* ---------------------------------------------------------------------------
+ * 手势状态机（D4 移动端）
+ *
+ * 旧实现用一组**共享**的 `dragging / lastX / lastY` 跟踪拖拽，触控板上没问题，
+ * 到手机上是两处硬伤：
+ * 1. 双指缩放时两根手指的 `pointermove` 交替改写同一份 `lastX/lastY`，彼此污染，
+ *    相机在缩放的同时被乱甩；
+ * 2. 缩放走 `touchmove`、轨道走 `pointermove`，两套事件对同一次手势各算一遍。
+ *
+ * 现在全部收进 pointer 事件 + 按 `pointerId` 分别记录的活动指针表：单指轨道、
+ * 双指「捏合缩放 + 中点平移」，判定逻辑是纯函数，可在 jsdom 下直接断言。
+ * ------------------------------------------------------------------------- */
+
+/** 双指缩放的死区（像素）：手指抖动在这个量级内不改视距，免得画面持续呼吸 */
+export const TOUCH_ZOOM_DEADZONE = 8;
+
+/** 一根活动指针 */
+export interface GesturePointer {
+  id: number;
+  x: number;
+  y: number;
+}
+
+/** 手势状态：按下的指针 + 上一帧的双指间距（0 = 尚未标定） */
+export interface GestureState {
+  pointers: GesturePointer[];
+  pinchDistance: number;
+}
+
+/** 一次指针移动解出的手势增量 */
+export interface GestureDelta {
+  /** idle = 这次移动不该驱动相机（未跟踪的指针 / 三指及以上） */
+  mode: 'idle' | 'orbit' | 'pinch';
+  /** orbit：单指位移；pinch：双指中点位移（平移量） */
+  dx: number;
+  dy: number;
+  /** 双指间距变化（正 = 张开 = 拉近），未过死区为 0 */
+  pinchDelta: number;
+}
+
+const IDLE_DELTA: GestureDelta = { mode: 'idle', dx: 0, dy: 0, pinchDelta: 0 };
+
+/** 空手势状态（绑定时与抬手后都用它） */
+export function startGesture(): GestureState {
+  return { pointers: [], pinchDistance: 0 };
+}
+
+/** 按下：登记指针；凑满两指就地标定间距，避免下一帧用陈旧值算出跳变 */
+export function gestureDown(state: GestureState, id: number, x: number, y: number): GestureState {
+  const pointers = state.pointers.filter(pointer => pointer.id !== id);
+  pointers.push({ id, x, y });
+  return { pointers, pinchDistance: distanceOf(pointers) };
+}
+
+/** 抬手：摘掉该指针并清空间距标定（下一轮双指重新起算） */
+export function gestureUp(state: GestureState, id: number): GestureState {
+  return { pointers: state.pointers.filter(pointer => pointer.id !== id), pinchDistance: 0 };
+}
+
+/**
+ * 移动：更新指针位置并判出手势类型
+ *
+ * 单指 → orbit（由调用方按 shift / 右键决定转视角还是平移）；
+ * 双指 → pinch（间距过死区才给缩放，中点位移始终给平移）；
+ * 三指及以上 → idle，不驱动相机。
+ */
+export function gestureMove(
+  state: GestureState,
+  id: number,
+  x: number,
+  y: number,
+): { state: GestureState; delta: GestureDelta } {
+  const current = state.pointers.find(pointer => pointer.id === id);
+  if (!current) return { state, delta: IDLE_DELTA };
+
+  const pointers = state.pointers.map(pointer => (pointer.id === id ? { ...pointer, x, y } : pointer));
+  if (pointers.length === 1) {
+    return {
+      state: { pointers, pinchDistance: 0 },
+      delta: { mode: 'orbit', dx: x - current.x, dy: y - current.y, pinchDelta: 0 },
+    };
+  }
+  if (pointers.length !== 2) return { state: { ...state, pointers }, delta: IDLE_DELTA };
+
+  const [a, b] = pointers;
+  const [prevA, prevB] = state.pointers;
+  const distance = Math.hypot(a.x - b.x, a.y - b.y);
+  const calibrated = state.pinchDistance > 0;
+  const raw = calibrated ? distance - state.pinchDistance : 0;
+  const applied = calibrated && Math.abs(raw) >= TOUCH_ZOOM_DEADZONE;
+  return {
+    state: { pointers, pinchDistance: calibrated ? (applied ? distance : state.pinchDistance) : distance },
+    delta: {
+      mode: 'pinch',
+      dx: (a.x + b.x) / 2 - (prevA.x + prevB.x) / 2,
+      dy: (a.y + b.y) / 2 - (prevA.y + prevB.y) / 2,
+      pinchDelta: applied ? raw : 0,
+    },
+  };
+}
+
+/** 两指间距（不足两指记 0 = 未标定） */
+function distanceOf(pointers: readonly GesturePointer[]): number {
+  if (pointers.length !== 2) return 0;
+  const [a, b] = pointers;
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+/** 触控为主设备的判定媒体查询 */
+const COARSE_POINTER_QUERY = '(pointer: coarse)';
+
+/**
+ * 是否触控为主的设备（D4 移动端）
+ *
+ * 只用来决定操作提示文案这类纯表现分支，探测不到（无 DOM、jsdom、老浏览器）一律按
+ * 鼠标档 —— 宁可提示词偏桌面，也不要在桌面上冒出"双指"这种说不通的话。
+ */
+export function detectCoarsePointer(
+  matchMedia?: ((query: string) => { matches: boolean }) | undefined,
+  maxTouchPoints?: number,
+): boolean {
+  if (typeof maxTouchPoints === 'number' && maxTouchPoints > 0) return true;
+  if (typeof matchMedia !== 'function') return false;
+  try {
+    return matchMedia(COARSE_POINTER_QUERY).matches === true;
+  } catch {
+    return false;
+  }
+}
+
+/** 桌面档操作提示 */
+export const SCENE_HINT_POINTER = '拖拽转视角 · 滚轮缩放 · 右键平移 · 点击格子移动';
+/** 触控档操作提示（与上面一句等价，只是把鼠标词换成手指词） */
+export const SCENE_HINT_TOUCH = '单指拖拽转视角 · 双指捏合缩放 · 双指拖动平移 · 点击格子移动';
+
+/** 按设备类型取场景操作提示（纯函数，供 HUD 用） */
+export function sceneHint(coarsePointer: boolean): string {
+  return coarsePointer ? SCENE_HINT_TOUCH : SCENE_HINT_POINTER;
+}
+
 /** 相机控制句柄 */
 export interface SceneCameraHandle {
   /** 当前位姿（响应式） */
@@ -141,47 +281,38 @@ export function useSceneCamera(initial?: Partial<CameraPose>): SceneCameraHandle
   let detach: (() => void) | null = null;
 
   function attach(element: HTMLElement): () => void {
-    let dragging = false;
-    let lastX = 0;
-    let lastY = 0;
-    let pinchStart = 0;
+    let gesture = startGesture();
 
     const onPointerDown = (event: PointerEvent): void => {
       // 浮层（弹窗按钮等）起手不当作转视角手势，也不捕获指针 —— 见 `isOverlayTarget`
       if (isOverlayTarget(event.target)) return;
-      dragging = true;
-      lastX = event.clientX;
-      lastY = event.clientY;
+      gesture = gestureDown(gesture, event.pointerId, event.clientX, event.clientY);
       element.setPointerCapture?.(event.pointerId);
     };
     const onPointerMove = (event: PointerEvent): void => {
-      if (!dragging) return;
-      const dx = event.clientX - lastX;
-      const dy = event.clientY - lastY;
-      lastX = event.clientX;
-      lastY = event.clientY;
-      pose.value = event.shiftKey || event.buttons === 2 ? panBy(pose.value, dx, dy) : orbitBy(pose.value, dx, dy);
+      const next = gestureMove(gesture, event.pointerId, event.clientX, event.clientY);
+      gesture = next.state;
+      const delta = next.delta;
+      if (delta.mode === 'orbit') {
+        pose.value = event.shiftKey || event.buttons === 2
+          ? panBy(pose.value, delta.dx, delta.dy)
+          : orbitBy(pose.value, delta.dx, delta.dy);
+      } else if (delta.mode === 'pinch') {
+        // 张开 = 距离变大 = 拉近，stepZoom 的正负号按滚轮定义，这里取反
+        if (delta.pinchDelta !== 0) pose.value = stepZoom(pose.value, -delta.pinchDelta);
+        if (delta.dx !== 0 || delta.dy !== 0) pose.value = panBy(pose.value, delta.dx, delta.dy);
+      } else {
+        return;
+      }
       desired.value = null;
     };
     const onPointerUp = (event: PointerEvent): void => {
-      dragging = false;
+      gesture = gestureUp(gesture, event.pointerId);
       element.releasePointerCapture?.(event.pointerId);
     };
     const onWheel = (event: WheelEvent): void => {
       event.preventDefault();
       pose.value = stepZoom(pose.value, event.deltaY);
-    };
-    const onTouchStart = (event: TouchEvent): void => {
-      if (event.touches.length === 2) {
-        pinchStart = touchDistance(event.touches);
-      }
-    };
-    const onTouchMove = (event: TouchEvent): void => {
-      if (event.touches.length !== 2 || !pinchStart) return;
-      const now = touchDistance(event.touches);
-      if (Math.abs(now - pinchStart) < 8) return;
-      pose.value = stepZoom(pose.value, pinchStart - now);
-      pinchStart = now;
     };
     const onContextMenu = (event: MouseEvent): void => event.preventDefault();
 
@@ -190,8 +321,6 @@ export function useSceneCamera(initial?: Partial<CameraPose>): SceneCameraHandle
     element.addEventListener('pointerup', onPointerUp);
     element.addEventListener('pointercancel', onPointerUp);
     element.addEventListener('wheel', onWheel, { passive: false });
-    element.addEventListener('touchstart', onTouchStart, { passive: true });
-    element.addEventListener('touchmove', onTouchMove, { passive: true });
     element.addEventListener('contextmenu', onContextMenu);
 
     detach = () => {
@@ -200,8 +329,6 @@ export function useSceneCamera(initial?: Partial<CameraPose>): SceneCameraHandle
       element.removeEventListener('pointerup', onPointerUp);
       element.removeEventListener('pointercancel', onPointerUp);
       element.removeEventListener('wheel', onWheel);
-      element.removeEventListener('touchstart', onTouchStart);
-      element.removeEventListener('touchmove', onTouchMove);
       element.removeEventListener('contextmenu', onContextMenu);
     };
     return detach;
@@ -228,12 +355,4 @@ export function useSceneCamera(initial?: Partial<CameraPose>): SceneCameraHandle
   });
 
   return { pose, attach, followTo, tick };
-}
-
-/** 两指间距（双指缩放用） */
-function touchDistance(touches: TouchList): number {
-  const a = touches[0];
-  const b = touches[1];
-  if (!a || !b) return 0;
-  return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
 }

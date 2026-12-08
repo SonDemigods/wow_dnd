@@ -381,6 +381,7 @@ import ClassResourceBar from '@/components/common/ClassResourceBar.vue';
 import PetHpBar from '@/components/common/PetHpBar.vue';
 import ItemIcon from '@/components/common/ItemIcon.vue';
 import BaseIcon from '@/components/common/BaseIcon.vue';
+import Scene3DStatus from '@/components/common/Scene3DStatus.vue';
 import { COMMON_ICONS } from '@/config/icons';
 import PetSummonPopup from '@/components/popup/PetSummonPopup.vue';
 import { animateResultPopup } from '@/modules/animation';
@@ -391,8 +392,11 @@ import { useCombatSpeed, useCombatAutoClose, useBossIntroOverlay, useCombatAnima
 import { useRenderMode } from '@/components/three/composables/useRenderMode';
 
 /** 3D 战斗舞台按需懒加载：three + TresJS 约 600KB，只在 3D 档进网络 */
+// D4：占位与失败出口交给 3D 专用组件（旋转指示 + 重新加载 + 切回 2D 的指引）
 const CombatStage3D = defineAsyncComponent({
   loader: () => import('@/components/three/CombatStage3D.vue'),
+  loadingComponent: Scene3DStatus,
+  errorComponent: Scene3DStatus,
   delay: 200,
   timeout: 20000,
 });
@@ -1392,6 +1396,16 @@ onUnmounted(() => {
   border: 1px solid @color-dark-line;
   border-radius: @radius-xl;
   overflow: hidden;
+}
+
+/* D4 移动端：窄视口下舞台又扁又矮 —— 取景按宽度反解会把相机推远，头顶标签也没有
+ * 竖直错位的空间（planLabelLifts 的档位预算直接由舞台高度决定）。窄屏抬高舞台，
+ * 人物与标签一起受益；上限 420px 免得把操作面板挤出屏幕 */
+@media (max-width: 640px) {
+  .combat-stage-slot {
+    height: 420px;
+    min-height: 320px;
+  }
 }
 
 .combatant {

@@ -22,7 +22,7 @@ import { resolveEnvironmentByArea, qualityPreset, type QualityPreset, type Scene
 import { resolveCharacterModel, resolveModel } from '../registry/ModelRegistry';
 import { buildInstanceFields, planScene, screenToNdc, tileAtInstanceId, gridToWorld, type ScenePlan, type TilePlan } from './useExplorationScene';
 import { createSceneStatics, disposeSceneStatics, pickInstanceId, type SceneStaticObjects } from '../primitives/sceneObjects';
-import { useSceneCamera, poseToEye, isOverlayTarget } from './useSceneCamera';
+import { detectCoarsePointer, poseToEye, isOverlayTarget, sceneHint, useSceneCamera } from './useSceneCamera';
 import { deltaToMs } from '../loopDelta';
 import type { ModelEntry } from '../registry/model-types';
 
@@ -56,6 +56,10 @@ export interface ExplorationScene3DHandle {
   progress: ComputedRef<number>;
   /** 绑定手势的容器（由模板的回调 ref 写入） */
   hostRef: Ref<HTMLDivElement | null>;
+  /** 场景操作提示（按触控 / 鼠标设备换词，D4 移动端） */
+  hint: ComputedRef<string>;
+  /** 首帧是否已渲染（容器淡入用，D4 加载过渡） */
+  ready: Ref<boolean>;
   /**
    * 每帧推进相机
    * @param deltaSeconds 帧间隔**秒**（TresCanvas `@loop` 的 delta，来自 THREE.Timer/Clock）
@@ -98,6 +102,21 @@ export function useExplorationScene3D(): ExplorationScene3DHandle {
   const statics = shallowRef<SceneStaticObjects | null>(null);
   const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 220);
   const controls = useSceneCamera();
+  /** 首帧是否已渲染（容器淡入用） */
+  const ready = ref(false);
+  /** 操作提示（一次判定，触控档换手指词；D4 移动端） */
+  const hint = computed(() =>
+    sceneHint(
+      detectCoarsePointer(
+        // 必须 bind(window)：裸调 matchMedia 在浏览器里是 Illegal Invocation，
+        // 会被 detectCoarsePointer 的 try/catch 吞掉，触控档永远探测不出来
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          ? window.matchMedia.bind(window)
+          : undefined,
+        typeof navigator !== 'undefined' ? navigator.maxTouchPoints : undefined,
+      ),
+    ),
+  );
 
   const env = computed(() => resolveEnvironmentByArea(explorationStore.currentAreaId));
   const preset = computed(() => qualityPreset(gameStore.gameSettings?.renderQuality));
@@ -192,6 +211,7 @@ export function useExplorationScene3D(): ExplorationScene3DHandle {
     if (width > 0 && height > 0) {
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
+      ready.value = true;
     }
     const pose = controls.pose.value;
     const [ex, ey, ez] = poseToEye(pose);
@@ -255,6 +275,8 @@ export function useExplorationScene3D(): ExplorationScene3DHandle {
     playerWorld,
     progress,
     hostRef,
+    hint,
+    ready,
     onLoop,
     complete: computed(() => plan.value.complete),
     showAreaSwitchConfirm: session.showAreaSwitchConfirm,

@@ -1,5 +1,5 @@
 <template>
-  <div :ref="bindHost" class="combat-stage-3d">
+  <div :ref="bindHost" class="combat-stage-3d" :class="{ 'is-ready': ready, 'is-compact': compactLabels }">
     <TresCanvas
       :camera="camera"
       clear-color="#0d0d16"
@@ -109,7 +109,7 @@ const emit = defineEmits<{
   (e: 'select-enemy', enemyId: string): void;
 }>();
 
-const { preset, camera, views, hostRef, onLoop, stageBanner, effectNodes } = useCombatStage3D({
+const { preset, camera, views, hostRef, ready, compactLabels, onLoop, stageBanner, effectNodes } = useCombatStage3D({
   targetEnemyId: () => props.targetEnemyId,
 });
 
@@ -122,8 +122,9 @@ function bindHost(el: unknown): void {
  * 血条标签定位
  *
  * 世界坐标已投影成容器内像素，标签自身居中并上浮一点让出模型头顶；
- * `labelLift` 再按同侧序号做三档垂直错位 —— 三个敌人摊开后屏幕间距仅 48px，
- * 同一水平线上的标签矩形会两两压在一起（真机验收第二轮 FAIL 项）。
+ * `labelLift` 由装配层每帧按**实际屏幕位置 + 估算标签宽度**贪心分档
+ * （`planLabelLifts`）—— 宽屏单位开得下就全部同高，窄屏挤不开才逐档抬高，
+ * 且抬升上限受"头顶到舞台顶的竖直余量"约束，不会把标签顶出画面。
  */
 function labelStyle(view: StageUnitView): Record<string, string> {
   if (!view.screen) return { display: 'none' };
@@ -159,6 +160,16 @@ function hitStyle(view: StageUnitView): Record<string, string> {
   overflow: hidden;
   border-radius: 8px;
   background: #0d0d16;
+
+  /* D4 加载过渡：首帧前 canvas 全黑，淡入替代"啪"地弹出来 */
+  :deep(canvas) {
+    opacity: 0;
+    transition: opacity 0.28s ease;
+  }
+
+  &.is-ready :deep(canvas) {
+    opacity: 1;
+  }
 }
 
 .unit-label {
@@ -233,6 +244,29 @@ function hitStyle(view: StageUnitView): Record<string, string> {
 .bar-num {
   opacity: 0.92;
   font-variant-numeric: tabular-nums;
+}
+
+/* 窄舞台（D4 移动端，见 `shouldCompactLabels`）：头顶标签是固定像素的 DOM 覆盖层，
+ * 360px 宽的竖屏里"生命 120/200"这种全量写法会把相邻单位的标签横向压住。
+ * 去掉条名（颜色已区分生命 / 法力 / 资源）、收窄轨道、字号降一档 —— 数值仍保留 */
+.is-compact {
+  .unit-label {
+    padding: 1px 4px;
+    font-size: 10px;
+  }
+
+  .unit-bar {
+    gap: 2px;
+    font-size: 9px;
+  }
+
+  .bar-name {
+    display: none;
+  }
+
+  .bar-track {
+    min-width: 22px;
+  }
 }
 
 /* 当前攻击目标的标签描金边，替代 2D 档的 .targeted 高亮 */

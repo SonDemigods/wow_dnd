@@ -44,17 +44,42 @@ export const MIN_VISIBLE_HEIGHT = 1.3;
 /** 缺省身高（配方没给 height 时的兜底） */
 export const DEFAULT_STAGE_HEIGHT = 1.7;
 /**
- * 相邻同侧头顶标签的垂直错位（像素）—— **两档**循环
+ * 相邻档位的垂直错位（像素），同时用作头顶标签的估算盒高
  *
  * 错位量必须**大于最高标签的自身高度**，两个矩形才真的在竖直方向分开；最高的标签是
  * "名字 + 生命 + 主资源"三行 ≈ 45px（真机验收第二轮：三敌屏幕间距仅 48px、标签宽
  * 109px，矩形两两相交）。
  *
- * 只做两档而不是三档：两档的最高抬升 = 一个错位量（46px），三档要抬 92px 会把标签顶出
- * 300px 高的舞台；代价是同层单位必须隔得更开（最小屏幕间距 = 2 × 同侧间距），
- * 因此 `SIDE_SPACING` 相应放宽。
+ * 口径变更（D4）：不再固定"奇偶两档"。屏幕位置只有投影后才知道，因此改由
+ * `planLabelLifts` 每帧按**实际屏幕位置 + 估算标签宽度**贪心分档，档位上限再由
+ * "头顶到舞台顶的竖直余量"决定（见 `LABEL_MAX_TIERS`）—— 宽屏挤得开就全部同高，
+ * 窄屏挤不开才逐档抬高。常量本身既是步长也是盒高，二者本就该相等。
  */
 export const LABEL_STAGGER_PX = 46;
+/** 头顶标签最多分几档（再往上抬就顶出舞台，宁可轻微压住也不要看不全） */
+export const LABEL_MAX_TIERS = 4;
+/** 标签顶到舞台上沿的最小余量（像素） */
+export const LABEL_TOP_MARGIN_PX = 4;
+/** 同一档内两个标签之间至少保留的水平间隙（像素） */
+export const LABEL_GAP_PX = 6;
+/** 中文/名字按整宽估（11px 字号下的 CJK 字宽） */
+const LABEL_CJK_CHAR_PX = 11;
+/** 标签内边距（左右各 6px） */
+const LABEL_PAD_PX = 12;
+/** 资源条轨道的最小宽度（像素，与样式里的 min-width 同源） */
+const LABEL_BAR_TRACK_PX = 34;
+/** 紧凑档下资源条轨道的宽度（像素，窄屏让位给名字） */
+const LABEL_BAR_TRACK_COMPACT_PX = 22;
+/** 资源条数值段的宽度（按"120/200"这类三位数对估，10px 字号下的数字半宽 × 7 字） */
+const LABEL_AMOUNT_PX = 42;
+/**
+ * 窄舞台阈值（像素）
+ *
+ * 手机竖屏下战斗舞台只有 ~360px 宽，而标签是固定像素的 DOM 覆盖层：同样的站位在
+ * 2560 宽屏上绰绰有余的间距，在这里连一个标签都塞不下。低于该宽度就换紧凑排布
+ * （字号降一档、资源条隐藏"生命/法力"字样、轨道收窄），先保证横向不互相压住。
+ */
+export const NARROW_STAGE_PX = 560;
 /** 两军站位带之间至少保留的水平间隙（单位很多时靠收窄同侧间距来保证） */
 export const MIN_FRONT_GAP = 1.2;
 /** 单位朝向：面朝 +X（我方） */
@@ -98,6 +123,112 @@ export function planHitWidths(screenXs: readonly number[]): number[] {
     if (!Number.isFinite(nearest)) return HIT_MAX_WIDTH;
     return Math.min(HIT_MAX_WIDTH, Math.max(HIT_MIN_WIDTH, nearest * 0.92));
   });
+}
+
+/** 窄舞台判定（纯函数）：容器宽低于阈值就用紧凑标签排布，脏值按宽屏处理 */
+export function shouldCompactLabels(canvasWidth: number): boolean {
+  return Number.isFinite(canvasWidth) && canvasWidth > 0 && canvasWidth < NARROW_STAGE_PX;
+}
+
+/** 估宽用的最小文本单元（只需要 label 一个字段，方便调用方传 StageBar） */
+export interface LabelText {
+  label: string;
+}
+
+/** 文本估宽：CJK 整宽、数字半宽（取字符数的较大者，宁可高估也不要压住） */
+function estimateTextWidth(text: string, perChar: number): number {
+  return Math.max(0, Math.round(String(text ?? '').length * perChar));
+}
+
+/**
+ * 头顶标签的估算宽度（像素）
+ *
+ * 标签宽度由内容撑开（`.unit-label` 不给 min-width），排布时必须先知道它有多宽才能
+ * 判断两个标签会不会横向压住。宽度取"名字"与"最宽的一条资源条"两者的较大者再加内边距；
+ * 资源条是 `名称 + 轨道 + 数值` 三段，紧凑档去掉名称、轨道收窄。
+ */
+export function estimateLabelWidth(label: string, bars: readonly LabelText[], compact: boolean): number {
+  const name = estimateTextWidth(label, LABEL_CJK_CHAR_PX);
+  let bar = 0;
+  for (const item of bars) {
+    if (!item) continue;
+    const text = estimateTextWidth(item.label, LABEL_CJK_CHAR_PX);
+    const track = compact ? LABEL_BAR_TRACK_COMPACT_PX : LABEL_BAR_TRACK_PX;
+    // 数值按"三位数 / 三位数"估（120/200 ≈ 42px），三段之间还有两个 3px 间隙
+    bar = Math.max(bar, (compact ? 0 : text) + track + LABEL_AMOUNT_PX + 6);
+  }
+  return Math.max(name, bar) + LABEL_PAD_PX;
+}
+
+/** 一个头顶标签的排布输入（投影后的屏幕位置 + 估算宽度） */
+export interface LabelSlot {
+  /** 标签中心的屏幕 X（未投影时为 NaN，此时不抬升） */
+  x: number;
+  /** 头顶投影点的屏幕 Y，标签从这里向上抬 */
+  headY: number;
+  /** 估算宽度（像素） */
+  width: number;
+}
+
+/** 该头顶点最多允许抬到第几档（抬出舞台就没有意义了） */
+function allowedTiers(headY: number, stageHeight: number): number {
+  const room = Math.min(stageHeight, headY) - LABEL_TOP_MARGIN_PX - LABEL_STAGGER_PX;
+  return Math.max(1, Math.min(LABEL_MAX_TIERS, Math.floor(room / LABEL_STAGGER_PX) + 1));
+}
+
+/**
+ * 头顶标签的垂直错位排布（纯函数，D4 窄视口核心）
+ *
+ * 贪心分档：按屏幕 X 从左到右逐个放，能放进"同档内互不压住"的最低档就放它；
+ * 一档都放不下时选冲突最少的档（宁可轻微压住，也不把标签顶出舞台顶）。
+ *
+ * 与旧的"奇偶两档"相比：宽屏单位开得下 → 全部同档同高，不再无谓抬高；
+ * 窄屏挤不下 → 自动多用几档，且受 `allowedTiers` 的竖直预算约束。
+ */
+export function planLabelLifts(slots: readonly LabelSlot[], stageHeight: number): number[] {
+  const lifts = new Array<number>(slots.length).fill(0);
+  const height = Number.isFinite(stageHeight) && stageHeight > 0 ? stageHeight : 0;
+  if (!height) return lifts;
+
+  const order = slots
+    .map((slot, index) => ({ slot, index }))
+    .filter(item => Number.isFinite(item.slot.x) && Number.isFinite(item.slot.headY) && item.slot.width > 0)
+    .sort((a, b) => a.slot.x - b.slot.x)
+    .map(item => item.index);
+  if (!order.length) return lifts;
+
+  const tiers: number[][] = [];
+  const overlaps = (a: LabelSlot, b: LabelSlot): boolean =>
+    Math.abs(a.x - b.x) < (a.width + b.width) / 2 + LABEL_GAP_PX;
+
+  for (const index of order) {
+    const slot = slots[index];
+    const maxTier = allowedTiers(slot.headY, height);
+    let chosen = -1;
+    let bestConflicts = Number.POSITIVE_INFINITY;
+    for (let tier = 0; tier < maxTier; tier += 1) {
+      const members = tiers[tier];
+      let conflicts = 0;
+      if (members) {
+        for (const other of members) {
+          if (overlaps(slot, slots[other])) conflicts += 1;
+        }
+      }
+      if (conflicts === 0) {
+        chosen = tier;
+        break;
+      }
+      if (conflicts < bestConflicts) {
+        bestConflicts = conflicts;
+        chosen = tier;
+      }
+    }
+    if (chosen < 0) chosen = 0;
+    if (!tiers[chosen]) tiers[chosen] = [];
+    tiers[chosen].push(index);
+    lifts[index] = chosen * LABEL_STAGGER_PX;
+  }
+  return lifts;
 }
 
 /** 头顶资源条的一条（生命 / 法力 / 职业专属资源） */

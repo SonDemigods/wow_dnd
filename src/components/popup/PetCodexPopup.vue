@@ -72,6 +72,7 @@
  */
 import { computed, defineAsyncComponent, ref } from 'vue';
 import BaseIcon from '@/components/common/BaseIcon.vue';
+import Scene3DStatus from '@/components/common/Scene3DStatus.vue';
 import { COMMON_ICONS } from '@/config/icons';
 import { WARLOCK_PETS, HUNTER_PETS, getPetOwnerByClassId, type Pet, type PetOwner } from '@/modules/combat/pets';
 import { useModelPreview3D, petPreviewEntry } from '@/composables/useModelPreview';
@@ -96,6 +97,8 @@ const emit = defineEmits<{
  */
 const ModelViewer = defineAsyncComponent({
   loader: () => import('@/components/three/ModelViewer.vue'),
+  loadingComponent: Scene3DStatus,
+  errorComponent: Scene3DStatus,
   delay: 200,
   timeout: 20000,
 });

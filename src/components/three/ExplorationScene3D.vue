@@ -1,5 +1,5 @@
 <template>
-  <div :ref="bindHost" class="exploration-scene-3d">
+  <div :ref="bindHost" class="exploration-scene-3d" :class="{ 'is-ready': ready }">
     <TresCanvas
       :camera="camera"
       :clear-color="env.background"
@@ -53,7 +53,7 @@
     <div class="scene-hud">
       <span class="scene-progress">探索进度: {{ progress }}%</span>
       <span v-if="complete" class="scene-complete">区域已探明</span>
-      <span class="scene-hint">拖拽转视角 · 滚轮缩放 · 右键平移 · 点击格子移动</span>
+      <span class="scene-hint">{{ hint }}</span>
     </div>
 
     <!-- P15-601：与 2D 档同一条区域切换进度覆盖确认（会话逻辑共用，弹窗两档各自挂载） -->
@@ -98,6 +98,8 @@ const {
   playerWorld,
   progress,
   hostRef,
+  hint,
+  ready,
   onLoop,
   complete,
   showAreaSwitchConfirm,
@@ -126,6 +128,18 @@ function bindHost(el: unknown): void {
   touch-action: none;
   border-radius: 8px;
   background: #10101a;
+
+  /* D4 加载过渡：首帧前 canvas 是纯黑的，直接露出来像"卡住了"。
+   * 只淡入 canvas 本身（不动容器），HUD 与就地渲染的确认弹窗不受影响。
+   * canvas 由子组件 TresCanvas 渲染，scoped 属性选择器够不到，必须 :deep() */
+  :deep(canvas) {
+    opacity: 0;
+    transition: opacity 0.28s ease;
+  }
+
+  &.is-ready :deep(canvas) {
+    opacity: 1;
+  }
 }
 
 .scene-vignette {

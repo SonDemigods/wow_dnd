@@ -7,12 +7,21 @@
 import { describe, it, expect } from 'vitest';
 import {
   CAMERA_LIMITS,
+  SCENE_HINT_POINTER,
+  SCENE_HINT_TOUCH,
+  TOUCH_ZOOM_DEADZONE,
   clampPose,
   defaultPose,
+  detectCoarsePointer,
+  gestureDown,
+  gestureMove,
+  gestureUp,
   isOverlayTarget,
   orbitBy,
   panBy,
   poseToEye,
+  sceneHint,
+  startGesture,
   stepZoom,
 } from '@/components/three/composables/useSceneCamera';
 import {
@@ -29,11 +38,16 @@ import {
   MIN_VISIBLE_HEIGHT,
   SIDE_SPACING,
   UNIT_HALF_WIDTH,
+  LABEL_MAX_TIERS,
+  NARROW_STAGE_PX,
   clampHpPercent,
+  estimateLabelWidth,
   planHitWidths,
+  planLabelLifts,
   planStageFraming,
   planStageUnits,
   planUnitBars,
+  shouldCompactLabels,
   stageCameraTarget,
   stageCommandKeys,
   stageVisibleHeight,
@@ -1016,5 +1030,150 @@ describe('场景浮层手势判定', () => {  /** 场景容器里内嵌一个确
     const { container } = mountOverlayDom();
     const hud = container.querySelector('.scene-hud') as HTMLElement;
     expect(isOverlayTarget(hud)).toBe(true);
+  });
+});
+
+describe('触控手势状态机（D4 移动端）', () => {
+  it('单指按下后移动判为轨道，位移按相邻两帧之差给出', () => {
+    const down = gestureDown(startGesture(), 1, 100, 100);
+    const first = gestureMove(down, 1, 108, 104);
+    expect(first.delta).toEqual({ mode: 'orbit', dx: 8, dy: 4, pinchDelta: 0 });
+    const second = gestureMove(first.state, 1, 110, 104);
+    expect(second.delta).toEqual({ mode: 'orbit', dx: 2, dy: 0, pinchDelta: 0 });
+  });
+
+  it('未登记的指针移动不驱动相机（抬手后残留的 move）', () => {
+    const down = gestureDown(startGesture(), 1, 0, 0);
+    expect(gestureMove(down, 2, 10, 10).delta.mode).toBe('idle');
+  });
+
+  it('第二指落下即以落地瞬间的间距标定，张开为正、捏合为负', () => {
+    let state = gestureDown(startGesture(), 1, 0, 0);
+    state = gestureDown(state, 2, 0, 60);
+    expect(state.pointers).toHaveLength(2);
+    expect(state.pinchDistance).toBeCloseTo(60, 4);
+    expect(gestureMove(state, 2, 0, 100).delta).toMatchObject({ mode: 'pinch', pinchDelta: 40 });
+    // 从 60 捏到 20：距离变小 → 负 → 装配层取反后是"拉远"
+    expect(gestureMove(state, 2, 0, 20).delta.pinchDelta).toBeCloseTo(-40, 4);
+  });
+
+  it('双指时不再产出轨道位移，两指各自的位移只以中点平移的形式给出', () => {
+    // 旧口径用一份共享的 lastX/lastY，两指的 move 交替改写它 → 缩放的同时相机被乱甩
+    let state = gestureDown(startGesture(), 1, 10, 10);
+    state = gestureDown(state, 2, 10, 70);
+    const result = gestureMove(state, 1, 30, 30);
+    expect(result.delta.mode).toBe('pinch');
+    expect(result.delta.dx).toBeCloseTo(10, 4);
+    expect(result.delta.dy).toBeCloseTo(10, 4);
+  });
+
+  it('死区内的手指抖动既不改视距也不漂移标定值', () => {
+    let state = gestureDown(startGesture(), 1, 0, 0);
+    state = gestureDown(state, 2, 0, 60);
+    const jitter = gestureMove(state, 2, 0, 60 + TOUCH_ZOOM_DEADZONE / 2);
+    expect(jitter.delta.pinchDelta).toBe(0);
+    expect(jitter.state.pinchDistance).toBeCloseTo(60, 4);
+    // 累计越过死区才一次性给出真实增量，并按此重新标定
+    const beyond = gestureMove(state, 2, 0, 60 + TOUCH_ZOOM_DEADZONE);
+    expect(beyond.delta.pinchDelta).toBeCloseTo(TOUCH_ZOOM_DEADZONE, 4);
+    expect(beyond.state.pinchDistance).toBeCloseTo(60 + TOUCH_ZOOM_DEADZONE, 4);
+  });
+
+  it('抬起一指后回到单指轨道，并清空捏合标定', () => {
+    let state = gestureDown(startGesture(), 1, 0, 0);
+    state = gestureDown(state, 2, 0, 60);
+    state = gestureUp(state, 2);
+    expect(state.pinchDistance).toBe(0);
+    expect(gestureMove(state, 1, 5, 9).delta).toMatchObject({ mode: 'orbit', dx: 5, dy: 9 });
+  });
+
+  it('三指及以上不驱动相机', () => {
+    let state = gestureDown(startGesture(), 1, 0, 0);
+    state = gestureDown(state, 2, 0, 60);
+    state = gestureDown(state, 3, 60, 0);
+    expect(gestureMove(state, 1, 5, 5).delta.mode).toBe('idle');
+  });
+
+  it('同一指针重复按下按新位置覆盖，不留重复项', () => {
+    let state = gestureDown(startGesture(), 1, 10, 10);
+    state = gestureDown(state, 1, 80, 40);
+    expect(state.pointers).toEqual([{ id: 1, x: 80, y: 40 }]);
+    expect(gestureMove(state, 1, 84, 44).delta).toMatchObject({ mode: 'orbit', dx: 4, dy: 4 });
+  });
+
+  it('触控判定：有触点即算触控，无 matchMedia 与探测抛错都不影响启动', () => {
+    expect(detectCoarsePointer(undefined, 5)).toBe(true);
+    expect(detectCoarsePointer(undefined, 0)).toBe(false);
+    expect(detectCoarsePointer(() => ({ matches: true }), 0)).toBe(true);
+    expect(detectCoarsePointer(() => ({ matches: false }), undefined)).toBe(false);
+    expect(detectCoarsePointer(() => {
+      throw new Error('非法调用');
+    }, undefined)).toBe(false);
+  });
+
+  it('操作提示按设备换词，触控档不再出现鼠标词', () => {
+    expect(sceneHint(true)).toBe(SCENE_HINT_TOUCH);
+    expect(sceneHint(false)).toBe(SCENE_HINT_POINTER);
+    expect(SCENE_HINT_TOUCH).not.toContain('滚轮');
+    expect(SCENE_HINT_POINTER).toContain('滚轮');
+  });
+});
+
+describe('窄舞台头顶标签排布（D4 移动端）', () => {
+  const bar = (label: string) => ({ label });
+
+  it('窄于阈值才走紧凑排布，脏宽度按宽屏处理', () => {
+    expect(shouldCompactLabels(NARROW_STAGE_PX - 1)).toBe(true);
+    expect(shouldCompactLabels(NARROW_STAGE_PX)).toBe(false);
+    expect(shouldCompactLabels(0)).toBe(false);
+    expect(shouldCompactLabels(Number.NaN)).toBe(false);
+  });
+
+  it('标签宽度取"名字"与"最宽资源条"的较大者，紧凑档去掉条名与部分轨道', () => {
+    const bars = [bar('生命'), bar('集中值')];
+    const wide = estimateLabelWidth('剧毒蜘蛛', bars, false);
+    const compact = estimateLabelWidth('剧毒蜘蛛', bars, true);
+    expect(compact).toBeLessThan(wide);
+    // 名字更长就把标签撑宽（资源条不变），这是排布要按名字估宽的原因
+    expect(estimateLabelWidth('被诅咒的骷髅战士队长', [bar('生命')], false)).toBeGreaterThan(
+      estimateLabelWidth('勇者', [bar('生命')], false),
+    );
+    expect(estimateLabelWidth('勇者', [], false)).toBeGreaterThan(0);
+  });
+
+  it('宽屏开得下就全部同档同高，不做无谓抬升', () => {
+    const slots = [20, 300, 580, 860].map(x => ({ x, headY: 200, width: 100 }));
+    expect(planLabelLifts(slots, 300)).toEqual([0, 0, 0, 0]);
+  });
+
+  it('挤在一起时逐档抬高，同档内两两不压住', () => {
+    const slots = [100, 130, 160].map(x => ({ x, headY: 260, width: 100 }));
+    const lifts = planLabelLifts(slots, 300);
+    expect(lifts).toEqual([0, LABEL_STAGGER_PX, LABEL_STAGGER_PX * 2]);
+    for (let i = 0; i < slots.length; i += 1) {
+      for (let j = i + 1; j < slots.length; j += 1) {
+        const pressed = Math.abs(slots[i].x - slots[j].x) < (slots[i].width + slots[j].width) / 2;
+        if (pressed) expect(lifts[i]).not.toBe(lifts[j]);
+      }
+    }
+  });
+
+  it('竖直预算不足时不再往上抬 —— 宁可轻微压住，也不把标签顶出舞台', () => {
+    const slots = [100, 130, 160].map(x => ({ x, headY: 40, width: 100 }));
+    expect(planLabelLifts(slots, 300)).toEqual([0, 0, 0]);
+  });
+
+  it('档位上限受 LABEL_MAX_TIERS 约束，再多单位也只抬到最后一档', () => {
+    const slots = Array.from({ length: 8 }, (_, index) => ({ x: 100 + index * 10, headY: 400, width: 100 }));
+    const lifts = planLabelLifts(slots, 600);
+    expect(Math.max(...lifts)).toBe((LABEL_MAX_TIERS - 1) * LABEL_STAGGER_PX);
+  });
+
+  it('未投影与脏数据一律不抬升，也不抛错', () => {
+    expect(planLabelLifts([], 300)).toEqual([]);
+    expect(planLabelLifts([{ x: Number.NaN, headY: 100, width: 100 }], 300)).toEqual([0]);
+    expect(planLabelLifts([{ x: 10, headY: Number.NaN, width: 100 }], 300)).toEqual([0]);
+    expect(planLabelLifts([{ x: 10, headY: 100, width: 0 }], 300)).toEqual([0]);
+    expect(planLabelLifts([{ x: 10, headY: 100, width: 100 }], 0)).toEqual([0]);
   });
 });

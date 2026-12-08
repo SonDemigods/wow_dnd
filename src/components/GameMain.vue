@@ -182,6 +182,7 @@ import { useGameActions } from '@/composables/useGameActions';
 // 桶内的场景组件会把 three + TresJS 拉进首屏 chunk，懒加载就失去意义
 import { useRenderMode } from '@/components/three/composables/useRenderMode';
 import ResourceBar from './common/ResourceBar.vue';
+import Scene3DStatus from './common/Scene3DStatus.vue';
 import ClassResourceBar from './common/ClassResourceBar.vue';
 import MenuBadge from './common/MenuBadge.vue';
 import BaseIcon from '@/components/common/BaseIcon.vue';
@@ -215,10 +216,11 @@ const ExplorationView = defineAsyncComponent({
   timeout: 10000,
 });
 // 3D 化改造 D0/D1：3D 场景单独懒加载 —— three + TresJS 约 600KB，只在渲染档位命中 3D 时才进网络
+// D4：占位换成 3D 专用组件（旋转指示 + 失败重试与降级指引），普通弹窗占位仍然复用上面两个
 const ExplorationScene3D = defineAsyncComponent({
   loader: () => import('./three/ExplorationScene3D.vue'),
-  loadingComponent: AsyncPopupLoading,
-  errorComponent: AsyncPopupError,
+  loadingComponent: Scene3DStatus,
+  errorComponent: Scene3DStatus,
   delay: 200,
   timeout: 20000,
 });

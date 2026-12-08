@@ -11,7 +11,7 @@
  * @module components/three/composables/useCombatStage3D
  */
 
-import { computed, onScopeDispose, ref, shallowRef, watch, type ComputedRef, type ShallowRef } from 'vue';
+import { computed, onScopeDispose, ref, shallowRef, watch, type ComputedRef, type Ref, type ShallowRef } from 'vue';
 import * as THREE from 'three';
 import { useCombatStore } from '@/modules/combat';
 import { useCharacterStore } from '@/modules/character';
@@ -21,6 +21,9 @@ import {
   planStageUnits,
   planStageFraming,
   planHitWidths,
+  planLabelLifts,
+  estimateLabelWidth,
+  shouldCompactLabels,
   HIT_MAX_WIDTH,
   stageCommandKeys,
   stageVisibleHeight,
@@ -98,6 +101,10 @@ export interface CombatStage3DHandle {
   stageBanner: ComputedRef<AnimCommand | null>;
   /** 舞台特效节点（挂进 Canvas；随指令生成、到期自动释放） */
   effectNodes: ShallowRef<THREE.Group[]>;
+  /** 首帧是否已渲染（canvas 淡入用，D4 加载过渡） */
+  ready: Ref<boolean>;
+  /** 是否走紧凑标签排布（窄舞台，D4 移动端） */
+  compactLabels: Ref<boolean>;
 }
 
 /** 容器 ref（避免从 vue 再拉一个 Ref 类型别名） */
@@ -145,6 +152,10 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
   const director = useEventAnimDirector();
 
   const hostRef = ref<HTMLDivElement | null>(null);
+  /** 首帧是否已渲染（容器淡入用） */
+  const ready = ref(false);
+  /** 窄舞台 → 紧凑头顶标签（D4 移动端，见 `shouldCompactLabels`） */
+  const compactLabels = ref(false);
   const preset = computed(() => qualityPreset(gameStore.gameSettings?.renderQuality));
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120);
   const views = shallowRef<StageUnitView[]>([]);
@@ -447,10 +458,30 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
       return { ...view, position: [x, idle, z] as [number, number, number], screen, float: pickFloat(view) };
     });
 
+    const stageHost = hostRef.value;
+    const stageWidth = stageHost?.clientWidth ?? 0;
+    const stageHeight = stageHost?.clientHeight ?? 0;
+    const compact = shouldCompactLabels(stageWidth);
+    if (compact !== compactLabels.value) compactLabels.value = compact;
+
     // 热区宽度按**同帧**屏幕横向间距收紧：三敌挤在 48px 间距时固定 96px 宽的热区会
     // 大面积互相压住，点中间那个命中的却是压在上面的邻居
     const widths = planHitWidths(laid.map(view => view.screen?.x ?? Number.NaN));
-    views.value = laid.map((view, index) => ({ ...view, hitWidth: widths[index] ?? HIT_MAX_WIDTH }));
+    // 头顶标签的垂直错位也按**同帧**屏幕位置定档（宽屏同高、窄屏多档，见 `planLabelLifts`）
+    const lifts = planLabelLifts(
+      laid.map(view => ({
+        x: view.screen?.x ?? Number.NaN,
+        headY: view.screen?.y ?? Number.NaN,
+        width: estimateLabelWidth(view.label, view.bars, compact),
+      })),
+      stageHeight,
+    );
+    views.value = laid.map((view, index) => ({
+      ...view,
+      hitWidth: widths[index] ?? HIT_MAX_WIDTH,
+      labelLift: lifts[index] ?? 0,
+    }));
+    if (stageWidth > 0 && stageHeight > 0 && !ready.value) ready.value = true;
 
     elapsedTotal += dt;
   }
@@ -469,6 +500,8 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
     camera,
     views,
     hostRef,
+    ready,
+    compactLabels,
     onLoop,
     stageBanner: director.stageBanner,
     effectNodes,
