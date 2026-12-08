@@ -17,7 +17,7 @@
  *  - state / log / enemyAction / boss / passive 构造 minimal mock
  *  - endCombat 直接传入 vi.fn()
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest';
 import { ref, computed } from 'vue';
 import { useInitiative } from '@/modules/combat/composables/useInitiative';
 import { createEmptyContainer, type EffectContainer } from '@/modules/combat/effects';
@@ -87,6 +87,11 @@ function makeEnemy(o: Partial<EnemyInstance> = {}): EnemyInstance {
   } as EnemyInstance;
 }
 
+/**
+ * 用例创建过的 state 登记表（afterEach 清理敌人回合计时器用，见该处注释）
+ */
+const createdStates: Array<{ turnTimerId: { value: number | null } }> = [];
+
 function makeStateMock() {
   const mock: Record<string, unknown> = {
     state: ref<'idle' | 'fighting' | 'victory' | 'defeat' | 'flee'>('fighting'),
@@ -138,8 +143,24 @@ function makeStateMock() {
   // N6：outcomeEnemies 与真实 store 同源（胜负判定集合，无客侧宠物时恒等 enemies）。
   // 同样用惰性 computed 读取 mock.enemies，用例覆盖 state.enemies 后自动跟随。
   mock.outcomeEnemies = computed(() => (mock.enemies as { value: EnemyInstance[] }).value);
+  createdStates.push(mock as unknown as { turnTimerId: { value: number | null } });
   return mock as never;
 }
+
+afterEach(() => {
+  // 敌人回合经 `advanceToNextUnit` 内的真实 `setTimeout`（500 / combatSpeed ms）延迟执行。
+  // 很多用例只断言到「已排期」就结束，那颗计时器会在**后续别的文件**跑到时才点火：
+  // 轻则空跑一回合污染 EventBus 与日志，重则在套装钩子只给了局部桩的用例里
+  // 抛 `setBonusHooks?.onTurnStart is not a function`，被 vitest 记成 unhandled error，
+  // 把整条门禁的退出码顶成 1（用例仍然全绿，CI 却红）。
+  // 逐颗清掉登记表里的延迟器，本文件的所有用例都不再把计时器留给下一个文件。
+  for (const state of createdStates.splice(0)) {
+    if (state.turnTimerId.value !== null) {
+      clearTimeout(state.turnTimerId.value);
+      state.turnTimerId.value = null;
+    }
+  }
+});
 
 function makeLogMock() {
   return {
