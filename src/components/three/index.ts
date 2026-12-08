@@ -14,6 +14,9 @@ export { default as CombatStage3D } from './CombatStage3D.vue';
 export { default as ModelViewer } from './ModelViewer.vue';
 export { default as ProceduralModel } from './ProceduralModel.vue';
 
+// 帧间隔单位换算（TresCanvas 的 delta 是秒，本层调参常量是毫秒）
+export { deltaToMs } from './loopDelta';
+
 // 渲染档位
 export {
   detectWebgl2Support,

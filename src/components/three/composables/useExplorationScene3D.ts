@@ -23,6 +23,7 @@ import { resolveCharacterModel, resolveModel } from '../registry/ModelRegistry';
 import { buildInstanceFields, planScene, screenToNdc, tileAtInstanceId, gridToWorld, type ScenePlan, type TilePlan } from './useExplorationScene';
 import { createSceneStatics, disposeSceneStatics, pickInstanceId, type SceneStaticObjects } from '../primitives/sceneObjects';
 import { useSceneCamera, poseToEye, isOverlayTarget } from './useSceneCamera';
+import { deltaToMs } from '../loopDelta';
 import type { ModelEntry } from '../registry/model-types';
 
 /** 场景内一件可挂模型的道具 */
@@ -57,11 +58,11 @@ export interface ExplorationScene3DHandle {
   hostRef: Ref<HTMLDivElement | null>;
   /**
    * 每帧推进相机
-   * @param dtMs 帧间隔（TresCanvas `@loop` 的 delta）
+   * @param deltaSeconds 帧间隔**秒**（TresCanvas `@loop` 的 delta，来自 THREE.Timer/Clock）
    * @param width 画布宽度（TresCanvas `@loop` 的 sizes.width）
    * @param height 画布高度
    */
-  onLoop: (dtMs: number, width: number, height: number) => void;
+  onLoop: (deltaSeconds: number, width: number, height: number) => void;
   /** 是否已完成全部揭示 */
   complete: ComputedRef<boolean>;
   /** 是否展示区域切换覆盖确认弹窗（与 2D 档同一套 P15-601 语义） */
@@ -186,8 +187,8 @@ export function useExplorationScene3D(): ExplorationScene3DHandle {
     { immediate: true },
   );
 
-  function onLoop(dtMs: number, width: number, height: number): void {
-    controls.tick(Number.isFinite(dtMs) ? Math.max(0, dtMs) : 16);
+  function onLoop(deltaSeconds: number, width: number, height: number): void {
+    controls.tick(deltaToMs(deltaSeconds));
     if (width > 0 && height > 0) {
       camera.aspect = width / height;
       camera.updateProjectionMatrix();

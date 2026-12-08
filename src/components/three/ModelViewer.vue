@@ -36,6 +36,7 @@ import { computed, onScopeDispose, ref } from 'vue';
 import * as THREE from 'three';
 import { TresCanvas } from '@tresjs/core';
 import ProceduralModel from './ProceduralModel.vue';
+import { deltaToMs } from './loopDelta';
 import type { ModelEntry } from './registry/model-types';
 
 const props = withDefaults(
@@ -63,8 +64,8 @@ let elapsed = 0;
 
 const distance = computed(() => Math.max(2.2, (props.entry?.recipe.height ?? 1) * 2.1));
 
-function onLoop(dtMs: number, width: number, height: number): void {
-  elapsed += Number.isFinite(dtMs) ? Math.max(0, dtMs) : 16;
+function onLoop(deltaSeconds: number, width: number, height: number): void {
+  elapsed += deltaToMs(deltaSeconds);
   spin.value = (elapsed / 1000) * props.spinSpeed;
   if (width > 0 && height > 0) {
     camera.aspect = width / height;

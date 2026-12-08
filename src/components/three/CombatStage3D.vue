@@ -63,9 +63,7 @@
     ></button>
 
     <div v-if="stageBanner" class="stage-banner">{{ stageBanner?.payload?.text ?? '阶段转换' }}</div>
-    <div v-if="ending" class="stage-ending" :class="`is-${ending}`">
-      {{ ending === 'victory' ? '胜利' : '败北' }}
-    </div>
+    <!-- 胜负不做横幅：战斗结果文案由 CombatPopup 既有的 .result-overlay 结算面板单一来源承担 -->
   </div>
 </template>
 
@@ -104,7 +102,7 @@ const emit = defineEmits<{
   (e: 'select-enemy', enemyId: string): void;
 }>();
 
-const { preset, camera, views, hostRef, onLoop, stageBanner, ending } = useCombatStage3D({
+const { preset, camera, views, hostRef, onLoop, stageBanner } = useCombatStage3D({
   targetEnemyId: () => props.targetEnemyId,
 });
 
@@ -252,23 +250,4 @@ function hitStyle(view: StageUnitView): Record<string, string> {
   pointer-events: none;
 }
 
-.stage-ending {
-  position: absolute;
-  top: 42%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  font-size: 34px;
-  font-weight: 700;
-  letter-spacing: 8px;
-  pointer-events: none;
-  text-shadow: 0 4px 18px #000;
-
-  &.is-victory {
-    color: #ffd76a;
-  }
-
-  &.is-defeat {
-    color: #d24a4a;
-  }
-}
 </style>

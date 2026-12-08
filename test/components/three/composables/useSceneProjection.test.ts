@@ -26,6 +26,7 @@ import {
 } from '@/components/three/composables/useCombatStage';
 import type { CombatStageSnapshot } from '@/components/three/composables/useCombatStage';
 import { floaterOfPayload } from '@/components/three/composables/useCombatStage3D';
+import { deltaToMs } from '@/components/three/loopDelta';
 import {
   TILE_SIZE,
   buildInstanceFields,
@@ -380,8 +381,26 @@ describe('动画指令键别名与飘字', () => {
   });
 });
 
-describe('场景浮层手势判定', () => {
-  /** 场景容器里内嵌一个确认弹窗（BasePopup 无 Teleport，就在容器内部） */
+describe('帧间隔单位换算', () => {
+  it('TresCanvas 的 delta 是秒，必须放大一千倍才是本层用的毫秒', () => {
+    // 真机第一轮验收就是栽在这里：按毫秒直接用 0.0167 → 前冲/抖动/飘字/相机跟随整体慢 1000 倍
+    expect(deltaToMs(0.0167)).toBeCloseTo(16.7, 4);
+    expect(deltaToMs(1 / 60)).toBeCloseTo(16.667, 3);
+    expect(deltaToMs(1)).toBe(1000);
+  });
+
+  it('零帧保留零（不擅自补一帧，避免把暂停当成在推进）', () => {
+    expect(deltaToMs(0)).toBe(0);
+    expect(deltaToMs(-0.5)).toBe(0);
+  });
+
+  it('时钟未启动 / 非有限值按 60fps 一帧兜底', () => {
+    expect(deltaToMs(Number.NaN)).toBe(16);
+    expect(deltaToMs(Number.POSITIVE_INFINITY)).toBe(16);
+  });
+});
+
+describe('场景浮层手势判定', () => {  /** 场景容器里内嵌一个确认弹窗（BasePopup 无 Teleport，就在容器内部） */
   function mountOverlayDom(): { container: HTMLElement; button: HTMLElement; sceneCanvas: HTMLElement } {
     const container = document.createElement('div');
     container.className = 'exploration-scene-3d';

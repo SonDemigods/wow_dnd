@@ -19,6 +19,7 @@ import { useGameStore } from '@/modules/game';
 import { planStageUnits, stageCameraTarget, stageCommandKeys, type CombatStageSnapshot, type StageUnit } from './useCombatStage';
 import { useEventAnimDirector, type AnimCommand } from './useEventAnimDirector';
 import { qualityPreset, type QualityPreset } from '../registry/stylePresets';
+import { deltaToMs } from '../loopDelta';
 import type { ModelEntry } from '../registry/model-types';
 
 /** 舞台上的一件挂模型单位 */
@@ -59,15 +60,13 @@ export interface CombatStage3DHandle {
   hostRef: RefLike;
   /**
    * 每帧推进
-   * @param dtMs 帧间隔（TresCanvas `@loop` 的 delta）
+   * @param deltaSeconds 帧间隔**秒**（TresCanvas `@loop` 的 delta，来自 THREE.Timer/Clock）
    * @param width 画布宽度（TresCanvas `@loop` 的 sizes.width）
    * @param height 画布高度
    */
-  onLoop: (dtMs: number, width: number, height: number) => void;
+  onLoop: (deltaSeconds: number, width: number, height: number) => void;
   /** Boss 阶段横幅（覆盖层用） */
   stageBanner: ComputedRef<AnimCommand | null>;
-  /** 是否正在播放胜负演出 */
-  ending: ComputedRef<'victory' | 'defeat' | null>;
 }
 
 /** 容器 ref（避免从 vue 再拉一个 Ref 类型别名） */
@@ -93,8 +92,13 @@ export function floaterOfPayload(
   return { text: `-${payload.amount}`, tone: payload.tone ?? 'damage' };
 }
 
-/** 我方站位侧（相机在 -Z 看过来时的左右由模型自身朝向决定） */
-const STAGE_CAMERA_Z = -11.5;
+/**
+ * 相机站位：放在 **+Z** 侧看向原点 —— 此时世界 +X 落在屏幕右侧，
+ * `ALLY_X = -3.4` 才真的显示在左、`ENEMY_X = +3.4` 在右（真机验收第一轮放在 -Z 侧，
+ * 左右整体反了）。模型朝向由 `FACING_RIGHT/LEFT` 绕 Y 决定，与相机在哪侧无关，
+ * 翻相机不影响"我方朝右、敌方朝左"的对峙关系。
+ */
+const STAGE_CAMERA_Z = 11.5;
 const STAGE_CAMERA_Y = 4.6;
 
 /** 每类动作的位移幅度（世界单位）：出手前冲、受击后仰 */
@@ -159,7 +163,6 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
   let stopLeft = 0;
   /** 舞台累计时长（驱动待机呼吸，避免所有模型同相位） */
   let elapsedTotal = 0;
-  const ending = ref<'victory' | 'defeat' | null>(null);
 
   function baseViews(): StageUnitView[] {
     const targetId = options.targetEnemyId?.() ?? null;
@@ -200,10 +203,9 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
   /** 把导演指令派发到对应单位的动画状态 */
   function consumeCommands(): void {
     for (const command of director.next()) {
-      if (command.action === 'victory' || command.action === 'defeat') {
-        ending.value = command.action;
-        continue;
-      }
+      // 胜负指令不再在这里另开一条 DOM 横幅：战斗结果文案由 CombatPopup 既有的
+      // .result-overlay 结算面板单一来源承担（真机实测本层横幅从未显示），
+      // 指令本身照常进入 playing，留给舞台做胜利/败北动作
       if (command.action === 'hit_stop') {
         stopLeft = command.duration;
         continue;
@@ -249,8 +251,8 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
 
   const projected = new THREE.Vector3();
 
-  function onLoop(dtMs: number, width: number, height: number): void {
-    const dt = Number.isFinite(dtMs) ? Math.max(0, dtMs) : 16;
+  function onLoop(deltaSeconds: number, width: number, height: number): void {
+    const dt = deltaToMs(deltaSeconds);
     consumeCommands();
 
     if (stopLeft > 0) {
@@ -307,7 +309,6 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
     playing.clear();
     floaters.clear();
     director.reset();
-    ending.value = null;
     camera.dispose();
   });
 
@@ -318,6 +319,5 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
     hostRef,
     onLoop,
     stageBanner: director.stageBanner,
-    ending: computed(() => ending.value),
   };
 }
