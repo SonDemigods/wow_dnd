@@ -20,17 +20,23 @@ import {
   DEPTH_STAGGER,
   FACING_LEFT,
   FACING_RIGHT,
+  HIT_MAX_WIDTH,
+  HIT_MIN_WIDTH,
   LABEL_HEADROOM,
+  LABEL_STAGGER_PX,
   MAX_FRAME_DISTANCE,
   MIN_FRONT_GAP,
+  MIN_VISIBLE_HEIGHT,
   SIDE_SPACING,
   UNIT_HALF_WIDTH,
   clampHpPercent,
+  planHitWidths,
   planStageFraming,
   planStageUnits,
   planUnitBars,
   stageCameraTarget,
   stageCommandKeys,
+  stageVisibleHeight,
 } from '@/components/three/composables/useCombatStage';
 import type { CombatStageSnapshot } from '@/components/three/composables/useCombatStage';
 import {
@@ -501,6 +507,112 @@ describe('战斗舞台站位', () => {
   });
 });
 
+describe('舞台可见身高与头顶标签错位', () => {
+  /** 一矮（昆虫 0.55）一中（四足 0.95）一高（人形 1.72）的敌人 + 玩家 */
+  const mixed = () =>
+    planStageUnits({
+      initiativeOrder: [],
+      player: { name: '勇者', hp: 50, maxHp: 100, raceId: 'human', classId: 'warrior' },
+      enemies: [
+        { id: 'spider', dataId: 'mob_poison_spider', name: '剧毒蜘蛛', hp: 10, maxHp: 10 },
+        { id: 'bear', dataId: 'mob_brown_bear', name: '棕熊', hp: 10, maxHp: 10 },
+        { id: 'gnoll', dataId: 'mob_gnoll', name: '豺狼人', hp: 10, maxHp: 10 },
+      ],
+    });
+
+  it('矮于最小可见身高的模型在舞台侧被放大，高模型保持原比例', () => {
+    const units = mixed();
+    const spider = units.find(u => u.unitId === 'spider');
+    const bear = units.find(u => u.unitId === 'bear');
+    const gnoll = units.find(u => u.unitId === 'gnoll');
+    if (!spider || !bear || !gnoll) throw new Error('缺少敌人单位');
+    // 前提取证：蜘蛛配方身高确实矮到在屏幕上找不到（真机第一轮 11%、第四轮 0.95 档仍只有 17.97%）
+    expect(spider.entry.recipe.height).toBeLessThan(MIN_VISIBLE_HEIGHT);
+    expect(spider.scale).toBeCloseTo(MIN_VISIBLE_HEIGHT / spider.entry.recipe.height);
+    expect(stageVisibleHeight(spider)).toBeCloseTo(MIN_VISIBLE_HEIGHT);
+    // 四足兽形怪（0.95）同样低于门槛：低矮的兽比人形怪更难看清，一并抬到门槛
+    expect(bear.entry.recipe.height).toBeLessThan(MIN_VISIBLE_HEIGHT);
+    expect(stageVisibleHeight(bear)).toBeCloseTo(MIN_VISIBLE_HEIGHT);
+    // 人形怪不放大，否则两军的相对大小失真
+    expect(gnoll.entry.recipe.height).toBeGreaterThanOrEqual(MIN_VISIBLE_HEIGHT);
+    expect(gnoll.scale).toBe(1);
+    expect(stageVisibleHeight(gnoll)).toBeCloseTo(gnoll.entry.recipe.height);
+  });
+
+  it('缺身高 / 脏缩放的条目按缺省身高兜底，不产出 NaN', () => {
+    const base = mixed()[0];
+    if (!base) throw new Error('站位投影为空');
+    const broken = {
+      ...base,
+      entry: { ...base.entry, recipe: { ...base.entry.recipe, height: Number.NaN } },
+      scale: Number.NaN,
+    };
+    const height = stageVisibleHeight(broken);
+    expect(Number.isFinite(height)).toBe(true);
+    expect(height).toBeGreaterThan(0);
+  });
+
+  it('取景的竖直余量跟着放大后的可见身高走（scale 变大 ⇒ 相机拉远）', () => {
+    const base = mixed().find(u => u.unitId === 'gnoll');
+    if (!base) throw new Error('缺少敌人单位');
+    const one = (scale: number) => [{ ...base, position: [0, 0, 0] as [number, number, number], scale }];
+    // 若取景仍读配方原始身高，放大后的矮怪就会被裁在画面外（头顶标签先出画）
+    expect(planStageFraming(one(2), 42, 2.25).distance).toBeGreaterThan(
+      planStageFraming(one(1), 42, 2.25).distance,
+    );
+  });
+
+  it('同侧头顶标签奇偶两档错位，错距高过最高标签', () => {
+    const units = planStageUnits({
+      initiativeOrder: [],
+      player: { name: '勇者', hp: 50, maxHp: 100, raceId: 'human', classId: 'warrior' },
+      enemies: [1, 2, 3, 4].map(i => ({ id: `e${i}`, dataId: 'mob_wolf', name: `恶狼${i}`, hp: 10, maxHp: 10 })),
+    });
+    expect(units.filter(u => u.side === 'enemy').map(u => u.labelLift))
+      .toEqual([0, LABEL_STAGGER_PX, 0, LABEL_STAGGER_PX]);
+    // 两档的错位量必须盖住"名字 + 生命 + 主资源"三行标签的高度，否则矩形仍会相交；
+    // 而三档会把最上面那一档抬到 92px，直接顶出 300px 高的舞台（真机验收第二轮的取舍）
+    expect(LABEL_STAGGER_PX).toBeGreaterThanOrEqual(45);
+    expect(LABEL_STAGGER_PX * 2).toBeLessThan(100);
+  });
+});
+
+describe('目标热区宽度', () => {
+  it('孤立与宽松站位给满宽，拥挤时按最近邻间距收紧', () => {
+    expect(planHitWidths([100])).toEqual([HIT_MAX_WIDTH]);
+    expect(planHitWidths([100, 400])).toEqual([HIT_MAX_WIDTH, HIT_MAX_WIDTH]);
+    // 实测三敌屏幕间距仅 48px：96px 的固定热区必然互相压住，收紧到 0.92 × 间距
+    for (const width of planHitWidths([100, 148])) expect(width).toBeCloseTo(48 * 0.92);
+  });
+
+  it('只与最近邻比较，不被远处的单位干扰判定', () => {
+    const widths = planHitWidths([100, 200, 210]);
+    expect(widths[0]).toBeCloseTo(100 * 0.92);
+    expect(widths[1]).toBe(HIT_MIN_WIDTH);
+    expect(widths[2]).toBe(HIT_MIN_WIDTH);
+  });
+
+  it('脏坐标不产出 NaN，也不把邻居一起拖垮', () => {
+    const widths = planHitWidths([100, Number.NaN, 160]);
+    expect(widths[0]).toBeCloseTo(60 * 0.92);
+    expect(widths[2]).toBeCloseTo(60 * 0.92);
+    expect(widths[1]).toBe(HIT_MAX_WIDTH);
+    for (const width of widths) {
+      expect(Number.isFinite(width)).toBe(true);
+      expect(width).toBeGreaterThanOrEqual(HIT_MIN_WIDTH);
+      expect(width).toBeLessThanOrEqual(HIT_MAX_WIDTH);
+    }
+  });
+
+  it('空数组给空数组，完全重叠的坐标也不会算出 0 宽', () => {
+    expect(planHitWidths([])).toEqual([]);
+    for (const width of planHitWidths([5, 5])) {
+      expect(width).toBeGreaterThanOrEqual(HIT_MIN_WIDTH);
+      expect(width).toBeLessThanOrEqual(HIT_MAX_WIDTH);
+    }
+  });
+});
+
 describe('战斗舞台取景', () => {
   /** 造 n 个敌人 + 玩家 */
   const stageOf = (enemyCount: number): ReturnType<typeof planStageUnits> =>
@@ -526,10 +638,16 @@ describe('战斗舞台取景', () => {
     }
   });
 
-  it('场面越宽取景越远，人物不会挤成一团也不会顶出画面', () => {
-    const narrow = planStageFraming(stageOf(1), 42, 3);
-    const wide = planStageFraming(stageOf(5), 42, 3);
-    expect(wide.distance).toBeGreaterThan(narrow.distance);
+  it('横向为约束时场面越宽取景越远；宽屏下竖直是约束，敌人变多不该把相机推远', () => {
+    // 窄画布（方形，例如竖屏手机）：横向决定一切，敌人摊开就得拉远
+    expect(planStageFraming(stageOf(5), 42, 1).distance)
+      .toBeGreaterThan(planStageFraming(stageOf(1), 42, 1).distance);
+    // 宽画布（真机实测 aspect 2.25~3）：头顶标签的竖直余量才是约束，此时人物大小不该被
+    // 敌人数量牺牲 —— 包围盒中点修好之后，1v3 与 1v5 同样是 6.26 的距离
+    const flatNarrow = planStageFraming(stageOf(1), 42, 3);
+    const flatWide = planStageFraming(stageOf(5), 42, 3);
+    expect(flatWide.distance).toBeGreaterThanOrEqual(flatNarrow.distance);
+    expect(flatWide.distance).toBeLessThanOrEqual(MAX_FRAME_DISTANCE);
   });
 
   it('取景高度按最高模型的头顶标签留余量', () => {
@@ -546,6 +664,86 @@ describe('战斗舞台取景', () => {
     for (const framing of [planStageFraming(stageOf(2), 0, 0), planStageFraming(stageOf(2), Number.NaN, Number.NaN)]) {
       expect(Number.isFinite(framing.distance)).toBe(true);
       expect(framing.position.every(Number.isFinite)).toBe(true);
+    }
+  });
+
+  it('敌我数量不对称时注视点取包围盒中点，不被单位多的一侧拽偏', () => {
+    // 一我三敌是最常见的一场战斗。均值把注视点拖向敌人一侧，孤身在左的玩家于是离注视点
+    // 很远，半宽被这段"人物与空位之间的距离"撑大、相机退远（真机验收第 4 轮 A 项 FAIL：
+    // 最高的人物只占画面 29.1%）
+    const units = planStageUnits({
+      initiativeOrder: [],
+      player: { name: '勇者', hp: 50, maxHp: 100, raceId: 'human', classId: 'warrior' },
+      enemies: [1, 2, 3].map(i => ({ id: `e${i}`, dataId: 'mob_gnoll', name: `豺狼人${i}`, hp: 10, maxHp: 10 })),
+    });
+    const xs = units.map(u => u.position[0]);
+    const [targetX] = stageCameraTarget(units);
+    const mean = xs.reduce((sum, x) => sum + x, 0) / xs.length;
+    expect(targetX).toBeCloseTo((Math.min(...xs) + Math.max(...xs)) / 2);
+    expect(Math.abs(targetX - mean)).toBeGreaterThan(0.1);
+    // 包围盒半宽严格小于"最外侧单位到均值的距离" ⇒ 取景距离更近、人物更大
+    const halfWidth = (Math.max(...xs) - Math.min(...xs)) / 2;
+    expect(halfWidth).toBeLessThan(Math.max(...xs.map(x => Math.abs(x - mean))));
+    // 两军仍然对称地留在画面里：两侧的最外侧单位到注视点等距
+    expect(Math.abs(Math.max(...xs) - targetX)).toBeCloseTo(Math.abs(targetX - Math.min(...xs)));
+  });
+
+  it('一我三敌在真机实测的宽高比下，最高单位仍占画面高度 ≥ 30%', () => {
+    // 2560×1440 下舞台画布实测 1005×447（aspect 2.25）、fov 42。第 4 轮真机只做到 29.1%，
+    // 这条把验收线本身钉进单测：人物占比是"能不能一眼看清战场"的直接指标
+    const units = planStageUnits({
+      initiativeOrder: [],
+      player: { name: '勇者', hp: 50, maxHp: 100, raceId: 'human', classId: 'warrior' },
+      enemies: [1, 2, 3].map(i => ({ id: `e${i}`, dataId: 'mob_gnoll', name: `豺狼人${i}`, hp: 10, maxHp: 10 })),
+    });
+    const fov = 42;
+    const aspect = 2.25;
+    const framing = planStageFraming(units, fov, aspect);
+    const forward = framing.position[2] - framing.lookAt[2];
+    const tallest = Math.max(...units.map(u => stageVisibleHeight(u)));
+    const share = tallest / (2 * Math.tan((fov * Math.PI) / 360) * forward);
+    expect(share).toBeGreaterThanOrEqual(0.3);
+  });
+
+  it('矮怪放大后在真机实测的宽高比下仍占画面高度 ≥ 22%', () => {
+    // 第 4 轮真机：蜘蛛（配方 0.55）实测只占 17.97%，验收线 22%
+    const units = planStageUnits({
+      initiativeOrder: [],
+      player: { name: '勇者', hp: 50, maxHp: 100, raceId: 'human', classId: 'warrior' },
+      enemies: [{ id: 'spider', dataId: 'mob_poison_spider', name: '剧毒蜘蛛', hp: 10, maxHp: 10 }],
+    });
+    const fov = 42;
+    const framing = planStageFraming(units, fov, 2.25);
+    const forward = framing.position[2] - framing.lookAt[2];
+    const spider = units.find(u => u.unitId === 'spider');
+    if (!spider) throw new Error('缺少蜘蛛');
+    expect(spider.entry.recipe.height).toBeLessThan(0.6);
+    const share = stageVisibleHeight(spider) / (2 * Math.tan((fov * Math.PI) / 360) * forward);
+    expect(share).toBeGreaterThanOrEqual(0.22);
+  });
+
+  it('混合高度场景下每个单位都占画面高度 ≥ 24%', () => {
+    // 第 5 轮真机的尾巴：同一场里狗头人（配方 1.28）只占 20.79%，比被放大 2.18 倍的蜘蛛
+    // （23.02%）还小 —— 因为占比是相对"最高模型决定的取景距离"而言的相对量，
+    // 配方身高刚好高于门槛的单位反而一点没被放大。门槛提到 1.3 把它一并抬起来
+    const units = planStageUnits({
+      initiativeOrder: [],
+      player: { name: '勇者', hp: 50, maxHp: 100, raceId: 'human', classId: 'warrior' },
+      enemies: [
+        { id: 'orc', dataId: 'mob_orc_grunt', name: '兽人战士', hp: 40, maxHp: 40 },
+        { id: 'skeleton', dataId: 'mob_skeleton', name: '骷髅', hp: 30, maxHp: 30 },
+        { id: 'kobold', dataId: 'mob_kobold', name: '狗头人', hp: 20, maxHp: 20 },
+      ],
+    });
+    const kobold = units.find(u => u.unitId === 'kobold');
+    if (!kobold) throw new Error('缺少狗头人');
+    expect(kobold.entry.recipe.height).toBeLessThan(MIN_VISIBLE_HEIGHT);
+    const fov = 42;
+    const framing = planStageFraming(units, fov, 2.248);
+    const forward = framing.position[2] - framing.lookAt[2];
+    const denominator = 2 * Math.tan((fov * Math.PI) / 360) * forward;
+    for (const unit of units) {
+      expect(stageVisibleHeight(unit) / denominator).toBeGreaterThanOrEqual(0.24);
     }
   });
 

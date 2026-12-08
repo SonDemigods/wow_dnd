@@ -20,7 +20,10 @@ import { ResourceSystemFactory, RESOURCE_TYPE_NAMES, getResourceTypeName } from 
 import {
   planStageUnits,
   planStageFraming,
+  planHitWidths,
+  HIT_MAX_WIDTH,
   stageCommandKeys,
+  stageVisibleHeight,
   type CombatStageSnapshot,
   type StageBar,
   type StageResource,
@@ -59,6 +62,19 @@ export interface StageUnitView {
   commandKeys: string[];
   /** 屏幕投影位置（血条 / 名字标签用），未投影时为 null */
   screen: { x: number; y: number } | null;
+  /**
+   * 舞台缩放（≥1）
+   *
+   * 取景按最高模型算距离，矮怪（蜘蛛 0.55）因此只占 11% 屏高。装配层把这个值透传给
+   * 模型，矮怪在舞台上被放大到 `MIN_VISIBLE_HEIGHT`，高模型恒为 1。
+   */
+  scale: number;
+  /** 实际可见身高（配方身高 × 舞台缩放），特效锚点与标签投影的基准 */
+  height: number;
+  /** 头顶标签的垂直错位（像素），同侧相邻单位三档循环，避免标签矩形互压 */
+  labelLift: number;
+  /** 点选热区宽度（像素），按同帧屏幕间距收紧，避免相邻热区重叠点错目标 */
+  hitWidth: number;
 }
 
 /** 舞台装配句柄 */
@@ -120,8 +136,6 @@ const SHAKE_DISTANCE = 0.28;
 const CAMERA_SHAKE = 0.08;
 /** 同屏特效上限（超出回收最老的一件，防事件风暴把场景撑爆） */
 const MAX_EFFECTS = 26;
-/** 模型缺省身高（登记条目缺 height 时兜底，避免取景算出 0 高） */
-const DEFAULT_MODEL_HEIGHT = 1.7;
 
 /** 装配 3D 战斗舞台 */
 export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStage3DHandle {
@@ -235,6 +249,10 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
       bars: unit.bars,
       commandKeys: stageCommandKeys(unit),
       screen: null,
+      scale: unit.scale,
+      height: stageVisibleHeight(unit),
+      labelLift: unit.labelLift,
+      hitWidth: HIT_MAX_WIDTH,
     }));
   }
 
@@ -246,11 +264,13 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
   function anchorIndex(list: StageUnitView[]): Map<string, StageAnchor> {
     const index = new Map<string, StageAnchor>();
     for (const view of list) {
+      // 锚点高度用**可见身高**：矮怪被舞台放大后，特效得跟着放大后的手 / 胸口，
+      // 否则火球从蜘蛛原始高度的头顶飞过去（打空）
       const anchor: StageAnchor = {
         x: view.position[0],
         y: 0,
         z: view.position[2],
-        height: view.entry?.recipe?.height ?? DEFAULT_MODEL_HEIGHT,
+        height: view.height,
       };
       for (const key of view.commandKeys) {
         if (!index.has(key)) index.set(key, anchor);
@@ -409,14 +429,14 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
 
     tickEffects(dt);
 
-    views.value = frame.map(view => {
+    const laid = frame.map(view => {
       const [dx, dz] = offsetOf(view);
       const x = view.position[0] + dx;
       const z = view.position[2] + dz;
       // 待机呼吸：让静止的模型也有微起伏，避免"纸片立牌"感（按单位键错相位）
       const idle = Math.sin(elapsedTotal / 420 + view.unitId.length) * 0.02;
-      const height = view.entry?.recipe?.height ?? DEFAULT_MODEL_HEIGHT;
-      projected.set(x, height * 1.05 + idle, z).project(camera);
+      // 投影点取放大后的头顶：矮怪放大到 MIN_VISIBLE_HEIGHT，标签要跟着抬到放大后的头顶
+      projected.set(x, view.height * 1.05 + idle, z).project(camera);
       const host = hostRef.value;
       const screen = host && Number.isFinite(projected.x)
         ? {
@@ -426,6 +446,11 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
         : null;
       return { ...view, position: [x, idle, z] as [number, number, number], screen, float: pickFloat(view) };
     });
+
+    // 热区宽度按**同帧**屏幕横向间距收紧：三敌挤在 48px 间距时固定 96px 宽的热区会
+    // 大面积互相压住，点中间那个命中的却是压在上面的邻居
+    const widths = planHitWidths(laid.map(view => view.screen?.x ?? Number.NaN));
+    views.value = laid.map((view, index) => ({ ...view, hitWidth: widths[index] ?? HIT_MAX_WIDTH }));
 
     elapsedTotal += dt;
   }

@@ -21,9 +21,40 @@ export const ENEMY_X = 3.4;
  * 剪影完全重合（真机验收第 2 轮「人物太小且有重叠」的直接来源）。对峙构图里
  * "一排"应该走屏幕横向，Z 只用来做很小的前后错落。
  */
-export const SIDE_SPACING = 1.5;
+export const SIDE_SPACING = 2.1;
 /** 同侧单位前后错开的深度（世界 Z），让相邻剪影不完全压在一起 */
 export const DEPTH_STAGGER = 0.55;
+/**
+ * 舞台上的最小可见身高（世界单位）
+ *
+ * 取景按"最高模型"算距离，于是剧毒蜘蛛（配方身高 0.55）在屏幕上只占 11%，
+ * 玩家根本找不到它在哪。矮于该值的模型在**舞台侧**整体放大到该身高
+ * （只改缩放，不改配方与任何数值），高模型不受影响。
+ *
+ * 取值按真机反推：0.95 时蜘蛛实测 17.97% 屏高（验收线 22%），1.2 时蜘蛛 23.02% 达标；
+ * 但第 5 轮暴露出"按最高模型取景 ⇒ 占比是相对量"这件事 —— 同一场里狗头人（配方 1.28，
+ * 本来就高于 1.2 的门槛、完全没被放大）只占 20.79%，比被放大 2.18 倍的蜘蛛还小。
+ * 提到 1.3 后该场景实测每个单位都 ≥ 24%（最低是狗头人），最高单位仍 32.5%。
+ *
+ * 副作用是有意的：四足类（0.95 ⇒ 1.37 倍）与昆虫类（0.55 ⇒ 2.36 倍）会被明显放大，
+ * 剪影的真实感让位于"一眼看清战场"。1.3 仍只有玩家（1.72）的 76%，怪物不会比英雄高。
+ * 若人工验收觉得蜘蛛过大，只需回调这一个常量。
+ */
+export const MIN_VISIBLE_HEIGHT = 1.3;
+/** 缺省身高（配方没给 height 时的兜底） */
+export const DEFAULT_STAGE_HEIGHT = 1.7;
+/**
+ * 相邻同侧头顶标签的垂直错位（像素）—— **两档**循环
+ *
+ * 错位量必须**大于最高标签的自身高度**，两个矩形才真的在竖直方向分开；最高的标签是
+ * "名字 + 生命 + 主资源"三行 ≈ 45px（真机验收第二轮：三敌屏幕间距仅 48px、标签宽
+ * 109px，矩形两两相交）。
+ *
+ * 只做两档而不是三档：两档的最高抬升 = 一个错位量（46px），三档要抬 92px 会把标签顶出
+ * 300px 高的舞台；代价是同层单位必须隔得更开（最小屏幕间距 = 2 × 同侧间距），
+ * 因此 `SIDE_SPACING` 相应放宽。
+ */
+export const LABEL_STAGGER_PX = 46;
 /** 两军站位带之间至少保留的水平间隙（单位很多时靠收窄同侧间距来保证） */
 export const MIN_FRONT_GAP = 1.2;
 /** 单位朝向：面朝 +X（我方） */
@@ -42,6 +73,32 @@ export const MAX_FRAME_DISTANCE = 15;
 export const CAMERA_ELEVATION_RATIO = 0.34;
 /** 取景余量系数（给受击位移、特效留呼吸空间） */
 export const FRAME_MARGIN = 1.16;
+/** 目标热区最大宽度（像素） */
+export const HIT_MAX_WIDTH = 96;
+/** 目标热区最小宽度（像素）：再窄就点不准了 */
+export const HIT_MIN_WIDTH = 44;
+
+/**
+ * 按屏幕横向位置算各单位的可点热区宽度（纯函数）
+ *
+ * 热区是固定宽度的 DOM 按钮，同侧挤得紧时（实测三敌屏幕间距仅 48px）
+ * 相邻热区大面积重叠，点中间那个会命中压在上面的邻居。这里把宽度压到
+ * "与最近邻的间距 × 0.92" 以内，让热区彼此不重叠；孤立单位仍给满宽。
+ */
+export function planHitWidths(screenXs: readonly number[]): number[] {
+  const valid = screenXs.filter(x => Number.isFinite(x));
+  return screenXs.map(x => {
+    if (!Number.isFinite(x) || valid.length <= 1) return HIT_MAX_WIDTH;
+    let nearest = Number.POSITIVE_INFINITY;
+    for (const other of valid) {
+      if (other === x) continue;
+      const gap = Math.abs(other - x);
+      if (gap < nearest) nearest = gap;
+    }
+    if (!Number.isFinite(nearest)) return HIT_MAX_WIDTH;
+    return Math.min(HIT_MAX_WIDTH, Math.max(HIT_MIN_WIDTH, nearest * 0.92));
+  });
+}
 
 /** 头顶资源条的一条（生命 / 法力 / 职业专属资源） */
 export interface StageBar {
@@ -93,6 +150,16 @@ export interface StageUnit {
   acting: boolean;
   /** 头顶资源条（生命 + 至多一条主资源），由 `planUnitBars` 产出 */
   bars: StageBar[];
+  /**
+   * 舞台侧缩放（≥1）
+   *
+   * 取景按最高模型算距离，蜘蛛（身高 0.55）这类矮怪因此只有 11% 屏高。
+   * 矮于 `MIN_VISIBLE_HEIGHT` 的模型在舞台上整体放大到该身高 —— 只动缩放，
+   * 不改配方与任何战斗数值。
+   */
+  scale: number;
+  /** 头顶标签的垂直错位（像素）：相邻同侧单位错开，避免窄屏下标签矩形互压 */
+  labelLift: number;
 }
 
 /** 舞台输入单位（由 Store 适配器产出，不含模型与坐标） */
@@ -175,6 +242,22 @@ function characterEntry(
   equipment?: StageEquipment,
 ): ModelEntry {
   return resolveCharacterModel(raceId ?? 'human', classId ?? '', equipment ?? {}).body;
+}
+
+/** 读取配方可用身高（缺失 / 非有限 / ≤0 一律按缺省身高，杜绝除零与 NaN） */
+function recipeHeight(raw: number | undefined): number {
+  return Number.isFinite(raw) && (raw ?? 0) > 0 ? (raw as number) : DEFAULT_STAGE_HEIGHT;
+}
+
+/**
+ * 单位在舞台上的**实际可见身高**（配方身高 × 舞台缩放）
+ *
+ * 取景距离、特效锚点（手 / 胸口高度）、头顶标签的投影基准都必须用这个值而不是
+ * 配方身高 —— 矮怪在舞台侧被放大后，若特效仍按原始身高定位，火球会从蜘蛛头顶飞过去。
+ */
+export function stageVisibleHeight(unit: StageUnit): number {
+  const scale = Number.isFinite(unit.scale) && unit.scale > 0 ? unit.scale : 1;
+  return recipeHeight(unit.entry?.recipe?.height) * scale;
 }
 
 /** 按类别解析模型条目（怪物查怪物表、宠物查宠物表、角色走完整角色解析） */
@@ -274,18 +357,23 @@ export function planStageUnits(snapshot: CombatStageSnapshot): StageUnit[] {
       const offset = (index - (list.length - 1) / 2) * spacing;
       // 前后错落只在多单位时生效，孤身一个就站在中线上
       const depth = list.length > 1 ? (index % 2 === 0 ? -1 : 1) * DEPTH_STAGGER : 0;
+      const entry = unitEntry(unit);
+      const natural = recipeHeight(entry?.recipe?.height);
       return {
         unitId: unit.unitId,
         side,
         kind: unit.kind,
         label: unit.label,
-        entry: unitEntry(unit),
+        entry,
         position: [center + offset, 0, depth],
         facing: side === 'ally' ? FACING_RIGHT : FACING_LEFT,
         hpPercent: clampHpPercent(unit.hp, unit.maxHp),
         alive: unit.alive,
         acting: snapshot.activeUnitId === unit.unitId,
         bars: planUnitBars(unit.hp, unit.maxHp, unit.resources),
+        scale: natural < MIN_VISIBLE_HEIGHT ? MIN_VISIBLE_HEIGHT / natural : 1,
+        // 奇偶两档错位：相邻单位一高一低，同层单位之间至少隔 2 × 同侧间距
+        labelLift: (index % 2) * LABEL_STAGGER_PX,
       };
     });
   };
@@ -374,7 +462,8 @@ export function planStageFraming(units: readonly StageUnit[], fovDeg: number, as
   let top = 1;
   for (const unit of units) {
     halfWidth = Math.max(halfWidth, Math.abs(unit.position[0] - lookAt[0]) + UNIT_HALF_WIDTH);
-    top = Math.max(top, (unit.entry?.recipe?.height ?? 1.8) + LABEL_HEADROOM);
+    // 用放大后的可见身高：矮怪被撑到 MIN_VISIBLE_HEIGHT 后取景也要把它整个框进来
+    top = Math.max(top, stageVisibleHeight(unit) + LABEL_HEADROOM);
   }
 
   const tan = Math.tan((safeFov(fovDeg) * Math.PI) / 360);
@@ -406,14 +495,27 @@ export function stageCommandKeys(unit: StageUnit): string[] {
   return [unit.unitId];
 }
 
-/** 舞台相机注视点（两军之中） */
+/**
+ * 舞台相机注视点（两军之中）—— 取**包围盒中点**而不是单位均值
+ *
+ * 敌我数量天然不对称（我方 1 人 + 敌方 3 人很常见）。均值会被单位多的那一侧拽偏：
+ * 实测三敌一我时均值把注视点拖到 x = 1.7，孤身在左的玩家于是离注视点 5.1 远，
+ * `planStageFraming` 的半宽被这条"人物与空位之间的距离"撑大，相机退到 7.86，
+ * 最高的人物只占画面 29.1%（真机验收第 4 轮 A 项 FAIL）。
+ * 包围盒中点只关心"最外侧的两个单位在哪"，半宽从 5.85 降到 5.2，人物回到三成以上。
+ */
 export function stageCameraTarget(units: readonly StageUnit[]): [number, number, number] {
   if (!units.length) return [0, 0.8, 0];
-  let sumX = 0;
-  let sumZ = 0;
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minZ = Number.POSITIVE_INFINITY;
+  let maxZ = Number.NEGATIVE_INFINITY;
   for (const unit of units) {
-    sumX += unit.position[0];
-    sumZ += unit.position[2];
+    const [x, , z] = unit.position;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
   }
-  return [sumX / units.length, 0.8, sumZ / units.length];
+  return [(minX + maxX) / 2, 0.8, (minZ + maxZ) / 2];
 }

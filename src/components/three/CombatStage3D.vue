@@ -32,6 +32,7 @@
         :y="view.position[1]"
         :z="view.position[2]"
         :rotation-y="view.rotationY"
+        :scale="view.scale"
         :cast-shadow="preset.shadows"
       />
 
@@ -92,8 +93,7 @@ import { TresCanvas } from '@tresjs/core';
 import { useCombatStage3D, type StageUnitView } from './composables/useCombatStage3D';
 import ProceduralModel from './ProceduralModel.vue';
 
-/** 目标热区尺寸（像素）：按触屏手指可点面积取，不随模型高度缩放 */
-const HIT_WIDTH = 96;
+/** 目标热区高度（像素）：按触屏手指可点面积取，不随模型高度缩放；宽度见 `planHitWidths` */
 const HIT_HEIGHT = 132;
 
 const props = withDefaults(
@@ -118,11 +118,18 @@ function bindHost(el: unknown): void {
   hostRef.value = el instanceof HTMLDivElement ? el : null;
 }
 
-/** 血条标签定位：世界坐标已投影成容器内像素，标签自身居中并上浮一点让出模型头顶 */
+/**
+ * 血条标签定位
+ *
+ * 世界坐标已投影成容器内像素，标签自身居中并上浮一点让出模型头顶；
+ * `labelLift` 再按同侧序号做三档垂直错位 —— 三个敌人摊开后屏幕间距仅 48px，
+ * 同一水平线上的标签矩形会两两压在一起（真机验收第二轮 FAIL 项）。
+ */
 function labelStyle(view: StageUnitView): Record<string, string> {
   if (!view.screen) return { display: 'none' };
+  const y = view.screen.y - 8 - view.labelLift;
   return {
-    transform: `translate(-50%, -100%) translate(${view.screen.x.toFixed(1)}px, ${(view.screen.y - 8).toFixed(1)}px)`,
+    transform: `translate(-50%, -100%) translate(${view.screen.x.toFixed(1)}px, ${y.toFixed(1)}px)`,
   };
 }
 
@@ -130,12 +137,13 @@ function labelStyle(view: StageUnitView): Record<string, string> {
  * 目标热区定位
  *
  * `screen` 是模型头顶的投影点，热区要盖住整具身体，因此从头顶向下偏移半个热区高度；
- * 尺寸取固定值而非按模型高度换算 —— 触屏手指面积优先于像素级贴合。
+ * 高度取固定值而非按模型高度换算 —— 触屏手指面积优先于像素级贴合；
+ * 宽度由装配层按同帧屏幕间距算出（`view.hitWidth`），避免相邻热区互相压住。
  */
 function hitStyle(view: StageUnitView): Record<string, string> {
   if (!view.screen) return { display: 'none' };
   return {
-    width: `${HIT_WIDTH}px`,
+    width: `${view.hitWidth.toFixed(1)}px`,
     height: `${HIT_HEIGHT}px`,
     transform: `translate(-50%, -50%) translate(${view.screen.x.toFixed(1)}px, ${(view.screen.y + HIT_HEIGHT / 2 - 6).toFixed(1)}px)`,
   };
@@ -157,7 +165,7 @@ function hitStyle(view: StageUnitView): Record<string, string> {
   position: absolute;
   top: 0;
   left: 0;
-  min-width: 104px;
+  /* 不给 min-width：标签宽度由内容决定，越窄同侧单位越不容易横向压到一起 */
   padding: 2px 6px;
   font-size: 11px;
   color: #fff;
@@ -196,7 +204,7 @@ function hitStyle(view: StageUnitView): Record<string, string> {
 
 .bar-track {
   flex: 1 1 auto;
-  min-width: 44px;
+  min-width: 34px;
   height: 5px;
   background: rgba(0, 0, 0, 0.62);
   border: 1px solid rgba(255, 255, 255, 0.22);
