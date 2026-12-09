@@ -39,6 +39,7 @@ import type { EquipmentSubtype, WeaponGrip, ArmorSubtype } from '@/modules/item'
 import { createEmptySlotMap } from './service';
 import { deriveSlots, deriveGrip, SUBTYPE_OCCUPIES, isWeaponSubtype } from './slotRegistry';
 import { errorReporter } from '@/utils/errorReport';
+import { toRawData } from '@/utils/db-helpers';
 
 // ============================================================================
 // P3.1：旧 DB 数据兜底推导
@@ -274,12 +275,18 @@ export class EquipmentDbService {
     appliedSetBonuses?: AppliedSetBonus[]
   ): Promise<void> {
     await dbService.withRetry(async () => {
-      await gameDb.char_equipment.put({
+      // 写库前必须剥掉 Vue 响应式包装：本方法是 Dexie 直调，不走 `BaseDbService.save`
+      // 那条已带 `toRawData` 的通路。P19-016 起随装备一起落的 `appliedSetBonuses` 来自
+      // Store 的 `appliedSetBonuses.value`，是一个 reactive 代理数组，直传 Dexie 会得到
+      // `Failed to execute 'put' on 'IDBObjectStore': [object Array] could not be cloned`
+      // —— 而它被 `equipItem` 末尾的 `await persist()` 捕获后走"进度未能保存"回滚分支，
+      // 表现为**刚穿的装备被清空、物品退回背包、刷新必丢**（穿戴只在内存里成立）。
+      await gameDb.char_equipment.put(toRawData({
         characterId,
         equipment,
         updatedAt: Date.now(),
         ...(appliedSetBonuses ? { appliedSetBonuses } : {})
-      });
+      }));
     });
   }
 
@@ -366,7 +373,10 @@ export class EquipmentDbService {
    */
   async saveEquipmentTemplate(item: EquipmentItem): Promise<void> {
     await dbService.withRetry(async () => {
-      await gameDb.config_equipment_items.put({
+      // 同 saveEquipment：本方法同样是 Dexie 直调，而 `item` 完全可能是从 Store 的
+      // reactive 状态里取出来的（`slots` / `occupies` / `effects` / `capabilities` 都是
+      // 代理数组），直传同样触发 DataCloneError。写库前统一清洗一次。
+      await gameDb.config_equipment_items.put(toRawData({
         id: item.id,
         name: item.name,
         // P3.3：DB 旧 type 列由 subtype 反推（weapon/armor），运行时 EquipmentItem 无 type 字段
@@ -392,7 +402,7 @@ export class EquipmentDbService {
         effects: item.effects,
         // plan.md §3.4：能力标签集合落库（必填字段，配置层显式声明）
         capabilities: item.capabilities
-      });
+      }));
     });
   }
 

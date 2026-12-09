@@ -19,7 +19,8 @@ import { equipmentDbService } from '@/modules/equipment/db';
 import { db } from '@/modules/data/core';
 import { errorReporter } from '@/utils/errorReport';
 import { createEmptySlotMap } from '@/modules/equipment/service';
-import type { EquipmentItem, EquipmentSlot } from '@/modules/equipment/types';
+import type { AppliedSetBonus, EquipmentItem, EquipmentSlot } from '@/modules/equipment/types';
+import { isReactive, reactive } from 'vue';
 
 // ==================== 测试数据构造 helper ====================
 
@@ -489,5 +490,57 @@ describe('EquipmentDbService - 装备数据层（fake-indexeddb 真实 CRUD）',
     it('删除不存在的模板不抛错', async () => {
       await expect(equipmentDbService.deleteEquipmentTemplate('non-existent')).resolves.toBeUndefined();
     });
+  });
+});
+
+/**
+ * 写库前的响应式剥离（真机回归：穿戴被回滚）
+ *
+ * 本文件的两处 put 都是 Dexie 直调，不走 `BaseDbService.save` 那条自带 `toRawData` 的通路。
+ * 真机上 Store 传下来的 `appliedSetBonuses` 与模板的 `slots` / `occupies` 都是 reactive 代理，
+ * 直传 IndexedDB 得到 `Failed to execute 'put' on 'IDBObjectStore': [object Array] could not
+ * be cloned` —— 该异常被 `equipItem` 末尾的 `await persist()` 捕获后走「进度未能保存，已回滚」
+ * 分支，刚穿的装备被清空、物品退回背包，穿戴只在内存里成立、刷新必丢。
+ *
+ * 判据只看一件事：**交给 Dexie 的那份数据必须是纯数据**（`isReactive === false`）。
+ * fake-indexeddb 对代理对象比浏览器宽容（按属性访问照样拷得动），所以不能靠"落库有没有抛错"
+ * 来判，必须直接查交到 put 的实参。
+ */
+describe('写库前的响应式剥离（装备表与装备模板表）', () => {
+  const snapshot = (): AppliedSetBonus[] => [
+    { setId: 'set_a', stat: 'str', value: 3, requiredPieces: 2, tierIndex: 0 },
+  ];
+
+  it('saveEquipment 交给 Dexie 的记录不含响应式代理', async () => {
+    const put = vi.spyOn(db.char_equipment, 'put');
+    try {
+      await equipmentDbService.saveEquipment('c-proxy', makeEmptyEquipment(), reactive(snapshot()));
+      const record = put.mock.calls[0]?.[0] as unknown as Record<string, unknown>;
+      expect(record).toBeTruthy();
+      expect(isReactive(record.appliedSetBonuses)).toBe(false);
+      expect(isReactive(record.equipment)).toBe(false);
+      expect(record.appliedSetBonuses).toEqual(snapshot());
+    } finally {
+      put.mockRestore();
+    }
+  });
+
+  it('reactive 的套装加成快照仍能落库并原样读回（清洗不等于丢字段）', async () => {
+    await equipmentDbService.saveEquipment('c-round', makeEmptyEquipment(), reactive(snapshot()));
+    expect(await equipmentDbService.getAppliedSetBonuses('c-round')).toEqual(snapshot());
+  });
+
+  it('saveEquipmentTemplate 交给 Dexie 的记录不含响应式数组', async () => {
+    const put = vi.spyOn(db.config_equipment_items, 'put');
+    try {
+      const item = reactive(makeEquipmentItem({ id: 'proxy-template' }));
+      await equipmentDbService.saveEquipmentTemplate(item);
+      const record = put.mock.calls[0]?.[0] as unknown as Record<string, unknown>;
+      expect(isReactive(record.slots)).toBe(false);
+      expect(isReactive(record.occupies)).toBe(false);
+      expect(isReactive(record.capabilities)).toBe(false);
+    } finally {
+      put.mockRestore();
+    }
   });
 });
