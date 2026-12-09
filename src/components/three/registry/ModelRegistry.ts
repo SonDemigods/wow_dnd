@@ -222,10 +222,13 @@ const PET_VISUALS: Record<string, { archetype: BodyArchetype; palette: ModelPale
 const PROP_VISUALS: Record<string, { archetype: BodyArchetype; palette: ModelPalette; scale?: number; invisible?: boolean }> = {
   monster: { archetype: 'crystal', palette: pal('#d24a4a', '#5a2020', '#ff7a6a', '#ff7a6a'), scale: 0.9 },
   treasure: { archetype: 'chest', palette: pal('#8a6a3a', '#5a4020', '#ffd76a') },
-  trap: { archetype: 'trap', palette: pal('#8a8a92', '#4a4a52', '#c8c8d2') },
+  // 陷阱补自发光槽：中央警讯宝石要真的发光（旧调色板没有 emissive，配方里写了 emissiveIntensity 也不亮）
+  trap: { archetype: 'trap', palette: pal('#8a8a92', '#4a4a52', '#c8c8d2', '#ff6a3a') },
   event: { archetype: 'shrine', palette: pal('#8a7ad2', '#3a3a5a', '#b0a2ff', '#b0a2ff') },
   rest: { archetype: 'campfire', palette: pal('#c87a2a', '#5a3a1a', '#ffb347', '#ff9a2a') },
-  shop: { archetype: 'shop_stall', palette: pal('#8a6a4a', '#4a3a2a', '#d2b06a') },
+  // 商店与路牌此前共用同一份调色板（`#8a6a4a / #4a3a2a / #d2b06a`），真机复核时两格几乎同形同色、
+  // 玩家无法从画面上分辨"能买的"和"看任务的"。商店改为暖黄篷 + 深木 + 发光招牌，与路牌拉开。
+  shop: { archetype: 'shop_stall', palette: pal('#6a4a32', '#3f2d20', '#e0b050', '#ffd76a') },
   board: { archetype: 'signpost', palette: pal('#8a6a4a', '#4a3a2a', '#d2b06a') },
   boss: { archetype: 'portal', palette: pal('#8a3ad2', '#3a1a5a', '#d24aff', '#d24aff') },
   start: { archetype: 'crystal', palette: pal('#d2b06a', '#5a4a2a', '#ffe08a', '#ffe08a'), scale: 0.8 },

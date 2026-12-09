@@ -451,11 +451,46 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
       part('box', { args: [0.3, 0.04, 0.02], position: [-0.05, 0.87, 0.06], color: 'accent' }),
     ],
   },
+  /**
+   * 陷阱格（捕兽夹）
+   *
+   * 旧配方只有"一块灰盘 + 六根等长细锥"，真机截图里就是一堆插在地上的白米粒，完全读不出是什么；
+   * 而且它是铁器却一件金属件都没有（`metalness` 全站只给武器盾甲用），
+   * 这正是"材质语言不按物质类别、只按谁顺手写了"的统一性缺口。
+   * 现在补铁底盘 + 内嵌触发板 + 两半夹臂 + 八齿交错长短 + 中央警讯宝石，夹臂与齿给金属度。
+   */
   trap: {
-    height: 0.3,
+    height: 0.34,
     build: () => [
-      part('cylinder', { args: [0.34, 0.36, 0.06, 12], position: [0, 0.03, 0], color: 'secondary', metalness: 0.6 }),
-      ...ring(6, 0.2, 'cone', 0.045, 0.16, 'accent'),
+      part('cylinder', { args: [0.36, 0.38, 0.05, 14], position: [0, 0.025, 0], color: 'secondary', metalness: 0.75, roughness: 0.4 }),
+      part('cylinder', { args: [0.26, 0.27, 0.07, 14], position: [0, 0.06, 0], color: 'accent', metalness: 0.6, roughness: 0.45 }),
+      // 两半夹臂（半圆环竖起来对咬，是捕兽夹最标志性的轮廓）
+      ...[-1, 1].map((sx) =>
+        part('torus', {
+          args: [0.3, 0.028, 6, 16, Math.PI],
+          position: [0, 0.1, 0],
+          rotation: [Math.PI / 2, 0, sx * Math.PI / 2],
+          color: 'accent',
+          metalness: 0.85,
+          roughness: 0.3,
+        }),
+      ),
+      // 咬合齿：八齿、长短交错（等长细锥看着像米粒，交错才读得出"会咬人"）
+      ...Array.from({ length: 8 }, (_, i) => {
+        const a = (i / 8) * Math.PI * 2;
+        const long = i % 2 === 0;
+        return part('cone', {
+          args: [0.05, long ? 0.15 : 0.09, 5],
+          position: [Math.cos(a) * 0.2, long ? 0.16 : 0.13, Math.sin(a) * 0.2],
+          color: long ? 'accent' : 'secondary',
+          metalness: 0.8,
+          roughness: 0.3,
+        });
+      }),
+      part('icosahedron', { args: [0.06, 0], position: [0, 0.12, 0], color: 'emissive', emissiveIntensity: 1.1 }),
+      ...[-1, 1].map((sx) =>
+        part('sphere', { args: [0.04, 8, 6], position: [sx * 0.32, 0.07, 0], color: 'secondary', metalness: 0.85, roughness: 0.3 }),
+      ),
     ],
   },
   shrine: {
@@ -467,19 +502,75 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
       part('icosahedron', { args: [0.17, 0], position: [0, 1.08, 0], color: 'emissive', emissiveIntensity: 1.3 }),
     ],
   },
+  /**
+   * 商店摊位（探索场景里唯一"必须一眼认出功能"的道具）
+   *
+   * 旧配方只有 9 件 / 3 种基元 / 0 金属件：柜台 + 台面 + 四根柱 + 一块平板顶 + 两颗货，
+   * 真机截图复核的结果是"一副球门" —— 没有篷、没有货、没有招牌，与路牌格几乎无法区分。
+   *
+   * 现按十组结构装配：地垫 / 后挡板 / 柜台 / 立柱带底座 / 前伸展示台 / 条纹遮阳篷带波浪下沿 /
+   * 屋顶招牌 / 篷前吊牌 / 台面货物 / 地上货箱木桶。木质走高 roughness、招牌压条与箍铁走金属度，
+   * 使摊位在同一片哑光低模里有一个可读的金属反光点。
+   *
+   * **前伸展示台与屋顶招牌不是装饰，是俯角可读性的必要补偿**：主相机在玩家斜上方约 26° 俯角，
+   * 真机第一轮复验发现篷面（z≈0.5 前缘）把柜台正上方的货物与篷下招牌整个遮住 —— 静态看配方
+   * 件件都在，落到画面里等于没画。故货物一律摊到篷前缘之外（z ≥ 0.55），标识牌立到篷顶之上。
+   */
   shop_stall: {
-    height: 1.9,
+    height: 2.0,
     build: () => [
-      part('box', { args: [1.1, 0.55, 0.5], position: [0, 0.28, 0], color: 'body' }),
-      part('box', { args: [1.16, 0.08, 0.58], position: [0, 0.58, 0], color: 'secondary' }),
-      ...[-1, 1].flatMap(side =>
-        [-0.2, 0.2].map(z =>
-          part('cylinder', { args: [0.04, 0.04, 1.3, 6], position: [side * 0.5, 1.22, z], color: 'secondary' }),
-        ),
+      // 地垫：让摊位落在地上，而不是贴在地面之上
+      part('box', { args: [1.5, 0.04, 1.12], position: [0, 0.02, 0.06], color: 'secondary', roughness: 0.95 }),
+      // 后挡板：给柜台一个背景，正面货物才有明暗对比
+      part('box', { args: [1.22, 1.0, 0.1], position: [0, 0.62, -0.32], color: 'body' }),
+      part('box', { args: [1.22, 0.09, 0.14], position: [0, 1.12, -0.32], color: 'secondary' }),
+      // 柜台：柜体 + 出檐台面 + 腰线
+      part('box', { args: [1.08, 0.5, 0.48], position: [0, 0.27, 0.06], color: 'body' }),
+      part('box', { args: [1.18, 0.08, 0.58], position: [0, 0.56, 0.06], color: 'secondary', roughness: 0.6 }),
+      part('box', { args: [1.1, 0.05, 0.04], position: [0, 0.36, 0.3], color: 'accent' }),
+      // 前侧两根立柱（带底座，读得出"搭起来的棚"而不是悬空的板）
+      ...[-1, 1].flatMap((sx) => [
+        part('cylinder', { args: [0.05, 0.06, 1.3, 6], position: [sx * 0.54, 0.73, 0.3], color: 'secondary' }),
+        part('box', { args: [0.16, 0.06, 0.16], position: [sx * 0.54, 0.05, 0.3], color: 'secondary' }),
+      ]),
+      // 遮阳篷：前低后高的篷面 + 交替条纹 + 波浪下沿（三件合起来才读得出"篷"）
+      part('box', { args: [1.44, 0.05, 1.06], position: [0, 1.46, 0.04], rotation: [0.24, 0, 0], color: 'accent', roughness: 0.92 }),
+      ...[-2, -1, 0, 1, 2].map((i) =>
+        part('box', { args: [0.17, 0.06, 1.06], position: [i * 0.28, 1.5, 0.04], rotation: [0.24, 0, 0], color: 'body', roughness: 0.92 }),
       ),
-      part('box', { args: [1.24, 0.1, 0.66], position: [0, 1.82, 0], color: 'accent' }),
-      part('sphere', { args: [0.09, 8, 8], position: [-0.28, 0.68, 0.02], color: 'emissive', emissiveIntensity: 0.6 }),
-      part('box', { args: [0.16, 0.22, 0.12], position: [0.26, 0.72, 0], color: 'secondary' }),
+      ...[-2, -1, 0, 1, 2].map((i) =>
+        part('sphere', { args: [0.075, 8, 6], position: [i * 0.28, 1.35, 0.53], scale: [1, 0.6, 1], color: 'accent' }),
+      ),
+      // 前伸展示台：把货摊到篷外（主相机约 26° 俯角，篷面会把柜台正上方的货整个遮住）
+      part('box', { args: [0.94, 0.06, 0.5], position: [0, 0.62, 0.5], color: 'secondary', roughness: 0.6 }),
+      ...[-1, 1].map((sx) =>
+        part('box', { args: [0.07, 0.36, 0.44], position: [sx * 0.34, 0.42, 0.5], color: 'secondary' }),
+      ),
+      // 屋顶招牌：立牌 + 压条 + 金币徽记 + 发光符文 + 两条支撑腿（俯角下唯一不被篷面挡住的标识）
+      ...[-1, 1].map((sx) =>
+        part('box', { args: [0.05, 0.22, 0.05], position: [sx * 0.26, 1.6, 0.06], color: 'secondary' }),
+      ),
+      part('box', { args: [0.74, 0.36, 0.06], position: [0, 1.8, 0.06], color: 'body', roughness: 0.8 }),
+      part('box', { args: [0.78, 0.06, 0.1], position: [0, 1.99, 0.06], color: 'secondary', metalness: 0.7, roughness: 0.3 }),
+      part('torus', { args: [0.105, 0.03, 6, 16], position: [0, 1.8, 0.1], color: 'accent', metalness: 0.9, roughness: 0.22 }),
+      part('icosahedron', { args: [0.055, 0], position: [0, 1.8, 0.12], color: 'emissive', emissiveIntensity: 1.3 }),
+      // 篷前垂下的吊牌：平视时补一个"在售"信号
+      ...[-1, 1].map((sx) =>
+        part('cylinder', { args: [0.014, 0.014, 0.2, 4], position: [sx * 0.18, 1.32, 0.52], color: 'secondary', metalness: 0.5 }),
+      ),
+      part('box', { args: [0.44, 0.24, 0.05], position: [0, 1.14, 0.52], color: 'body', roughness: 0.8 }),
+      part('box', { args: [0.1, 0.06, 0.05], position: [0, 1.14, 0.55], color: 'emissive', emissiveIntensity: 0.9 }),
+      // 展示台上的货物（罐 / 盒 / 宝石 / 布卷 / 钱袋，读得出"有得卖"）
+      part('cylinder', { args: [0.075, 0.09, 0.15, 8], position: [-0.3, 0.73, 0.58], color: 'secondary', roughness: 0.5 }),
+      part('sphere', { args: [0.072, 10, 8], position: [-0.3, 0.83, 0.58], color: 'body' }),
+      part('box', { args: [0.16, 0.1, 0.12], position: [-0.06, 0.7, 0.66], color: 'accent' }),
+      part('sphere', { args: [0.055, 8, 6], position: [0.14, 0.69, 0.56], color: 'emissive', emissiveIntensity: 0.9 }),
+      part('capsule', { args: [0.05, 0.16, 4, 8], position: [0.32, 0.7, 0.64], rotation: [Math.PI / 2, 0, 0], color: 'secondary' }),
+      part('sphere', { args: [0.085, 10, 8], position: [0.16, 0.72, 0.72], scale: [1, 0.85, 1], color: 'body', roughness: 0.9 }),
+      // 地上的货箱与箍铁木桶
+      part('box', { args: [0.26, 0.22, 0.24], position: [-0.72, 0.11, 0.32], rotation: [0, 0.3, 0], color: 'body' }),
+      part('cylinder', { args: [0.13, 0.14, 0.3, 9], position: [0.72, 0.15, 0.3], color: 'secondary' }),
+      part('torus', { args: [0.13, 0.02, 5, 14], position: [0.72, 0.26, 0.3], color: 'accent', metalness: 0.7 }),
     ],
   },
   portal: {
