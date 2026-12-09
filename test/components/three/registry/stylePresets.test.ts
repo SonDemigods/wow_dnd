@@ -213,6 +213,74 @@ describe('光照水位（防再次整体调暗）', () => {
 });
 
 /**
+ * 火山主题地面 / 墙体配色分离（2026-12-09）
+ *
+ * 真机取证：原先三个火山区域的地面与墙体同为暗红（#3a1510 / #5a2a1a），色相相同、亮度比只有 1.8，
+ * 在 3D 档糊成一片分不清哪是地哪是墙；把光强和反照率往上堆只会两者一起抬，分离度不动、
+ * 过曝先超标。分离靠的是**色相 + 亮度双差**，所以把地面改成覆灰的冷灰玄武、墙体改成被熔岩照亮的暖色亮岩。
+ * 真机复测（同区域 3 张独立随机图）：满图 p90−p25 从 44.7~46.4 抬到 83.4，亮度标准差从 31.9~35.5
+ * 抬到 41.0~42.4，中心窗亮度 68.9~78.5 → 87.4~101.0，覆盖率 19.8~25.7 → 25.4~25.6。
+ *
+ * 顺带把"二维档抄了第二份配色"这件事钉住：ExplorationView.vue 的 .theme-{name} CSS 是手抄的
+ * 第二份十六进制，只靠人肉对齐必然漂移（改前三处已经不一致 —— 二维把三个火山区域统一显示成
+ * burning_steppes 那一套，三维则逐区域取值）。这里用"必须能在配置表里找到同值"双向卡住。
+ */
+describe('火山主题配色分离与二维抄本同步', () => {
+  const VIEW_SRC_PATH = resolve(HERE, '../../../../src/components/ExplorationView.vue');
+  const VIEW_SRC = readFileSync(VIEW_SRC_PATH, 'utf8');
+
+  const hex = (v: string): [number, number, number] => [
+    parseInt(v.slice(1, 3), 16),
+    parseInt(v.slice(3, 5), 16),
+    parseInt(v.slice(5, 7), 16),
+  ];
+  const lum = ([r, g, b]: [number, number, number]): number => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  /** 暖度：红减蓝。大于 0 偏暖，小于 0 偏冷 */
+  const warm = (c: [number, number, number]): number => c[0] - c[2];
+
+  const VOLCANIC_AREAS = ['burning_steppes', 'searing_gorge', 'hyjal'];
+
+  it('火山地面偏冷、墙体偏暖且明显更亮（防再配成同色相暗红）', () => {
+    for (const id of VOLCANIC_AREAS) {
+      const theme = AREA_THEME_MAP[id];
+      expect(theme, `${id} 必须存在`).toBeTruthy();
+      expect(theme.theme, `${id} 必须属于火山主题`).toBe('volcanic');
+      const surface = hex(theme.surface);
+      const wall = hex(theme.wallTone);
+      // 红色由灯光（熔岩辉光）给，不许画在几何体上：地面不能明显偏暖
+      expect(warm(surface), `${id} 地面红蓝差`).toBeLessThanOrEqual(12);
+      // 墙体要被熔岩照亮：明显偏暖
+      expect(warm(wall), `${id} 墙体红蓝差`).toBeGreaterThanOrEqual(40);
+      // 分离主要靠亮度差，同亮度同色相就是糊成一片
+      expect(lum(wall) / lum(surface), `${id} 墙体/地面亮度比`).toBeGreaterThanOrEqual(1.5);
+    }
+  });
+
+  it('二维档 .theme-* 的底色抄本必须能在 AreaTheme 配置里找到同值（防两处各自漂移）', () => {
+    const candidates = new Map<string, Set<string>>();
+    for (const theme of [...Object.values(AREA_THEME_MAP), DEFAULT_AREA_THEME]) {
+      if (!candidates.has(theme.theme)) candidates.set(theme.theme, new Set());
+      candidates.get(theme.theme)!.add(theme.surface.toLowerCase());
+      candidates.get(theme.theme)!.add(theme.wallTone.toLowerCase());
+    }
+    const blocks = [...VIEW_SRC.matchAll(/\.theme-([a-z]+)\s*\{[^}]*\}/g)];
+    // 11 个主题一个都不能漏（漏了等于这条守卫对空集合成立）
+    expect(blocks.length).toBeGreaterThanOrEqual(11);
+    for (const block of blocks) {
+      const themeName = block[1];
+      const surface = block[0].match(/--tile-surface:\s*(#[0-9a-fA-F]{6})/)?.[1];
+      const wall = block[0].match(/--wall-tone:\s*(#[0-9a-fA-F]{6})/)?.[1];
+      expect(surface, `theme-${themeName} 缺 --tile-surface`).toBeTruthy();
+      expect(wall, `theme-${themeName} 缺 --wall-tone`).toBeTruthy();
+      const pool = candidates.get(themeName);
+      expect(pool, `theme-${themeName} 在 AreaTheme 里没有任何区域`).toBeTruthy();
+      expect(pool!.has(surface!.toLowerCase()), `theme-${themeName} 的 --tile-surface ${surface} 已与 AreaTheme 脱钩`).toBe(true);
+      expect(pool!.has(wall!.toLowerCase()), `theme-${themeName} 的 --wall-tone ${wall} 已与 AreaTheme 脱钩`).toBe(true);
+    }
+  });
+});
+
+/**
  * 死配置守卫
  *
  * 直接教训：`SceneEnvironment.fogDensity` 写了 11 个主题的指数雾密度，但渲染层挂的是
