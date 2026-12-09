@@ -146,18 +146,18 @@ describe('光照水位（防再次整体调暗）', () => {
     expect(THEMES.length).toBeGreaterThanOrEqual(11);
   });
 
-  it('每个主题的光照三件套与曝光都不低于可读性下限', () => {
+  it('每个主题的光照三件套与曝光都不低于真机达标水位', () => {
     for (const env of THEMES) {
-      expect(env.ambientIntensity, `${env.theme} 环境光`).toBeGreaterThanOrEqual(1.0);
-      expect(env.directionalIntensity, `${env.theme} 主平行光`).toBeGreaterThanOrEqual(1.8);
-      expect(env.hemisphereIntensity, `${env.theme} 半球光`).toBeGreaterThanOrEqual(0.45);
+      expect(env.ambientIntensity, `${env.theme} 环境光`).toBeGreaterThanOrEqual(1.2);
+      expect(env.directionalIntensity, `${env.theme} 主平行光`).toBeGreaterThanOrEqual(2.1);
+      expect(env.hemisphereIntensity, `${env.theme} 半球光`).toBeGreaterThanOrEqual(0.55);
       expect(env.toneMappingExposure, `${env.theme} 曝光`).toBeGreaterThanOrEqual(1.3);
     }
   });
 
-  it('总光量不低于已验证可用的最低水位（corrupt 是刻意最暗的腐化区）', () => {
+  it('总光量不低于已验证可用的最低水位（最暗的一档是 jungle）', () => {
     for (const env of THEMES) {
-      expect(lightBudget(env), `${env.theme} 总光量`).toBeGreaterThanOrEqual(3.2);
+      expect(lightBudget(env), `${env.theme} 总光量`).toBeGreaterThanOrEqual(3.9);
     }
   });
 
@@ -167,30 +167,47 @@ describe('光照水位（防再次整体调暗）', () => {
     }
   });
 
-  it('明暗次序保住氛围：corrupt / hive 仍是最暗两档，plains / wasteland 在最亮两档', () => {
-    const ranked = [...THEMES].sort((a, b) => lightBudget(a) - lightBudget(b));
-    expect(ranked.slice(0, 2).map(e => e.theme).sort()).toEqual(['corrupt', 'hive']);
-    expect(ranked.slice(-2).map(e => e.theme).sort()).toEqual(['plains', 'wasteland']);
+  it('地面反照率增益只准提亮，且只开放给实测过不了关的近黑反照率主题', () => {
+    // 逐主题真机取证（见验收清单）：只有腐化区与火山在把光强堆到发灰之前仍不达标，
+    // 才动用这个杠杆。其余主题必须保持 1 —— 否则它会变成第二个"万能调光旋钮"，
+    // 把 AreaTheme 的配色语义整体洗白，而那是本模块明令禁止的第二份配色。
+    for (const env of THEMES) {
+      expect(env.tileAlbedoGain, `${env.theme} 反照率增益`).toBeGreaterThanOrEqual(1);
+    }
+    const boosted = THEMES.filter(e => e.tileAlbedoGain > 1).map(e => e.theme).sort();
+    expect(boosted).toEqual(['corrupt', 'volcanic']);
   });
 
-  it('背景色不得比上一版更亮（提亮靠光照，不靠把底色刷白 —— 那会同时吃掉对比度）', () => {
-    // 底色是 clear color 也是雾色，抬它会连带抬高分辨率下限、把物件重新埋回去，
-    // 所以本条钉住"这一轮没动过配色"。要改配色得先重跑真机亮度取证。
-    const BASELINE_BACKGROUND: Record<string, string> = {
-      forest: '#16241a',
-      coast: '#0e1c26',
-      wasteland: '#241a10',
-      mountain: '#1a1a20',
-      corrupt: '#140f1c',
-      plains: '#1c2416',
-      jungle: '#0d1f12',
-      volcanic: '#1e0d0a',
-      frozen: '#141c26',
-      hive: '#1c1710',
-      generic: '#12121c',
+  /**
+   * 氛围承载物钉死
+   *
+   * 原计划在这里钉"光量明暗次序（corrupt / hive 最暗）"，但逐主题真机取证把它**推翻了**：
+   * 近黑反照率的腐化区要看得清就必须比草原给更多的光，按光量排序反而排到了最亮档，
+   * 而画面看起来依然是全游戏最压抑的区域（中心窗亮度 65.6 对比平原 106.7、
+   * 全画幅 30.8 对比 53.4）。决定观感明暗的是**底色、暗角、光色色相**这三样，不是光量数值，
+   * 所以钉这三样才防得住"为了亮度把氛围洗掉"。
+   */
+  it('氛围靠底色 / 暗角 / 光色色相承载，三者逐主题钉死不得刷白', () => {
+    const MOOD_BASELINE: Record<string, { background: string; ambientColor: string; directionalColor: string; vignette: number }> = {
+      forest: { background: '#16241a', ambientColor: '#8fbf7a', directionalColor: '#fff2d0', vignette: 0.3 },
+      coast: { background: '#0e1c26', ambientColor: '#7fb0c8', directionalColor: '#dff0ff', vignette: 0.4 },
+      wasteland: { background: '#241a10', ambientColor: '#d2a878', directionalColor: '#ffd9a0', vignette: 0.4 },
+      mountain: { background: '#1a1a20', ambientColor: '#a8a8b8', directionalColor: '#f0f0ff', vignette: 0.45 },
+      corrupt: { background: '#140f1c', ambientColor: '#8a6aa8', directionalColor: '#c8a0ff', vignette: 0.6 },
+      plains: { background: '#1c2416', ambientColor: '#b8c890', directionalColor: '#fff6d8', vignette: 0.3 },
+      jungle: { background: '#0d1f12', ambientColor: '#6ab07a', directionalColor: '#e8ffd0', vignette: 0.45 },
+      volcanic: { background: '#1e0d0a', ambientColor: '#d2683a', directionalColor: '#ff9a4a', vignette: 0.7 },
+      frozen: { background: '#141c26', ambientColor: '#a8c8e0', directionalColor: '#e8f4ff', vignette: 0.6 },
+      hive: { background: '#1c1710', ambientColor: '#c8a86a', directionalColor: '#ffd89a', vignette: 0.65 },
+      generic: { background: '#12121c', ambientColor: '#9a9ab0', directionalColor: '#f2f2ff', vignette: 0.4 },
     };
     for (const env of THEMES) {
-      expect(env.background, `${env.theme} 背景色`).toBe(BASELINE_BACKGROUND[env.theme]);
+      const base = MOOD_BASELINE[env.theme];
+      expect(base, `${env.theme} 不在氛围基线表里（新增主题要连同真机取证一起补）`).toBeTruthy();
+      expect(env.background, `${env.theme} 背景色`).toBe(base.background);
+      expect(env.ambientColor, `${env.theme} 环境光色`).toBe(base.ambientColor);
+      expect(env.directionalColor, `${env.theme} 主平行光色`).toBe(base.directionalColor);
+      expect(env.vignette, `${env.theme} 暗角`).toBe(base.vignette);
     }
   });
 });
@@ -231,5 +248,14 @@ describe('环境字段消费闭环（防死配置）', () => {
     expect(sceneVue).toMatch(/<TresHemisphereLight[^>]*env\.hemisphereIntensity/);
     expect(sceneVue).toMatch(/:intensity="env\.ambientIntensity"/);
     expect(sceneVue).toMatch(/:intensity="env\.directionalIntensity"/);
+  });
+
+  it('反照率增益真的落在地面 / 墙体 / 迷雾瓦的材质上（透传下去没人用等于没调）', () => {
+    const statics = codeOnly(readFileSync(join(THREE_SRC, 'primitives/sceneObjects.ts'), 'utf8'));
+    expect(statics).toMatch(/input\.tileAlbedoGain/);
+    expect(statics).toMatch(/\.multiplyScalar\(gain\)/);
+    // 三类材质都要吃到，漏一个就是"地面亮了墙还是黑的"
+    const gains = statics.match(/new THREE\.Color\(input\.(?:surfaceColor|fogTileColor|wallColor)\)\.multiplyScalar\(gain\)/g) ?? [];
+    expect(gains).toHaveLength(3);
   });
 });

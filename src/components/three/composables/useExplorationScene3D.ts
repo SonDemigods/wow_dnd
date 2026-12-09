@@ -136,6 +136,7 @@ export function useExplorationScene3D(): ExplorationScene3DHandle {
       surfaceColor: env.value.surfaceColor,
       fogTileColor: env.value.fogTileColor,
       wallColor: env.value.wallColor,
+      tileAlbedoGain: env.value.tileAlbedoGain,
       shadows: preset.value.shadows,
     });
   }

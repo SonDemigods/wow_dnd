@@ -91,6 +91,8 @@ export function createSceneStatics(input: {
   surfaceColor: string;
   fogTileColor: string;
   wallColor: string;
+  /** 地面 / 墙体 / 迷雾瓦的反照率增益（≥ 1，见 `SceneEnvironment.tileAlbedoGain` 的来由） */
+  tileAlbedoGain: number;
   shadows: boolean;
 }): SceneStaticObjects {
   const groundGeometry = createTileGeometry();
@@ -98,9 +100,12 @@ export function createSceneStatics(input: {
   const wallTopGeometry = createWallGeometry();
   const wallLeftGeometry = createWallSideGeometry();
 
-  const groundMaterial = new THREE.MeshStandardMaterial({ color: new THREE.Color(input.surfaceColor), roughness: 0.9, metalness: 0.02 });
-  const fogMaterial = new THREE.MeshStandardMaterial({ color: new THREE.Color(input.fogTileColor), roughness: 1, metalness: 0 });
-  const wallMaterial = new THREE.MeshStandardMaterial({ color: new THREE.Color(input.wallColor), roughness: 0.85, metalness: 0.05 });
+  // 增益在**线性色空间**上乘（THREE.Color 构造时已按 ColorManagement 把 sRGB 转成工作色空间），
+  // 与"把灯光调亮"不同，它只作用于地面 / 墙体 / 迷雾瓦，道具的亮度与过曝分毫不动。
+  const gain = Math.max(1, input.tileAlbedoGain);
+  const groundMaterial = new THREE.MeshStandardMaterial({ color: new THREE.Color(input.surfaceColor).multiplyScalar(gain), roughness: 0.9, metalness: 0.02 });
+  const fogMaterial = new THREE.MeshStandardMaterial({ color: new THREE.Color(input.fogTileColor).multiplyScalar(gain), roughness: 1, metalness: 0 });
+  const wallMaterial = new THREE.MeshStandardMaterial({ color: new THREE.Color(input.wallColor).multiplyScalar(gain), roughness: 0.85, metalness: 0.05 });
 
   const ground = makeField(groundGeometry, groundMaterial, input.groundMatrices, input.groundCount);
   ground.name = 'tile-field';
