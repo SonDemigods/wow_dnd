@@ -311,12 +311,15 @@ export const AREA_THEME_MAP: Record<string, AreaTheme> = {
   feralas:     { theme: 'jungle',   surface: '#1a4025', wallTone: '#3a5a3a', vignette: 0.4 },
 
   // 火山/熔岩
-  // 红色由灯光（熔岩辉光）承载，几何体本身不刷红：地面是覆灰的冷灰玄武、墙体是被熔岩照亮的暖色亮岩。
-  // 原先两者同为暗红（#3a1510 / #5a2a1a，亮度比仅 1.8 且色相相同），在 3D 档糊成一片，
-  // 真机取证见 doc/project/3D_MANUAL_ACCEPTANCE.md。2D 档的 .theme-volcanic 必须与此处同步。
-  burning_steppes: { theme: 'volcanic', surface: '#2e262e', wallTone: '#75401f', vignette: 0.7 },
-  searing_gorge:   { theme: 'volcanic', surface: '#302a26', wallTone: '#7a4a26', vignette: 0.65 },
-  hyjal:       { theme: 'volcanic', surface: '#28242c', wallTone: '#6a3a22', vignette: 0.6 },
+  // 橙红由一盏独立的低角度熔岩灯承载（见 stylePresets 的 lavaColor / lavaIntensity），几何体本身不刷橙：
+  // 地面是覆灰的冷灰玄武，墙体是**去饱和**的受热岩石。
+  // 两轮真机取证推翻了直觉做法：① 原先地面墙体同为暗红（#3a1510 / #5a2a1a），3D 档糊成一片；
+  // ② 把墙体提亮加饱和（#75401f）后，它的红蓝比从 3.87:1 去饱和到 1.80:1，渲染出来**纹丝不动** ——
+  //    因为橙是主平行光 #ff9a4a@5.6 给的，不是墙给的。墙体只占内容像素 8.8%，却贡献了几乎全部红偏。
+  // 真机数值见 doc/project/3D_MANUAL_ACCEPTANCE.md。2D 档的 .theme-volcanic 必须与此处同步（有守卫双向卡住）。
+  burning_steppes: { theme: 'volcanic', surface: '#2e262e', wallTone: '#7e4a30', vignette: 0.7 },
+  searing_gorge:   { theme: 'volcanic', surface: '#302a26', wallTone: '#845234', vignette: 0.65 },
+  hyjal:       { theme: 'volcanic', surface: '#28242c', wallTone: '#72452c', vignette: 0.6 },
 
   // 冰雪/寒霜（寒霜废土大陆）
   winterspring: { theme: 'frozen',  surface: '#3d4a5a', wallTone: '#5a6a7a', vignette: 0.6 },

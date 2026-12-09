@@ -17,6 +17,18 @@
         :cast-shadow="preset.shadows"
       />
       <TresHemisphereLight :args="[env.directionalColor, env.surfaceColor, env.hemisphereIntensity]" />
+      <!-- 冷色补光：抬主光照不到的那面墙、破"整片单色"。默认强度 0 等于不挂，只有真机量出缺蓝的主题才给非零 -->
+      <TresDirectionalLight
+        :position="SCENE_FILL_DIRECTION"
+        :color="env.fillColor"
+        :intensity="env.fillIntensity"
+      />
+      <!-- 熔岩辉光：低角度掠射，只负责氛围。暖橙不放进主光，否则整个区域泡在橙里、材质全读不出来 -->
+      <TresDirectionalLight
+        :position="SCENE_LAVA_DIRECTION"
+        :color="env.lavaColor"
+        :intensity="env.lavaIntensity"
+      />
       <TresFog v-if="preset.fog" attach="fog" :args="[env.fogColor, SCENE_FOG_NEAR, SCENE_FOG_FAR]" />
 
       <!-- 六类实例场：地面 / 迷雾 / 上墙 / 左墙 / 右边界墙 / 下边界墙，各一次 draw call -->
@@ -87,7 +99,7 @@
 import { TresCanvas } from '@tresjs/core';
 import ConfirmPopup from '@/components/common/ConfirmPopup.vue';
 import { useExplorationScene3D } from './composables/useExplorationScene3D';
-import { SCENE_FOG_NEAR, SCENE_FOG_FAR } from './registry/stylePresets';
+import { SCENE_FILL_DIRECTION, SCENE_FOG_NEAR, SCENE_FOG_FAR, SCENE_LAVA_DIRECTION } from './registry/stylePresets';
 import ProceduralModel from './ProceduralModel.vue';
 
 const {

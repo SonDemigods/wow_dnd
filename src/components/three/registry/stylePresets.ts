@@ -32,6 +32,37 @@ export interface SceneEnvironment {
   /** 半球光强度（天空色取主平行光色、地面色取瓦片底色，负责"地面反弹光"这一项） */
   hemisphereIntensity: number;
   /**
+   * 补光颜色（冷色，用来破"整片单色"）
+   *
+   * 为什么需要第二盏方向光：主平行光与环境光**同为暖色**的主题（目前只有火山），画面里
+   * 没有任何蓝光源，真机量到满图的彩度与红蓝差几乎相等（53.52 vs 53.42）—— 蓝通道处处是
+   * 最小通道，也就是"整片高饱和红"。这种偏色不是配色能治的：把地面反照率调成中性灰，
+   * 在全暖的灯光下渲染出来仍是橙色。补光只**新增第五盏灯**，不去改 `ambientColor` /
+   * `directionalColor` 那两项被守卫钉死的氛围锚点 —— 熔岩辉光的红本身是对的，缺的是一盏冷光。
+   */
+  fillColor: string;
+  /**
+   * 补光强度（≥ 0，**默认 0 等于不挂**）
+   *
+   * 与 `tileAlbedoGain` 同一套纪律：默认关死，只开放给真机量出"画面缺蓝"的主题，
+   * 由守卫钉死白名单，否则它会变成第二个万能调光旋钮，把所有主题的对比度一起洗平。
+   */
+  fillIntensity: number;
+  /**
+   * 熔岩辉光色（暖橙，**只负责氛围**，不负责把物件照亮）
+   *
+   * 火山区的橙红必须由**一盏独立的低角度暖光**给，而不是让主平行光整个染成橙色。
+   * 真机对照（同一片地图，只切墙体可见性）：墙体只占内容像素的 8.8%，却把非背景均值红通道
+   * 抬了 +41、红蓝差抬了 +43 —— 整片的橙全是墙。而把墙的反照率从红蓝比 3.87:1 去饱和到
+   * 1.80:1，渲染出来的墙**纹丝不动**，证明那个橙来自光色而不是几何体；把主光与环境光降温后，
+   * 非背景红蓝差立刻 −38%、蓝通道 +49%，亮度与分离度还同时上升。
+   * 所以结论是：主光管"看得清材质"，这盏暖光管"是火山"。原先两者混在一盏 5.6 强度的
+   * `#ff9a4a` 上，等于把整个区域泡在橙汁里。
+   */
+  lavaColor: string;
+  /** 熔岩辉光强度（≥ 0，**默认 0 等于不挂**，与 `fillIntensity` 同一条白名单纪律） */
+  lavaIntensity: number;
+  /**
    * 相机曝光（renderer.toneMappingExposure）
    *
    * 渲染层走 ACES 电影级色调映射（TresJS 默认），它在暗部是一条压得很狠的曲线：
@@ -89,7 +120,7 @@ const THEME_ENVIRONMENT_EXTRA: Record<string, Partial<SceneEnvironment>> = {
   corrupt: { background: '#140f1c', ambientColor: '#8a6aa8', ambientIntensity: 2.1, directionalColor: '#c8a0ff', directionalIntensity: 3.7, hemisphereIntensity: 1.0, toneMappingExposure: 1.6, fogTileColor: '#1a1424', tileAlbedoGain: 1.6 },
   plains: { background: '#1c2416', ambientColor: '#b8c890', ambientIntensity: 1.5, directionalColor: '#fff6d8', directionalIntensity: 2.65, hemisphereIntensity: 0.75, toneMappingExposure: 1.5, fogTileColor: '#222a1c' },
   jungle: { background: '#0d1f12', ambientColor: '#6ab07a', ambientIntensity: 1.25, directionalColor: '#e8ffd0', directionalIntensity: 2.15, hemisphereIntensity: 0.6, toneMappingExposure: 1.5, fogTileColor: '#132a18' },
-  volcanic: { background: '#1e0d0a', ambientColor: '#d2683a', ambientIntensity: 2.9, directionalColor: '#ff9a4a', directionalIntensity: 5.6, hemisphereIntensity: 1.5, toneMappingExposure: 1.45, fogTileColor: '#241c1a', tileAlbedoGain: 1.6 },
+  volcanic: { background: '#1e0d0a', ambientColor: '#c8a48f', ambientIntensity: 2.2, directionalColor: '#ffe0c0', directionalIntensity: 3.0, hemisphereIntensity: 1.2, toneMappingExposure: 1.45, fogTileColor: '#2a1611', tileAlbedoGain: 1.2, fillColor: '#4a7fe0', fillIntensity: 3.2, lavaColor: '#ff5a1e', lavaIntensity: 6.5 },
   frozen: { background: '#141c26', ambientColor: '#a8c8e0', ambientIntensity: 1.55, directionalColor: '#e8f4ff', directionalIntensity: 2.4, hemisphereIntensity: 0.8, toneMappingExposure: 1.4, fogTileColor: '#1e2833' },
   hive: { background: '#1c1710', ambientColor: '#c8a86a', ambientIntensity: 2.2, directionalColor: '#ffd89a', directionalIntensity: 3.9, hemisphereIntensity: 1.0, toneMappingExposure: 1.6, fogTileColor: '#241d14' },
   generic: { background: '#12121c', ambientColor: '#9a9ab0', ambientIntensity: 1.5, directionalColor: '#f2f2ff', directionalIntensity: 2.76, hemisphereIntensity: 0.72, toneMappingExposure: 1.5, fogTileColor: '#1a1a26' },
@@ -107,6 +138,25 @@ const DEFAULT_ENVIRONMENT_EXTRA: Partial<SceneEnvironment> = THEME_ENVIRONMENT_E
 export const SCENE_FOG_NEAR = 18;
 export const SCENE_FOG_FAR = 64;
 
+/**
+ * 补光的方向（世界坐标，同 `TresDirectionalLight` 的 position 口径）
+ *
+ * 取**主平行光的对侧 + 低仰角**：主光在 `[10, 16, 8]`，补光走 `[-9, 3, -7]`。
+ * 低仰角是关键 —— 补光若也从高處打，瓦片顶面本来就已被主光打满，多给一份只是整体提亮、
+ * 把墙面受光面与背光面一起冲平；压在接近水平，顶面几乎不受光（法线点乘很小），
+ * 抬起来的正是主光照不到的那一面墙。
+ */
+export const SCENE_FILL_DIRECTION: [number, number, number] = [-9, 3, -7];
+
+/**
+ * 熔岩辉光的方向（世界坐标，同 `TresDirectionalLight` 的 position 口径）
+ *
+ * **压在接近水平的高度**（y = 1.1）是这盏灯的全部要点：暖光若也从高处打，就又是一盏"把一切染橙"
+ * 的主光，等于把老问题换个名字搬回来。低角度掠射只打竖直面（墙基、道具侧面），顶面几乎不受光，
+ * 于是橙红出现在贴近地面的那一圈 —— 那是"被岩浆照亮"的样子，而不是"被刷了橙漆"。
+ */
+export const SCENE_LAVA_DIRECTION: [number, number, number] = [8, 1.1, -6];
+
 /** 由 AreaTheme 解析场景环境（纯函数，无副作用，可直接单测） */
 export function resolveEnvironment(theme: AreaTheme): SceneEnvironment {
   const extra = THEME_ENVIRONMENT_EXTRA[theme.theme] ?? DEFAULT_ENVIRONMENT_EXTRA;
@@ -119,6 +169,10 @@ export function resolveEnvironment(theme: AreaTheme): SceneEnvironment {
     directionalColor: extra.directionalColor ?? '#f2f2ff',
     directionalIntensity: extra.directionalIntensity ?? 2.76,
     hemisphereIntensity: extra.hemisphereIntensity ?? 0.72,
+    fillColor: extra.fillColor ?? '#8fa8c8',
+    fillIntensity: Math.max(0, extra.fillIntensity ?? 0),
+    lavaColor: extra.lavaColor ?? '#ff6a2a',
+    lavaIntensity: Math.max(0, extra.lavaIntensity ?? 0),
     toneMappingExposure: extra.toneMappingExposure ?? 1.5,
     surfaceColor: theme.surface,
     wallColor: theme.wallTone,

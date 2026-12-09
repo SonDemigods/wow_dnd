@@ -10,8 +10,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   RENDER_QUALITY_PRESETS,
+  SCENE_FILL_DIRECTION,
   SCENE_FOG_FAR,
   SCENE_FOG_NEAR,
+  SCENE_LAVA_DIRECTION,
   normalizeQuality,
   qualityPreset,
   resolveEnvironment,
@@ -186,6 +188,12 @@ describe('光照水位（防再次整体调暗）', () => {
    * 而画面看起来依然是全游戏最压抑的区域（中心窗亮度 65.6 对比平原 106.7、
    * 全画幅 30.8 对比 53.4）。决定观感明暗的是**底色、暗角、光色色相**这三样，不是光量数值，
    * 所以钉这三样才防得住"为了亮度把氛围洗掉"。
+   *
+   * 例外说明（2026-12-09 第四批）：火山的 `ambientColor` / `directionalColor` 从 `#d2683a`@2.9 /
+   * `#ff9a4a`@5.6 改成 `#c8a48f`@2.2 / `#ffe0c0`@3.0。这不是"为了亮度刷白" —— 那条被禁的路是
+   * 用光色换亮度；这里是把"氛围"与"照明"拆开：照明交给转白的主光，氛围交给一盏独立的低角度
+   * 熔岩暖光（`lavaColor` / `lavaIntensity`）。真机数值：非背景红蓝差 −38%、蓝通道 +49%，
+   * 而亮度与分离度**同时上升**，所以不存在拿氛围换亮度的交易。改的是分工，不是把橙删掉。
    */
   it('氛围靠底色 / 暗角 / 光色色相承载，三者逐主题钉死不得刷白', () => {
     const MOOD_BASELINE: Record<string, { background: string; ambientColor: string; directionalColor: string; vignette: number }> = {
@@ -196,7 +204,7 @@ describe('光照水位（防再次整体调暗）', () => {
       corrupt: { background: '#140f1c', ambientColor: '#8a6aa8', directionalColor: '#c8a0ff', vignette: 0.6 },
       plains: { background: '#1c2416', ambientColor: '#b8c890', directionalColor: '#fff6d8', vignette: 0.3 },
       jungle: { background: '#0d1f12', ambientColor: '#6ab07a', directionalColor: '#e8ffd0', vignette: 0.45 },
-      volcanic: { background: '#1e0d0a', ambientColor: '#d2683a', directionalColor: '#ff9a4a', vignette: 0.7 },
+      volcanic: { background: '#1e0d0a', ambientColor: '#c8a48f', directionalColor: '#ffe0c0', vignette: 0.7 },
       frozen: { background: '#141c26', ambientColor: '#a8c8e0', directionalColor: '#e8f4ff', vignette: 0.6 },
       hive: { background: '#1c1710', ambientColor: '#c8a86a', directionalColor: '#ffd89a', vignette: 0.65 },
       generic: { background: '#12121c', ambientColor: '#9a9ab0', directionalColor: '#f2f2ff', vignette: 0.4 },
@@ -316,6 +324,53 @@ describe('环境字段消费闭环（防死配置）', () => {
     expect(sceneVue).toMatch(/<TresHemisphereLight[^>]*env\.hemisphereIntensity/);
     expect(sceneVue).toMatch(/:intensity="env\.ambientIntensity"/);
     expect(sceneVue).toMatch(/:intensity="env\.directionalIntensity"/);
+    // 补光与熔岩辉光两盏主题专属灯：断线就等于配了个永远不亮的旋钮
+    expect(sceneVue).toMatch(/:position="SCENE_FILL_DIRECTION"/);
+    expect(sceneVue).toMatch(/:color="env\.fillColor"/);
+    expect(sceneVue).toMatch(/:intensity="env\.fillIntensity"/);
+    expect(sceneVue).toMatch(/:position="SCENE_LAVA_DIRECTION"/);
+    expect(sceneVue).toMatch(/:color="env\.lavaColor"/);
+    expect(sceneVue).toMatch(/:intensity="env\.lavaIntensity"/);
+    expect(sceneVue).toMatch(/import\s*\{[^}]*SCENE_FILL_DIRECTION[^}]*SCENE_LAVA_DIRECTION[^}]*\}\s*from\s*'\.\/registry\/stylePresets'/);
+  });
+
+  it('两盏主题专属灯默认关死，且只有真机量出问题的主题可以打开', () => {
+    const envs = allThemeEnvironments();
+    for (const env of envs) {
+      expect(env.fillIntensity, `${env.theme} 补光强度`).toBeGreaterThanOrEqual(0);
+      expect(env.lavaIntensity, `${env.theme} 熔岩强度`).toBeGreaterThanOrEqual(0);
+    }
+    // 冷色补光：目前只有火山被量出"灯光里没有蓝"
+    const filled = envs.filter(e => e.fillIntensity > 0).map(e => e.theme).sort();
+    expect(filled).toEqual(['volcanic']);
+    // 熔岩辉光：只有火山该有暖橙掠射光
+    const lavas = envs.filter(e => e.lavaIntensity > 0).map(e => e.theme).sort();
+    expect(lavas).toEqual(['volcanic']);
+    // 开了就必须看得出来：真机量过 lavaIntensity 2.4 在画面上**毫无作用**（截图与 0 无法区分），
+    // 属于"配了等于没配"的空转旋钮 —— 与 fogDensity 同一类，禁止再次出现。
+    for (const env of envs) {
+      if (env.lavaIntensity > 0) expect(env.lavaIntensity, `${env.theme} 熔岩灯开了就得看得出来`).toBeGreaterThanOrEqual(4);
+      if (env.fillIntensity > 0) expect(env.fillIntensity, `${env.theme} 补光同理`).toBeGreaterThanOrEqual(2);
+    }
+    // 打开的这两盏必须真的带颜色，否则强度给再大也是黑的
+    for (const env of envs) {
+      if (env.fillIntensity > 0) expect(env.fillColor, `${env.theme} 补光色`).toMatch(COLOR_RE);
+      if (env.lavaIntensity > 0) expect(env.lavaColor, `${env.theme} 熔岩色`).toMatch(COLOR_RE);
+    }
+  });
+
+  it('熔岩灯必须是低角度掠射（从高处打就又是一盏把一切染橙的主光）', () => {
+    const [, ly] = SCENE_LAVA_DIRECTION;
+    // 仰角要明显低于主平行光（模板里主光是 [10, 16, 8]），否则暖光又会盖满顶面
+    expect(ly).toBeGreaterThanOrEqual(0);
+    expect(ly).toBeLessThanOrEqual(3);
+    // 但也不能从地下往上打，那会把地面整体染色
+    const horiz = Math.hypot(SCENE_LAVA_DIRECTION[0], SCENE_LAVA_DIRECTION[2]);
+    expect(horiz, '熔岩灯必须以水平分量为主').toBeGreaterThan(ly * 3);
+    // 冷色补光取主光的对侧，两盏灯不能挤在同一边互相冲平
+    const [fx] = SCENE_FILL_DIRECTION;
+    expect(Math.sign(fx)).toBe(-Math.sign(SCENE_LAVA_DIRECTION[0]));
+    expect(SCENE_FILL_DIRECTION[1]).toBeLessThanOrEqual(6);
   });
 
   it('反照率增益真的落在地面 / 墙体 / 迷雾瓦的材质上（透传下去没人用等于没调）', () => {
