@@ -4,7 +4,9 @@
  *   翻译成 3D 场景的光照 / 雾 / 地面色，并定义三档画质参数。
  *
  *   口径：区域色调的**唯一事实来源仍是 2D 侧的 AreaTheme**，本表只补充 3D 独有能力
- *   （光色、雾密度、背景色），避免同一区域出现两份会漂移的配色。
+ *   （光色、光强、曝光、雾色、背景色），避免同一区域出现两份会漂移的配色。
+ *   本表里写出来的每一个字段都必须被渲染层真正消费 —— 消费不到的字段是死配置，
+ *   由 `test/components/three/registry/stylePresets.test.ts` 的源码守卫拦下。
  * @module components/three/registry/stylePresets
  */
 
@@ -19,8 +21,6 @@ export interface SceneEnvironment {
   background: string;
   /** 雾色 */
   fogColor: string;
-  /** 指数雾密度（0 表示关雾） */
-  fogDensity: number;
   /** 环境光颜色 */
   ambientColor: string;
   /** 环境光强度 */
@@ -29,6 +29,16 @@ export interface SceneEnvironment {
   directionalColor: string;
   /** 主平行光强度 */
   directionalIntensity: number;
+  /** 半球光强度（天空色取主平行光色、地面色取瓦片底色，负责"地面反弹光"这一项） */
+  hemisphereIntensity: number;
+  /**
+   * 相机曝光（renderer.toneMappingExposure）
+   *
+   * 渲染层走 ACES 电影级色调映射（TresJS 默认），它在暗部是一条压得很狠的曲线：
+   * 同样的光强在 ACES 下比线性映射暗一档，本表的光强数值是**按 ACES 标定**的，
+   * 换掉色调映射必须同时重标本表，否则画面会整体发灰。
+   */
+  toneMappingExposure: number;
   /** 已揭示瓦片底色（来自 AreaTheme.surface） */
   surfaceColor: string;
   /** 墙体色调（来自 AreaTheme.wallTone） */
@@ -39,22 +49,45 @@ export interface SceneEnvironment {
   vignette: number;
 }
 
-/** 主题 → 3D 环境增量（未列出的主题走 DEFAULT_ENVIRONMENT_EXTRA） */
+/**
+ * 主题 → 3D 环境增量（未列出的主题走 DEFAULT_ENVIRONMENT_EXTRA）
+ *
+ * 光强口径（2026-12-09 真机标定）：本表的 `ambientIntensity` / `directionalIntensity` /
+ * `hemisphereIntensity` / `toneMappingExposure` 是**在 ACES 色调映射下量出来的可读性数值**，
+ * 不是随手填的氛围值。上一版整体偏暗（赤岩谷满图合成亮度 30.6 / 255，非背景像素仅 8.3%），
+ * 整片沉在暗红棕里，用户反馈"3D 模型太粗糙"有一半其实是这个造成的。
+ *
+ * 标定过程（见 `doc/project/3D_MANUAL_ACCEPTANCE.md` 执行记录）：以赤岩谷（wasteland）为 A/B 基准，
+ * 固定机位逐档扫光强与曝光，取"亮度可辨而墙面明暗面尚未被冲平"的那一档 ——
+ * 环境光 ×1.76、主平行光 ×1.65、半球光 ×2.0、曝光 1.0 → 1.5 时合成亮度 42.6 / 非背景像素 28.1%，
+ * 再往上（×1.8 光量 + 曝光 1.7）墙面的受光面与背光面开始被冲平，退回上一档。
+ * 其余主题按**同一倍率**平移，保住原有的明暗次序（corrupt / hive 仍是最暗两档）。
+ */
 const THEME_ENVIRONMENT_EXTRA: Record<string, Partial<SceneEnvironment>> = {
-  forest: { background: '#16241a', ambientColor: '#8fbf7a', ambientIntensity: 0.75, directionalColor: '#fff2d0', directionalIntensity: 1.5, fogDensity: 0.035, fogTileColor: '#1d2c20' },
-  coast: { background: '#0e1c26', ambientColor: '#7fb0c8', ambientIntensity: 0.8, directionalColor: '#dff0ff', directionalIntensity: 1.35, fogDensity: 0.05, fogTileColor: '#15242e' },
-  wasteland: { background: '#241a10', ambientColor: '#d2a878', ambientIntensity: 0.85, directionalColor: '#ffd9a0', directionalIntensity: 1.7, fogDensity: 0.045, fogTileColor: '#2a2016' },
-  mountain: { background: '#1a1a20', ambientColor: '#a8a8b8', ambientIntensity: 0.7, directionalColor: '#f0f0ff', directionalIntensity: 1.4, fogDensity: 0.04, fogTileColor: '#22222a' },
-  corrupt: { background: '#140f1c', ambientColor: '#8a6aa8', ambientIntensity: 0.6, directionalColor: '#c8a0ff', directionalIntensity: 1.1, fogDensity: 0.065, fogTileColor: '#1a1424' },
-  plains: { background: '#1c2416', ambientColor: '#b8c890', ambientIntensity: 0.85, directionalColor: '#fff6d8', directionalIntensity: 1.6, fogDensity: 0.03, fogTileColor: '#222a1c' },
-  jungle: { background: '#0d1f12', ambientColor: '#6ab07a', ambientIntensity: 0.7, directionalColor: '#e8ffd0', directionalIntensity: 1.3, fogDensity: 0.055, fogTileColor: '#132a18' },
-  volcanic: { background: '#1e0d0a', ambientColor: '#d2683a', ambientIntensity: 0.7, directionalColor: '#ff9a4a', directionalIntensity: 1.5, fogDensity: 0.06, fogTileColor: '#2a1210' },
-  frozen: { background: '#141c26', ambientColor: '#a8c8e0', ambientIntensity: 0.85, directionalColor: '#e8f4ff', directionalIntensity: 1.45, fogDensity: 0.05, fogTileColor: '#1e2833' },
-  hive: { background: '#1c1710', ambientColor: '#c8a86a', ambientIntensity: 0.65, directionalColor: '#ffd89a', directionalIntensity: 1.2, fogDensity: 0.055, fogTileColor: '#241d14' },
-  generic: { background: '#12121c', ambientColor: '#9a9ab0', ambientIntensity: 0.7, directionalColor: '#f2f2ff', directionalIntensity: 1.4, fogDensity: 0.04, fogTileColor: '#1a1a26' },
+  forest: { background: '#16241a', ambientColor: '#8fbf7a', ambientIntensity: 1.32, directionalColor: '#fff2d0', directionalIntensity: 2.5, hemisphereIntensity: 0.65, toneMappingExposure: 1.5, fogTileColor: '#1d2c20' },
+  coast: { background: '#0e1c26', ambientColor: '#7fb0c8', ambientIntensity: 1.4, directionalColor: '#dff0ff', directionalIntensity: 2.25, hemisphereIntensity: 0.7, toneMappingExposure: 1.5, fogTileColor: '#15242e' },
+  wasteland: { background: '#241a10', ambientColor: '#d2a878', ambientIntensity: 1.5, directionalColor: '#ffd9a0', directionalIntensity: 2.8, hemisphereIntensity: 0.7, toneMappingExposure: 1.5, fogTileColor: '#2a2016' },
+  mountain: { background: '#1a1a20', ambientColor: '#a8a8b8', ambientIntensity: 1.25, directionalColor: '#f0f0ff', directionalIntensity: 2.3, hemisphereIntensity: 0.6, toneMappingExposure: 1.5, fogTileColor: '#22222a' },
+  corrupt: { background: '#140f1c', ambientColor: '#8a6aa8', ambientIntensity: 1.05, directionalColor: '#c8a0ff', directionalIntensity: 1.85, hemisphereIntensity: 0.5, toneMappingExposure: 1.6, fogTileColor: '#1a1424' },
+  plains: { background: '#1c2416', ambientColor: '#b8c890', ambientIntensity: 1.5, directionalColor: '#fff6d8', directionalIntensity: 2.65, hemisphereIntensity: 0.75, toneMappingExposure: 1.5, fogTileColor: '#222a1c' },
+  jungle: { background: '#0d1f12', ambientColor: '#6ab07a', ambientIntensity: 1.25, directionalColor: '#e8ffd0', directionalIntensity: 2.15, hemisphereIntensity: 0.6, toneMappingExposure: 1.5, fogTileColor: '#132a18' },
+  volcanic: { background: '#1e0d0a', ambientColor: '#d2683a', ambientIntensity: 1.3, directionalColor: '#ff9a4a', directionalIntensity: 2.5, hemisphereIntensity: 0.65, toneMappingExposure: 1.45, fogTileColor: '#2a1210' },
+  frozen: { background: '#141c26', ambientColor: '#a8c8e0', ambientIntensity: 1.55, directionalColor: '#e8f4ff', directionalIntensity: 2.4, hemisphereIntensity: 0.8, toneMappingExposure: 1.4, fogTileColor: '#1e2833' },
+  hive: { background: '#1c1710', ambientColor: '#c8a86a', ambientIntensity: 1.1, directionalColor: '#ffd89a', directionalIntensity: 1.95, hemisphereIntensity: 0.5, toneMappingExposure: 1.6, fogTileColor: '#241d14' },
+  generic: { background: '#12121c', ambientColor: '#9a9ab0', ambientIntensity: 1.25, directionalColor: '#f2f2ff', directionalIntensity: 2.3, hemisphereIntensity: 0.6, toneMappingExposure: 1.5, fogTileColor: '#1a1a26' },
 };
 
 const DEFAULT_ENVIRONMENT_EXTRA: Partial<SceneEnvironment> = THEME_ENVIRONMENT_EXTRA.generic;
+
+/**
+ * 线性雾的近/远端（世界单位）
+ *
+ * 原表挂的是 `fogDensity`，但渲染层用的是 `<TresFog>`（线性雾，参数是 color/near/far），
+ * 指数密度从来没被消费过 —— 死配置比没配置更坏，因为改它看不出差别还会以为生效了。
+ * 改成常量把口径说清楚：远景消融由 near/far 控制，低画质档整体关雾走 `QualityPreset.fog`。
+ */
+export const SCENE_FOG_NEAR = 18;
+export const SCENE_FOG_FAR = 64;
 
 /** 由 AreaTheme 解析场景环境（纯函数，无副作用，可直接单测） */
 export function resolveEnvironment(theme: AreaTheme): SceneEnvironment {
@@ -63,11 +96,12 @@ export function resolveEnvironment(theme: AreaTheme): SceneEnvironment {
     theme: theme.theme,
     background: extra.background ?? '#12121c',
     fogColor: extra.background ?? '#12121c',
-    fogDensity: extra.fogDensity ?? 0.04,
     ambientColor: extra.ambientColor ?? '#9a9ab0',
-    ambientIntensity: extra.ambientIntensity ?? 0.7,
+    ambientIntensity: extra.ambientIntensity ?? 1.25,
     directionalColor: extra.directionalColor ?? '#f2f2ff',
-    directionalIntensity: extra.directionalIntensity ?? 1.4,
+    directionalIntensity: extra.directionalIntensity ?? 2.3,
+    hemisphereIntensity: extra.hemisphereIntensity ?? 0.6,
+    toneMappingExposure: extra.toneMappingExposure ?? 1.5,
     surfaceColor: theme.surface,
     wallColor: theme.wallTone,
     fogTileColor: extra.fogTileColor ?? '#1a1a26',

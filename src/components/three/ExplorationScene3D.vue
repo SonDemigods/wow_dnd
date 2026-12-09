@@ -6,6 +6,7 @@
       :antialias="preset.antialias"
       :shadows="preset.shadows"
       :dpr="preset.maxPixelRatio"
+      :tone-mapping-exposure="env.toneMappingExposure"
       @loop="ctx => onLoop(ctx.delta, ctx.sizes.width.value, ctx.sizes.height.value)"
     >
       <TresAmbientLight :color="env.ambientColor" :intensity="env.ambientIntensity" />
@@ -15,8 +16,8 @@
         :intensity="env.directionalIntensity"
         :cast-shadow="preset.shadows"
       />
-      <TresHemisphereLight :args="[env.directionalColor, env.surfaceColor, 0.35]" />
-      <TresFog v-if="preset.fog" attach="fog" :args="[env.fogColor, 18, 64]" />
+      <TresHemisphereLight :args="[env.directionalColor, env.surfaceColor, env.hemisphereIntensity]" />
+      <TresFog v-if="preset.fog" attach="fog" :args="[env.fogColor, SCENE_FOG_NEAR, SCENE_FOG_FAR]" />
 
       <!-- 六类实例场：地面 / 迷雾 / 上墙 / 左墙 / 右边界墙 / 下边界墙，各一次 draw call -->
       <primitive v-if="statics" :object="statics.ground" />
@@ -86,6 +87,7 @@
 import { TresCanvas } from '@tresjs/core';
 import ConfirmPopup from '@/components/common/ConfirmPopup.vue';
 import { useExplorationScene3D } from './composables/useExplorationScene3D';
+import { SCENE_FOG_NEAR, SCENE_FOG_FAR } from './registry/stylePresets';
 import ProceduralModel from './ProceduralModel.vue';
 
 const {
