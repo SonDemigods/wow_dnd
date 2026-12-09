@@ -224,7 +224,9 @@ const PROP_VISUALS: Record<string, { archetype: BodyArchetype; palette: ModelPal
   treasure: { archetype: 'chest', palette: pal('#8a6a3a', '#5a4020', '#ffd76a') },
   // 陷阱补自发光槽：中央警讯宝石要真的发光（旧调色板没有 emissive，配方里写了 emissiveIntensity 也不亮）
   trap: { archetype: 'trap', palette: pal('#8a8a92', '#4a4a52', '#c8c8d2', '#ff6a3a') },
-  event: { archetype: 'shrine', palette: pal('#8a7ad2', '#3a3a5a', '#b0a2ff', '#b0a2ff') },
+  // 神龛与 Boss 门曾同为紫色系（#8a7ad2 / #8a3ad2），真机上"深色立柱 + 亮顶"两者要靠猜。
+  // 现在神龛走青石 + 暖金灯火（祭坛语义），Boss 门保留邪紫（传送门语义），轮廓 + 色相双重区分。
+  event: { archetype: 'shrine', palette: pal('#7a8a96', '#46505c', '#ffd76a', '#ffe9a0') },
   rest: { archetype: 'campfire', palette: pal('#c87a2a', '#5a3a1a', '#ffb347', '#ff9a2a') },
   // 商店与路牌此前共用同一份调色板（`#8a6a4a / #4a3a2a / #d2b06a`），真机复核时两格几乎同形同色、
   // 玩家无法从画面上分辨"能买的"和"看任务的"。商店改为暖黄篷 + 深木 + 发光招牌，与路牌拉开。

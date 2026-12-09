@@ -416,13 +416,23 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
       part('box', { args: [0.92, 0.06, 0.18], position: [0, 0.3, 0], color: 'secondary', opacity: 0.5 }),
     ],
   },
+  /**
+   * 宝箱（ treasure 格，地图上数量与怪物格并列最多，件数要克制）
+   *
+   * 旧的是"一个盒 + 一根卷盖 + 一块锁 + 一条箍"，四条边全是同一种木色，
+   * 远看与任意一只木箱无异。现在补前后两道金属箍、底部木台与锁孔微光 ——
+   * 金属箍与锁孔发光是"上了锁的宝箱"而不是"货箱"的判别特征。
+   */
   chest: {
-    height: 0.5,
+    height: 0.52,
     build: () => [
+      part('box', { args: [0.6, 0.05, 0.4], position: [0, 0.025, 0], color: 'secondary', roughness: 0.9 }),
       part('box', { args: [0.56, 0.28, 0.36], position: [0, 0.16, 0], color: 'body' }),
       part('cylinder', { args: [0.18, 0.18, 0.56, 10], position: [0, 0.33, 0], rotation: [0, 0, Math.PI / 2], color: 'body' }),
-      part('box', { args: [0.1, 0.14, 0.06], position: [0, 0.24, 0.19], color: 'accent', metalness: 0.7, roughness: 0.3 }),
-      part('box', { args: [0.58, 0.04, 0.06], position: [0, 0.28, 0.16], color: 'accent' }),
+      part('box', { args: [0.06, 0.32, 0.4], position: [-0.18, 0.18, 0], color: 'accent', metalness: 0.75, roughness: 0.3 }),
+      part('box', { args: [0.06, 0.32, 0.4], position: [0.18, 0.18, 0], color: 'accent', metalness: 0.75, roughness: 0.3 }),
+      part('box', { args: [0.1, 0.14, 0.06], position: [0, 0.24, 0.19], color: 'accent', metalness: 0.85, roughness: 0.25 }),
+      part('icosahedron', { args: [0.028, 0], position: [0, 0.24, 0.23], color: 'emissive', emissiveIntensity: 1.1 }),
     ],
   },
   campfire: {
@@ -440,15 +450,36 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
       part('cone', { args: [0.19, 0.46, 7], position: [0, 0.28, 0], color: 'emissive', emissiveIntensity: 1.6 }),
       part('cone', { args: [0.1, 0.26, 6], position: [0, 0.42, 0], color: 'accent', emissiveIntensity: 1.2 }),
       ...ring(6, 0.34, 'icosahedron', 0.06, 0.04, 'secondary'),
+      // 灰烬盘 / 火星 / 烤架 / 原木：把这坨"粉色火苗"变成一个可辨认的营地
+      part('cylinder', { args: [0.4, 0.42, 0.03, 12], position: [0, 0.015, 0], color: 'secondary', opacity: 0.85 }),
+      part('sphere', { args: [0.025, 6, 6], position: [0.08, 0.66, 0.03], color: 'emissive', emissiveIntensity: 1.8 }),
+      part('sphere', { args: [0.02, 6, 6], position: [-0.06, 0.74, -0.02], color: 'emissive', emissiveIntensity: 1.8 }),
+      part('box', { args: [0.5, 0.03, 0.04], position: [0, 0.34, 0], color: 'secondary', metalness: 0.6, roughness: 0.4 }),
+      part('cylinder', { args: [0.09, 0.1, 0.46, 7], position: [0.42, 0.09, 0.22], rotation: [0, 0, Math.PI / 2], color: 'body' }),
     ],
   },
+  /**
+   * 任务路牌
+   *
+   * 旧的只有"一根柱 + 一块板 + 两条文字线"，远看就是一块竖起来的木片，
+   * 且曾与商店格共用调色板（现已分色）。现在补土堆、双指向牌、顶部横担与吊挂小牌 ——
+   * "多个方向 + 吊牌"是路牌区别于普通木牌的轮廓语言。
+   */
   signpost: {
-    height: 1.15,
+    height: 1.2,
     build: () => [
       part('cylinder', { args: [0.045, 0.05, 1.1, 6], position: [0, 0.55, 0], color: 'secondary' }),
-      part('box', { args: [0.52, 0.3, 0.05], position: [0, 0.92, 0.03], color: 'body' }),
-      part('box', { args: [0.4, 0.04, 0.02], position: [0, 0.96, 0.06], color: 'accent' }),
-      part('box', { args: [0.3, 0.04, 0.02], position: [-0.05, 0.87, 0.06], color: 'accent' }),
+      part('cylinder', { args: [0.16, 0.2, 0.06, 8], position: [0, 0.03, 0], color: 'secondary' }),
+      part('box', { args: [0.54, 0.28, 0.05], position: [0, 0.94, 0.03], color: 'body' }),
+      part('box', { args: [0.4, 0.04, 0.02], position: [0, 0.99, 0.06], color: 'accent' }),
+      part('box', { args: [0.3, 0.04, 0.02], position: [-0.05, 0.9, 0.06], color: 'accent' }),
+      part('box', { args: [0.44, 0.22, 0.05], position: [0.02, 0.68, -0.02], rotation: [0, 0.18, 0], color: 'body' }),
+      part('box', { args: [0.3, 0.035, 0.02], position: [0.05, 0.71, 0.02], color: 'accent' }),
+      part('box', { args: [0.62, 0.05, 0.07], position: [0, 1.11, 0.02], color: 'secondary' }),
+      part('box', { args: [0.16, 0.12, 0.03], position: [0.2, 1.02, 0.02], color: 'accent' }),
+      ...[-1, 1].map((sx) =>
+        part('sphere', { args: [0.028, 6, 6], position: [sx * 0.2, sx > 0 ? 0.68 : 0.94, 0.06], color: 'secondary', metalness: 0.7, roughness: 0.35 }),
+      ),
     ],
   },
   /**
@@ -475,9 +506,10 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
           roughness: 0.3,
         }),
       ),
-      // 咬合齿：八齿、长短交错（等长细锥看着像米粒，交错才读得出"会咬人"）
-      ...Array.from({ length: 8 }, (_, i) => {
-        const a = (i / 8) * Math.PI * 2;
+      // 咬合齿：六齿、长短交错（等长细锥看着像米粒，交错才读得出"会咬人"；
+      // 齿数从 8 降到 6 是**视觉无损的帧率回收** —— 陷阱一张图上有 16 个，每个都进阴影 pass）
+      ...Array.from({ length: 6 }, (_, i) => {
+        const a = (i / 6) * Math.PI * 2;
         const long = i % 2 === 0;
         return part('cone', {
           args: [0.05, long ? 0.15 : 0.09, 5],
@@ -493,13 +525,26 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
       ),
     ],
   },
+  /**
+   * 事件神龛
+   *
+   * 与 Boss 传送门是一对易混对（都是"深色立柱 + 亮顶"，真机上要犹豫一下才分得出）。
+   * 区分靠**轮廓**而不是颜色：神龛是"台阶 + 柱 + 供台 + 尖顶盖 + 两侧幡 + 供品"的**实心塔状**轮廓，
+   * 传送门是"双柱 + 竖环 + 半透门体"的**空心门状**轮廓（见 portal）。尖顶盖与两侧幡是这里的判别件。
+   */
   shrine: {
-    height: 1.25,
+    height: 1.32,
     build: () => [
-      part('cylinder', { args: [0.34, 0.4, 0.18, 8], position: [0, 0.09, 0], color: 'secondary' }),
-      part('cylinder', { args: [0.24, 0.28, 0.6, 8], position: [0, 0.48, 0], color: 'secondary' }),
-      part('cylinder', { args: [0.32, 0.3, 0.14, 8], position: [0, 0.85, 0], color: 'secondary' }),
-      part('icosahedron', { args: [0.17, 0], position: [0, 1.08, 0], color: 'emissive', emissiveIntensity: 1.3 }),
+      part('cylinder', { args: [0.4, 0.46, 0.12, 8], position: [0, 0.06, 0], color: 'secondary' }),
+      part('cylinder', { args: [0.32, 0.37, 0.1, 8], position: [0, 0.17, 0], color: 'secondary' }),
+      part('cylinder', { args: [0.2, 0.24, 0.52, 8], position: [0, 0.48, 0], color: 'body' }),
+      part('box', { args: [0.46, 0.08, 0.46], position: [0, 0.78, 0], color: 'secondary' }),
+      part('cone', { args: [0.3, 0.22, 6], position: [0, 0.93, 0], color: 'secondary' }),
+      part('icosahedron', { args: [0.13, 0], position: [0, 1.15, 0], color: 'emissive', emissiveIntensity: 1.4 }),
+      ...[-1, 1].map((sx) =>
+        part('box', { args: [0.05, 0.42, 0.03], position: [sx * 0.3, 0.62, 0], color: 'accent' }),
+      ),
+      part('sphere', { args: [0.07, 8, 6], position: [0, 0.86, 0.1], color: 'accent', roughness: 0.6 }),
     ],
   },
   /**
@@ -573,21 +618,46 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
       part('torus', { args: [0.13, 0.02, 5, 14], position: [0.72, 0.26, 0.3], color: 'accent', metalness: 0.7 }),
     ],
   },
+  /**
+   * Boss 传送门
+   *
+   * 旧配方只有"一个环 + 两块基座 + 一张平面"，环内那张贴图式的平面让它看起来像"墙上贴了个圈"。
+   * 与事件神龛是一对易混对，这里靠**空心门状轮廓**区分（神龛是实心塔，见 shrine）：
+   * 双柱撑起竖环、环内有漩涡核心与上升焰、门前两道地脉引导线。
+   */
   portal: {
-    height: 2.2,
+    height: 2.3,
     build: () => [
+      ...[-1, 1].map((sx) => part('box', { args: [0.26, 0.4, 0.26], position: [sx * 0.82, 0.2, 0], color: 'secondary' })),
+      ...[-1, 1].map((sx) => part('cylinder', { args: [0.09, 0.11, 0.9, 7], position: [sx * 0.82, 0.85, 0], color: 'body' })),
       part('torus', { args: [0.85, 0.1, 10, 28], position: [0, 1.1, 0], color: 'secondary', metalness: 0.5 }),
-      ...[-1, 1].map(side => part('box', { args: [0.24, 0.36, 0.24], position: [side * 0.82, 0.18, 0], color: 'secondary' })),
-      part('plane', { args: [1.6, 1.6], position: [0, 1.1, -0.02], color: 'emissive', emissiveIntensity: 1.4, opacity: 0.6 }),
+      part('torus', { args: [0.68, 0.045, 6, 24], position: [0, 1.1, 0], color: 'accent', metalness: 0.8, roughness: 0.3 }),
+      part('plane', { args: [1.6, 1.6], position: [0, 1.1, -0.02], color: 'emissive', emissiveIntensity: 1.5, opacity: 0.8 }),
+      part('sphere', { args: [0.28, 14, 12], position: [0, 1.1, 0], color: 'emissive', emissiveIntensity: 1.7, opacity: 0.75 }),
+      part('cone', { args: [0.16, 0.4, 5], position: [0, 1.55, 0], color: 'emissive', emissiveIntensity: 1.2, opacity: 0.7 }),
+      part('box', { args: [0.5, 0.18, 0.24], position: [0, 1.98, 0], color: 'secondary' }),
+      part('icosahedron', { args: [0.1, 0], position: [-0.6, 1.78, 0.05], color: 'body', emissiveIntensity: 0.4 }),
+      part('icosahedron', { args: [0.08, 0], position: [0.62, 1.72, -0.04], color: 'body', emissiveIntensity: 0.4 }),
+      ...[-1, 1].map((sx) =>
+        part('box', { args: [0.42, 0.05, 0.34], position: [sx * 0.6, 0.025, 0.12], color: 'accent', opacity: 0.55 }),
+      ),
     ],
   },
+  /**
+   * 封印水晶（怪物格与起点格共用这一形态，但配色不同）
+   *
+   * 旧的是"一根锥 + 两根小锥 + 一个圆盘"，与任意一块尖石头无法区分。
+   * 现在补碎石台、悬浮碎片与环绕符文环 —— 悬浮件与符文环才是"被封印"而不是"一块晶石"的语言。
+   */
   crystal: {
-    height: 1.0,
+    height: 1.15,
     build: () => [
-      part('cone', { args: [0.2, 0.9, 6], position: [0, 0.45, 0], color: 'emissive', emissiveIntensity: 1.2, opacity: 0.9 }),
-      part('cone', { args: [0.11, 0.44, 6], position: [0.22, 0.22, 0.1], rotation: [0, 0, -0.35], color: 'body', emissiveIntensity: 0.5 }),
-      part('cone', { args: [0.09, 0.36, 6], position: [-0.2, 0.18, -0.08], rotation: [0, 0, 0.4], color: 'body', emissiveIntensity: 0.5 }),
-      part('cylinder', { args: [0.3, 0.34, 0.08, 8], position: [0, 0.04, 0], color: 'secondary' }),
+      part('cylinder', { args: [0.3, 0.34, 0.09, 8], position: [0, 0.045, 0], color: 'secondary' }),
+      part('cone', { args: [0.2, 0.92, 6], position: [0, 0.5, 0], color: 'emissive', emissiveIntensity: 1.2, opacity: 0.92 }),
+      part('cone', { args: [0.11, 0.46, 5], position: [0.22, 0.24, 0.1], rotation: [0, 0, -0.35], color: 'body', emissiveIntensity: 0.5 }),
+      part('cone', { args: [0.09, 0.38, 5], position: [-0.2, 0.2, -0.08], rotation: [0, 0, 0.4], color: 'body', emissiveIntensity: 0.5 }),
+      part('icosahedron', { args: [0.075, 0], position: [0.02, 1.08, 0.02], color: 'emissive', emissiveIntensity: 1.4 }),
+      part('torus', { args: [0.26, 0.022, 5, 16], position: [0, 0.52, 0], rotation: [1.35, 0, 0], color: 'accent', opacity: 0.8 }),
     ],
   },
   pillar: {
