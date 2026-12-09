@@ -15,6 +15,8 @@
  * 10. P20-026：日志渲染裁剪到最近 300 条 + 折叠占位（Store 仍保留全量）
  * 11. P20-027：胜利面板列本局战利品，背包已满未入包的条目标红并说明折现
  * 12. P21-033：自动关闭倒计时只挂 COMBAT_RESULT_FINALIZED（结果首次置位不启动倒计时）
+ * 13. 3D 验收清单 3.10：结算面板等演出留白（盖章 + 800ms）之后才挂出，
+ *     结果首次置位那一帧屏幕上还没有面板
  *
  * 遵循 code_rule：
  *  - 不断言计算后 CSS 样式值（红线），仅断言 class、文本、emit 与 stub 调用。
@@ -85,6 +87,28 @@ vi.mock('@/composables/useSkillDisplay', () => ({
     getTargetTypeName: () => '单体',
   }),
 }));
+
+/**
+ * 结算面板的演出留白（毫秒）
+ *
+ * 与 CombatPopup.vue 的 `RESULT_OVERLAY_DELAY_MS` 同源，数值本身由
+ * `test/components/three/combatResultOverlayDelay.test.ts` 的源码守卫钉住。
+ */
+const RESULT_OVERLAY_DELAY_MS = 800;
+
+/**
+ * 走完「盖章 + 演出留白」把结算面板挂出来
+ *
+ * 清单 3.10 之后面板不再跟着 `combatResult` 立即渲染，凡是要读面板内部（战利品明细、
+ * 确定按钮）的用例都必须先走这条链。调用前需已 `vi.useFakeTimers()`，留白靠
+ * `advanceTimersByTime` 推进。
+ */
+async function revealResultOverlay(result: 'victory' | 'defeat' = 'victory'): Promise<void> {
+  eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result });
+  await flushPromises();
+  vi.advanceTimersByTime(RESULT_OVERLAY_DELAY_MS);
+  await flushPromises();
+}
 
 describe('CombatPopup 战斗弹窗组件', () => {
   beforeEach(() => {
@@ -330,26 +354,39 @@ describe('CombatPopup 战斗弹窗组件', () => {
   });
 
   it('combatResult="victory" 时点击 .result-close-btn 触发 close 事件并携带结果', async () => {
-    const pinia = createStubPinia();
-    const characterStore = useCharacterStore();
-    const combatStore = useCombatStore();
-    characterStore.$patch((state) => {
-      state.character = buildCharacter();
-    });
-    // mount 前 $patch，避免 watch 触发 scheduleAutoClose 设置定时器
-    combatStore.$patch((state) => {
-      state.state = 'ended';
-      state.combatResult = 'victory';
-    });
+    // 清单 3.10：面板不再跟着 combatResult 立即渲染，改由「盖章 + 演出留白」挂出，
+    // 因此本用例必须走完那条链才拿得到 .result-close-btn
+    vi.useFakeTimers();
+    try {
+      const pinia = createStubPinia();
+      const characterStore = useCharacterStore();
+      const combatStore = useCombatStore();
+      characterStore.$patch((state) => {
+        state.character = buildCharacter();
+      });
+      // mount 前 $patch，避免 watch 触发 scheduleAutoClose 设置定时器
+      combatStore.$patch((state) => {
+        state.state = 'ended';
+        state.combatResult = 'victory';
+      });
 
-    const wrapper = mount(CombatPopup, {
-      global: { plugins: [pinia] },
-    });
+      const wrapper = mount(CombatPopup, {
+        global: { plugins: [pinia] },
+      });
+      await flushPromises();
 
-    expect(wrapper.find('.result-overlay').exists()).toBe(true);
-    await wrapper.find('.result-close-btn').trigger('click');
-    expect(wrapper.emitted('close')).toHaveLength(1);
-    expect(wrapper.emitted('close')![0]).toEqual(['victory']);
+      // 结果已定但演出留白未到：面板还没盖上
+      expect(wrapper.find('.result-overlay').exists()).toBe(false);
+
+      await revealResultOverlay();
+      expect(wrapper.find('.result-overlay').exists()).toBe(true);
+
+      await wrapper.find('.result-close-btn').trigger('click');
+      expect(wrapper.emitted('close')).toHaveLength(1);
+      expect(wrapper.emitted('close')![0]).toEqual(['victory']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   /**
@@ -379,13 +416,21 @@ describe('CombatPopup 战斗弹窗组件', () => {
       await flushPromises();
       vi.advanceTimersByTime(AUTO_CLOSE_VICTORY_SEC * 1000 + 1000);
 
-      // Assert 1：结果弹窗已出现，但没有自动关闭
-      expect(wrapper.find('.result-overlay').exists()).toBe(true);
+      // Assert 1：结果首次置位既不启动倒计时，也不立刻盖上结算面板
+      // （清单 3.10：面板要等盖章后的演出留白，避免与 3D 舞台的倒地演出抢同一帧）
+      expect(wrapper.find('.result-overlay').exists()).toBe(false);
       expect(wrapper.emitted('close')).toBeUndefined();
 
       // Act 2：收尾完成后的最终盖章
       eventBus.emit(GameEvents.COMBAT_RESULT_FINALIZED, { result: 'victory' });
-      vi.advanceTimersByTime(AUTO_CLOSE_VICTORY_SEC * 1000 - 100);
+      await flushPromises();
+      vi.advanceTimersByTime(RESULT_OVERLAY_DELAY_MS);
+      await flushPromises();
+      // 盖章 + 演出留白之后面板才挂出来，此时仍未到自动关闭时长
+      expect(wrapper.find('.result-overlay').exists()).toBe(true);
+      expect(wrapper.emitted('close')).toBeUndefined();
+
+      vi.advanceTimersByTime(AUTO_CLOSE_VICTORY_SEC * 1000 - 100 - RESULT_OVERLAY_DELAY_MS);
       expect(wrapper.emitted('close')).toBeUndefined();
 
       vi.advanceTimersByTime(200);
@@ -1015,6 +1060,11 @@ describe('CombatPopup 战斗弹窗组件', () => {
 
   // -------------------- P20-027：结算面板战利品明细 --------------------
   describe('P20-027 结算面板战利品列表', () => {
+    afterEach(() => {
+      // 面板延迟挂在假定时器上（见 revealResultOverlay），每个用例跑完还原真实定时器
+      vi.useRealTimers();
+    });
+
     function setupVictoryWithLoot() {
       const { combatStore } = setupFightState();
       combatStore.$patch((state) => {
@@ -1030,11 +1080,13 @@ describe('CombatPopup 战斗弹窗组件', () => {
     }
 
     it('胜利面板列出本局战利品（不再只有经验与金币）', async () => {
+      vi.useFakeTimers();
       const pinia = createStubPinia();
       setupVictoryWithLoot();
 
       const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
       await flushPromises();
+      await revealResultOverlay();
 
       const rows = wrapper.findAll('.loot-item');
       expect(rows).toHaveLength(2);
@@ -1043,11 +1095,13 @@ describe('CombatPopup 战斗弹窗组件', () => {
     });
 
     it('背包已满未入包的条目标红并说明去向', async () => {
+      vi.useFakeTimers();
       const pinia = createStubPinia();
       setupVictoryWithLoot();
 
       const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
       await flushPromises();
+      await revealResultOverlay();
 
       const rows = wrapper.findAll('.loot-item');
       expect(rows[0].classes()).not.toContain('loot-lost');
@@ -1059,6 +1113,7 @@ describe('CombatPopup 战斗弹窗组件', () => {
     });
 
     it('战败面板不列战利品', async () => {
+      vi.useFakeTimers();
       const pinia = createStubPinia();
       const { combatStore } = setupFightState();
       combatStore.$patch((state) => {
@@ -1076,6 +1131,9 @@ describe('CombatPopup 战斗弹窗组件', () => {
 
       const wrapper = mount(CombatPopup, { global: { plugins: [pinia] } });
       await flushPromises();
+      // 面板已挂出，才能证明"没有战利品区"是口径而非"面板还没渲染"
+      await revealResultOverlay('defeat');
+      expect(wrapper.find('.result-overlay').exists()).toBe(true);
 
       expect(wrapper.find('.result-rewards').exists()).toBe(false);
       expect(wrapper.findAll('.loot-item')).toHaveLength(0);
