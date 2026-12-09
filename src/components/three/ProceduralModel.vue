@@ -14,11 +14,20 @@
 import { shallowRef, watch } from 'vue';
 import type * as THREE from 'three';
 import { getSharedModelLoader } from './composables/useModelLoader';
+import { findSocket } from './primitives/buildProceduralModel';
+import type { ModelAttachment } from './registry/ModelRegistry';
 import type { ModelEntry } from './registry/model-types';
 
 const props = defineProps<{
   /** 模型登记条目（null 表示不渲染） */
   entry: ModelEntry | null;
+  /**
+   * 挂件挂载清单（由 `characterEquipAttachments` 从角色模型束产出）
+   *
+   * 每条 = 一个挂件条目 + 本体身上的挂点名。本体原型没有那个挂点（兽形、晶体等）时
+   * 这一件直接不挂 —— 挂错位置比不挂更难看，也不该为了"看起来穿了"把它塞在脚边。
+   */
+  attachments?: readonly ModelAttachment[] | null;
   /** 世界坐标 */
   x?: number;
   y?: number;
@@ -48,6 +57,7 @@ let shadowed = false;
 function rebuild(): void {
   object.value?.removeFromParent();
   shadowed = false;
+  attached.length = 0;
   if (!props.entry) {
     object.value = null;
     return;
@@ -56,6 +66,39 @@ function rebuild(): void {
   baseScale = props.entry.scale ?? 1;
   object.value = group;
   applyTransform();
+  rebuildAttachments();
+}
+
+/** 已挂上本体的挂件节点（换条目 / 换挂件时整批摘除重建，只断引用不释放共享几何） */
+const attached: THREE.Object3D[] = [];
+
+/**
+ * 按挂点名把挂件挂到本体身上
+ *
+ * 挂件条目同样走共享加载器（`acquire` 给副本，几何 / 材质按指纹共享），所以"穿了剑"
+ * 不会给每个角色各建一份剑的几何。挂点节点由配方 `sockets` 表生成（见 buildProceduralModel），
+ * 名字索引一次即可；本体没有该挂点 ⇒ 跳过这一件。
+ */
+function rebuildAttachments(): void {
+  const group = object.value;
+  for (const node of attached) node.removeFromParent();
+  attached.length = 0;
+  if (!group || !props.attachments?.length) return;
+  const loader = getSharedModelLoader();
+  for (const item of props.attachments) {
+    const socket = findSocket(group, item.socket);
+    if (!socket) continue;
+    const part = loader.acquire(item.entry);
+    socket.add(part);
+    attached.push(part);
+  }
+  // 挂件是在首次阴影标记之后才进树的，补刷一次，别让"穿了甲却不投影"成为常态
+  if (props.castShadow) {
+    group.traverse(node => {
+      const mesh = node as THREE.Mesh;
+      if (mesh.isMesh && mesh.visible) mesh.castShadow = true;
+    });
+  }
 }
 
 /** 位置 / 朝向 / 缩放 / 阴影：战斗动画每帧都在变，这里必须便宜到可以直接调 */
@@ -82,4 +125,6 @@ watch(
   () => [props.x, props.y, props.z, props.rotationY, props.rotationX, props.scale, props.castShadow] as const,
   applyTransform,
 );
+// 挂件清单变化（换装 / 卸装）只重建挂件那一小批节点，本体的副本不必重新深拷一次
+watch(() => props.attachments, rebuildAttachments);
 </script>

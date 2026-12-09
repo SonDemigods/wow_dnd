@@ -11,7 +11,7 @@
       <TresAmbientLight color="#ffffff" :intensity="0.9" />
       <TresDirectionalLight :position="[3, 6, 4]" color="#fff4dc" :intensity="1.6" />
       <TresHemisphereLight :args="['#9ab8ff', '#2a2a34', 0.45]" />
-      <ProceduralModel :entry="entry" :rotation-y="spin" />
+      <ProceduralModel :entry="entry" :attachments="attachments" :rotation-y="spin" />
       <TresMesh :position="[0, -0.01, 0]" :rotation="[-Math.PI / 2, 0, 0]">
         <TresCircleGeometry :args="[1.1, 32]" />
         <TresMeshStandardMaterial color="#22222c" :roughness="0.95" :metalness="0" />
@@ -37,12 +37,20 @@ import * as THREE from 'three';
 import { TresCanvas } from '@tresjs/core';
 import ProceduralModel from './ProceduralModel.vue';
 import { deltaToMs } from './loopDelta';
+import type { ModelAttachment } from './registry/ModelRegistry';
 import type { ModelEntry } from './registry/model-types';
 
 const props = withDefaults(
   defineProps<{
     /** 要预览的模型条目 */
     entry: ModelEntry | null;
+    /**
+     * 挂件挂载清单（角色预览窗传已穿戴的武器 / 盾 / 头盔；宠物图鉴等无挂件宿主不传）
+     *
+     * 挂在本体身上随本体一起自转，条目由 `characterEquipAttachments` 产出，
+     * 渲染层自己不做"哪个槽位挂哪个挂点"的判断。
+     */
+    attachments?: readonly ModelAttachment[] | null;
     /** 预览窗高度（像素） */
     heightPx?: number;
     /** 背景色 */

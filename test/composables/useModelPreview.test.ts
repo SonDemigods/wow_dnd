@@ -8,6 +8,7 @@ import {
   shouldRenderPreview,
   toCharacterEquipSummary,
   characterPreviewEntry,
+  characterPreviewAttachments,
   petPreviewEntry,
 } from '@/composables/useModelPreview';
 
@@ -80,6 +81,57 @@ describe('characterPreviewEntry 角色 → 预览条目', () => {
     const entry = characterPreviewEntry('__unknown_race__', '__unknown_class__');
     expect(entry?.kind).toBe('character');
     expect(entry?.placeholder).toBeFalsy();
+  });
+});
+
+/**
+ * 清单 4.2「已穿戴挂件」的纯函数侧
+ *
+ * 真机判过一次 FAIL：预览窗只画种族职业体 —— 角色模型束里的武器 / 盾 / 头盔从来没被任何
+ * 渲染层消费。这里钉住"穿了就等于进清单"这一侧（清单是渲染层挂件的唯一来源），组件侧的
+ * 挂载消费由 test/components/three/equipAttachments.test.ts 的源码守卫钉住。
+ */
+describe('characterPreviewAttachments 已穿戴挂件 → 挂载清单', () => {
+  it('无种族（未创建角色）返回空清单：本体都不渲染，挂件没有可挂的地方', () => {
+    expect(characterPreviewAttachments(undefined, 'warrior', { weapon1: 'sword_a' })).toEqual([]);
+    expect(characterPreviewAttachments('', 'warrior')).toEqual([]);
+  });
+
+  it('三槽全空返回空清单（不是三条 null 占位）', () => {
+    expect(
+      characterPreviewAttachments('human', 'warrior', { weapon1: null, weapon2: null, helm: null }),
+    ).toEqual([]);
+    expect(characterPreviewAttachments('human', 'warrior')).toEqual([]);
+  });
+
+  it('已穿戴的主手与头盔各进一条，挂点分别是 weapon 与 helm', () => {
+    const list = characterPreviewAttachments('human', 'warrior', {
+      weapon1: 'sword_a',
+      weapon2: null,
+      helm: 'helm_b',
+    });
+    expect(list.map(item => item.socket)).toEqual(['weapon', 'helm']);
+    expect(list.every(item => item.entry.kind === 'equip')).toBe(true);
+    expect(list.every(item => !!item.entry.recipe)).toBe(true);
+  });
+
+  it('盾只给带副手的职业出条目（职业口径不许被挂件层绕过）', () => {
+    const shield = { weapon1: null, weapon2: 'shield_b', helm: null };
+    const withOffhand = characterPreviewAttachments('human', 'warrior', shield);
+    const withoutOffhand = characterPreviewAttachments('human', 'warlock', shield);
+    expect(withOffhand.map(item => item.socket)).toEqual(['shield']);
+    expect(withoutOffhand).toEqual([]);
+  });
+
+  it('本体与挂件两条投影同源于同一份穿戴摘要（换装后不会一个更新一个滞后）', () => {
+    const worn = toCharacterEquipSummary({
+      weapon1: { item: { id: 'sword_a', rarity: 'rare' } },
+      helm: { item: { id: 'helm_b' } },
+    });
+    const body = characterPreviewEntry('human', 'paladin', worn);
+    const list = characterPreviewAttachments('human', 'paladin', worn);
+    expect(body?.id).toBe('human:paladin');
+    expect(list.map(item => item.socket)).toEqual(['weapon', 'helm']);
   });
 });
 

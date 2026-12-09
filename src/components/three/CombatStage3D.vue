@@ -28,6 +28,7 @@
         v-for="view in views"
         :key="view.unitId"
         :entry="view.entry"
+        :attachments="view.attachments"
         :x="view.position[0]"
         :y="view.position[1]"
         :z="view.position[2]"

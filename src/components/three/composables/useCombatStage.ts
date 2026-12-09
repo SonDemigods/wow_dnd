@@ -7,7 +7,8 @@
  * @module components/three/composables/useCombatStage
  */
 
-import { resolveCharacterModel, resolveEnemyModel, resolveModel } from '../registry/ModelRegistry';
+import { characterEquipAttachments, resolveCharacterModel, resolveEnemyModel, resolveModel } from '../registry/ModelRegistry';
+import type { ModelAttachment } from '../registry/ModelRegistry';
 import type { ModelEntry } from '../registry/model-types';
 
 /** 我方站位带的中心 X（横版对峙，我方在左） */
@@ -269,6 +270,13 @@ export interface StageUnit {
   label: string;
   /** 模型登记条目 */
   entry: ModelEntry;
+  /**
+   * 挂件挂载清单（角色按已穿戴三槽产出；怪物 / 宠物 / 未穿戴一律为空）
+   *
+   * 与 `entry` 同源于 `resolveCharacterModel`，只是把被丢掉的那三件（武器 / 盾 / 头盔）
+   * 也带给渲染层。挂在本体身上，故随本体的 `scale`（矮怪放大）与 `facing` 一起变换。
+   */
+  attachments?: ModelAttachment[];
   /** 世界坐标 */
   position: [number, number, number];
   /** 绕 Y 轴朝向（弧度） */
@@ -430,6 +438,14 @@ export function stageVisibleHeight(unit: StageUnit): number {
   return recipeHeight(unit.entry?.recipe?.height) * scale;
 }
 
+/** 角色挂件挂载清单（怪物 / 宠物没有挂件可言；角色按已穿戴三槽产出，空槽不进清单） */
+function unitAttachments(unit: StageUnitInput): ModelAttachment[] {
+  if (unit.kind !== 'character') return [];
+  return characterEquipAttachments(
+    resolveCharacterModel(unit.modelId || 'human', unit.classId ?? '', unit.equipment ?? {}),
+  );
+}
+
 /** 按类别解析模型条目（怪物查怪物表、宠物查宠物表、角色走完整角色解析） */
 function unitEntry(unit: StageUnitInput): ModelEntry {
   if (unit.kind === 'monster') return resolveEnemyModel(unit.modelId).entry;
@@ -546,12 +562,15 @@ export function planStageUnits(snapshot: CombatStageSnapshot): StageUnit[] {
       const depth = list.length > 1 ? (index % 2 === 0 ? -1 : 1) * DEPTH_STAGGER : 0;
       const entry = unitEntry(unit);
       const natural = recipeHeight(entry?.recipe?.height);
+      const attachments = unitAttachments(unit);
       return {
         unitId: unit.unitId,
         side,
         kind: unit.kind,
         label: unit.label,
         entry,
+        // 只在真穿了东西时才带这个字段：怪物 / 宠物 / 空槽一律不给空数组占位
+        ...(attachments.length ? { attachments } : {}),
         position: [center + offset, 0, depth],
         facing: side === 'ally' ? FACING_RIGHT : FACING_LEFT,
         hpPercent: clampHpPercent(unit.hp, unit.maxHp),

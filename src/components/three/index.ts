@@ -44,9 +44,10 @@ export {
 export type {
   CharacterModelBundle,
   ExpectedIdSets,
+  ModelAttachment,
   ModelRegistryReport,
 } from './registry/ModelRegistry';
-export {
+export { characterEquipAttachments } from './registry/ModelRegistry';export {
   RENDER_QUALITY_PRESETS,
   normalizeQuality,
   qualityPreset,

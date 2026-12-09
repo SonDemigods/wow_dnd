@@ -12,11 +12,11 @@
 
 import { computed, type ComputedRef } from 'vue';
 import { useRenderMode } from '@/components/three/composables/useRenderMode';
-import { resolveCharacterModel, resolvePetModel } from '@/components/three/registry/ModelRegistry';
-import type { CharacterEquipSummary } from '@/components/three/registry/ModelRegistry';
+import { characterEquipAttachments, resolveCharacterModel, resolvePetModel } from '@/components/three/registry/ModelRegistry';
+import type { CharacterEquipSummary, ModelAttachment } from '@/components/three/registry/ModelRegistry';
 import type { ModelEntry } from '@/components/three/registry/model-types';
 
-export type { CharacterEquipSummary };
+export type { CharacterEquipSummary, ModelAttachment };
 
 /**
  * 装备槽里 3D 只关心「有没有 + 什么稀有度」
@@ -92,4 +92,21 @@ export function characterPreviewEntry(
 export function petPreviewEntry(petType: string | null | undefined): ModelEntry | null {
   if (!petType) return null;
   return resolvePetModel(petType).entry;
+}
+
+/**
+ * 角色 → 挂件挂载清单（纯函数）
+ *
+ * 与 `characterPreviewEntry` 成对：本体走 `entry`、已穿戴的武器 / 盾 / 头盔走这份清单，
+ * 两条一起才拼得出"穿了什么"。同一份 `resolveCharacterModel` 产出，宿主不必自己判断
+ * 哪个槽位挂哪个挂点（对应关系收在渲染层的 `characterEquipAttachments` 里）。
+ * 无种族（未创建角色）返回空数组 —— 本体都不渲染，挂件更没有可挂的地方。
+ */
+export function characterPreviewAttachments(
+  raceId: string | undefined,
+  classId: string | undefined,
+  equipment?: CharacterEquipSummary,
+): ModelAttachment[] {
+  if (!raceId) return [];
+  return characterEquipAttachments(resolveCharacterModel(raceId, classId ?? '', equipment ?? {}));
 }

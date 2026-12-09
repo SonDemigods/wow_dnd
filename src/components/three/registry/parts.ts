@@ -171,6 +171,8 @@ function humanoidSockets(height: number): Record<string, [number, number, number
   return {
     helm: [0, height * 0.93, 0],
     weapon: [-0.36, height * 0.55, 0.16],
+    // 盾挂另一侧手掌（与 weapon 的 x 镜像、y 略低，盾面本来就压在手腕一线）
+    shield: [0.36, height * 0.52, 0.16],
     chest: [0, height * 0.66, 0.14],
   };
 }

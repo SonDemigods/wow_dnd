@@ -18,7 +18,7 @@
       <!-- 3D 预览小窗：展示当前角色的种族职业体 + 已穿戴武器 / 盾 / 头盔挂件；
            2D 档或设备不支持时整块不渲染，上方 2D 头像照常显示 -->
       <div v-if="previewIn3D && previewEntry" class="char-preview">
-        <ModelViewer :entry="previewEntry" :height-px="220" />
+        <ModelViewer :entry="previewEntry" :attachments="previewAttachments" :height-px="220" />
       </div>
     </div>
 
@@ -107,7 +107,7 @@
  */
 import { computed, defineAsyncComponent, onMounted, ref } from 'vue';
 import { useCharacterStore } from '@/modules/character';
-import { useModelPreview3D, toCharacterEquipSummary, characterPreviewEntry } from '@/composables/useModelPreview';
+import { useModelPreview3D, toCharacterEquipSummary, characterPreviewEntry, characterPreviewAttachments } from '@/composables/useModelPreview';
 import type { Attributes, PassiveSkill } from '@/modules/character';
 import { useTalentStore } from '@/modules/character/talents';
 import { useBaseStore } from '@/modules/base';
@@ -155,11 +155,21 @@ const ModelViewer = defineAsyncComponent({
   timeout: 20000,
 });
 const previewIn3D = useModelPreview3D();
+/** 已穿戴摘要（武器 / 盾 / 头盔三槽）：本体与挂件两条投影共用同一份，避免两处取数口径分叉 */
+const previewEquip = computed(() => toCharacterEquipSummary(equipmentStore.equipment));
 const previewEntry = computed(() =>
   characterPreviewEntry(
     character.value?.raceId,
     character.value?.classId,
-    toCharacterEquipSummary(equipmentStore.equipment),
+    previewEquip.value,
+  ),
+);
+/** 已穿戴挂件的挂载清单（换装 / 卸装立即反映到预览窗；三槽全空时是空数组，一件都不挂） */
+const previewAttachments = computed(() =>
+  characterPreviewAttachments(
+    character.value?.raceId,
+    character.value?.classId,
+    previewEquip.value,
   ),
 );
 const showManaBar = computed(() => !ResourceSystemFactory.replacesMana(character.value?.classId || ''));

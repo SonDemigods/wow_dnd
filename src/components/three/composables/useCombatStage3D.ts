@@ -15,6 +15,7 @@ import { computed, onScopeDispose, ref, shallowRef, watch, type ComputedRef, typ
 import * as THREE from 'three';
 import { useCombatStore, type CombatResult } from '@/modules/combat';
 import { useCharacterStore } from '@/modules/character';
+import { useEquipmentStore } from '@/modules/equipment';
 import { useGameStore } from '@/modules/game';
 import { ResourceSystemFactory, RESOURCE_TYPE_NAMES, getResourceTypeName } from '@/modules/combat/resources';
 import {
@@ -29,6 +30,7 @@ import {
   stageVisibleHeight,
   type CombatStageSnapshot,
   type StageBar,
+  type StageEquipment,
   type StageResource,
   type StageUnit,
 } from './useCombatStage';
@@ -38,6 +40,7 @@ import { planStageEffects, type StageAnchor, type StageEffect } from './stageEff
 import { createCombatEffect, applyCombatEffect, type CombatEffectHandle } from '../primitives/combatEffects';
 import { qualityPreset, type QualityPreset } from '../registry/stylePresets';
 import { deltaToMs } from '../loopDelta';
+import type { ModelAttachment } from '../registry/ModelRegistry';
 import type { ModelEntry } from '../registry/model-types';
 
 /** 舞台上的一件挂模型单位 */
@@ -45,6 +48,13 @@ export interface StageUnitView {
   /** 单位键 */
   unitId: string;
   entry: ModelEntry;
+  /**
+   * 挂件挂载清单（角色已穿戴的武器 / 盾 / 头盔；空则一件都不挂）
+   *
+   * 由站位层的 `planStageUnits` 与 `entry` 一同产出，这里只透传 —— 渲染层不该自己判断
+   * "哪个槽位挂哪个挂点"。挂在本体树下，故随 `scale` 与 `rotationY` / `rotationX` 一起变换。
+   */
+  attachments?: ModelAttachment[];
   /** 世界坐标（含动画位移） */
   position: [number, number, number];
   rotationY: number;
@@ -348,6 +358,7 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
   const combatStore = useCombatStore();
   const characterStore = useCharacterStore();
   const gameStore = useGameStore();
+  const equipmentStore = useEquipmentStore();
   const director = useEventAnimDirector();
 
   const hostRef = ref<HTMLDivElement | null>(null);
@@ -388,6 +399,27 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
     ];
   });
 
+  /**
+   * 已穿戴三槽 → 舞台挂件摘要（主手 / 副手 / 头盔）
+   *
+   * 只取"有没有 + 稀有度档"两件事，与角色预览窗同一份取数来源（equipmentStore 的当前穿戴），
+   * 两档表现不再一个是"穿了"一个是"没穿"。三槽全空返回 undefined —— 站位层连字段都不带，
+   * 渲染层也就一个挂件节点都不挂。
+   */
+  const playerEquipment = computed<StageEquipment | undefined>(() => {
+    const worn = equipmentStore.equipment;
+    const weapon1 = worn?.weapon1?.item ?? null;
+    const weapon2 = worn?.weapon2?.item ?? null;
+    const helm = worn?.helm?.item ?? null;
+    if (!weapon1 && !weapon2 && !helm) return undefined;
+    return {
+      weapon1: weapon1?.id ?? null,
+      weapon2: weapon2?.id ?? null,
+      helm: helm?.id ?? null,
+      rarities: { weapon1: weapon1?.rarity, weapon2: weapon2?.rarity, helm: helm?.rarity },
+    };
+  });
+
   /** 本机战斗 → 舞台快照（联机镜像走 `netStageSnapshot` 这另一个适配器） */
   const localSnapshot = computed<CombatStageSnapshot>(() => {
     const data = characterStore.getCharacterData();
@@ -402,6 +434,7 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
         raceId: data?.raceId,
         classId: data?.classId,
         alive: (data?.hp ?? 0) > 0,
+        equipment: playerEquipment.value,
         resources: playerResources.value,
       },
       pet: pet
@@ -469,6 +502,7 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
     return units.map((unit: StageUnit) => ({
       unitId: unit.unitId,
       entry: unit.entry,
+      attachments: unit.attachments,
       position: [unit.position[0], unit.position[1], unit.position[2]],
       rotationY: unit.facing,
       rotationX: 0,

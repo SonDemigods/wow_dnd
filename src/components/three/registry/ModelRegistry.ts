@@ -396,6 +396,29 @@ export function resolveCharacterModel(
   return { body, weapon, offhand, helm, usedFallback: !RACE_VISUALS[raceId] };
 }
 
+/** 挂件挂载描述：一条挂件条目 + 它要挂到本体身上的哪个挂点（挂点名见配方 `sockets` 表与 `findSocket`） */
+export interface ModelAttachment {
+  /** 挂点名（`weapon` / `shield` / `helm`，本体原型没有该挂点时渲染层跳过这一件） */
+  socket: string;
+  /** 挂件条目（程序化配方，几何与材质按指纹走共享缓存） */
+  entry: ModelEntry;
+}
+
+/**
+ * 角色挂件 → 挂载清单（纯函数）
+ *
+ * 槽位与挂点的对应关系只在这里出现一次：主手武器走 `weapon`、副手盾走 `shield`（与主手镜像的
+ * 另一侧手掌）、头盔走 `helm`。缺件不进清单（返回空数组而不是三个 null 占位），渲染层据此
+ * 一个节点都不必挂 —— 卸下装备时预览窗里的那一件就是真的没了，不是藏起来。
+ */
+export function characterEquipAttachments(bundle: CharacterModelBundle): ModelAttachment[] {
+  const list: ModelAttachment[] = [];
+  if (bundle.weapon) list.push({ socket: 'weapon', entry: bundle.weapon });
+  if (bundle.offhand) list.push({ socket: 'shield', entry: bundle.offhand });
+  if (bundle.helm) list.push({ socket: 'helm', entry: bundle.helm });
+  return list;
+}
+
 /** 解析怪物条目（按 id 前缀区分小怪 / Boss 的兜底体量） */
 export function resolveEnemyModel(enemyId: string): ResolvedModel {
   const hit = ENTRIES.get(key('monster', enemyId));
