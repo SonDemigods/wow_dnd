@@ -11,7 +11,8 @@
  *   - `advanceFallProgress` / `fallTransform`：倒地进度怎么推进、进度怎么变成几何量。
  *
  *   纯函数覆盖不到的接线（保留窗只作用于单机路径、模型真的收到 rotationX、
- *   淡出不得走共享材质）用源码守卫钉住，与 `scene3dStatus.test.ts` 同一套路。
+ *   淡出不得走共享材质、闩锁状态由装配层闭包持有并在卸载时复位）用源码守卫钉住，
+ *   与 `scene3dStatus.test.ts` 同一套路。
  *
  *   取景数学、触控手势状态机、镜像适配器已由 `useSceneProjection` / `netStageSnapshot`
  *   各自覆盖，这里不重复。
@@ -28,9 +29,11 @@ import {
   advanceFallProgress,
   fallTransform,
   hasEnemyUnits,
+  idleStageEndHoldState,
   normalizeFrozenStage,
   planStageEndHold,
   type StageEndHold,
+  type StageEndHoldState,
 } from '@/components/three/composables/useCombatStage3D';
 import { planStageUnits, type CombatStageSnapshot } from '@/components/three/composables/useCombatStage';
 
@@ -71,17 +74,33 @@ function emptied(over: Partial<CombatStageSnapshot> = {}): CombatStageSnapshot {
   return battlefield({ enemies: [], pets: [], ...over });
 }
 
+/** 把生效中的保留窗装回跨帧状态（闩锁默认仍举着，闩锁本身另有专门用例直测） */
+function asState(hold: StageEndHold | null, armed = true): StageEndHoldState {
+  return { hold, armed };
+}
+
+/** 只取本帧生效的保留窗（触发 / 归一化 / 解除这组用例不关心闩锁，省掉 `.hold` 噪声） */
+function holdOf(
+  prev: CombatStageSnapshot | null,
+  live: CombatStageSnapshot | null,
+  inCombat: boolean,
+  outcome: 'victory' | 'defeat' | 'fled' | null | undefined,
+  nowMs: number,
+  state: StageEndHoldState = idleStageEndHoldState(),
+): StageEndHold | null {
+  return planStageEndHold(prev, live, inCombat, outcome, nowMs, state).hold;
+}
+
 describe('planStageEndHold 收尾保留窗', () => {
   it('触发：上一份还有敌人 + 实时已无敌人 + 不在战斗中 → 冻结上一份', () => {
-    const hold = planStageEndHold(battlefield(), emptied(), false, 'victory', 1000);
+    const hold = holdOf(battlefield(), emptied(), false, 'victory', 1000);
     expect(hold).not.toBeNull();
     expect(hold?.since).toBe(1000);
     expect(hasEnemyUnits(hold?.snapshot ?? null)).toBe(true);
   });
 
   it('victory 归一化：敌方（含敌方宠物）全倒、玩家与己宠保持真实血量', () => {
-    const hold = planStageEndHold(battlefield(), emptied(), false, 'victory', 0);
-    const frozen = hold?.snapshot;
+    const frozen = holdOf(battlefield(), emptied(), false, 'victory', 0)?.snapshot;
     expect(frozen).toBeTruthy();
     for (const enemy of frozen?.enemies ?? []) {
       expect(enemy.alive).toBe(false);
@@ -98,8 +117,7 @@ describe('planStageEndHold 收尾保留窗', () => {
   });
 
   it('归一化不是只改快照字段：站位投影真的把它当死人（血条 0、不再可点选）', () => {
-    const hold = planStageEndHold(battlefield(), emptied(), false, 'victory', 0);
-    const units = planStageUnits(hold?.snapshot ?? emptied());
+    const units = planStageUnits(holdOf(battlefield(), emptied(), false, 'victory', 0)?.snapshot ?? emptied());
     const enemy = units.find(unit => unit.unitId === 'enemy-1');
     expect(enemy?.alive).toBe(false);
     expect(enemy?.hpPercent).toBe(0);
@@ -109,8 +127,7 @@ describe('planStageEndHold 收尾保留窗', () => {
   });
 
   it('defeat 归一化：玩家倒下，敌方保持最后一帧的样子', () => {
-    const hold = planStageEndHold(battlefield(), emptied(), false, 'defeat', 0);
-    const frozen = hold?.snapshot;
+    const frozen = holdOf(battlefield(), emptied(), false, 'defeat', 0)?.snapshot;
     expect(frozen?.player.alive).toBe(false);
     expect(frozen?.player.hp).toBe(0);
     // 敌方保持（败北时怪还活着才是真相），不能被 victory 的口径顺手抹平
@@ -126,42 +143,43 @@ describe('planStageEndHold 收尾保留窗', () => {
   });
 
   it('fled 不进入保留窗：逃跑不播死亡演出，立刻放行空场', () => {
-    expect(planStageEndHold(battlefield(), emptied(), false, 'fled', 0)).toBeNull();
+    expect(holdOf(battlefield(), emptied(), false, 'fled', 0)).toBeNull();
   });
 
   it('还没有胜负结果（null / undefined）不冻结，避免摆出一场没有结论的战场', () => {
-    expect(planStageEndHold(battlefield(), emptied(), false, null, 0)).toBeNull();
-    expect(planStageEndHold(battlefield(), emptied(), false, undefined, 0)).toBeNull();
+    expect(holdOf(battlefield(), emptied(), false, null, 0)).toBeNull();
+    expect(holdOf(battlefield(), emptied(), false, undefined, 0)).toBeNull();
   });
 
   it('上一份没有敌人 / 实时还有敌人 / 仍在战斗中，三种情形都不触发', () => {
-    expect(planStageEndHold(null, emptied(), false, 'victory', 0)).toBeNull();
-    expect(planStageEndHold(emptied(), emptied(), false, 'victory', 0)).toBeNull();
-    expect(planStageEndHold(battlefield(), battlefield(), false, 'victory', 0)).toBeNull();
-    expect(planStageEndHold(battlefield(), emptied(), true, 'victory', 0)).toBeNull();
+    expect(holdOf(null, emptied(), false, 'victory', 0)).toBeNull();
+    expect(holdOf(emptied(), emptied(), false, 'victory', 0)).toBeNull();
+    expect(holdOf(battlefield(), battlefield(), false, 'victory', 0)).toBeNull();
+    expect(holdOf(battlefield(), emptied(), true, 'victory', 0)).toBeNull();
   });
 
   it('到期清空：整窗内继续冻结，到点放行', () => {
-    const hold = planStageEndHold(battlefield(), emptied(), false, 'victory', 2000) as StageEndHold;
-    expect(planStageEndHold(battlefield(), emptied(), false, 'victory', 2000 + STAGE_END_HOLD_MS - 1, hold)).toBe(hold);
-    expect(planStageEndHold(battlefield(), emptied(), false, 'victory', 2000 + STAGE_END_HOLD_MS, hold)).toBeNull();
+    const opened = planStageEndHold(battlefield(), emptied(), false, 'victory', 2000);
+    const hold = opened.hold as StageEndHold;
+    expect(holdOf(battlefield(), emptied(), false, 'victory', 2000 + STAGE_END_HOLD_MS - 1, opened)).toBe(hold);
+    expect(holdOf(battlefield(), emptied(), false, 'victory', 2000 + STAGE_END_HOLD_MS, opened)).toBeNull();
   });
 
   it('新战斗立即替换：inCombat 或实时快照重新有敌人，保留窗当帧作废', () => {
-    const hold = planStageEndHold(battlefield(), emptied(), false, 'victory', 0) as StageEndHold;
-    expect(planStageEndHold(battlefield(), battlefield(), false, 'victory', 10, hold)).toBeNull();
-    expect(planStageEndHold(battlefield(), emptied(), true, 'victory', 10, hold)).toBeNull();
+    const opened = planStageEndHold(battlefield(), emptied(), false, 'victory', 0);
+    expect(holdOf(battlefield(), battlefield(), false, 'victory', 10, opened)).toBeNull();
+    expect(holdOf(battlefield(), emptied(), true, 'victory', 10, opened)).toBeNull();
   });
 
   it('冻结源自己被换成空快照后不再继续保留（不摆空场）', () => {
-    const hold = planStageEndHold(battlefield(), emptied(), false, 'victory', 0) as StageEndHold;
+    const hold = holdOf(battlefield(), emptied(), false, 'victory', 0) as StageEndHold;
     const corrupted: StageEndHold = { snapshot: emptied(), since: hold.since };
-    expect(planStageEndHold(battlefield(), emptied(), false, 'victory', 10, corrupted)).toBeNull();
+    expect(holdOf(battlefield(), emptied(), false, 'victory', 10, asState(corrupted))).toBeNull();
   });
 
   it('脏时钟不冻结也不抛（NaN / Infinity 一律不保留）', () => {
-    expect(planStageEndHold(battlefield(), emptied(), false, 'victory', Number.NaN)).toBeNull();
-    expect(planStageEndHold(battlefield(), emptied(), false, 'victory', Number.POSITIVE_INFINITY)).toBeNull();
+    expect(holdOf(battlefield(), emptied(), false, 'victory', Number.NaN)).toBeNull();
+    expect(holdOf(battlefield(), emptied(), false, 'victory', Number.POSITIVE_INFINITY)).toBeNull();
   });
 
   it('保留窗常量在位且为有限正数（面板延迟配套关系见 combatResultOverlayDelay 守卫）', () => {
@@ -178,6 +196,99 @@ describe('planStageEndHold 收尾保留窗', () => {
     // 舞台的两个取快照入口（帧循环与站位重建 watch）都必须走保留窗入口
     expect(STAGE_CODE).toMatch(/const stage = stageForRender\(\);/);
     expect(STAGE_CODE).toMatch(/function baseViews\(\): StageUnitView\[\] \{[\s\S]{0,80}?stageForRender\(\);/);
+  });
+});
+
+/**
+ * 一次性闩锁（真机复采第 11 轮）
+ *
+ * 放行之后入参完全没变 —— 仍不在战斗、实时仍无敌方单位、胜负仍是 victory、冻结源
+ * 仍带着敌人 —— 于是下一帧又从"触发"分支重开一个保留窗，实测尸体每隔约 1.1 秒
+ * 闪现一次（1718 / 2815 两次回灌）。闩锁判据必须能在纯函数层钉住，因此它进了
+ * `planStageEndHold` 的入参与返回值，而不是只藏在调用方闭包里。
+ */
+describe('planStageEndHold 一次性闩锁（同一场只允许放行一次）', () => {
+  /** 打到"保留窗已到期放行"的那一帧，返回放行后的状态 */
+  function expiredState(startMs = 2000): StageEndHoldState {
+    const opened = planStageEndHold(battlefield(), emptied(), false, 'victory', startMs);
+    return planStageEndHold(battlefield(), emptied(), false, 'victory', startMs + STAGE_END_HOLD_MS, opened);
+  }
+
+  it('到期放行的那一帧就落闩锁（armed 置 false）', () => {
+    const state = expiredState();
+    expect(state.hold).toBeNull();
+    expect(state.armed).toBe(false);
+  });
+
+  it('放行后同一场连续多帧调用仍返回 null，不再把尸体灌回来', () => {
+    let state = expiredState();
+    for (let frame = 1; frame <= 12; frame += 1) {
+      state = planStageEndHold(battlefield(), emptied(), false, 'victory', 4000 + frame * 16, state);
+      expect(state.hold, `第 ${frame} 帧又被重新武装了`).toBeNull();
+      expect(state.armed).toBe(false);
+    }
+  });
+
+  it('放行后换了胜负结果（fled / null）也不会重新触发', () => {
+    const spent = expiredState();
+    expect(planStageEndHold(battlefield(), emptied(), false, 'fled', 9000, spent).hold).toBeNull();
+    expect(planStageEndHold(battlefield(), emptied(), false, null, 9000, spent).hold).toBeNull();
+    // 落定的闩锁不被"结果又变回 victory"解开
+    expect(planStageEndHold(battlefield(), emptied(), false, 'victory', 9000, spent).hold).toBeNull();
+  });
+
+  it('新一场开打（inCombat 转真）重新武装，敌人再清空时能再开一窗', () => {
+    let state = expiredState();
+    // 新一场开打：当帧只让位，顺带把闩锁举回来
+    state = planStageEndHold(battlefield(), battlefield(), true, null, 5000, state);
+    expect(state.hold).toBeNull();
+    expect(state.armed).toBe(true);
+    // 这一场打完（同样清空敌人）→ 保留窗照常再来一次，尸体不会在第二场里缺席
+    const next = planStageEndHold(battlefield(), emptied(), false, 'victory', 6000, state);
+    expect(next.hold).not.toBeNull();
+    expect(next.hold?.since).toBe(6000);
+    expect(hasEnemyUnits(next.hold?.snapshot ?? null)).toBe(true);
+  });
+
+  it('新一场开打（实时快照重新出现敌方单位）也算重新武装', () => {
+    let state = expiredState();
+    state = planStageEndHold(battlefield(), battlefield(), false, 'victory', 5000, state);
+    expect(state.hold).toBeNull();
+    expect(state.armed).toBe(true);
+    // 敌人再次被清光 → 又能保留一次（第二场的倒地演出照样有窗口）
+    const next = planStageEndHold(battlefield(), emptied(), false, 'victory', 6000, state);
+    expect(next.hold?.snapshot.enemies[0]?.alive).toBe(false);
+  });
+
+  it('保留窗进行中原样回传状态不会把闩锁提前消费掉（armed 仍为真）', () => {
+    const opened = planStageEndHold(battlefield(), emptied(), false, 'victory', 1000);
+    expect(opened.armed).toBe(true);
+    const held = planStageEndHold(battlefield(), emptied(), false, 'victory', 1500, opened);
+    expect(held.hold).toBe(opened.hold);
+    expect(held.armed).toBe(true);
+  });
+
+  it('闩锁不干扰首次触发与 defeat 归一化（举着闩锁的第一帧行为不变）', () => {
+    const first = planStageEndHold(battlefield(), emptied(), false, 'defeat', 700, idleStageEndHoldState());
+    expect(first.armed).toBe(true);
+    expect(first.hold?.snapshot.player.alive).toBe(false);
+    expect(first.hold?.snapshot.player.hp).toBe(0);
+    expect(first.hold?.snapshot.enemies[0]?.alive).toBe(true);
+  });
+
+  it('脏时钟那一帧既不冻结也不落闩锁（下一帧仍能正常开窗）', () => {
+    const dirty = planStageEndHold(battlefield(), emptied(), false, 'victory', Number.NaN);
+    expect(dirty.hold).toBeNull();
+    expect(dirty.armed).toBe(true);
+    expect(planStageEndHold(battlefield(), emptied(), false, 'victory', 100, dirty).hold).not.toBeNull();
+  });
+
+  it('闩锁状态由装配层闭包持有、逐帧回传并在卸载时复位（源码守卫）', () => {
+    expect(STAGE_CODE).toMatch(/let endHoldState: StageEndHoldState = idleStageEndHoldState\(\);/);
+    expect(STAGE_CODE).toMatch(/endHoldState = planStageEndHold\([\s\S]{0,160}?endHoldState,\s*\);/);
+    expect(STAGE_CODE).toMatch(/return endHoldState\.hold \? endHoldState\.hold\.snapshot : live;/);
+    // 卸载复位与 endHold / lastLiveStage / fallProgress 同一路子
+    expect(STAGE_CODE).toMatch(/onScopeDispose\(\(\) => \{[\s\S]*?fallProgress\.clear\(\);[\s\S]*?endHoldState = idleStageEndHoldState\(\);[\s\S]*?lastLiveStage = null;/);
   });
 });
 

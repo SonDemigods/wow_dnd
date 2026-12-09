@@ -237,6 +237,24 @@ export function normalizeFrozenStage(
   return snapshot;
 }
 
+/** 保留窗的可持久状态（调用方持有并逐帧原样回传，闩锁因此能在纯函数层被断言） */
+export interface StageEndHoldState {
+  /** 当前生效的保留窗（null = 不在保留） */
+  hold: StageEndHold | null;
+  /**
+   * 这一场是否还允许触发保留窗
+   *
+   * 一次性闩锁：到期放行时落闩（置 false），此后同一场战斗不再重开保留窗；
+   * 唯一的重新武装入口是「新一场开打」（`inCombat` 为真，或实时快照重新出现敌方单位）。
+   */
+  armed: boolean;
+}
+
+/** 未触发过的初始状态（舞台装配与单测共用，避免各处各写一份默认值） */
+export function idleStageEndHoldState(): StageEndHoldState {
+  return { hold: null, armed: true };
+}
+
 /**
  * 保留窗判定（纯函数，不碰 Pinia 以便单测）
  *
@@ -247,13 +265,18 @@ export function normalizeFrozenStage(
  * 解除：`inCombat` 为真或实时快照重新有敌方单位（新一场战斗开打）立刻让位，
  * 绝不能把上一场的战场叠进新战斗；`fled` 从不进入保留窗（逃跑不该播死亡演出）。
  *
+ * 闩锁（真机复采第 11 轮）：放行之后入参完全没变（仍不在战斗、实时仍无敌方单位、
+ * 胜负仍是 victory、冻结源仍带着敌人），于是下一帧又从头触发一个新的保留窗，尸体
+ * 每隔约 `STAGE_END_HOLD_MS` 闪现一次。所以"这一场已经放行过"必须由 `armed` 显式
+ * 携带并回传，不能只藏在调用方闭包里 —— 那条判据也得能在纯函数层钉住。
+ *
  * @param prev - 上一份**有敌方单位**的快照（调用方负责只在非空时更新它）
  * @param live - 当前实时快照（本机投影，不含保留）
  * @param inCombat - `combatStore.isInCombat`
  * @param outcome - `combatStore.combatResult`
  * @param nowMs - 单调毫秒钟（本机用舞台帧累计时钟，测试直接传常量）
- * @param active - 当前已生效的保留窗（无则传 null）
- * @returns 生效中的保留窗，null 表示不保留
+ * @param state - 上一帧回传的保留窗状态（含闩锁），缺省视为"从未触发过"
+ * @returns 本帧的保留窗状态：`hold` 交给渲染层，整体原样存回去给下一帧
  */
 export function planStageEndHold(
   prev: CombatStageSnapshot | null,
@@ -261,19 +284,26 @@ export function planStageEndHold(
   inCombat: boolean,
   outcome: StageEndOutcome,
   nowMs: number,
-  active: StageEndHold | null = null,
-): StageEndHold | null {
-  if (!Number.isFinite(nowMs)) return null;
-  // 新战斗 / 还在打：实时快照说话，保留窗立即作废
-  if (inCombat || hasEnemyUnits(live)) return null;
-  if (active) {
-    if (nowMs - active.since >= STAGE_END_HOLD_MS) return null;
-    // 冻结源本身没有敌人（中途被换过一份空快照），继续冻下去就是摆空场
-    return hasEnemyUnits(active.snapshot) ? active : null;
+  state: StageEndHoldState = idleStageEndHoldState(),
+): StageEndHoldState {
+  // 新一场开打：唯一重新武装的入口，同时把旧战场立刻让位出去
+  if (inCombat || hasEnemyUnits(live)) return { hold: null, armed: true };
+  // 脏时钟（首帧 / 时钟未启动）不冻结也不落闩锁，等下一帧再说
+  if (!Number.isFinite(nowMs)) return { hold: null, armed: state.armed };
+  if (state.hold) {
+    // 到期放行并落下闩锁 —— 这一场到此为止，绝不再重开
+    if (nowMs - state.hold.since >= STAGE_END_HOLD_MS) return { hold: null, armed: false };
+    // 冻结源本身没有敌人（中途被换过一份空快照），继续冻下去就是摆空场；
+    // 这一帧只把空场让出去，闩锁不动（它不是"已放行"，下一帧还能拿到有效的冻结源）
+    return hasEnemyUnits(state.hold.snapshot)
+      ? { hold: state.hold, armed: state.armed }
+      : { hold: null, armed: state.armed };
   }
-  if (outcome !== 'victory' && outcome !== 'defeat') return null;
-  if (!hasEnemyUnits(prev)) return null;
-  return { snapshot: normalizeFrozenStage(prev, outcome), since: nowMs };
+  // 已经放行过：本场只剩空场，胜负与冻结源都不再参与判定
+  if (!state.armed) return { hold: null, armed: false };
+  if (outcome !== 'victory' && outcome !== 'defeat') return { hold: null, armed: state.armed };
+  if (!hasEnemyUnits(prev)) return { hold: null, armed: state.armed };
+  return { hold: { snapshot: normalizeFrozenStage(prev, outcome), since: nowMs }, armed: state.armed };
 }
 
 /**
@@ -424,8 +454,8 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
    * 把 enemies 清空后，实时快照已经没有东西可摆，就拿它顶上。
    */
   let lastLiveStage: CombatStageSnapshot | null = null;
-  /** 当前生效的收尾保留窗（null = 不在保留） */
-  let endHold: StageEndHold | null = null;
+  /** 当前生效的收尾保留窗与一次性闩锁（逐帧由 `planStageEndHold` 回传） */
+  let endHoldState: StageEndHoldState = idleStageEndHoldState();
   /** 单位键 → 倒地进度 0→1（存活单位一律回到 0，见 `advanceFallProgress`） */
   const fallProgress = new Map<string, number>();
   /** 正在播放的三维特效（指令驱动，到期释放材质） */
@@ -468,21 +498,23 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
    * 战斗期间根本不在打这场）。
    *
    * 用普通变量而不是 computed：保留窗的到期只随帧钟推进，放进 computed 就得把帧钟
-   * 做成 ref，白白让快照每帧失效重算。
+   * 做成 ref，白白让快照每帧失效重算。`endHoldState`（保留窗 + 闩锁）跟着它一起放在
+   * 这层闭包里，本函数是 `baseViews()` 与 `onLoop` 共用的唯一入口，因此同帧调两次也
+   * 只是把同一份状态原样回传，不会重复开窗。
    */
   function stageForRender(): CombatStageSnapshot | null {
     if (options.netSource?.()) return snapshot.value;
     const live = localSnapshot.value;
-    endHold = planStageEndHold(
+    endHoldState = planStageEndHold(
       lastLiveStage,
       live,
       combatStore.isInCombat,
       combatStore.combatResult,
       elapsedTotal,
-      endHold,
+      endHoldState,
     );
     if (hasEnemyUnits(live)) lastLiveStage = live;
-    return endHold ? endHold.snapshot : live;
+    return endHoldState.hold ? endHoldState.hold.snapshot : live;
   }
 
   function baseViews(): StageUnitView[] {
@@ -734,7 +766,7 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
     playing.clear();
     floaters.clear();
     fallProgress.clear();
-    endHold = null;
+    endHoldState = idleStageEndHoldState();
     lastLiveStage = null;
     while (effectItems.length) effectItems.pop()?.handle.dispose();
     effectNodes.value = [];
