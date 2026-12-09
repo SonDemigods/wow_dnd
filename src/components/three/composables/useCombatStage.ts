@@ -443,7 +443,9 @@ function unitEntry(unit: StageUnitInput): ModelEntry {
  * 站位规则（横版对峙）：
  * - 我方一律在 x = ALLY_X、敌方在 x = ENEMY_X，沿 Z 轴按先攻序居中展开；
  * - 我方朝 +X、敌方朝 -X，形成面对面对峙；
- * - 死亡单位保留在队列里（`alive: false`），由渲染层播放倒地动画后淡出，避免"人凭空消失"。
+ * - 死亡单位保留在队列里（`alive: false`），由渲染层播放倒地动画后随收尾保留窗一起
+ *   退场（保留窗与倒地映射见 `useCombatStage3D` 的 `STAGE_END_HOLD_MS` / `fallTransform`），
+ *   避免"人凭空消失"。
  */
 export function planStageUnits(snapshot: CombatStageSnapshot): StageUnit[] {
   const inputs: StageUnitInput[] = [];

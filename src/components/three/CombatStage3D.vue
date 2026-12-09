@@ -32,6 +32,7 @@
         :y="view.position[1]"
         :z="view.position[2]"
         :rotation-y="view.rotationY"
+        :rotation-x="view.rotationX"
         :scale="view.scale"
         :cast-shadow="preset.shadows"
       />

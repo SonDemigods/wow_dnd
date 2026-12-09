@@ -25,6 +25,13 @@ const props = defineProps<{
   z?: number;
   /** 绕 Y 轴朝向（弧度） */
   rotationY?: number;
+  /**
+   * 绕 X 轴倒下角度（弧度，负值向后仰倒）
+   *
+   * 倒地只用几何量表达（角度 + 下沉 + 缩放）：材质是共享引用，动 opacity 会把
+   * 同类型的所有单位一起淡掉（见文件头注释），因此淡出这条路根本不能走。
+   */
+  rotationX?: number;
   /** 额外缩放（叠加在条目自身 scale 之上） */
   scale?: number;
   /** 是否投影 */
@@ -57,6 +64,7 @@ function applyTransform(): void {
   if (!group) return;
   group.position.set(props.x ?? 0, props.y ?? 0, props.z ?? 0);
   group.rotation.y = props.rotationY ?? 0;
+  group.rotation.x = props.rotationX ?? 0;
   group.scale.setScalar(baseScale * (props.scale ?? 1));
   if (props.castShadow && !shadowed) {
     group.traverse(node => {
@@ -71,7 +79,7 @@ function applyTransform(): void {
 // 两者混在一个 watch 里会让每次前冲 / 受击都重新深拷一棵模型树（实测掉帧主因）。
 watch(() => props.entry, rebuild, { immediate: true });
 watch(
-  () => [props.x, props.y, props.z, props.rotationY, props.scale, props.castShadow] as const,
+  () => [props.x, props.y, props.z, props.rotationY, props.rotationX, props.scale, props.castShadow] as const,
   applyTransform,
 );
 </script>

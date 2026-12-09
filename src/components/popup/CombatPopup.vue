@@ -260,8 +260,8 @@
       </div>
     </div>
 
-    <!-- 战斗结果弹窗 -->
-    <div v-if="combatStore.combatResult" class="result-overlay">
+    <!-- 战斗结果弹窗：延迟到死亡 / 胜负演出播过一段之后再盖上（见 RESULT_OVERLAY_DELAY_MS） -->
+    <div v-if="combatStore.combatResult && resultOverlayVisible" class="result-overlay">
       <div ref="resultPopupRef" class="result-popup">
         <div ref="resultIconRef" class="result-icon"><BaseIcon :name="resultIconName" :gradient="resultIconGradient" :size="24" /></div>
         <div ref="resultTextRef" :class="['result-text', 'result-' + combatStore.combatResult]">
@@ -448,6 +448,30 @@ function clearAllAnimationTimers(): void {
   animationTimers.clear();
 }
 
+/** 撤销一个还没触发的动画定时器（结果面板延迟被新一场战斗打断时用） */
+function cancelAnimTimer(timer: ReturnType<typeof setTimeout> | null): void {
+  if (timer == null) return;
+  animationTimers.delete(timer);
+  clearTimeout(timer);
+}
+
+/**
+ * 结算面板盖上前的演出留白（毫秒）
+ *
+ * 清单 3.10 判据「胜负演出后才切结算面板」：`combatResult` 在 `endCombat` 内同步赋值，
+ * 面板若直接跟着它渲染，就与单位消失挤在同一帧（真机取证同为 548ms），玩家看不到任何
+ * 倒地过程。这里把面板挂到 `COMBAT_RESULT_FINALIZED` 之后再延迟这么久才盖上。
+ *
+ * 与 3D 舞台的收尾保留窗 `STAGE_END_HOLD_MS = 1100ms` 是一对配套常量，必须满足
+ * **本延迟 < 保留窗**，让玩家先看见单位倒下、再被面板盖住；面板反过来若晚于保留窗结束，
+ * 玩家就会先看见空场再看见面板。
+ *
+ * 前提（已核实，不需要额外加门禁）：所有行动按钮都吃 `:disabled="!canAct"`，
+ * 而 `canAct` 里已含 `!combatStore.combatResult`，所以这 800ms 内按钮本来就是灰的，
+ * 延迟不会给玩家留出"点了没反应"的窗口。
+ */
+const RESULT_OVERLAY_DELAY_MS = 800;
+
 const characterStore = useCharacterStore();
 const skillsStore = useSkillStore();
 const inventoryStore = useInventoryStore();
@@ -455,6 +479,16 @@ const equipmentStore = useEquipmentStore();
 const combatStore = useCombatStore();
 const logRef = ref<HTMLElement | null>(null);
 const isAnimating = ref(false);
+/**
+ * 结算面板是否已盖上
+ *
+ * `combatResult` 置位的那一刻不渲染面板，先让 3D 舞台播完倒地 / 胜负演出，
+ * 延迟 `RESULT_OVERLAY_DELAY_MS` 后才由 `COMBAT_RESULT_FINALIZED` 的处理链翻真；
+ * `combatResult` 回到 null（新一场战斗开打）时复位。
+ */
+const resultOverlayVisible = ref(false);
+/** 结算面板延迟定时器（挂在 animationTimers 池里，卸载由 clearAllAnimationTimers 清理） */
+let resultOverlayTimer: ReturnType<typeof setTimeout> | null = null;
 const showItemModal = ref(false);
 // P3-156：宠物召唤弹窗状态
 const showPetSummonModal = ref(false);
@@ -1195,7 +1229,7 @@ watch(() => combatStore.turn, (newTurn, oldTurn) => {
   }
 });
 
-// 监听 combatResult：战斗结束时显示结果弹窗
+// 监听 combatResult：战斗结束时解开动画锁
 watch(() => combatStore.combatResult, (result) => {
   if (result) {
     isAnimating.value = false;
@@ -1205,17 +1239,37 @@ watch(() => combatStore.combatResult, (result) => {
     // 战斗日志还没落库"时就启动了倒计时。倒计时时长只有 2~3 秒，结算尾部（IndexedDB 落库 /
     // 任务上报 / 掉落）一旦超过它，弹窗就在结算未完时 `emit('close')` 卸载。
     // 展示（弹窗动画）留在本 watch 里跟着首次置位走，排程（关闭）交给最终盖章信号。
-    // 使用 anime.js 播放结果弹窗动画
-    nextTick(() => {
-      if (resultPopupRef.value && resultIconRef.value && resultTextRef.value) {
-        // P3 TS-13 修复：使用 instanceof 守卫收窄 HTMLElement 类型，替代 as 断言
-        const rewardEls = Array.from(
-          resultPopupRef.value.querySelectorAll('.reward-item')
-        ).filter((el): el is HTMLElement => el instanceof HTMLElement);
-        animateResultPopup(resultPopupRef.value, resultIconRef.value, resultTextRef.value, rewardEls, combatSpeed.value);
-      }
-    });
+    //
+    // 清单 3.10 再次修正：面板本身也不再跟着"首次置位"渲染（它要多等一个
+    // `RESULT_OVERLAY_DELAY_MS`，见 `onCombatResultFinalized`），因此这里连入场动画都不能
+    // 起播 —— 那一刻 refs 还是 null，anime.js 会静默跳过。入场动画改由
+    // `watch(resultOverlayVisible)` 在面板真的挂出来之后触发。
+  } else {
+    // 新一场战斗开打（`startCombat` 把结果清回 null）：撤掉还没触发的延迟，面板退回未盖上，
+    // 否则上一场的"确定"按钮会带着上一场的结算文案留在屏幕上。
+    cancelAnimTimer(resultOverlayTimer);
+    resultOverlayTimer = null;
+    resultOverlayVisible.value = false;
   }
+});
+
+/**
+ * 结果弹窗的入场动画（由 `watch(resultOverlayVisible)` 在面板挂出来之后调用）
+ */
+function playResultAnimation(): void {
+  if (resultPopupRef.value && resultIconRef.value && resultTextRef.value) {
+    // P3 TS-13 修复：使用 instanceof 守卫收窄 HTMLElement 类型，替代 as 断言
+    const rewardEls = Array.from(
+      resultPopupRef.value.querySelectorAll('.reward-item')
+    ).filter((el): el is HTMLElement => el instanceof HTMLElement);
+    animateResultPopup(resultPopupRef.value, resultIconRef.value, resultTextRef.value, rewardEls, combatSpeed.value);
+  }
+}
+
+// 面板挂出来（refs 存在）之后再播入场动画
+watch(resultOverlayVisible, (visible) => {
+  if (!visible) return;
+  nextTick(() => playResultAnimation());
 });
 
 /**
@@ -1227,6 +1281,14 @@ watch(() => combatStore.combatResult, (result) => {
  */
 function onCombatResultFinalized(): void {
   scheduleAutoClose();
+  // 清单 3.10：盖章才是"结果定型"的唯一信号（`combatResult` 会被写两次，第一次时奖励
+  // 还没入账），面板挂在这里再延迟 `RESULT_OVERLAY_DELAY_MS`，让 3D 舞台先播完倒地 /
+  // 胜负演出。定时器挂在 animationTimers 池里，卸载时由 clearAllAnimationTimers 统一清理。
+  cancelAnimTimer(resultOverlayTimer);
+  resultOverlayTimer = setAnimTimer(() => {
+    resultOverlayTimer = null;
+    resultOverlayVisible.value = true;
+  }, RESULT_OVERLAY_DELAY_MS);
 }
 
 // scheduleAutoClose / clearAutoClose 已迁移至 useCombatAutoClose
@@ -1292,7 +1354,9 @@ onUnmounted(() => {
   // 清理自动关闭定时器（来自 useCombatAutoClose）
   clearAutoCloseTimer();
   // 清理所有未触发的动画定时器，防止卸载后访问响应式状态
+  // （清单 3.10 的结果面板盖上定时器也在这个池里，一并被清）
   clearAllAnimationTimers();
+  resultOverlayTimer = null;
   // P2-60 修复：取消 Boss 出场演出动画控制器（来自 useBossIntroOverlay）
   disposeBossIntro();
   // P15-967 修复：卸载时统一 cancel 进行中的粒子爆发与阶段转换时间线

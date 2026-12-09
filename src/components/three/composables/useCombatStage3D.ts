@@ -13,7 +13,7 @@
 
 import { computed, onScopeDispose, ref, shallowRef, watch, type ComputedRef, type Ref, type ShallowRef } from 'vue';
 import * as THREE from 'three';
-import { useCombatStore } from '@/modules/combat';
+import { useCombatStore, type CombatResult } from '@/modules/combat';
 import { useCharacterStore } from '@/modules/character';
 import { useGameStore } from '@/modules/game';
 import { ResourceSystemFactory, RESOURCE_TYPE_NAMES, getResourceTypeName } from '@/modules/combat/resources';
@@ -48,6 +48,14 @@ export interface StageUnitView {
   /** 世界坐标（含动画位移） */
   position: [number, number, number];
   rotationY: number;
+  /**
+   * 绕 X 轴倒下角度（弧度，负值向后仰倒）
+   *
+   * 存活单位为 0，死亡单位由倒地进度映射而来（`fallTransform`）。淡出一律不走材质
+   * opacity（材质按引用共享，会把同类单位一起淡掉），消失感由角度 + 下沉 + 缩小三个
+   * 几何量合成。
+   */
+  rotationX: number;
   label: string;
   hpPercent: number;
   alive: boolean;
@@ -154,6 +162,157 @@ const CAMERA_SHAKE = 0.08;
 /** 同屏特效上限（超出回收最老的一件，防事件风暴把场景撑爆） */
 const MAX_EFFECTS = 26;
 
+/**
+ * 战斗结束后舞台战场的保留窗（毫秒）
+ *
+ * 单机路径上 `endCombat` 在 `emit(COMBAT_END)` 的同一批就 `cleanup()` 清空 enemies，
+ * 而舞台是 Store 的**纯投影**，于是"单位连同头顶标签消失"与"结算面板盖上"落在同一帧
+ * （3D 验收清单 3.10 真机取证：hp 归零 510ms → 单位消失 / 面板盖上同为 548ms）。
+ * 结算与发奖时序是 `endCombat` 的唯一权威、不许动，因此只在**渲染层**把最后一份战场
+ * 快照冻结这么久再放行，给死亡演出留出播放窗口。
+ *
+ * 与 CombatPopup 结算面板的延迟 `RESULT_OVERLAY_DELAY_MS = 800ms` 是一对配套常量，
+ * 必须满足 **面板延迟 < 保留窗**：玩家先看见单位倒下，800ms 后才被面板盖住。
+ * 保留窗一旦短于面板延迟，面板就在单位还站着的时候盖上来，等于这条修复没做。
+ */
+export const STAGE_END_HOLD_MS = 1100;
+/** 倒地动画时长（毫秒）：`alive === false` 的单位在这个时长内把进度从 0 推到 1 */
+export const STAGE_FALL_MS = 500;
+/** 倒地终态的绕 X 轴角度（弧度 ≈ -83°）：不倒扣到 90°，保留"瘫倒"而不是"翻板"的轮廓 */
+const FALL_ROTATION_X = -1.45;
+/** 倒地终态沿 Y 的下沉量（世界单位）：再深就沉到地台以下看不见，消失感交给角度与缩小 */
+const FALL_SINK = -0.25;
+/** 倒地终态的缩小比例（轻微，与下沉一起做出"瘫下去"） */
+const FALL_SHRINK = 0.12;
+
+/** 保留窗里冻结的一份战场现场 */
+export interface StageEndHold {
+  /** 已按胜负归一化死亡状态的战场快照，渲染层照它继续摆位 */
+  snapshot: CombatStageSnapshot;
+  /** 保留窗起点（调用方给的单调毫秒钟，本机传舞台帧累计时钟） */
+  since: number;
+}
+
+/** 保留窗判定的胜负口径：除三种结果外还要接受"还没有结果"（null / undefined） */
+export type StageEndOutcome = CombatResult | null | undefined;
+
+/**
+ * 快照里是否还有敌方单位（含敌方宠物）—— 保留窗的触发与解除只看这一条
+ *
+ * 不能用"快照有没有单位"判：本机投影里玩家永远存在，那样永远判定为"仗还在打"。
+ * 写成类型谓词是为了让冻结侧直接拿到非空快照，不必再兜一次空。
+ */
+export function hasEnemyUnits(snapshot: CombatStageSnapshot | null | undefined): snapshot is CombatStageSnapshot {
+  if (!snapshot) return false;
+  if ((snapshot.enemies?.length ?? 0) > 0) return true;
+  return (snapshot.pets ?? []).some(pet => pet?.side === 'enemy');
+}
+
+/**
+ * 冻结快照的死亡状态归一化（纯函数）
+ *
+ * 必须归一化而不能直接沿用最后一帧：`endCombat` 里清空 enemies 与最后一次血条更新
+ * 不在同一个响应式批次，冻结到的可能是**击杀前**的陈旧数据（敌方 hp 还剩一截），
+ * 于是单位满血杵着整个保留窗。这里按最终胜负把该死的一方压成 `alive: false / hp: 0`
+ * （`planStageUnits` 由 hp 派生血条与 `selectable`，无需再补别的字段）。
+ *
+ * - `victory`：敌方（含敌方宠物）全倒，我方保持真实血量；
+ * - `defeat`：玩家倒下，敌方保持；
+ * - 其它（`fled` / 还没结果）：原样返回，调用方决定不保留。
+ */
+export function normalizeFrozenStage(
+  snapshot: CombatStageSnapshot,
+  outcome: StageEndOutcome,
+): CombatStageSnapshot {
+  if (outcome === 'victory') {
+    return {
+      ...snapshot,
+      enemies: (snapshot.enemies ?? []).map(enemy => ({ ...enemy, alive: false, hp: 0 })),
+      pets: (snapshot.pets ?? []).map(pet => (pet?.side === 'enemy' ? { ...pet, alive: false, hp: 0 } : pet)),
+    };
+  }
+  if (outcome === 'defeat') {
+    return { ...snapshot, player: { ...snapshot.player, alive: false, hp: 0 } };
+  }
+  return snapshot;
+}
+
+/**
+ * 保留窗判定（纯函数，不碰 Pinia 以便单测）
+ *
+ * 触发：上一份快照还有敌方单位、实时快照已无敌方单位、且战斗已经不在进行中 ——
+ * 这正是 `endCombat` 的 `cleanup()` 把敌人清光的那一刻。命中后把上一份快照冻结
+ * `STAGE_END_HOLD_MS`，超时即放行（回到实时快照 = 空场）。
+ *
+ * 解除：`inCombat` 为真或实时快照重新有敌方单位（新一场战斗开打）立刻让位，
+ * 绝不能把上一场的战场叠进新战斗；`fled` 从不进入保留窗（逃跑不该播死亡演出）。
+ *
+ * @param prev - 上一份**有敌方单位**的快照（调用方负责只在非空时更新它）
+ * @param live - 当前实时快照（本机投影，不含保留）
+ * @param inCombat - `combatStore.isInCombat`
+ * @param outcome - `combatStore.combatResult`
+ * @param nowMs - 单调毫秒钟（本机用舞台帧累计时钟，测试直接传常量）
+ * @param active - 当前已生效的保留窗（无则传 null）
+ * @returns 生效中的保留窗，null 表示不保留
+ */
+export function planStageEndHold(
+  prev: CombatStageSnapshot | null,
+  live: CombatStageSnapshot | null,
+  inCombat: boolean,
+  outcome: StageEndOutcome,
+  nowMs: number,
+  active: StageEndHold | null = null,
+): StageEndHold | null {
+  if (!Number.isFinite(nowMs)) return null;
+  // 新战斗 / 还在打：实时快照说话，保留窗立即作废
+  if (inCombat || hasEnemyUnits(live)) return null;
+  if (active) {
+    if (nowMs - active.since >= STAGE_END_HOLD_MS) return null;
+    // 冻结源本身没有敌人（中途被换过一份空快照），继续冻下去就是摆空场
+    return hasEnemyUnits(active.snapshot) ? active : null;
+  }
+  if (outcome !== 'victory' && outcome !== 'defeat') return null;
+  if (!hasEnemyUnits(prev)) return null;
+  return { snapshot: normalizeFrozenStage(prev, outcome), since: nowMs };
+}
+
+/**
+ * 推进单个单位的倒地进度（纯函数）
+ *
+ * 死亡从上一帧的进度继续推到 1 封顶；存活一律回到 0，因此同一单位"复活 / 换场"
+ * 不会带着上一次的倒地姿态上台。
+ */
+export function advanceFallProgress(
+  previous: number,
+  alive: boolean,
+  deltaMs: number,
+  durationMs: number = STAGE_FALL_MS,
+): number {
+  if (alive) return 0;
+  const base = Number.isFinite(previous) ? Math.min(1, Math.max(0, previous)) : 0;
+  const dt = Number.isFinite(deltaMs) && deltaMs > 0 ? deltaMs : 0;
+  const span = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : STAGE_FALL_MS;
+  return Math.min(1, base + dt / span);
+}
+
+/**
+ * 倒地进度 → 模型几何量（纯函数）
+ *
+ * 全程只用几何量表达：绕 X 轴倒下 + 沿 Y 下沉 + 轻微缩小。**不许用材质 opacity**
+ * —— 程序化模型的材质按引用共享（见 `ProceduralModel` 文件头注释），动透明度会把
+ * 同类型的所有单位一起淡掉。
+ */
+export function fallTransform(progress: number): { rotationX: number; sink: number; scale: number } {
+  const p = Number.isFinite(progress) ? Math.min(1, Math.max(0, progress)) : 0;
+  // easeOutCubic：出手那一刻就倒下去，收尾停在瘫倒姿态，不做匀速的"机械翻板"
+  const eased = 1 - Math.pow(1 - p, 3);
+  return {
+    rotationX: FALL_ROTATION_X * eased,
+    sink: FALL_SINK * eased,
+    scale: 1 - FALL_SHRINK * eased,
+  };
+}
+
 /** 装配 3D 战斗舞台 */
 export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStage3DHandle {
   const combatStore = useCombatStore();
@@ -258,6 +417,17 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
   let stopLeft = 0;
   /** 舞台累计时长（驱动待机呼吸，避免所有模型同相位） */
   let elapsedTotal = 0;
+  /**
+   * 上一份**有敌方单位**的战场快照 —— 收尾保留窗的冻结源
+   *
+   * 只在有敌人时更新，于是它留住的永远是"仗还在打"的那一幕；`endCombat` 的 cleanup
+   * 把 enemies 清空后，实时快照已经没有东西可摆，就拿它顶上。
+   */
+  let lastLiveStage: CombatStageSnapshot | null = null;
+  /** 当前生效的收尾保留窗（null = 不在保留） */
+  let endHold: StageEndHold | null = null;
+  /** 单位键 → 倒地进度 0→1（存活单位一律回到 0，见 `advanceFallProgress`） */
+  const fallProgress = new Map<string, number>();
   /** 正在播放的三维特效（指令驱动，到期释放材质） */
   const effectItems: Array<{ effect: StageEffect; handle: CombatEffectHandle }> = [];
   const effectNodes = shallowRef<THREE.Group[]>([]);
@@ -271,6 +441,7 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
       entry: unit.entry,
       position: [unit.position[0], unit.position[1], unit.position[2]],
       rotationY: unit.facing,
+      rotationX: 0,
       label: unit.label,
       hpPercent: unit.hpPercent,
       alive: unit.alive,
@@ -289,8 +460,33 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
     }));
   }
 
+  /**
+   * 渲染层实际使用的战场快照 = 实时投影 + 收尾保留窗
+   *
+   * 镜像模式**原样返回**镜像快照，不参与保留：那份数据来自 mirrorStore，敌方消失是
+   * 房主权威引擎的结果，本机无权替它把战场留 1.1 秒（而且本机 `combatResult` 在联机
+   * 战斗期间根本不在打这场）。
+   *
+   * 用普通变量而不是 computed：保留窗的到期只随帧钟推进，放进 computed 就得把帧钟
+   * 做成 ref，白白让快照每帧失效重算。
+   */
+  function stageForRender(): CombatStageSnapshot | null {
+    if (options.netSource?.()) return snapshot.value;
+    const live = localSnapshot.value;
+    endHold = planStageEndHold(
+      lastLiveStage,
+      live,
+      combatStore.isInCombat,
+      combatStore.combatResult,
+      elapsedTotal,
+      endHold,
+    );
+    if (hasEnemyUnits(live)) lastLiveStage = live;
+    return endHold ? endHold.snapshot : live;
+  }
+
   function baseViews(): StageUnitView[] {
-    const stage = snapshot.value;
+    const stage = stageForRender();
     return stage ? viewsOf(planStageUnits(stage)) : [];
   }
 
@@ -429,10 +625,22 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
 
   function onLoop(deltaSeconds: number, width: number, height: number): void {
     const dt = deltaToMs(deltaSeconds);
-    const stage = snapshot.value;
+    const stage = stageForRender();
     const units = stage ? planStageUnits(stage) : [];
     const frame = viewsOf(units);
     consumeCommands(frame);
+
+    // 倒地进度按帧推进：`alive === false` 从 0 推到 1，存活回到 0。
+    // 有了上面的保留窗，死亡单位才会继续留在 `frame` 里被这一帧帧推进 ——
+    // 这正是清单 3.10「先播倒地再消失」在单机路径上此前根本没有的播放窗口。
+    const frameKeys = new Set<string>();
+    for (const view of frame) {
+      frameKeys.add(view.unitId);
+      fallProgress.set(view.unitId, advanceFallProgress(fallProgress.get(view.unitId) ?? 0, view.alive, dt));
+    }
+    for (const key of [...fallProgress.keys()]) {
+      if (!frameKeys.has(key)) fallProgress.delete(key);
+    }
 
     if (stopLeft > 0) {
       // 顿帧：冻结动画推进但继续渲染，做出"卡一帧"的打击感
@@ -472,8 +680,11 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
       const z = view.position[2] + dz;
       // 待机呼吸：让静止的模型也有微起伏，避免"纸片立牌"感（按单位键错相位）
       const idle = Math.sin(elapsedTotal / 420 + view.unitId.length) * 0.02;
+      // 倒地：绕 X 轴倒下 + 沿 Y 下沉 + 轻微缩小（不用材质透明度，理由见 `fallTransform`）
+      const fall = fallTransform(fallProgress.get(view.unitId) ?? 0);
+      const y = idle + fall.sink;
       // 投影点取放大后的头顶：矮怪放大到 MIN_VISIBLE_HEIGHT，标签要跟着抬到放大后的头顶
-      projected.set(x, view.height * 1.05 + idle, z).project(camera);
+      projected.set(x, view.height * 1.05 + y, z).project(camera);
       const host = hostRef.value;
       const screen = host && Number.isFinite(projected.x)
         ? {
@@ -481,7 +692,14 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
             y: (-projected.y * 0.5 + 0.5) * host.clientHeight,
           }
         : null;
-      return { ...view, position: [x, idle, z] as [number, number, number], screen, float: pickFloat(view) };
+      return {
+        ...view,
+        position: [x, y, z] as [number, number, number],
+        rotationX: fall.rotationX,
+        scale: view.scale * fall.scale,
+        screen,
+        float: pickFloat(view),
+      };
     });
 
     const stageHost = hostRef.value;
@@ -515,6 +733,9 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
   onScopeDispose(() => {
     playing.clear();
     floaters.clear();
+    fallProgress.clear();
+    endHold = null;
+    lastLiveStage = null;
     while (effectItems.length) effectItems.pop()?.handle.dispose();
     effectNodes.value = [];
     director.reset();
