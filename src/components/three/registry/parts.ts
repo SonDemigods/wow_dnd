@@ -233,6 +233,23 @@ function ring(count: number, radius: number, shape: ModelPart['shape'], size: nu
  */
 const SCORCHED_ROCK = '#2b0c04';
 
+/**
+ * 其余三族发光件的**反照率** —— 同一条纪律，只是按各自发光色的色相各配一档近黑
+ * （均值都压在 15 上下，守卫按 ≤40 钉住，越亮即失败）。
+ *
+ * 第八批把这条纪律从"火山那一件"推广到探索侧全部发光道具。真机近景截图上那一片
+ * **粉白灯泡**（篝火是淡粉白尖锥、水晶是粉白圆球、神龛顶是白六边形、Boss 门是发白的粉紫
+ * 椭圆）不是灯不够亮 —— 同一张图底部的熔岩口颜色是对的，差别只在配方写法：这些道具的
+ * 发光件底色写成 `color: 'emissive'`（= 底色就是发光色本身），漫反射项与自发光项同源，
+ * 五盏强灯下三通道一起顶到饱和，ACES 再把它们压进白。
+ *
+ * 色相跟着各自的发光色走，是为了让"底色 = 发光色的暗版本"这件事在代码里自证；
+ * 它们实际上都在黑附近，观感上由 `emissive` 槽说了算。
+ */
+const SHADOWED_GARNET = '#1a0508';
+const SHADOWED_AMBER = '#171103';
+const SHADOWED_AMETHYST = '#0e0418';
+
 /** 骨架原型规格 */
 export interface ArchetypeSpec {
   /** 部件工厂（按调色板展开部件树） */
@@ -549,7 +566,8 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
       part('box', { args: [0.06, 0.32, 0.4], position: [-0.18, 0.18, 0], color: 'accent', metalness: 0.75, roughness: 0.3 }),
       part('box', { args: [0.06, 0.32, 0.4], position: [0.18, 0.18, 0], color: 'accent', metalness: 0.75, roughness: 0.3 }),
       part('box', { args: [0.1, 0.14, 0.06], position: [0, 0.24, 0.19], color: 'accent', metalness: 0.85, roughness: 0.25 }),
-      part('icosahedron', { args: [0.028, 0], position: [0, 0.24, 0.23], color: 'emissive', emissiveIntensity: 1.1 }),
+      // 锁孔微光：底色给暖金的暗版本而不是锁扣本身 —— 见 SHADOWED_AMBER
+      part('icosahedron', { args: [0.028, 0], position: [0, 0.24, 0.23], color: SHADOWED_AMBER, emissiveIntensity: 1.1 }),
     ],
   },
   campfire: {
@@ -564,13 +582,22 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
           color: 'secondary',
         });
       }),
-      part('cone', { args: [0.19, 0.46, 7], position: [0, 0.28, 0], color: 'emissive', emissiveIntensity: 1.6 }),
-      part('cone', { args: [0.1, 0.26, 6], position: [0, 0.42, 0], color: 'accent', emissiveIntensity: 1.2 }),
+      // 火苗内外两档：底色一律走烧焦近黑（理由见 `SCORCHED_ROCK`），只靠强度分层。
+      // 旧写法是外苗 `color: 'emissive'` + 强度顶到上界 1.6、内苗走 accent —— 底色与火色同源，
+      // 漫反射项与自发光项一起把绿蓝通道顶上去，改前基线的真机近景里是一簇**淡粉白的尖锥**。
+      //
+      // 现在的值是量出来的：4× 裁剪里 R>200 的像素均值 (250,163,66)、最亮面 (255,186,98)，
+      // 与上一批逐件验收过的熔岩口浆池 (252,155,40) 同档，才敢说它是"橙红的火"而不是白炽灯。
+      // 粗度**刻意不写**（继承 `buildMaterial` 的 0.75）：本批试过 0.3 / 0.45 / 0.7 三档，
+      // 同一件量到的均值是 (251,162,63) → (250,163,66) —— 差别在噪声里，写了等于没写。
+      part('cone', { args: [0.19, 0.46, 7], position: [0, 0.28, 0], color: SCORCHED_ROCK, emissiveIntensity: 1.15 }),
+      part('cone', { args: [0.1, 0.26, 6], position: [0, 0.42, 0], color: SCORCHED_ROCK, emissiveIntensity: 0.95 }),
       ...ring(6, 0.34, 'icosahedron', 0.06, 0.04, 'secondary'),
       // 灰烬盘 / 火星 / 烤架 / 原木：把这坨"粉色火苗"变成一个可辨认的营地
       part('cylinder', { args: [0.4, 0.42, 0.03, 12], position: [0, 0.015, 0], color: 'secondary', opacity: 0.85 }),
-      part('sphere', { args: [0.025, 6, 6], position: [0.08, 0.66, 0.03], color: 'emissive', emissiveIntensity: 1.8 }),
-      part('sphere', { args: [0.02, 6, 6], position: [-0.06, 0.74, -0.02], color: 'emissive', emissiveIntensity: 1.8 }),
+      // 火星：旧值 1.8 直接站进 ACES 的亮部肩线，白点一片；与火苗同档留到 1.15
+      part('sphere', { args: [0.025, 6, 6], position: [0.08, 0.66, 0.03], color: SCORCHED_ROCK, emissiveIntensity: 1.15 }),
+      part('sphere', { args: [0.02, 6, 6], position: [-0.06, 0.74, -0.02], color: SCORCHED_ROCK, emissiveIntensity: 1.15 }),
       part('box', { args: [0.5, 0.03, 0.04], position: [0, 0.34, 0], color: 'secondary', metalness: 0.6, roughness: 0.4 }),
       part('cylinder', { args: [0.09, 0.1, 0.46, 7], position: [0.42, 0.09, 0.22], rotation: [0, 0, Math.PI / 2], color: 'body' }),
     ],
@@ -610,8 +637,11 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
   trap: {
     height: 0.34,
     build: () => [
-      part('cylinder', { args: [0.36, 0.38, 0.05, 14], position: [0, 0.025, 0], color: 'secondary', metalness: 0.75, roughness: 0.4 }),
-      part('cylinder', { args: [0.26, 0.27, 0.07, 14], position: [0, 0.06, 0], color: 'accent', metalness: 0.6, roughness: 0.45 }),
+      // 底盘与触发板是两件**大面积**金属：这两件的镜面反射就是真机上那面粉白镜子的来源
+      // （近景裁剪量到均值 173.9 / 彩度 23）。所以只有这两件把金属度让到 0.5 上下、粗度抬到 0.6，
+      // 把高光摊开；夹臂与齿这些**小件**仍留高金属度做反光焦点（守卫要的铁器语言由它们提供）。
+      part('cylinder', { args: [0.36, 0.38, 0.05, 14], position: [0, 0.025, 0], color: 'secondary', metalness: 0.5, roughness: 0.62 }),
+      part('cylinder', { args: [0.26, 0.27, 0.07, 14], position: [0, 0.06, 0], color: 'accent', metalness: 0.55, roughness: 0.6 }),
       // 两半夹臂（半圆环竖起来对咬，是捕兽夹最标志性的轮廓）
       ...[-1, 1].map((sx) =>
         part('torus', {
@@ -636,7 +666,8 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
           roughness: 0.3,
         });
       }),
-      part('icosahedron', { args: [0.06, 0], position: [0, 0.12, 0], color: 'emissive', emissiveIntensity: 1.1 }),
+      // 警讯宝石：底色走烧焦近黑（与熔岩同族），夹子的铁底盘负责亮部，宝石只负责"在报警"
+      part('icosahedron', { args: [0.06, 0], position: [0, 0.12, 0], color: SCORCHED_ROCK, emissiveIntensity: 1.1 }),
       ...[-1, 1].map((sx) =>
         part('sphere', { args: [0.04, 8, 6], position: [sx * 0.32, 0.07, 0], color: 'secondary', metalness: 0.85, roughness: 0.3 }),
       ),
@@ -657,7 +688,13 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
       part('cylinder', { args: [0.2, 0.24, 0.52, 8], position: [0, 0.48, 0], color: 'body' }),
       part('box', { args: [0.46, 0.08, 0.46], position: [0, 0.78, 0], color: 'secondary' }),
       part('cone', { args: [0.3, 0.22, 6], position: [0, 0.93, 0], color: 'secondary' }),
-      part('icosahedron', { args: [0.13, 0], position: [0, 1.15, 0], color: 'emissive', emissiveIntensity: 1.4 }),
+      // 顶上的灯火：旧写法底色 = 发光色（暖金 #ffe9a0，均值 216），真机上是一枚**白六边形**。
+      // 底色压到暖金的暗版本 + 发光色压深（#ffe9a0 → #e08a10，彩度 95 → 208）之后彩度大幅回升，
+      // 但 8× 裁剪量到最亮面仍是 (249,230,178) —— 一枚**象牙金**的多面体，还没到暖金灯火。
+      // 已排除的两条：不是强度（1.4 → 1.05 峰值不动）、不是粗度（0.3 → 0.72 峰值不动），
+      // 与同为暖色系、同样写法的营火火苗 (250,163,66) 对照，差的只有"这一件在场景里的位置"，
+      // 指向渲染层的镜面 IBL / 环境贴图贡献 —— 属渲染层问题，留作下一批单独定性，不在配方里凑。
+      part('icosahedron', { args: [0.13, 0], position: [0, 1.15, 0], color: SHADOWED_AMBER, emissiveIntensity: 1.05 }),
       ...[-1, 1].map((sx) =>
         part('box', { args: [0.05, 0.42, 0.03], position: [sx * 0.3, 0.62, 0], color: 'accent' }),
       ),
@@ -715,18 +752,19 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
       part('box', { args: [0.74, 0.36, 0.06], position: [0, 1.8, 0.06], color: 'body', roughness: 0.8 }),
       part('box', { args: [0.78, 0.06, 0.1], position: [0, 1.99, 0.06], color: 'secondary', metalness: 0.7, roughness: 0.3 }),
       part('torus', { args: [0.105, 0.03, 6, 16], position: [0, 1.8, 0.1], color: 'accent', metalness: 0.9, roughness: 0.22 }),
-      part('icosahedron', { args: [0.055, 0], position: [0, 1.8, 0.12], color: 'emissive', emissiveIntensity: 1.3 }),
+      // 招牌符文：底色走暖金的暗版本 —— 底色写成发光色时，金币徽记旁是一团白，读不出符文
+      part('icosahedron', { args: [0.055, 0], position: [0, 1.8, 0.12], color: SHADOWED_AMBER, emissiveIntensity: 1.15 }),
       // 篷前垂下的吊牌：平视时补一个"在售"信号
       ...[-1, 1].map((sx) =>
         part('cylinder', { args: [0.014, 0.014, 0.2, 4], position: [sx * 0.18, 1.32, 0.52], color: 'secondary', metalness: 0.5 }),
       ),
       part('box', { args: [0.44, 0.24, 0.05], position: [0, 1.14, 0.52], color: 'body', roughness: 0.8 }),
-      part('box', { args: [0.1, 0.06, 0.05], position: [0, 1.14, 0.55], color: 'emissive', emissiveIntensity: 0.9 }),
+      part('box', { args: [0.1, 0.06, 0.05], position: [0, 1.14, 0.55], color: SHADOWED_AMBER, emissiveIntensity: 1.0 }),
       // 展示台上的货物（罐 / 盒 / 宝石 / 布卷 / 钱袋，读得出"有得卖"）
       part('cylinder', { args: [0.075, 0.09, 0.15, 8], position: [-0.3, 0.73, 0.58], color: 'secondary', roughness: 0.5 }),
       part('sphere', { args: [0.072, 10, 8], position: [-0.3, 0.83, 0.58], color: 'body' }),
       part('box', { args: [0.16, 0.1, 0.12], position: [-0.06, 0.7, 0.66], color: 'accent' }),
-      part('sphere', { args: [0.055, 8, 6], position: [0.14, 0.69, 0.56], color: 'emissive', emissiveIntensity: 0.9 }),
+      part('sphere', { args: [0.055, 8, 6], position: [0.14, 0.69, 0.56], color: SHADOWED_AMBER, emissiveIntensity: 1.0 }),
       part('capsule', { args: [0.05, 0.16, 4, 8], position: [0.32, 0.7, 0.64], rotation: [Math.PI / 2, 0, 0], color: 'secondary' }),
       part('sphere', { args: [0.085, 10, 8], position: [0.16, 0.72, 0.72], scale: [1, 0.85, 1], color: 'body', roughness: 0.9 }),
       // 地上的货箱与箍铁木桶
@@ -749,12 +787,17 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
       ...[-1, 1].map((sx) => part('cylinder', { args: [0.09, 0.11, 0.9, 7], position: [sx * 0.82, 0.85, 0], color: 'body' })),
       part('torus', { args: [0.85, 0.1, 10, 28], position: [0, 1.1, 0], color: 'secondary', metalness: 0.5 }),
       part('torus', { args: [0.68, 0.045, 6, 24], position: [0, 1.1, 0], color: 'accent', metalness: 0.8, roughness: 0.3 }),
-      part('plane', { args: [1.6, 1.6], position: [0, 1.1, -0.02], color: 'emissive', emissiveIntensity: 1.5, opacity: 0.8 }),
-      part('sphere', { args: [0.28, 14, 12], position: [0, 1.1, 0], color: 'emissive', emissiveIntensity: 1.7, opacity: 0.75 }),
-      part('cone', { args: [0.16, 0.4, 5], position: [0, 1.55, 0], color: 'emissive', emissiveIntensity: 1.2, opacity: 0.7 }),
+      // 门体 / 漩涡核心 / 上升焰：底色一律走邪紫的暗版本（见 SHADOWED_AMETHYST）。
+      // 旧写法三件的底色都等于发光色 #d24aff（均值 180），叠加强度 1.7 的核心，真机上是一枚
+      // **发白的粉紫椭圆** —— "邪能传送门"读成了"一盏粉灯"。邪紫的蓝通道本来就高（B = 210），
+      // 在 ACES 亮部最先被抬成浅紫，所以这里的强度比橙红一族再压一档，全部 ≤1.2。
+      part('plane', { args: [1.6, 1.6], position: [0, 1.1, -0.02], color: SHADOWED_AMETHYST, emissiveIntensity: 1.2, opacity: 0.8 }),
+      part('sphere', { args: [0.28, 14, 12], position: [0, 1.1, 0], color: SHADOWED_AMETHYST, emissiveIntensity: 1.2, opacity: 0.75 }),
+      part('cone', { args: [0.16, 0.4, 5], position: [0, 1.55, 0], color: SHADOWED_AMETHYST, emissiveIntensity: 1.0, opacity: 0.7 }),
       part('box', { args: [0.5, 0.18, 0.24], position: [0, 1.98, 0], color: 'secondary' }),
-      part('icosahedron', { args: [0.1, 0], position: [-0.6, 1.78, 0.05], color: 'body', emissiveIntensity: 0.4 }),
-      part('icosahedron', { args: [0.08, 0], position: [0.62, 1.72, -0.04], color: 'body', emissiveIntensity: 0.4 }),
+      // 门楣两侧浮石：强度 0.4 在满图里与不发光分不出来（空转旋钮），抬到 0.5 并把底色压黑
+      part('icosahedron', { args: [0.1, 0], position: [-0.6, 1.78, 0.05], color: SHADOWED_AMETHYST, emissiveIntensity: 0.5 }),
+      part('icosahedron', { args: [0.08, 0], position: [0.62, 1.72, -0.04], color: SHADOWED_AMETHYST, emissiveIntensity: 0.5 }),
       ...[-1, 1].map((sx) =>
         part('box', { args: [0.42, 0.05, 0.34], position: [sx * 0.6, 0.025, 0.12], color: 'accent', opacity: 0.55 }),
       ),
@@ -770,10 +813,14 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
     height: 1.15,
     build: () => [
       part('cylinder', { args: [0.3, 0.34, 0.09, 8], position: [0, 0.045, 0], color: 'secondary' }),
-      part('cone', { args: [0.2, 0.92, 6], position: [0, 0.5, 0], color: 'emissive', emissiveIntensity: 1.2, opacity: 0.92 }),
-      part('cone', { args: [0.11, 0.46, 5], position: [0.22, 0.24, 0.1], rotation: [0, 0, -0.35], color: 'body', emissiveIntensity: 0.5 }),
-      part('cone', { args: [0.09, 0.38, 5], position: [-0.2, 0.2, -0.08], rotation: [0, 0, 0.4], color: 'body', emissiveIntensity: 0.5 }),
-      part('icosahedron', { args: [0.075, 0], position: [0.02, 1.08, 0.02], color: 'emissive', emissiveIntensity: 1.4 }),
+      // 晶柱 / 两枚侧晶 / 悬浮碎片：底色一律走深红黑的玻璃底（见 SHADOWED_GARNET）。
+      // 旧写法主柱与顶片 `color: 'emissive'`、侧晶 `color: 'body'` —— 四条底色全部与发光色同源，
+      // 真机上怪物格是一颗**粉白圆球**、起点格是一团奶黄，完全读不出"通透的红晶 / 金晶"。
+      // 怪物格与起点格同为暖色发光，共用这一档近黑底不影响观感 —— 颜色由各自 `emissive` 槽给。
+      part('cone', { args: [0.2, 0.92, 6], position: [0, 0.5, 0], color: SHADOWED_GARNET, emissiveIntensity: 1.2, opacity: 0.92 }),
+      part('cone', { args: [0.11, 0.46, 5], position: [0.22, 0.24, 0.1], rotation: [0, 0, -0.35], color: SHADOWED_GARNET, emissiveIntensity: 0.75 }),
+      part('cone', { args: [0.09, 0.38, 5], position: [-0.2, 0.2, -0.08], rotation: [0, 0, 0.4], color: SHADOWED_GARNET, emissiveIntensity: 0.75 }),
+      part('icosahedron', { args: [0.075, 0], position: [0.02, 1.08, 0.02], color: SHADOWED_GARNET, emissiveIntensity: 1.2 }),
       part('torus', { args: [0.26, 0.022, 5, 16], position: [0, 0.52, 0], rotation: [1.35, 0, 0], color: 'accent', opacity: 0.8 }),
     ],
   },

@@ -222,22 +222,38 @@ const PET_VISUALS: Record<string, { archetype: BodyArchetype; palette: ModelPale
 
 // ==================== 探索格子道具 ====================
 
-/** 格子类型 → 道具体（`empty` 登记为不渲染，保持"全量登记"的口径完整） */
+/**
+ * 格子类型 → 道具体（`empty` 登记为不渲染，保持"全量登记"的口径完整）
+ *
+ * **`emissive` 槽的写法纪律（第八批）**：必须是**深色饱和色**，判据两条 —— 彩度（max−min）≥ 70
+ * 且通道均值 ≤ 130，由 `styleConsistency` 双向钉住。只钉彩度是第七批中线接缝"只钉下界等于允许
+ * 往亮了改"的同一条漏口：本批开工前这九条里有六条的槽均值落在 150~216，全都能通过旧守卫，
+ * 真机上却是一片粉白灯泡 —— ACES 电影级色调映射在亮部把三通道一起往白里压，"更亮"的槽位
+ * 观感上是"更白"。已验证的两级证据：`#ff6a1e`@1.6 → (237,202,102) 奶黄；压深到 `#ff4a12`@1.15
+ * → (252,155,40)，数值上更暗、观感上反而又亮又饱和（第五批熔岩口、第七批火盆同一坑）。
+ * 配套的另外两条在 `parts.ts`：发光件**底色**走发光色的近黑版本、强度留在线性段 0.45~1.6。
+ */
 const PROP_VISUALS: Record<string, { archetype: BodyArchetype; palette: ModelPalette; scale?: number; invisible?: boolean }> = {
-  monster: { archetype: 'crystal', palette: pal('#d24a4a', '#5a2020', '#ff7a6a', '#ff7a6a'), scale: 0.9 },
-  treasure: { archetype: 'chest', palette: pal('#8a6a3a', '#5a4020', '#ffd76a') },
+  monster: { archetype: 'crystal', palette: pal('#d24a4a', '#5a2020', '#ff7a6a', '#e01f30'), scale: 0.9 },
+  // 宝箱原先完全没有 emissive 槽，而配方给锁孔写了 emissiveIntensity 1.1 —— 材质层的 emissive
+  // 缺省是 #000000，于是"上了锁的微光"配了等于没配，渲成一块不发光的小灰粒。
+  // 全仓扫下来这一条是唯一的缺槽命中，守卫现在按"写了强度就必须有槽"钉死。
+  treasure: { archetype: 'chest', palette: pal('#8a6a3a', '#5a4020', '#ffd76a', '#c8780f') },
   // 陷阱补自发光槽：中央警讯宝石要真的发光（旧调色板没有 emissive，配方里写了 emissiveIntensity 也不亮）
-  trap: { archetype: 'trap', palette: pal('#8a8a92', '#4a4a52', '#c8c8d2', '#ff6a3a') },
+  // accent 从 #c8c8d2（均值 202，几乎是白）压到钢灰：它是**金属**反照率，会去染镜面反射的色，
+  // 近白的钢色 + 五盏强灯 = 真机上整块底盘是一面粉白镜子（近景裁剪量到该窗均值 173.9、彩度 23，
+  // 是满图"高亮度低彩度"像素的头号来源）。铁器该读成中灰钢，不是白瓷。
+  trap: { archetype: 'trap', palette: pal('#8a8a92', '#4a4a52', '#6e7480', '#e04a12') },
   // 神龛与 Boss 门曾同为紫色系（#8a7ad2 / #8a3ad2），真机上"深色立柱 + 亮顶"两者要靠猜。
   // 现在神龛走青石 + 暖金灯火（祭坛语义），Boss 门保留邪紫（传送门语义），轮廓 + 色相双重区分。
-  event: { archetype: 'shrine', palette: pal('#7a8a96', '#46505c', '#ffd76a', '#ffe9a0') },
-  rest: { archetype: 'campfire', palette: pal('#c87a2a', '#5a3a1a', '#ffb347', '#ff9a2a') },
+  event: { archetype: 'shrine', palette: pal('#7a8a96', '#46505c', '#ffd76a', '#e08a10') },
+  rest: { archetype: 'campfire', palette: pal('#c87a2a', '#5a3a1a', '#ffb347', '#e8680f') },
   // 商店与路牌此前共用同一份调色板（`#8a6a4a / #4a3a2a / #d2b06a`），真机复核时两格几乎同形同色、
   // 玩家无法从画面上分辨"能买的"和"看任务的"。商店改为暖黄篷 + 深木 + 发光招牌，与路牌拉开。
-  shop: { archetype: 'shop_stall', palette: pal('#6a4a32', '#3f2d20', '#e0b050', '#ffd76a') },
+  shop: { archetype: 'shop_stall', palette: pal('#6a4a32', '#3f2d20', '#e0b050', '#d99212') },
   board: { archetype: 'signpost', palette: pal('#8a6a4a', '#4a3a2a', '#d2b06a') },
-  boss: { archetype: 'portal', palette: pal('#8a3ad2', '#3a1a5a', '#d24aff', '#d24aff') },
-  start: { archetype: 'crystal', palette: pal('#d2b06a', '#5a4a2a', '#ffe08a', '#ffe08a'), scale: 0.8 },
+  boss: { archetype: 'portal', palette: pal('#8a3ad2', '#3a1a5a', '#d24aff', '#8a1ad2') },
+  start: { archetype: 'crystal', palette: pal('#d2b06a', '#5a4a2a', '#ffe08a', '#d98a10'), scale: 0.8 },
   empty: { archetype: 'rock', palette: pal('#5a5a64', '#3a3a42', '#7a7a82'), invisible: true },
   // 墙体（探索迷宫的墙段，由场景层按 walls 字段实例化）
   wall: { archetype: 'wall', palette: pal('#6a6258', '#3a3630', '#8a8278') },

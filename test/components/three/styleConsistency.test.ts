@@ -21,6 +21,11 @@
  *     这一层的职责与生物不同，判据也换成对应的三件事：火盆要"在发光且是器具"（盆 + 朝上的火苗 +
  *     底色压黑的发光件）、残柱要"只做剪影"（零发光、要歪、要够高）、碎石要"贴地且不抢戏"
  *     （全部 y ≤ 0.12、零发光零金属、比地台亮一档且不偏冷）。
+ *   - 第四个 describe 是**发光件的渲色纪律**，同时覆盖上述三组里真正会发光的道具：三件事一起卡 ——
+ *     调色板 `emissive` 槽**双向**（彩度 ≥70 且通道均值 ≤130）、发光件**底色**必须是字面量近黑
+ *     （均值 ≤40，不许复用任何槽位）、强度留在 ACES 线性段 0.45~1.6；再加一条"写了
+ *     `emissiveIntensity` 则调色板必须有 `emissive` 槽"（缺槽时材质层落到 #000000，配了等于没配）。
+ *     角色与怪物的发光眼不在范围内：那批症状是"不发光"而非"渲成粉白"，见下方 `GLOW_PROPS` 注释。
  *   - 水位线取的是**当前最弱配方的实测值**（本轮为 6 件 / 3 基元，由 crystal 与 chest / signpost 拉底），
  *     不是理想值。上一批的水位是 4 件 / 2 基元，每改一批就上调一次。
  *   - 同时钉**上限**：怪物格与宝箱格在一张地图上各有 20 多个实例，它们堆太狠会直接把帧率换掉
@@ -32,6 +37,7 @@ import { describe, expect, it } from 'vitest';
 import { listModelEntries, resolveCellProp, resolveEnemyModel, resolveModel } from '@/components/three/registry/ModelRegistry';
 import { COMBAT_STAGE_ENV } from '@/components/three/registry/stylePresets';
 import { planStageProps } from '@/components/three/composables/useCombatStage';
+import { resolvePartColor } from '@/components/three/primitives/buildProceduralModel';
 import { LOCATIONS } from '@/data/config_locations';
 import type { ModelEntry, ModelPart } from '@/components/three/registry/model-types';
 
@@ -115,6 +121,9 @@ describe('探索场景道具的风格水位（防止配方被改回"积木块"�
     const chest = profile(prop('treasure').recipe.parts);
     expect(chest.metal, '宝箱金属件过少，箍与锁读不出来').toBeGreaterThanOrEqual(2);
     expect(chest.emissive, '宝箱锁孔没有微光，读不出"上了锁、里面有货"').toBeGreaterThanOrEqual(1);
+    // 只数 part 上的强度是**自证式**断言 —— 缺 `emissive` 槽时材质层把发光色落到 #000000，
+    // 件数照样数得出 1 而画面上一片不亮。这条守卫此前正是这样全绿而宝箱实际零发光。
+    expect(prop('treasure').recipe.palette.emissive, '宝箱锁孔写了强度却缺 emissive 槽 —— 上面数出来的"微光"是假的').toBeTruthy();
   });
 
   it('封印水晶必须有悬浮件，否则只是几块尖石头', () => {
@@ -463,5 +472,157 @@ describe('战斗舞台身份层道具的水位与判别特征（火盆 / 残柱 
     // 火盆与营火同为"一团火"，必须走不同原型（同一批玩家会两个场景都见到）
     expect(brazier.recipe.archetype).not.toBe(resolveCellProp('rest').entry.recipe.archetype);
     expect(brazier.recipe.archetype).not.toBe(resolveModel('prop', 'lava_vent').entry.recipe.archetype);
+  });
+});
+
+// ==================== 发光件的渲色纪律 ====================
+
+/**
+ * 发光槽的彩度下界（max−min）。浅发光色在 ACES 亮部会被整颗抬成白球 —— 真机证据：怨灵原本挂
+ * `#8ab0c8`（彩度 62）在强度 1.25 × 曝光 1.4 下合成成白球，压深到 `#4a9ae0`（150）后模型窗
+ * 彩度从 39.6 回到 43、过曝占比从 0.273% 降到 0.114%。
+ */
+const GLOW_MIN_CHROMA = 70;
+
+/**
+ * 发光槽的**均值上界** —— 第八批补上的另一半。
+ *
+ * 这条守卫原先只钉彩度，于是 `#ffe9a0`（彩度 95、均值 216）这类"又亮又浅"的槽位照样全绿，
+ * 而真机上它是神龛顶上一块**白六边形**。与第七批中线接缝"只钉下界等于允许往亮了改"是同一条
+ * 漏口。上界取 130 的依据是已验证的两级真机数据：`#ff6a1e`（均值 140）@1.6 → (237,202,102) 奶黄；
+ * `#ff4a12`（115.7）@1.15 → (252,155,40) 饱和橙；`#e8480f`（106.3）@1.45 火盆同样成立。
+ */
+const GLOW_MAX_MEAN = 130;
+
+/** 发光件**底色**的均值上界（近黑）。底色与发光色同源 = 漫反射项与自发光项同色相加 → 粉白 */
+const GLOW_ALBEDO_MAX_MEAN = 40;
+
+/** 强度上下界：越上界进 ACES 亮部肩线（三通道一起压进白），越下界是空转旋钮（与不铺分不出来） */
+const GLOW_INTENSITY_MIN = 0.45;
+const GLOW_INTENSITY_MAX = 1.6;
+
+/**
+ * 探索档格道具的强度上界 —— 比共享带更紧，取的是**已验收参照件**的那一档。
+ *
+ * 上一批逐件真机验收过的熔岩口浆池是 `#ff4a12`@1.15，4× 裁剪量到饱和橙；本批把探索侧九件
+ * 格道具的发光件全部收到 1.2 以内，使它们与那个参照件同档。战斗舞台的火盆留在 1.45 —— 那是
+ * 第七批逐件真机验收过的观感，且战斗档的灯光比探索档弱，同一个数不会翻白，把它压下来等于拿
+ * 没验过的值去改已验收的东西，故只受上面的共享带约束。
+ */
+const EXPLORATION_GLOW_MAX_INTENSITY = 1.2;
+
+function hexChroma(hex: string): number {
+  const channels = [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16));
+  return Math.max(...channels) - Math.min(...channels);
+}
+
+/**
+ * 探索侧与战斗舞台里**真正会渲染**的发光道具
+ *
+ * 覆盖范围刻意只到道具。角色与怪物身上的发光件（职业武器符文、元素核心、怨灵焰尾、无面者脓疱）
+ * 已在第五、七批按同一条纪律逐件调过；而登记表里还有一大批"写了 `emissiveIntensity` 却没有
+ * `emissive` 槽"的条目（`head()` 给全部 biped / quadruped 点的双眼，60 多个登记项命中），
+ * 它们的症状是**眼睛根本不发光**，不是渲成粉白 —— 那是"该不该给这些怪配发光眼"的设计决定，
+ * 要连带改 60 多份调色板，不属于本批顺手改的活，留作候选批次单独定性。
+ */
+const GLOW_PROPS: Array<{ label: string; entry: ModelEntry }> = [
+  ...VISIBLE_PROPS.map(cellType => ({ label: `格子 ${cellType}`, entry: prop(cellType) })),
+  { label: '熔岩口', entry: resolveModel('prop', 'lava_vent').entry },
+  { label: '火盆', entry: resolveModel('prop', 'stage_brazier').entry },
+];
+
+describe('发光件的渲色纪律（真机"粉白灯泡"坑：底色压黑 + 发光色双向卡 + 强度留在线性段）', () => {
+  function glowOf(entry: ModelEntry): ModelPart[] {
+    return flatten(entry.recipe.parts).filter(p => (p.emissiveIntensity ?? 0) > 0);
+  }
+
+  it('写了 emissiveIntensity 就必须有 emissive 槽；配了槽也必须真的有人用它', () => {
+    for (const { label, entry } of GLOW_PROPS) {
+      const glow = glowOf(entry);
+      const em = slot(entry, 'emissive');
+      if (glow.length > 0) {
+        // 材质层在缺槽时把 emissive 落到 #000000（buildProceduralModel），强度写得再高也是
+        // 不发光的灰块。宝箱是这一条的既有受害者：配方给锁孔写了 1.1，调色板没这一槽，
+        // 而"宝箱自发光件 ≥1"只数 part 上的强度，从不看调色板 —— 守卫全绿而实际零发光。
+        expect(em, `${label}：配方写了 ${glow.length} 个发光件，调色板却没有 emissive 槽 —— 渲出来是不发光的灰块`)
+          .toMatch(/^#[0-9a-fA-F]{6}$/);
+      } else {
+        expect(em, `${label}：配了 emissive 槽却一件发光件都没有 —— 死配置会让下一次改色改到错的地方`).toBe('');
+      }
+    }
+  });
+
+  it('发光槽双向卡：彩度 ≥ 70 且通道均值 ≤ 130（只钉彩度等于允许往亮了改）', () => {
+    for (const { label, entry } of GLOW_PROPS) {
+      const em = slot(entry, 'emissive');
+      if (!em) continue;
+      expect(em, `${label} 的发光槽不是合法十六进制色`).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(hexChroma(em), `${label} 发光色 ${em} 彩度不足 —— 浅发光色在 ACES 亮部会渲成一颗白球`)
+        .toBeGreaterThanOrEqual(GLOW_MIN_CHROMA);
+      expect(hexMean(em), `${label} 发光色 ${em} 过亮（均值 ${hexMean(em).toFixed(1)}）—— 已站进 ACES 的亮部肩线，观感是粉白而不是更亮`)
+        .toBeLessThanOrEqual(GLOW_MAX_MEAN);
+    }
+  });
+
+  it('发光件底色必须是专用的近黑反照率，不得复用任何调色板槽位', () => {
+    for (const { label, entry } of GLOW_PROPS) {
+      for (const p of glowOf(entry)) {
+        // 必须是字面量近黑，而不是 'emissive' / 'secondary' 之类的槽位名：槽位是**结构件**在用的
+        // 颜色，发光件跟着它走，别人把结构件调亮一档就把发光件悄悄洗回粉白 —— 第五批熔岩口
+        // 第一版正是 `color: 'emissive'` 被真机推翻的。
+        expect(p.color ?? '', `${label} 的发光件底色写成 ${p.color} —— 底色与发光色同源会渲成粉白灯泡`)
+          .toMatch(/^#[0-9a-fA-F]{6}$/);
+        expect(hexMean(p.color ?? '#ffffff'), `${label} 发光件底色 ${p.color} 过亮 —— 强灯下的漫反射项会把发光色洗成白`)
+          .toBeLessThanOrEqual(GLOW_ALBEDO_MAX_MEAN);
+      }
+    }
+  });
+
+  it('发光件强度全部留在 ACES 线性段 0.45 ~ 1.6', () => {
+    for (const { label, entry } of GLOW_PROPS) {
+      for (const p of glowOf(entry)) {
+        const ei = p.emissiveIntensity ?? 0;
+        expect(ei, `${label} 发光件强度 ${ei} 过高 —— ACES 把三通道一起压进白，颜色会洗成粉白`)
+          .toBeLessThanOrEqual(GLOW_INTENSITY_MAX);
+        expect(ei, `${label} 发光件强度 ${ei} 过低 —— 满图里与不发光分不出来，属于空转旋钮`)
+          .toBeGreaterThanOrEqual(GLOW_INTENSITY_MIN);
+      }
+    }
+  });
+
+  it('探索档格道具的强度另卡 ≤1.2（与逐件验收过的参照件同档，比共享带更紧）', () => {
+    for (const cellType of VISIBLE_PROPS) {
+      for (const p of glowOf(prop(cellType))) {
+        const ei = p.emissiveIntensity ?? 0;
+        expect(ei, `格子 ${cellType} 发光件强度 ${ei} 越出探索档天花板 —— 与逐件验收过的熔岩口（1.15）不同档`)
+          .toBeLessThanOrEqual(EXPLORATION_GLOW_MAX_INTENSITY);
+      }
+    }
+  });
+
+  it('陷阱的两块大金属盘不得是近白镜面（近景裁剪量到均值 173.9 / 彩度 23，满图粉白头号来源）', () => {
+    const entry = prop('trap');
+    const all = flatten(entry.recipe.parts);
+    const discs = all.filter(p => p.shape === 'cylinder' && (p.args?.[0] ?? 0) >= 0.25);
+    expect(discs.length, '底盘与触发板少了一块，陷阱读不出"一块铁盘上的夹子"').toBeGreaterThanOrEqual(2);
+    for (const d of discs) {
+      // 金属材质的反照率是拿去**染镜面反射**的色：近白的钢色 + 五盏强灯 = 一面粉白镜子
+      const resolved = resolvePartColor(d.color, entry.recipe.palette);
+      expect(hexMean(resolved), `陷阱金属盘反照率 ${d.color} → ${resolved} 过亮 —— 金属用它染色，近白就是镜子`).toBeLessThanOrEqual(170);
+      expect(d.roughness ?? 0.5, `陷阱金属盘粗度 ${(d.roughness ?? 0.5).toFixed(2)} 太光滑 —— 高光会聚成一团白`).toBeGreaterThanOrEqual(0.5);
+    }
+    // 压镜面不能顺手把铁器语言一起抹掉：夹臂 / 齿 / 轴心这些小件仍要留高金属度做反光焦点
+    expect(all.filter(p => (p.metalness ?? 0) >= 0.8).length, '小件金属度被一并抹平，陷阱不再是铁器').toBeGreaterThanOrEqual(2);
+  });
+
+  it('同一场景里的发光道具不得共用发光槽（篝火 / 熔岩口 / 火盆 / 传送门各读各的颜色）', () => {
+    const seen = new Map<string, string>();
+    for (const { label, entry } of GLOW_PROPS) {
+      const em = slot(entry, 'emissive');
+      if (!em) continue;
+      const dup = seen.get(em);
+      expect(dup, `${label} 与 ${dup ?? '自身'} 共用发光色 ${em} —— 同屏两团同色发光读不出语义差别`).toBeUndefined();
+      seen.set(em, label);
+    }
   });
 });
