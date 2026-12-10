@@ -11,6 +11,12 @@
  *     `wall` / `rock` 两条配方虽然登记在表里，但墙体实际由 `sceneObjects` 的 InstancedMesh
  *     + `createWallGeometry()` 的单个盒子几何画出、`rock` 只挂在 `invisible` 的 `empty` 上，
  *     两者都不进画面 —— 给不可见的配方定水位是给自己做假成绩，故排除。
+ *   - 第二个 describe 覆盖**战斗舞台上真正会渲染的生物原型**（`resolveEnemyModel` 的可达集）。
+ *     生物不看格子道具的水位，看的是"同框能不能一眼分得开"：判据落在判别特征上
+ *     （触须朝下 vs 焰尾、有无能量环、有无竖向口缝、头上有没有发光眼），而不是只数件数 ——
+ *     单向的件数指标会被"塞八个同色球"刷过去。
+ *     `slime` 原型**刻意不覆盖**：`MOBS` / `BOSSES` / 宠物表里没有一条登记在它身上（P17-023
+ *     之后 Boss 召唤物全部改成按主题配置的真实怪 id），它渲染不出来，定水位同样是做假成绩。
  *   - 水位线取的是**当前最弱配方的实测值**（本轮为 6 件 / 3 基元，由 crystal 与 chest / signpost 拉底），
  *     不是理想值。上一批的水位是 4 件 / 2 基元，每改一批就上调一次。
  *   - 同时钉**上限**：怪物格与宝箱格在一张地图上各有 20 多个实例，它们堆太狠会直接把帧率换掉
@@ -19,7 +25,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { resolveCellProp, resolveModel } from '@/components/three/registry/ModelRegistry';
+import { listModelEntries, resolveCellProp, resolveEnemyModel, resolveModel } from '@/components/three/registry/ModelRegistry';
+import { LOCATIONS } from '@/data/config_locations';
 import type { ModelEntry, ModelPart } from '@/components/three/registry/model-types';
 
 /** 探索场景里真正会渲染的格子（`empty` 登记为不渲染，故排除） */
@@ -177,5 +184,121 @@ describe('探索场景道具的风格水位（防止配方被改回"积木块"�
     }
     // 一张图上的空格能铺到十几个，件数同样要封顶（与怪物 / 宝箱同一帧率纪律）
     expect(vent.parts, '熔岩口实例数大，件数封顶').toBeLessThanOrEqual(16);
+  });
+});
+
+// ==================== 战斗舞台上的生物原型 ====================
+
+/** 尖端朝下的锥（触须 / 焰尾）—— 旋转 X 超过 90° 即视为倒挂 */
+function downCones(parts: ModelPart[]): ModelPart[] {
+  return parts.filter(p => p.shape === 'cone' && Math.abs(p.rotation?.[0] ?? 0) > Math.PI / 2);
+}
+
+/** 竖向细长盒（口缝 / 裂缝）—— 高至少是宽的三倍，横着放就不算 */
+function verticalSlits(parts: ModelPart[]): ModelPart[] {
+  return parts.filter(p => p.shape === 'box' && (p.args?.[1] ?? 0) >= (p.args?.[0] ?? 1) * 3);
+}
+
+/** 该原型在所有怪物登记里的落点数量（0 个 = 配方根本渲染不出来，不该定水位） */
+function mobsUsing(archetype: string): string[] {
+  return listModelEntries()
+    .filter(e => e.kind === 'monster' && e.recipe.archetype === archetype)
+    .map(e => e.id);
+}
+
+describe('战斗舞台生物原型的水位与判别特征（怨灵 / 虚空行者 / 无面者）', () => {
+  it('悬浮能量体（orb）必须读得出"离地悬浮"：焰尾 + 双环 + 环绕碎片，缺一样就与元素怪撞脸', () => {
+    // 先确认这条配方真的有人用（mob_wraith / mob_void_walker / 虚空行者宠物），否则水位是假成绩
+    expect(mobsUsing('orb').length, '没有任何怪物登记在 orb 原型上，水位守卫需要一并撤掉').toBeGreaterThanOrEqual(2);
+    const orb = profile(resolveEnemyModel('mob_wraith').entry.recipe.parts);
+    expect(orb.parts, `悬浮能量体只有 ${orb.parts} 件，回到"一颗灯泡加一道环"`).toBeGreaterThanOrEqual(12);
+    expect(orb.shapes, `悬浮能量体只有 ${orb.shapes} 种基元`).toBeGreaterThanOrEqual(5);
+    expect(orb.emissive, `悬浮能量体发光件 ${orb.emissive} 个`).toBeGreaterThanOrEqual(5);
+    // 双环：单环是 `elemental` 的写法，两者在同一张怪物池里出现过
+    expect(orb.all.filter(p => p.shape === 'torus').length, '能量环不足两道，轨道语言立不起来').toBeGreaterThanOrEqual(2);
+    // 焰尾：2~4 根朝下的锥。0 根就没有"飘着"的证据；再多就与无面者的触须冠同形
+    const tails = downCones(orb.all).length;
+    expect(tails, '没有朝下的焰尾，俯角下与一坨站在地上的怪分不开').toBeGreaterThanOrEqual(2);
+    expect(tails, '焰尾多到成了触须裙，会与无面者撞形').toBeLessThanOrEqual(4);
+    // 核心必须悬在半空，且底下要有贴地的雾池补落点
+    const core = orb.all.filter(p => (p.emissiveIntensity ?? 0) > 0);
+    expect(Math.max(...core.map(p => p.position?.[1] ?? 0)), '核心发光件没悬到半空').toBeGreaterThanOrEqual(0.6);
+    expect(orb.all.some(p => (p.position?.[1] ?? 1) <= 0.05), '少了贴地雾池，悬浮体在俯角下像贴在地图上的一张纸片').toBe(true);
+    // 能量体不该有盒子件（那是道具与构造体的语言）
+    expect(orb.all.filter(p => p.shape === 'box').length, '能量体里混进了盒子件').toBe(0);
+  });
+
+  it('无面者（aberration）必须读得出"没有脸"：无眼头罩 + 竖向口缝 + 垂到地面的触须冠', () => {
+    expect(mobsUsing('aberration').length, '没有任何怪物登记在 aberration 原型上').toBeGreaterThanOrEqual(1);
+    const entry = resolveEnemyModel('mob_faceless').entry;
+    const f = profile(entry.recipe.parts);
+    expect(f.parts, `无面者只有 ${f.parts} 件`).toBeGreaterThanOrEqual(16);
+    expect(f.shapes, `无面者只有 ${f.shapes} 种基元`).toBeGreaterThanOrEqual(5);
+    expect(f.emissive, `无面者发光件 ${f.emissive} 个`).toBeGreaterThanOrEqual(3);
+    // 触须必须倒挂（旧配方漏了翻转，八根锥变成戳进身体里的钉子），且数量要压过焰尾
+    expect(downCones(f.all).length, '触须冠的锥没有倒挂，读不出"垂落"').toBeGreaterThanOrEqual(10);
+    // 没有环：环是悬浮能量体的语言，出现在这里两者就分不开了
+    expect(f.all.filter(p => p.shape === 'torus').length, '无面者长出了能量环，会与虚空行者混认').toBe(0);
+    // 膜裙（最大的一根锥）也必须倒挂：第一版它没翻转，真机上是一根从肚子底下戳出来的黑色尖桩
+    const skirt = f.all.filter(p => p.shape === 'cone' && (p.args?.[0] ?? 0) >= 0.35);
+    expect(skirt.length, '垂落膜裙被删了，触须根部直接裸露').toBe(1);
+    expect(Math.abs(skirt[0].rotation?.[0] ?? 0), '膜裙锥尖朝上 —— 读成插在地上的一根尖桩，与"垂落"相反').toBeGreaterThan(Math.PI / 2);
+    // 竖向口缝是无面者脸上唯一的器官
+    expect(verticalSlits(f.all).length, '竖立的口缝没了，脸上读不出任何东西').toBeGreaterThanOrEqual(1);
+    // "无面"的硬判据：头罩高度（y ≥ 0.82）上不得出现任何发光件 —— 补一双发光眼就不再是无面者
+    const headGlow = f.all.filter(p => (p.position?.[1] ?? 0) >= 0.82 && (p.emissiveIntensity ?? 0) > 0);
+    expect(headGlow.length, '头部高度出现了发光件 —— 无面者不该有眼睛').toBe(0);
+    // 战斗舞台同屏最多六七个单位，件数同样要封顶（与高频格子同一帧率纪律）
+    expect(f.parts, '无面者件数封顶').toBeLessThanOrEqual(26);
+    expect(entry.recipe.height, '无面者标称高度非正').toBeGreaterThan(0);
+  });
+
+  it('两者必须靠轮廓正面对抗（垂落 vs 悬浮），因为同池时两者同属紫色系', () => {
+    // `config_locations` 里至少一处怪物池同时列出无面者与虚空行者，两者调色板同为紫色系，
+    // 只剩轮廓能分：一个触须垂到地面、一个核心悬在半空。
+    const f = profile(resolveEnemyModel('mob_faceless').entry.recipe.parts);
+    const o = profile(resolveEnemyModel('mob_void_walker').entry.recipe.parts);
+    expect(downCones(f.all).length - downCones(o.all).length, '触须数量差过小，垂落与悬浮两种轮廓分不开').toBeGreaterThanOrEqual(5);
+    expect(
+      Math.min(...f.all.filter(p => (p.emissiveIntensity ?? 0) > 0).map(p => p.position?.[1] ?? 0)),
+      '无面者的发光件抬得过高，与悬浮核心同一个高度就分不开了',
+    ).toBeLessThan(0.7);
+  });
+
+  it('发光件一律"底色压暗 + 发光色单独一档"，强度留在 ACES 线性段', () => {
+    for (const id of ['mob_wraith', 'mob_void_walker', 'mob_faceless', 'boss_void_lord']) {
+      const glow = flatten(resolveEnemyModel(id).entry.recipe.parts).filter(p => (p.emissiveIntensity ?? 0) > 0);
+      expect(glow.length, `${id} 一个发光件都没有`).toBeGreaterThanOrEqual(1);
+      for (const p of glow) {
+        const ei = p.emissiveIntensity ?? 0;
+        expect(p.color, `${id} 的发光件底色写成了发光色 —— 亮部会被一起压进白，渲成粉白灯泡`).not.toBe('emissive');
+        expect(ei, `${id} 发光件强度 ${ei} 过高`).toBeLessThanOrEqual(1.6);
+        expect(ei, `${id} 发光件强度 ${ei} 过低，属于空转旋钮`).toBeGreaterThanOrEqual(0.45);
+      }
+    }
+  });
+
+  it('这几条紫色系的发光槽必须有足够饱和度（浅发光色在 ACES 亮部会被洗成白球）', () => {
+    for (const id of ['mob_wraith', 'mob_void_walker', 'mob_faceless', 'boss_void_lord']) {
+      const em = resolveEnemyModel(id).entry.recipe.palette.emissive ?? '';
+      expect(em, `${id} 调色板没有 emissive 槽，配方里的 emissiveIntensity 渲不出光`).toMatch(/^#[0-9a-fA-F]{6}$/);
+      const [r, g, b] = [1, 3, 5].map(i => Number.parseInt(em.slice(i, i + 2), 16));
+      // 真机证据：怨灵原本挂 #8ab0c8（max−min = 62），在强度 1.25 × 曝光 1.4 下合成成白球，
+      // 压深到 #4a9ae0（150）之后模型窗的色度从 39.6 回到 43、过曝占比从 0.273% 降到 0.114%
+      expect(Math.max(r, g, b) - Math.min(r, g, b), `${id} 发光色 ${em} 过浅 —— 真机上会渲成一颗白球`).toBeGreaterThanOrEqual(70);
+    }
+  });
+
+  it('同一怪物池里不得有两个怪共用同一份「原型 + 调色板」（同框要一眼分得开）', () => {
+    for (const location of LOCATIONS) {
+      const seen = new Map<string, string>();
+      for (const id of location.enemies ?? []) {
+        const entry = resolveEnemyModel(id).entry;
+        const key = JSON.stringify([entry.recipe.archetype, entry.recipe.palette]);
+        const dup = seen.get(key);
+        expect(dup, `${location.name} 的 ${id} 与 ${dup ?? '自身'} 同原型同配色，同框无法区分`).toBeUndefined();
+        seen.set(key, id);
+      }
+    }
   });
 });

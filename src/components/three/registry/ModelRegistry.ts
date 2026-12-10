@@ -160,8 +160,12 @@ const MOB_VISUALS: Record<string, { archetype: BodyArchetype; palette: ModelPale
   mob_raptor: { archetype: 'quadruped', palette: pal('#7a8a3a', '#4a5a20', '#d2c84a') },
   mob_worgen: { archetype: 'biped', palette: pal('#5a5a62', '#3a3a42', '#d0d0d8') },
   mob_makrura: { archetype: 'insect', palette: pal('#4a7a8a', '#2a4a5a', '#7ad2e0') },
-  mob_wraith: { archetype: 'orb', palette: pal('#8ab0c8', '#3a4a5a', '#bfe0f0', '#8ab0c8'), scale: 0.85 },
-  mob_faceless: { archetype: 'aberration', palette: pal('#5a4a6a', '#2a2a3a', '#9a5ad2', '#9a5ad2') },
+  // 怨灵的发光色从 #8ab0c8（本身已是浅蓝）压深到 #4a9ae0：真机上浅发光色在强度 1.25 × 曝光 1.4
+  // 下会被 ACES 的亮部肩线直接抬成白球，丢光丢到读不出"幽蓝的鬼火"。同一条"发光色压深"纪律。
+  mob_wraith: { archetype: 'orb', palette: pal('#8ab0c8', '#3a4a5a', '#bfe0f0', '#4a9ae0'), scale: 0.85 },
+  // 发光色从 #9a5ad2 压深到 #7a2ac8：与怨灵同一条理由 —— 喉光与脓疱在强度 1.15 下被 ACES
+  // 抬成粉白，"腐化的紫光"读成了"粉色的灯"。底色仍走 secondary，不受此改动影响。
+  mob_faceless: { archetype: 'aberration', palette: pal('#5a4a6a', '#2a2a3a', '#9a5ad2', '#7a2ac8') },
   mob_dire_bear: { archetype: 'quadruped', palette: pal('#4a3a4a', '#2a2028', '#a05ad2'), scale: 1.25 },
   mob_satyr: { archetype: 'centaur', palette: pal('#7a5a3a', '#4a3a24', '#b04030') },
   mob_wyrmkin: { archetype: 'biped_tall', palette: pal('#4a8a6a', '#2a5a4a', '#d2b06a') },

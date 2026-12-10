@@ -380,6 +380,17 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
     ],
   },
   // ==================== 元素 / 构造 ====================
+  /**
+   * 史莱姆（**当前无任何业务 id 引用**）
+   *
+   * D0 阶段为"先跑通一个怪物"留下的占位原型。P17-023 把 Boss 召唤物的 `minionId`
+   * 从硬编码 `'slime'` 改成按主题配置（骷髅 / 鱼人 / 小恶魔 / 虚空行者）之后，
+   * `MOBS` / `BOSSES` / 宠物表里已经没有任何一条落到这个原型，它不会进画面。
+   *
+   * 因此 `styleConsistency` 的水位守卫**刻意不覆盖它** —— 给一个渲染不出来的配方定水位
+   * 等于给自己做假成绩（同 `wall` / `rock` 的排除理由）。要么将来真配一只史莱姆怪再用，
+   * 要么连同 `BodyArchetype` 联合里的那一条一起删掉；在此之前不要拿它充数。
+   */
   slime: {
     height: 0.62,
     build: () => [
@@ -410,20 +421,107 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
       part('sphere', { args: [0.07, 8, 8], position: [0, 1.6, 0.18], color: 'emissive', emissiveIntensity: 1.2 }),
     ],
   },
+  /**
+   * 悬浮能量体（怨灵 / 虚空行者 / 虚空行者宠物）
+   *
+   * 旧的是"一个发光球 + 一道环 + 一根倒锥"，只有 3 件：俯角下就是画面里的一颗灯泡，
+   * 与 `elemental`（同样是一团发光球加碎片环）几乎无法区分 —— 而怨灵与元素怪在同一张
+   * 怪物池里（`config_locations` 的多处 `enemies` 同时列出两者）。
+   *
+   * 判别特征定在**"离地悬浮"**这一条：
+   *   - 底部三根朝下的焰尾 + 一圈贴地雾池 —— 说明它是飘着的，不是站着的；
+   *     `elemental` 没有这两样，它是一团从地面长起来的碎块。
+   *   - 双环交叉（主环 + 斜切副环）而不是单环，配合 5 枚环绕碎片形成"轨道"语言。
+   *   - 半透明能量膜包在外层，让核心的光有个"被包住"的层次，而不是一颗裸露的灯泡。
+   *
+   * 发光件一律**底色走 secondary（调色板里的暗色槽）+ 发光色走 emissive**，
+   * 理由与熔岩口同一条：`color: 'emissive'` 会让漫反射项与自发光项同色相加，
+   * 经 ACES 亮部曲线一起压进白 —— 真机上渲成"粉白灯泡"。强度留在线性段（≤1.6）。
+   */
   orb: {
     height: 1.1,
     build: () => [
-      part('sphere', { args: [0.3, 18, 14], position: [0, 0.75, 0], color: 'emissive', emissiveIntensity: 1.0 }),
-      part('torus', { args: [0.42, 0.035, 6, 22], position: [0, 0.75, 0], rotation: [Math.PI / 2.4, 0.3, 0], color: 'accent', opacity: 0.85 }),
-      part('cone', { args: [0.12, 0.3, 5], position: [0, 0.34, 0], rotation: [Math.PI, 0, 0], color: 'secondary', opacity: 0.75 }),
+      // 贴地雾池：给一个不接地的东西补"下面有东西"的落点，否则俯角下像贴在地图上的一张纸片
+      part('cylinder', { args: [0.3, 0.36, 0.02, 12], position: [0, 0.02, 0], color: 'secondary', opacity: 0.32, roughness: 0.95 }),
+      // 三根垂坠焰尾（尖端朝下）—— 悬浮语义的主要载体
+      part('cone', { args: [0.13, 0.34, 6], position: [0, 0.4, 0], rotation: [Math.PI, 0, 0], color: 'secondary', opacity: 0.62 }),
+      part('cone', { args: [0.07, 0.2, 5], position: [0.13, 0.5, -0.05], rotation: [Math.PI, 0, 0.26], color: 'secondary', opacity: 0.45 }),
+      part('cone', { args: [0.07, 0.2, 5], position: [-0.13, 0.5, 0.05], rotation: [Math.PI, 0, -0.26], color: 'secondary', opacity: 0.45 }),
+      // 核心与能量膜：底色压暗、发光色单独一档，膜给光一个被包裹的边界
+      part('sphere', { args: [0.3, 18, 14], position: [0, 0.78, 0], color: 'secondary', emissiveIntensity: 1.25 }),
+      part('sphere', { args: [0.38, 14, 10], position: [0, 0.78, 0], color: 'body', opacity: 0.26, roughness: 0.95 }),
+      part('sphere', { args: [0.1, 10, 8], position: [0, 0.78, 0.22], color: 'accent', emissiveIntensity: 0.9 }),
+      // 双环交叉 + 环绕碎片：轨道语言，与 `elemental` 的"两圈碎块"区分开
+      part('torus', { args: [0.44, 0.03, 6, 22], position: [0, 0.78, 0], rotation: [Math.PI / 2.4, 0.3, 0], color: 'accent', opacity: 0.85 }),
+      part('torus', { args: [0.34, 0.022, 6, 18], position: [0, 0.78, 0], rotation: [Math.PI / 1.7, -0.5, 0.4], color: 'secondary', opacity: 0.6 }),
+      ...Array.from({ length: 5 }, (_, i) => {
+        const a = (i / 5) * Math.PI * 2;
+        return part('icosahedron', {
+          args: [0.05, 0],
+          position: [Math.cos(a) * 0.5, 0.78 + Math.sin(a * 2) * 0.09, Math.sin(a) * 0.5],
+          color: 'secondary',
+          emissiveIntensity: 0.55,
+        });
+      }),
     ],
   },
+  /**
+   * 无面者（无面者小怪 / 虚空领主）
+   *
+   * 旧的是"一个立起来的球 + 一颗亮斑 + 八根朝上插的锥子"：亮斑读不出是嘴还是眼睛，
+   * 锥子因为没翻转（锥尖朝上）变成一圈戳进身体里的钉子，整体看就是一颗长刺的球。
+   *
+   * 判别特征定在**"没有脸"**这一条 —— 这是无面者与全场其它怪最本质的差别：
+   *   - 头罩是一颗压扁的次色球，**没有眼睛**（有眼就不再是"无面者"）；
+   *   - 脸上只有一道**竖向口缝**（细长盒）+ 口内的喉光（自发光多面体），
+   *     竖向而非横裂是它区别于所有"两张眼点的怪"的轮廓特征；
+   *   - 触须必须**尖端朝下**垂到地面（外圈 7 根长的、内圈 4 根短的），
+   *     配合压半透明的膜裙形成"垂落"的轮廓，与 `orb` 的"悬浮"正好相反。
+   *
+   * 与 `orb` 的区分是硬需求：`config_locations` 里有两处怪物池同时列出无面者与虚空行者，
+   * 而两者调色板同属紫色系。所以只靠轮廓区分 —— 一个落地垂落、一个离地悬浮。
+   */
   aberration: {
     height: 1.0,
     build: () => [
-      part('sphere', { args: [0.32, 16, 12], position: [0, 0.6, 0], scale: [1, 1.2, 1], color: 'body' }),
-      part('sphere', { args: [0.13, 12, 10], position: [0, 0.66, 0.26], color: 'accent', emissiveIntensity: 0.8 }),
-      ...ring(8, 0.26, 'cone', 0.055, 0.24, 'secondary'),
+      // 黏液底池：把"它站在地上"这件事写实，也为俯角下的深色身体补一圈轮廓
+      part('cylinder', { args: [0.36, 0.42, 0.03, 12], position: [0, 0.015, 0], color: 'secondary', opacity: 0.45, roughness: 0.95 }),
+      // 垂落膜裙：必须**尖朝下**（宽口在上、尖端点地）。第一版没翻转，真机截图里它是一根
+      // 插在地上、从肚子底下戳出来的黑色尖桩 —— 与"垂落"完全相反，也正是旧配方触须的同一个错。
+      part('cone', { args: [0.4, 0.55, 9], position: [0, 0.3, 0], rotation: [Math.PI, 0, 0], color: 'secondary', opacity: 0.42, roughness: 0.9 }),
+      part('sphere', { args: [0.34, 16, 12], position: [0, 0.58, 0], scale: [1, 1.15, 0.95], color: 'body', roughness: 0.85 }),
+      // 无脸头罩：压扁的次色球，刻意不给眼睛
+      part('sphere', { args: [0.24, 14, 10], position: [0, 0.9, 0], scale: [1, 0.62, 1], color: 'secondary', roughness: 0.9 }),
+      // 触须冠（外圈 7 根垂到地面、内圈 4 根只到胸口），锥尖一律朝下并微微外撇。
+      // 外圈取 body、内圈取 secondary：战斗舞台的地板是蓝灰面，两圈都写 secondary（最暗槽）时
+      // 触须会在真机上整圈融进地板里 —— 轮廓件要给到读得出剪影的那一档亮度。
+      ...Array.from({ length: 7 }, (_, i) => {
+        const a = (i / 7) * Math.PI * 2;
+        return part('cone', {
+          args: [0.055, 0.42, 5],
+          position: [Math.cos(a) * 0.3, 0.24, Math.sin(a) * 0.3],
+          rotation: [Math.PI + Math.sin(a) * 0.24, 0, -Math.cos(a) * 0.24],
+          color: 'body',
+        });
+      }),
+      ...Array.from({ length: 4 }, (_, i) => {
+        const a = (i / 4) * Math.PI * 2 + 0.4;
+        return part('cone', {
+          args: [0.04, 0.24, 5],
+          position: [Math.cos(a) * 0.19, 0.44, Math.sin(a) * 0.19],
+          rotation: [Math.PI + Math.sin(a) * 0.32, 0, -Math.cos(a) * 0.32],
+          color: 'secondary',
+        });
+      }),
+      // 竖向口缝 + 口内喉光：无面者脸上唯一的器官。
+      // 喉光必须**探出体表**（真机横版舞台上敌人一律侧对镜头，长在脸内的器官只会变成一条边）：
+      // 半径 0.08 让光球顶出球面 0.06，从侧面也读得出"那张嘴在发光"。
+      part('box', { args: [0.08, 0.32, 0.06], position: [0, 0.62, 0.3], color: 'secondary', roughness: 0.6 }),
+      part('icosahedron', { args: [0.08, 0], position: [0, 0.62, 0.3], color: 'secondary', emissiveIntensity: 1.15 }),
+      // 体表三枚脓疱：腐化语义 + 全身唯一的散布式发光锚点
+      ...[[0.17, 0.72, 0.23], [-0.2, 0.6, 0.15], [0.05, 0.44, -0.3]].map(([x, y, z]) =>
+        part('icosahedron', { args: [0.045, 0], position: [x, y, z], color: 'secondary', emissiveIntensity: 0.6 }),
+      ),
     ],
   },
   // ==================== 场景道具 ====================
