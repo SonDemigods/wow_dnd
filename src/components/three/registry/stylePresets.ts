@@ -178,6 +178,80 @@ export const SCENE_FILL_DIRECTION: [number, number, number] = [-9, 3, -7];
  */
 export const SCENE_LAVA_DIRECTION: [number, number, number] = [8, 1.1, -6];
 
+/**
+ * 3D 战斗舞台的灯组与地板（单源常量，守卫可直接断言）
+ *
+ * 2026-12-10 真机重标的起因：给无面者 / 怨灵补模型水位后第一次真机截图，量到满图合成亮度
+ * **13.8 / 255**、非背景覆盖率 **1.2%**、模型屏幕窗内 p95 只有 **46**。也就是说台上两军
+ * 几乎全是剪影 —— 用户反馈的"3D 模型太粗糙"，在战斗这一侧**根本不是配方问题，是灯没开够**。
+ * 旧灯组是 ambient 0.85 + 主光 1.5 + 半球 0.4 + 曝光 1，恰好是探索场景（ambient 1.5 /
+ * 主光 2.76 / 曝光 1.5）的一半，而探索场景当年同一套判据下也是"整片沉在暗色里"被整改过的。
+ *
+ * 口径与 `THEME_ENVIRONMENT_EXTRA` 完全一致：**这些数值是在 ACES 色调映射下量出来的可读性数值**，
+ * 不是氛围值。判据（真机截图自看 + 数值）：满图均值亮度 ≥ 45、模型屏幕窗 p95 ≥ 90、
+ * 过曝 < 0.5%、色桶数不得低于改前。改灯必须重新真机标定，不许只改数字。
+ *
+ * 补光（`fillColor` / `fillIntensity`）走冷色且压在低仰角，与探索场景同一条理由：
+ * 台上一蓝一暖两盏侧光才能让"剪影"变成"有受光面和背光面的体块"。全暖会把两军一起染黄。
+ */
+export interface CombatStageEnvironment {
+  /** 环境光颜色 */
+  ambientColor: string;
+  /** 环境光强度 */
+  ambientIntensity: number;
+  /** 主平行光颜色（暖） */
+  keyColor: string;
+  /** 主平行光强度 */
+  keyIntensity: number;
+  /** 主平行光位置（同 `TresDirectionalLight` 的 position 口径） */
+  keyPosition: [number, number, number];
+  /** 冷补光颜色 */
+  fillColor: string;
+  /** 冷补光强度（≥ 2 才算真的挂了灯，低于这个值在台上看不出来 —— 空转旋钮纪律） */
+  fillIntensity: number;
+  /** 冷补光位置（低仰角，只打侧面不打顶面） */
+  fillPosition: [number, number, number];
+  /** 半球光天空色 */
+  hemiSky: string;
+  /** 半球光地面色（地板反照） */
+  hemiGround: string;
+  /** 半球光强度 */
+  hemiIntensity: number;
+  /** 站位地台颜色（旧值 #23232f 在 ACES 下与背景同黑，地台等于不存在） */
+  groundColor: string;
+  /** 画布背景色 */
+  clearColor: string;
+  /** 雾色（与背景同色，形成无限远消融） */
+  fogColor: string;
+  /** 线性雾近端（相机在 z≈5.9，模型距相机约 7.2，近端必须大于它才不误伤两军） */
+  fogNear: number;
+  /** 线性雾远端 */
+  fogFar: number;
+  /** 相机曝光（renderer.toneMappingExposure，按 ACES 标定） */
+  toneMappingExposure: number;
+}
+
+/** 战斗舞台灯组（改一个数就得重新真机截图取证） */
+export const COMBAT_STAGE_ENV: CombatStageEnvironment = {
+  ambientColor: '#a8a8c0',
+  ambientIntensity: 1.7,
+  keyColor: '#fff2d8',
+  keyIntensity: 2.6,
+  keyPosition: [6, 12, 8],
+  fillColor: '#4a7fe0',
+  fillIntensity: 2.6,
+  fillPosition: [-7, 3.2, 6],
+  hemiSky: '#8ab0ff',
+  hemiGround: '#3a3a48',
+  hemiIntensity: 0.95,
+  groundColor: '#3a3f52',
+  clearColor: '#0d0d16',
+  fogColor: '#0d0d16',
+  fogNear: 13,
+  fogFar: 34,
+  toneMappingExposure: 1.4,
+};
+
 /** 由 AreaTheme 解析场景环境（纯函数，无副作用，可直接单测） */
 export function resolveEnvironment(theme: AreaTheme): SceneEnvironment {
   const extra = THEME_ENVIRONMENT_EXTRA[theme.theme] ?? DEFAULT_ENVIRONMENT_EXTRA;

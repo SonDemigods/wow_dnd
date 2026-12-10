@@ -2,26 +2,34 @@
   <div :ref="bindHost" class="combat-stage-3d" :class="{ 'is-ready': ready, 'is-compact': compactLabels }">
     <TresCanvas
       :camera="camera"
-      clear-color="#0d0d16"
+      :clear-color="stageEnv.clearColor"
       :antialias="preset.antialias"
       :shadows="preset.shadows"
       :dpr="preset.maxPixelRatio"
+      :tone-mapping-exposure="stageEnv.toneMappingExposure"
       @loop="ctx => onLoop(ctx.delta, ctx.sizes.width.value, ctx.sizes.height.value)"
     >
-      <TresAmbientLight color="#a8a8c0" :intensity="0.85" />
+      <!-- 灯组全部取自 COMBAT_STAGE_ENV（单源，数值在 ACES 下真机标定），模板里不许再写字面量 -->
+      <TresAmbientLight :color="stageEnv.ambientColor" :intensity="stageEnv.ambientIntensity" />
       <TresDirectionalLight
-        :position="[6, 12, 8]"
-        color="#fff2d8"
-        :intensity="1.5"
+        :position="stageEnv.keyPosition"
+        :color="stageEnv.keyColor"
+        :intensity="stageEnv.keyIntensity"
         :cast-shadow="preset.shadows"
       />
-      <TresHemisphereLight :args="['#8ab0ff', '#2a2a38', 0.4]" />
-      <TresFog attach="fog" :args="['#0d0d16', 13, 34]" />
+      <!-- 冷补光：主光的对侧低仰角，只负责把剪影劈成受光面 / 背光面 -->
+      <TresDirectionalLight
+        :position="stageEnv.fillPosition"
+        :color="stageEnv.fillColor"
+        :intensity="stageEnv.fillIntensity"
+      />
+      <TresHemisphereLight :args="[stageEnv.hemiSky, stageEnv.hemiGround, stageEnv.hemiIntensity]" />
+      <TresFog attach="fog" :args="[stageEnv.fogColor, stageEnv.fogNear, stageEnv.fogFar]" />
 
       <!-- 站位地台：一条横版对峙的地板，给两军一个共同的水平面 -->
       <TresMesh :position="[0, -0.08, 0]">
         <TresBoxGeometry :args="[26, 0.16, 14]" />
-        <TresMeshStandardMaterial color="#23232f" :roughness="0.92" :metalness="0.04" />
+        <TresMeshStandardMaterial :color="stageEnv.groundColor" :roughness="0.92" :metalness="0.04" />
       </TresMesh>
 
       <ProceduralModel
@@ -94,7 +102,11 @@
  */
 
 import { TresCanvas } from '@tresjs/core';
+import { COMBAT_STAGE_ENV } from './registry/stylePresets';
 import { useCombatStage3D, type StageUnitView } from './composables/useCombatStage3D';
+
+/** 舞台灯组与地板（单源常量，见 `COMBAT_STAGE_ENV` 的标定说明） */
+const stageEnv = COMBAT_STAGE_ENV;
 import type { NetStageSource } from './composables/netStageSnapshot';
 import ProceduralModel from './ProceduralModel.vue';
 

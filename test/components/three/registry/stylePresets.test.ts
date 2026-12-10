@@ -9,6 +9,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  COMBAT_STAGE_ENV,
   RENDER_QUALITY_PRESETS,
   SCENE_FILL_DIRECTION,
   SCENE_FOG_FAR,
@@ -489,5 +490,66 @@ describe('主题装饰层（贴地自发光氛围道具）', () => {
       if (any) quadrants++;
     }
     expect(quadrants, '岩浆口全挤在一小块，哈希退化').toBe(4);
+  });
+});
+
+// ==================== 3D 战斗舞台灯组 ====================
+
+/** 十六进制色的三通道均值（0~255），用来判"近黑色" */
+function channelMean(hex: string): number {
+  return [1, 3, 5].reduce((acc, i) => acc + Number.parseInt(hex.slice(i, i + 2), 16), 0) / 3;
+}
+
+describe('3D 战斗舞台灯组（COMBAT_STAGE_ENV · 真机标定水位）', () => {
+  const env = COMBAT_STAGE_ENV;
+
+  it('灯组必须到"两军不再是剪影"的水位（旧值 ambient 0.85 / 主光 1.5 / 半球 0.4 / 曝光 1 已把台上压成黑）', () => {
+    expect(env.ambientIntensity, '环境光过弱：真机满图合成亮度只有 13.8 / 255').toBeGreaterThanOrEqual(1.4);
+    expect(env.keyIntensity, '主光过弱').toBeGreaterThanOrEqual(2.2);
+    expect(env.hemiIntensity, '半球光过弱：地板与背光面全黑').toBeGreaterThanOrEqual(0.7);
+    expect(env.toneMappingExposure, '曝光过弱：ACES 暗部会被再压一档').toBeGreaterThanOrEqual(1.2);
+    // 空转旋钮纪律：补光配了就得看得出来，低于 2 在台上与不挂无差
+    expect(env.fillIntensity, '冷补光强度低于 2 属于空转旋钮 —— 配了看不出来').toBeGreaterThanOrEqual(2);
+    expect(env.fillIntensity, '冷补光过强会把冷色糊满全台').toBeLessThanOrEqual(4);
+  });
+
+  it('补光必须是冷色、低仰角、且在与主光相反的一侧（全站踩过的坑：灯全暖无蓝）', () => {
+    for (const c of [env.ambientColor, env.keyColor, env.fillColor, env.hemiSky, env.hemiGround, env.groundColor, env.clearColor, env.fogColor]) {
+      expect(c, `色值 ${c} 不是合法的六位十六进制`).toMatch(COLOR_RE);
+    }
+    const r = Number.parseInt(env.fillColor.slice(1, 3), 16);
+    const b = Number.parseInt(env.fillColor.slice(5, 7), 16);
+    expect(b, '补光不是冷色 —— 两盏暖光会把两军一起染黄').toBeGreaterThan(r);
+    expect(env.fillPosition[1], '补光仰角过高会与主光抢顶面，冲平受光面与背光面').toBeLessThanOrEqual(5);
+    expect(Math.sign(env.fillPosition[0]) * Math.sign(env.keyPosition[0]), '补光必须在主光的对侧').toBeLessThan(0);
+  });
+
+  it('地板必须比背景亮到能读出"有一块地台"，雾近端不得吞掉两军', () => {
+    // 旧值 #23232f 在 ACES 下与 #0d0d16 背景同黑，整张画面只剩"黑 + 更黑的黑"
+    expect(channelMean(env.groundColor), '地台过暗，与背景同黑，等于没有水平面').toBeGreaterThanOrEqual(55);
+    expect(
+      channelMean(env.groundColor) - channelMean(env.clearColor),
+      '地台与背景反差过小，横版舞台读不出地平线',
+    ).toBeGreaterThanOrEqual(25);
+    // 相机在 z≈5.9、模型在 x=±3.4 → 距相机约 7.2；雾近端小于它就等于给两军罩一层雾
+    expect(env.fogNear, '雾近端小于模型距离，两军会被雾吃掉').toBeGreaterThanOrEqual(7.5);
+    expect(env.fogFar, '雾远端必须大于近端').toBeGreaterThan(env.fogNear);
+  });
+
+  it('灯组必须真的被模板消费（模板里不许再写灯的光色字面量，否则改预设等于改空气）', () => {
+    const stage = codeOnly(readFileSync(join(THREE_SRC, 'CombatStage3D.vue'), 'utf8'));
+    for (const binding of [
+      'stageEnv.ambientIntensity',
+      'stageEnv.keyIntensity',
+      'stageEnv.fillIntensity',
+      'stageEnv.hemiIntensity',
+      'stageEnv.toneMappingExposure',
+      'stageEnv.groundColor',
+      'stageEnv.clearColor',
+    ]) {
+      expect(stage, `模板没有绑定 ${binding}`).toContain(binding);
+    }
+    expect(stage, '模板里仍有硬编码的灯光强度字面量').not.toMatch(/:intensity="[\d.]+"/);
+    expect(stage, '模板里仍有硬编码的背景色字面量').not.toMatch(/clear-color="#/);
   });
 });
