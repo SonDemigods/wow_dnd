@@ -113,6 +113,12 @@ export type BodyArchetype =
   | 'tree'
   /** 主题装饰层专用：贴地自发光熔岩口（非格子道具，由 SceneEnvironment.decorProp 按主题铺） */
   | 'lava_vent'
+  /** 战斗舞台身份层：侧翼火盆（立杆 + 铁盆 + 竖立火苗），由 `planStageProps` 摆在两军外侧 */
+  | 'stage_brazier'
+  /** 战斗舞台身份层：后场残柱（断裂石柱），给两军剪影一个可读得开的背景层 */
+  | 'stage_monolith'
+  /** 战斗舞台身份层：贴地碎石簇，给一整片均匀的地台补地面纹理 */
+  | 'stage_grit'
   // —— 装备挂件 ——
   | 'weapon'
   | 'shield'

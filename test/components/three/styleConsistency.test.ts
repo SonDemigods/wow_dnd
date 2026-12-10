@@ -17,6 +17,10 @@
  *     单向的件数指标会被"塞八个同色球"刷过去。
  *     `slime` 原型**刻意不覆盖**：`MOBS` / `BOSSES` / 宠物表里没有一条登记在它身上（P17-023
  *     之后 Boss 召唤物全部改成按主题配置的真实怪 id），它渲染不出来，定水位同样是做假成绩。
+ *   - 第三个 describe 覆盖**战斗舞台的身份层道具**（`planStageProps` 真正摆出来的火盆 / 残柱 / 碎石）。
+ *     这一层的职责与生物不同，判据也换成对应的三件事：火盆要"在发光且是器具"（盆 + 朝上的火苗 +
+ *     底色压黑的发光件）、残柱要"只做剪影"（零发光、要歪、要够高）、碎石要"贴地且不抢戏"
+ *     （全部 y ≤ 0.12、零发光零金属、比地台亮一档且不偏冷）。
  *   - 水位线取的是**当前最弱配方的实测值**（本轮为 6 件 / 3 基元，由 crystal 与 chest / signpost 拉底），
  *     不是理想值。上一批的水位是 4 件 / 2 基元，每改一批就上调一次。
  *   - 同时钉**上限**：怪物格与宝箱格在一张地图上各有 20 多个实例，它们堆太狠会直接把帧率换掉
@@ -26,6 +30,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { listModelEntries, resolveCellProp, resolveEnemyModel, resolveModel } from '@/components/three/registry/ModelRegistry';
+import { COMBAT_STAGE_ENV } from '@/components/three/registry/stylePresets';
+import { planStageProps } from '@/components/three/composables/useCombatStage';
 import { LOCATIONS } from '@/data/config_locations';
 import type { ModelEntry, ModelPart } from '@/components/three/registry/model-types';
 
@@ -300,5 +306,162 @@ describe('战斗舞台生物原型的水位与判别特征（怨灵 / 虚空行�
         seen.set(key, id);
       }
     }
+  });
+});
+
+// ==================== 战斗舞台身份层道具 ====================
+
+/** 调色板槽位取色（缺槽返回空串，交给调用方判合法性） */
+function slot(entry: ModelEntry, name: 'body' | 'secondary' | 'accent' | 'emissive'): string {
+  return (entry.recipe.palette[name] as string | undefined) ?? '';
+}
+
+function hexMean(hex: string): number {
+  return [1, 3, 5].reduce((acc, i) => acc + Number.parseInt(hex.slice(i, i + 2), 16), 0) / 3;
+}
+
+function hexWarmth(hex: string): number {
+  return Number.parseInt(hex.slice(1, 3), 16) - Number.parseInt(hex.slice(5, 7), 16);
+}
+
+/** 火盆的判别件：宽口矮筒的铁盆（口径 ≥ 0.2、筒高 ≤ 0.25） */
+function bowlParts(parts: ModelPart[]): ModelPart[] {
+  return parts.filter(p => p.shape === 'cylinder' && (p.args?.[0] ?? 0) >= 0.2 && (p.args?.[2] ?? 1) <= 0.25);
+}
+
+describe('战斗舞台身份层道具的水位与判别特征（火盆 / 残柱 / 碎石）', () => {
+  const brazier = resolveModel('prop', 'stage_brazier').entry;
+  const monolith = resolveModel('prop', 'stage_monolith').entry;
+  const grit = resolveModel('prop', 'stage_grit').entry;
+
+  it('三件都必须真的摆得出来（摆位层给得出、注册表查得到），否则水位是假成绩', () => {
+    const planned = planStageProps(9);
+    for (const kind of ['brazier', 'monolith', 'grit'] as const) {
+      const items = planned.filter(p => p.kind === kind);
+      expect(items.length, `身份层 ${kind} 一件都摆不出来`).toBeGreaterThanOrEqual(1);
+      for (const item of items) {
+        const entry = resolveModel('prop', item.modelId).entry;
+        expect(entry.recipe.parts.length, `${item.modelId} 在注册表里查不到配方`).toBeGreaterThan(0);
+      }
+    }
+    expect(new Set(planned.map(p => p.modelId)).size, '三层共用同一份配方，画面里没有三层').toBe(3);
+  });
+
+  it('火盆必须读得出"被人搬进场里的器具"：三爪底座 + 铁盆 + 盆沿之上的炭火与火苗', () => {
+    const p = profile(brazier.recipe.parts);
+    expect(p.parts, `火盆只有 ${p.parts} 件，回到"一根杆顶个碗"`).toBeGreaterThanOrEqual(10);
+    expect(p.shapes, `火盆只有 ${p.shapes} 种基元`).toBeGreaterThanOrEqual(4);
+    expect(p.metal, `火盆金属件 ${p.metal} 个 —— 铁器零金属就是木石质感`).toBeGreaterThanOrEqual(4);
+    expect(p.emissive, `火盆发光件 ${p.emissive} 个，撑不起"这里有一团真的火"`).toBeGreaterThanOrEqual(4);
+    expect(brazier.recipe.height, '火盆矮过单位身高，会被两军挡成看不见').toBeGreaterThanOrEqual(1.0);
+    // 铁盆是这件道具的判别件：没有盆，三根火苗就是一束插在地上的火把
+    expect(bowlParts(p.all).length, '火盆没有宽口矮筒的铁盆，与火把 / 营火分不开').toBeGreaterThanOrEqual(1);
+    // 三爪底座：一件底座给不出"器具感"，放射状三条脚才读得出"被摆在这里的"
+    const feet = p.all.filter(q => q.shape === 'box' && (q.args?.[2] ?? 0) >= 0.3 && (q.position?.[1] ?? 1) <= 0.06);
+    expect(feet.length, '三爪底座被省成一件，读不出器具感').toBeGreaterThanOrEqual(3);
+    // 炭火与火苗必须在盆沿（筒顶 ≈ 0.765）之上：埋在盆里等于没生火
+    const bowl = bowlParts(p.all)[0];
+    const bowlTop = (bowl.position?.[1] ?? 0) + (bowl.args?.[2] ?? 0) / 2;
+    for (const glow of p.all.filter(q => (q.emissiveIntensity ?? 0) > 0)) {
+      expect(glow.position?.[1] ?? 0, `发光件 ${glow.position?.[1]} 没探出盆沿 ${bowlTop}，会被盆挡掉`).toBeGreaterThan(bowlTop);
+    }
+  });
+
+  it('火苗一律朝上（与熔岩口"全贴地"正相反）—— 朝向是这两件唯一能分开的语义', () => {
+    const p = profile(brazier.recipe.parts);
+    expect(downCones(p.all).length, '火盆里出现了倒挂的锥，与悬浮体的焰尾 / 无面者的触须撞形').toBe(0);
+    const flames = p.all.filter(q => q.shape === 'cone');
+    expect(flames.length, '火苗不足三根，读不出跳动的一簇火').toBeGreaterThanOrEqual(3);
+    for (const flame of flames) {
+      expect(flame.position?.[1] ?? 0, '火苗沉到铁盆以下，会被盆体挡成看不见').toBeGreaterThanOrEqual(0.8);
+    }
+    // 反向判据：熔岩口全贴地、火盆必须立起来，两者同为"地上一摊橙红"，只有朝向能分
+    const vent = profile(resolveModel('prop', 'lava_vent').entry.recipe.parts);
+    expect(vent.all.some(q => (q.position?.[1] ?? 0) > 0.2), '熔岩口立起来了 —— 会与火盆撞形，本批的判别前提失效').toBe(false);
+    expect(bowlParts(vent.all).length, '熔岩口长出了铁盆，与火盆无法区分').toBe(0);
+  });
+
+  it('火盆发光件遵守"底色压黑 + 发光色饱和 + 强度留在线性段"（真机奶黄坑）', () => {
+    const em = slot(brazier, 'emissive');
+    expect(em, '火盆调色板没有 emissive 槽，配方里的 emissiveIntensity 渲不出光').toMatch(/^#[0-9a-fA-F]{6}$/);
+    const channels = [1, 3, 5].map(i => Number.parseInt(em.slice(i, i + 2), 16));
+    expect(
+      Math.max(...channels) - Math.min(...channels),
+      `火盆发光色 ${em} 过浅 —— ACES 亮部会把它渲成一颗白球`,
+    ).toBeGreaterThanOrEqual(70);
+    for (const glow of profile(brazier.recipe.parts).all.filter(q => (q.emissiveIntensity ?? 0) > 0)) {
+      expect(glow.color, '发光件底色写成了槽位名 —— 与盆体同色会糊成一团').not.toBe('emissive');
+      expect(
+        hexMean(glow.color ?? '#ffffff'),
+        `发光件底色 ${glow.color} 过亮 —— 强灯的漫反射项会把橙洗成奶黄`,
+      ).toBeLessThanOrEqual(40);
+      const ei = glow.emissiveIntensity ?? 0;
+      expect(ei, `发光件强度 ${ei} 过高 —— ACES 把三通道一起压进白`).toBeLessThanOrEqual(1.6);
+      expect(ei, `发光件强度 ${ei} 过低 —— 空转旋钮`).toBeGreaterThanOrEqual(0.45);
+    }
+  });
+
+  it('残柱只做剪影：一件不发光、要歪、要够高，且不抢火盆的亮点', () => {
+    const p = profile(monolith.recipe.parts);
+    // 发光源全台只留火盆炭火与中线接缝两处；背景层再亮就是第三个抢视线的亮点
+    expect(p.emissive, '残柱长出发光件 —— 背景层会抢走火盆唯一的暖味，还会被读成传送门').toBe(0);
+    expect(p.parts, `残柱只有 ${p.parts} 件，读不出"断过"`).toBeGreaterThanOrEqual(6);
+    expect(p.shapes, `残柱只有 ${p.shapes} 种基元`).toBeGreaterThanOrEqual(3);
+    expect(monolith.recipe.height, '残柱不够高，压不出两军身后的背景层').toBeGreaterThanOrEqual(1.8);
+    // 一整排笔直的柱子读成"复制粘贴的栅栏"，歪掉才读得出废墟
+    const tilted = p.all.filter(q => Math.abs(q.rotation?.[2] ?? 0) >= 0.03);
+    expect(tilted.length, '柱身与第二截都没有侧倾 —— 笔直指柱是神庙不是废墟').toBeGreaterThanOrEqual(2);
+    expect(verticalSlits(p.all).length, '风化竖裂缝没了，柱面读不出石头的细节').toBeGreaterThanOrEqual(1);
+    // 断口必须是压扁的多面体：干净的盒子顶读成"整齐地锯断了"
+    expect(
+      p.all.some(q => q.shape === 'icosahedron' && (q.scale?.[1] ?? 1) <= 0.6 && (q.position?.[1] ?? 0) >= 1.8),
+      '断口不是压扁的多面体，崩断的轮廓立不起来',
+    ).toBe(true);
+  });
+
+  it('碎石是贴地的石色纹理：全部贴地、零发光零金属、比地台亮一档且不偏冷（曾是碎冰）', () => {
+    const p = profile(grit.recipe.parts);
+    for (const q of p.all) {
+      expect(q.position?.[1] ?? 1, `碎石有件立到 ${q.position?.[1]} —— 立起来就成了第二个残柱`).toBeLessThanOrEqual(0.12);
+    }
+    expect(p.emissive, '碎石发光 —— 全台会出现第三个亮点').toBe(0);
+    expect(p.metal, '碎石有金属件 —— 碎石是石头不是铁渣').toBe(0);
+    expect(p.parts, `碎石只有 ${p.parts} 件，补不上地面纹理`).toBeGreaterThanOrEqual(5);
+    expect(p.shapes, `碎石只有 ${p.shapes} 种基元`).toBeGreaterThanOrEqual(4);
+    // 石板（扁平盒）是判别件：只有碎岩的话，俯角下是一堆圆点
+    expect(
+      p.all.filter(q => q.shape === 'box' && (q.args?.[1] ?? 1) <= 0.08).length,
+      '石板没了，碎石读成"撒了一把圆点"而不是"铺过石板、碎了一半"',
+    ).toBeGreaterThanOrEqual(1);
+    // 必须比地台亮一档才读得出"有东西铺在上面"，同反照率等于没铺
+    const body = slot(grit, 'body');
+    expect(
+      hexMean(body) - hexMean(COMBAT_STAGE_ENV.groundColor),
+      `碎石底色 ${body} 与地台 ${COMBAT_STAGE_ENV.groundColor} 反照率差过小，满图里读不出地面纹理`,
+    ).toBeGreaterThanOrEqual(6);
+    // 冷色碎石真机上读成碎冰（第一版 #4e5a66 就是这个观感），必须留在中性石色一侧
+    expect(hexWarmth(body), `碎石底色 ${body} 偏冷 —— 会渲成一地碎冰`).toBeGreaterThanOrEqual(-12);
+  });
+
+  it('三层两两不得共用「原型 + 调色板」，也不得与探索侧同语义道具撞原型', () => {
+    const entries: Array<[string, ModelEntry]> = [
+      ['火盆', brazier],
+      ['残柱', monolith],
+      ['碎石', grit],
+    ];
+    for (let i = 0; i < entries.length; i++) {
+      for (let j = i + 1; j < entries.length; j++) {
+        const [na, a] = entries[i];
+        const [nb, b] = entries[j];
+        expect(a.recipe.archetype, `${na} 与 ${nb} 同原型`).not.toBe(b.recipe.archetype);
+        expect(
+          JSON.stringify(a.recipe.palette),
+          `${na} 与 ${nb} 同调色板 —— 同框只能靠轮廓，而两者轮廓差本就靠件数撑着`,
+        ).not.toBe(JSON.stringify(b.recipe.palette));
+      }
+    }
+    // 火盆与营火同为"一团火"，必须走不同原型（同一批玩家会两个场景都见到）
+    expect(brazier.recipe.archetype).not.toBe(resolveCellProp('rest').entry.recipe.archetype);
+    expect(brazier.recipe.archetype).not.toBe(resolveModel('prop', 'lava_vent').entry.recipe.archetype);
   });
 });

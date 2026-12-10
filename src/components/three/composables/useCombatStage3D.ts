@@ -23,6 +23,7 @@ import {
   planStageFraming,
   planHitWidths,
   planLabelLifts,
+  planStageProps,
   estimateLabelWidth,
   shouldCompactLabels,
   HIT_MAX_WIDTH,
@@ -31,6 +32,7 @@ import {
   type CombatStageSnapshot,
   type StageBar,
   type StageEquipment,
+  type StagePropKind,
   type StageResource,
   type StageUnit,
 } from './useCombatStage';
@@ -38,9 +40,9 @@ import { netStageSnapshot, type NetStageSource } from './netStageSnapshot';
 import { useEventAnimDirector, type AnimCommand } from './useEventAnimDirector';
 import { planStageEffects, type StageAnchor, type StageEffect } from './stageEffects';
 import { createCombatEffect, applyCombatEffect, type CombatEffectHandle } from '../primitives/combatEffects';
-import { qualityPreset, type QualityPreset } from '../registry/stylePresets';
+import { COMBAT_STAGE_ENV, qualityPreset, type QualityPreset } from '../registry/stylePresets';
 import { deltaToMs } from '../loopDelta';
-import type { ModelAttachment } from '../registry/ModelRegistry';
+import { resolveModel, type ModelAttachment } from '../registry/ModelRegistry';
 import type { ModelEntry } from '../registry/model-types';
 
 /** 舞台上的一件挂模型单位 */
@@ -99,6 +101,24 @@ export interface StageUnitView {
   hitWidth: number;
 }
 
+/** 舞台上的一件氛围道具（身份层：火盆 / 残柱 / 碎石，与战斗状态无关） */
+export interface StagePropView {
+  key: string;
+  kind: StagePropKind;
+  entry: ModelEntry;
+  position: [number, number, number];
+  rotationY: number;
+  /**
+   * 实例缩放（由 `planStageProps` 按格 / 按列的哈希给定）
+   *
+   * 必须进契约：模板把它绑到 `ProceduralModel` 的 `scale`，而它正是"六根残柱不再是
+   * 一排复制粘贴的墓碑"的唯一手段（真机第一轮截图就是栽在六根同尺寸上）。漏声明等于
+   * 让缩放随时能在装配层被"顺手删掉"而无人报错。
+   */
+  scale: number;
+  castShadow: boolean;
+}
+
 /** 舞台装配句柄 */
 export interface CombatStage3DHandle {
   /** 画质档 */
@@ -107,6 +127,13 @@ export interface CombatStage3DHandle {
   camera: THREE.PerspectiveCamera;
   /** 舞台单位（模板消费） */
   views: ShallowRef<StageUnitView[]>;
+  /**
+   * 舞台氛围道具（模板消费）
+   *
+   * 一次算好、整场不动：站位每帧都在变（前冲 / 受击位移），若把这层并进 `views` 的
+   * 重建路径，道具会跟着单位动画一起被反复重挂。
+   */
+  stageProps: ComputedRef<StagePropView[]>;
   /** 容器 ref（由模板的回调 ref 写入） */
   hostRef: RefLike;
   /**
@@ -369,6 +396,24 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
   const preset = computed(() => qualityPreset(gameStore.gameSettings?.renderQuality));
   const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 120);
   const views = shallowRef<StageUnitView[]>([]);
+
+  /**
+   * 舞台氛围道具（身份层）清单
+   *
+   * 低画质档只砍**铺点层**（碎石）：火盆是全舞台唯一的暖色发光源、残柱是唯一的背景层，
+   * 两者一共 8 件固定实例，砍掉等于这一批没做；碎石是数量可调的一层纹理，先砍它。
+   */
+  const stageProps = computed<StagePropView[]>(() =>
+    planStageProps(preset.value.decorations ? COMBAT_STAGE_ENV.gritCount : 0).map(item => ({
+      key: item.key,
+      kind: item.kind,
+      entry: resolveModel('prop', item.modelId).entry,
+      position: item.position,
+      rotationY: item.rotationY,
+      scale: item.scale,
+      castShadow: item.castShadow && preset.value.shadows,
+    })),
+  );
 
   /**
    * 玩家头顶的那一条主资源（法力或职业专属主资源）
@@ -812,6 +857,7 @@ export function useCombatStage3D(options: CombatStage3DOptions = {}): CombatStag
     preset,
     camera,
     views,
+    stageProps,
     hostRef,
     ready,
     compactLabels,

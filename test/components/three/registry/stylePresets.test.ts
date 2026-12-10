@@ -24,6 +24,7 @@ import {
 } from '@/components/three/registry/stylePresets';
 import { resolveModel } from '@/components/three/registry/ModelRegistry';
 import type { ModelPart } from '@/components/three/registry/model-types';
+import { MAX_STAGE_GRIT } from '@/components/three/composables/useCombatStage';
 import { AREA_THEME_MAP, DEFAULT_AREA_THEME } from '@/config/exploration';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -551,5 +552,84 @@ describe('3D 战斗舞台灯组（COMBAT_STAGE_ENV · 真机标定水位）', ()
     }
     expect(stage, '模板里仍有硬编码的灯光强度字面量').not.toMatch(/:intensity="[\d.]+"/);
     expect(stage, '模板里仍有硬编码的背景色字面量').not.toMatch(/clear-color="#/);
+  });
+});
+
+// ==================== 战斗舞台身份层 ====================
+
+/** 十六进制色的彩度（最大通道减最小通道，0 = 纯灰） */
+function channelSpread(hex: string): number {
+  const channels = [1, 3, 5].map(i => Number.parseInt(hex.slice(i, i + 2), 16));
+  return Math.max(...channels) - Math.min(...channels);
+}
+
+/** 暖冷倾向（红蓝差，正 = 偏暖）。地台类色块只许用它判"分色靠什么" */
+function warmth(hex: string): number {
+  return Number.parseInt(hex.slice(1, 3), 16) - Number.parseInt(hex.slice(5, 7), 16);
+}
+
+describe('3D 战斗舞台身份层（COMBAT_STAGE_ENV · 真机标定水位）', () => {
+  const env = COMBAT_STAGE_ENV;
+
+  it('两军阵地靠色相分、不靠把一侧调亮（改前我方 / 敌方窗均值 74.2 与 74.3，红蓝差同为 −46.2）', () => {
+    for (const c of [env.deckAllyColor, env.deckFoeColor, env.seamColor]) {
+      expect(c, `色值 ${c} 不是合法的六位十六进制`).toMatch(COLOR_RE);
+    }
+    expect(warmth(env.deckAllyColor), '我方阵地不偏暖 —— 暖砂岩丢了就读不出"己方一侧"').toBeGreaterThanOrEqual(18);
+    expect(warmth(env.deckFoeColor), '敌方阵地不偏冷 —— 两侧同色等于没有阵地').toBeLessThanOrEqual(-18);
+    // 这一条是上一批踩坑后补的口径：当时把"分离度 +83%"当成成绩，复核发现是把墙刷亮了。
+    // 方向光对水平台面的照度左右本来就相同，一旦明度差被拉大，就说明有人又开始调亮一侧。
+    expect(
+      Math.abs(channelMean(env.deckAllyColor) - channelMean(env.deckFoeColor)),
+      '两军阵地明度差过大 —— 分离度又是靠调亮一侧买来的',
+    ).toBeLessThanOrEqual(40);
+  });
+
+  it('阵地色必须留在"能读出石头、又没刷成漆"的带内（两轮真机各塌一次：卡其地毯 / 灰泥地）', () => {
+    for (const [name, hex] of [
+      ['我方', env.deckAllyColor],
+      ['敌方', env.deckFoeColor],
+    ] as const) {
+      const mean = channelMean(hex);
+      expect(mean, `${name}阵地过暗，与地台同黑等于没铺台`).toBeGreaterThanOrEqual(50);
+      expect(mean, `${name}阵地过亮，会读成"地上刷了一块漆"`).toBeLessThanOrEqual(105);
+      // #4a4136 那一轮渲成 (86,75,72)，彩度只剩 14 而地台本身是 47 —— 整半边被洗灰
+      expect(
+        channelSpread(hex),
+        `${name}阵地彩度过低（${hex}）—— 会被渲成灰泥地，与地台糊成一片`,
+      ).toBeGreaterThanOrEqual(28);
+    }
+  });
+
+  it('中线接缝读成"嵌在石缝里的金属条"，不是奶黄标漆（首轮 #c08a2e@1.05 渲成 (190,167,105)）', () => {
+    expect(channelMean(env.seamColor), '接缝过暗，满图里根本看不见 —— 空转旋钮').toBeGreaterThanOrEqual(75);
+    // 上界同样要钉：第一轮 #c08a2e 的通道均值是 125，配上 1.05 的强度在真机上摊成
+    // (190,167,105) 的奶黄宽带。只钉下界等于允许"往亮了改"，而奶黄正是从亮侧来的。
+    expect(channelMean(env.seamColor), `接缝过亮（${env.seamColor}）—— 会被 ACES 压成奶黄宽带`).toBeLessThanOrEqual(115);
+    expect(channelSpread(env.seamColor), '接缝彩度过低会渲成灰白带，读成地面标漆').toBeGreaterThanOrEqual(60);
+    expect(env.seamIntensity, '接缝自发光低于 0.45 在满图里看不见 —— 空转旋钮').toBeGreaterThanOrEqual(0.45);
+    expect(env.seamIntensity, '接缝自发光高于 1.6 会被 ACES 亮部把三通道一起压进白（奶黄）').toBeLessThanOrEqual(1.6);
+  });
+
+  it('碎石数量越过"看得出来"的下限，也不许越过散点网格的容量上限', () => {
+    expect(env.gritCount, '碎石低于 4 簇在满图里与不铺无差 —— 空转旋钮').toBeGreaterThanOrEqual(4);
+    expect(env.gritCount, '碎石超出散点网格容量，超出的部分永远铺不出来').toBeLessThanOrEqual(MAX_STAGE_GRIT);
+  });
+
+  it('身份层参数必须真的被模板消费（不留字面量、两块对峙台不许合并回贯通板）', () => {
+    const stage = codeOnly(readFileSync(join(THREE_SRC, 'CombatStage3D.vue'), 'utf8'));
+    for (const binding of [
+      'stageEnv.deckAllyColor',
+      'stageEnv.deckFoeColor',
+      'stageEnv.seamColor',
+      'stageEnv.seamIntensity',
+    ]) {
+      expect(stage, `模板没有绑定 ${binding} —— 改预设等于改空气`).toContain(binding);
+    }
+    expect(stage, '模板里仍有硬编码的接缝自发光强度').not.toMatch(/:emissive-intensity="[\d.]+"/);
+    const pads = stage.match(/stageEnv\.deck(?:Ally|Foe)Color/g) ?? [];
+    expect(pads.length, '两块对峙台只剩一块 —— 单边调色不叫阵地').toBe(2);
+    // 贯通的半平面会画出一条比色差本身更显眼的长直边，真机截图读出来是"地上刷了两块漆"
+    expect(stage, '阵营地台又被合并回贯通半平面（应为我方 / 敌方两块独立对峙台）').not.toMatch(/:args="\[11\.2/);
   });
 });

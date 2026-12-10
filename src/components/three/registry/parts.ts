@@ -852,6 +852,106 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
       part('sphere', { args: [0.032, 6, 6], position: [0.02, 0.138, -0.04], color: SCORCHED_ROCK, emissiveIntensity: 1.5, roughness: 0.3 }),
     ],
   },
+  // ==================== 战斗舞台身份层 ====================
+  /**
+   * 侧翼火盆（两军外侧各一只）
+   *
+   * 为什么是火盆而不是"再挂一盏暖光"：真机量过满图的暖蓝差是 **−33.9**（R 47.8 / B 81.7），
+   * 地面六个采样窗的红蓝差清一色 −46 ~ −47 —— 整个舞台上**没有任何一处是暖的**。
+   * 而上一批的结论同样适用于这里：平行光只能给反照率染色，给不出"真的在亮"的那一块，
+   * 暖味必须由**自发光几何体**承担。
+   *
+   * 为什么不是"地上的一摊火"：那与探索侧的熔岩口 / 营火同形。火盆的判别件是**竖起来**的
+   * 三件套 —— 铁盆（宽口矮筒）+ 盆内炭火 + 盆口之上的三根火苗；三爪底座与两道铁箍
+   * 负责"这是被人搬进场里的器具"，而不是"地里长出来的石头"。
+   *
+   * 火苗一律**朝上**（锥尖不翻转），与熔岩口"全贴地"的写法正相反 —— 朝向是这两件
+   * 唯一能分开的语义，守卫按 `position.y` 钉住。
+   */
+  stage_brazier: {
+    height: 1.16,
+    build: () => [
+      // 三爪底座：三条 120° 放射的铁脚。一件底座给不出"器具感"，三条脚才读得出"被摆在这里的"
+      ...[0, 1, 2].map(i => {
+        const a = (i / 3) * Math.PI * 2 + 0.4;
+        return part('box', {
+          args: [0.1, 0.05, 0.36],
+          position: [Math.cos(a) * 0.17, 0.03, Math.sin(a) * 0.17],
+          rotation: [0, -a, 0],
+          color: 'secondary',
+          metalness: 0.6,
+          roughness: 0.55,
+        });
+      }),
+      // 立柱：下粗上细的锥台，读得出车削出来的铁杆而不是一根方木
+      part('cylinder', { args: [0.06, 0.1, 0.58, 8], position: [0, 0.34, 0], color: 'accent', metalness: 0.72, roughness: 0.42 }),
+      part('torus', { args: [0.09, 0.022, 6, 14], position: [0, 0.44, 0], rotation: [Math.PI / 2, 0, 0], color: 'secondary', metalness: 0.8, roughness: 0.35 }),
+      // 铁盆：宽口矮筒，是这件道具的判别件（没有盆，三根火苗就是一束插在地上的火把）
+      part('cylinder', { args: [0.26, 0.14, 0.17, 10], position: [0, 0.68, 0], color: 'body', metalness: 0.55, roughness: 0.5 }),
+      part('torus', { args: [0.26, 0.028, 6, 16], position: [0, 0.755, 0], rotation: [Math.PI / 2, 0, 0], color: 'accent', metalness: 0.85, roughness: 0.3 }),
+      // 炭火堆：必须**探出盆沿**（盆顶 0.765）之上，埋在盆里就等于没生火
+      part('icosahedron', { args: [0.17, 0], position: [0, 0.79, 0], scale: [1.15, 0.5, 1.05], color: SCORCHED_ROCK, emissiveIntensity: 1.25, roughness: 0.4 }),
+      // 三根火苗：一大两小、两根带侧倾。底色仍给烧焦近黑而不是火色 —— 理由见 `SCORCHED_ROCK`
+      part('cone', { args: [0.13, 0.36, 6], position: [0, 0.95, 0], color: SCORCHED_ROCK, emissiveIntensity: 1.45, roughness: 0.3 }),
+      part('cone', { args: [0.075, 0.22, 5], position: [0.1, 0.9, 0.05], rotation: [0, 0, -0.3], color: SCORCHED_ROCK, emissiveIntensity: 1.1, roughness: 0.32 }),
+      part('cone', { args: [0.055, 0.16, 5], position: [-0.09, 0.87, -0.04], rotation: [0, 0, 0.36], color: SCORCHED_ROCK, emissiveIntensity: 0.95, roughness: 0.32 }),
+    ],
+  },
+  /**
+   * 后场残柱（背景层）
+   *
+   * 真机证据：画面上沿的可见地面只到 z ≈ +2.5、横向只有 ±3.6，而地台深 14、宽 26 ——
+   * 画面下沿那一整片是地台的**远端硬边**（z = −7 那条直线），再往上就是纯背景色
+   * （两个后场窗量到 13,13,22、覆盖率 0%）。也就是说镜头里的世界是"黑幕前面一块
+   * 均匀的蓝灰桌面，桌上摆了两个玩具"。
+   *
+   * 残柱干的就是把那条硬边变成"场地"：柱顶抬到 y ≈ 2.1，高出原先到处的地平线，
+   * 让两军的剪影身后终于有一层可读的东西。断口用压扁的多面体（不是干净的盒子顶），
+   * 错缝的第二截带 0.05 的侧倾 —— 歪掉才读得出"残"，笔直指柱是神庙而不是废墟。
+   *
+   * **一件发光件都不给**：画面里的发光源已经有火盆炭火与中线接缝两处，背景层再亮就
+   * 变成三个抢视线的亮点，而且发光石柱会被读成"传送门"。背景层的职责是剪影与遮挡。
+   */
+  stage_monolith: {
+    height: 2.3,
+    build: () => [
+      part('box', { args: [0.78, 0.14, 0.7], position: [0, 0.07, 0], color: 'body', roughness: 0.95 }),
+      // 柱身带 0.035 的侧倾与 0.18 的偏航：一整排笔直的柱子会读成"复制粘贴的栅栏"
+      part('box', { args: [0.52, 1.36, 0.48], position: [0, 0.82, 0], rotation: [0, 0.18, 0.035], color: 'body', roughness: 0.9 }),
+      // 第二截与柱身错缝反方向倾斜，读得出"断过又搭上去"
+      part('box', { args: [0.44, 0.5, 0.42], position: [0.03, 1.72, 0.02], rotation: [0, -0.22, -0.05], color: 'secondary', roughness: 0.92 }),
+      // 断口：压在第二截之上的扁多面体，轮廓不规则才读得出崩断的石头
+      part('icosahedron', { args: [0.26, 0], position: [0.03, 2.06, 0.02], scale: [1.1, 0.5, 0.95], color: 'secondary', roughness: 0.95 }),
+      // 风化竖裂缝：细长盒，高是宽的八倍以上
+      part('box', { args: [0.07, 0.62, 0.05], position: [-0.12, 0.98, 0.26], rotation: [0, 0.18, 0.03], color: 'accent', roughness: 0.8 }),
+      // 崩落的石块斜靠在柱脚，把"柱脚与地面是一条硬线"糊掉
+      part('icosahedron', { args: [0.19, 0], position: [0.36, 0.16, 0.22], scale: [1, 0.75, 1.15], rotation: [0.3, 0.4, 0], color: 'secondary', roughness: 0.95 }),
+      // 半埋断桩：给柱脚一圈矮东西，柱身不至于像贴在背景上的一张纸片
+      part('cylinder', { args: [0.13, 0.16, 0.26, 7], position: [0.3, 0.13, -0.3], rotation: [0.12, 0, 0.1], color: 'secondary', roughness: 0.92 }),
+    ],
+  },
+  /**
+   * 贴地碎石簇（地面纹理层）
+   *
+   * 真机证据：地台上六个采样窗（近端 / 我方 / 敌方 / 中线 / 两块碎石位）的**色桶数清一色
+   * 为 1**，均值亮度 72~75、红蓝差 −46 —— 整块地台渲出来就是一个纯色盒子。
+   * 灯够亮之后观感变成"桌面上摆了两个玩具"，缺的正是地面这一层纹理。
+   *
+   * 与熔岩口同一族纪律：**全部贴地**（所有件 y ≤ 0.12）、**一件不发光**。
+   * 碎石若立起来就成了第二个残柱 / 火把，若发光就成了第三个亮点。
+   * 石板（扁平盒）是判别件：只有碎岩的话，俯角下是一堆圆点，读不出"地面铺过石板、
+   * 碎了一半"。
+   */
+  stage_grit: {
+    height: 0.16,
+    build: () => [
+      part('box', { args: [0.3, 0.05, 0.22], position: [0, 0.028, 0], rotation: [0, 0.4, 0.02], color: 'body', roughness: 0.95 }),
+      part('icosahedron', { args: [0.11, 0], position: [0.16, 0.06, 0.06], scale: [1.1, 0.7, 1], color: 'secondary', roughness: 0.95 }),
+      part('icosahedron', { args: [0.075, 0], position: [-0.13, 0.045, 0.1], scale: [1.2, 0.65, 0.9], color: 'body', roughness: 0.95 }),
+      part('cylinder', { args: [0.055, 0.07, 0.12, 6], position: [-0.05, 0.06, -0.06], rotation: [0, 0, 0.18], color: 'secondary', roughness: 0.92 }),
+      part('sphere', { args: [0.035, 6, 5], position: [0.24, 0.03, -0.1], color: 'accent', roughness: 0.9 }),
+    ],
+  },
   // ==================== 装备挂件 ====================
   weapon: {
     height: 0.9,

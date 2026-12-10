@@ -40,15 +40,30 @@ import {
   UNIT_HALF_WIDTH,
   LABEL_MAX_TIERS,
   NARROW_STAGE_PX,
+  MAX_STAGE_GRIT,
+  STAGE_BRAZIER_X,
+  STAGE_BRAZIER_Z,
+  STAGE_GRIT_COLS,
+  STAGE_GRIT_DX,
+  STAGE_GRIT_DZ,
+  STAGE_GRIT_LANE_ABS_Z,
+  STAGE_GRIT_MIN_CLEARANCE,
+  STAGE_GRIT_ROWS,
+  STAGE_GRIT_X0,
+  STAGE_GRIT_Z0,
+  STAGE_MONOLITH_XS,
+  STAGE_MONOLITH_Z,
   clampHpPercent,
   estimateLabelWidth,
   planHitWidths,
   planLabelLifts,
   planStageFraming,
+  planStageProps,
   planStageUnits,
   planUnitBars,
   shouldCompactLabels,
   stageCameraTarget,
+  stageCellHash01,
   stageCommandKeys,
   stageVisibleHeight,
 } from '@/components/three/composables/useCombatStage';
@@ -990,6 +1005,135 @@ describe('帧间隔单位换算', () => {
   it('时钟未启动 / 非有限值按 60fps 一帧兜底', () => {
     expect(deltaToMs(Number.NaN)).toBe(16);
     expect(deltaToMs(Number.POSITIVE_INFINITY)).toBe(16);
+  });
+});
+
+describe('战斗舞台身份层摆位（planStageProps）', () => {
+  /**
+   * 真机取证（2026-12-10）：相机距离 5.88 / fov 42 / 宽高比 2.25 下，画面下沿可见的
+   * 地面只有 x ∈ [−3.6, 3.6]、z = +2.5，而地台宽 26 深 14；地台表面六个采样窗的色桶数
+   * 清一色为 1、我方窗与敌方窗的读数只差 0.1，后场两个窗量到 13,13,22、覆盖率 0%。
+   * 三层道具就是照着这组数摆的，下面的守卫钉的是"摆的位置必须真的是取证过的位置"。
+   */
+  it('三层都在：两只火盆、一排残柱、若干碎石，一层都不能少', () => {
+    const items = planStageProps(MAX_STAGE_GRIT);
+    const byKind = (kind: string) => items.filter(item => item.kind === kind);
+    expect(byKind('brazier'), '火盆少于两只 —— 全台唯一的暖色发光源就断了').toHaveLength(2);
+    expect(byKind('monolith').length, '残柱少于四根就撑不成"一排"，读不出背景层').toBeGreaterThanOrEqual(4);
+    expect(byKind('grit').length, '碎石一颗都不铺，地台仍是纯色').toBeGreaterThanOrEqual(4);
+    expect(byKind('grit').length, '碎石超出封顶（帧率纪律）').toBeLessThanOrEqual(MAX_STAGE_GRIT);
+    for (const item of items) {
+      expect(item.modelId, `道具 ${item.key} 没有登记 id`).toMatch(/^stage_/);
+      expect(Number.isFinite(item.position[0]) && Number.isFinite(item.position[2]), `${item.key} 坐标为 NaN`).toBe(true);
+    }
+  });
+
+  it('火盆在两军外侧、单位身后（既不被挡住也不挡在对峙线上）', () => {
+    const braziers = planStageProps(0).filter(item => item.kind === 'brazier');
+    const xs = braziers.map(item => item.position[0]);
+    expect(Math.min(...xs), '左侧火盆没有站在我方外侧').toBeLessThan(-3.4);
+    expect(Math.max(...xs), '右侧火盆没有站在敌方外侧').toBeGreaterThan(3.4);
+    for (const item of braziers) {
+      expect(item.position[2], '火盆跑到单位身前会把两军挡住').toBeLessThan(0);
+      expect(Math.abs(item.position[0]), '火盆压在中央中线上').toBeGreaterThan(1);
+      expect(item.castShadow, '火盆有 1.16 的身高，不投影就还是浮在地面上').toBe(true);
+    }
+    // 两只盆不能是同一条朝向的镜像复制（真机第一轮读出来就是一对镜像道具）
+    expect(new Set(braziers.map(item => item.rotationY)).size).toBe(2);
+  });
+
+  it('残柱成排站在远端，且必须高低错落、朝向各异（同尺寸同形 = 复制粘贴的墓碑栅栏）', () => {
+    const columns = planStageProps(0).filter(item => item.kind === 'monolith');
+    for (const item of columns) {
+      expect(item.position[2], '残柱没有站在火盆之后，挡的不是背景而是战场').toBeLessThan(STAGE_BRAZIER_Z);
+      expect(Math.abs(item.position[0]), '残柱横向跑到地台之外，画面上读不到').toBeLessThanOrEqual(9);
+      expect(item.castShadow, '残柱投影会把阴影甩进两军的站位带').toBe(false);
+    }
+    const scales = columns.map(item => item.scale);
+    expect(Math.max(...scales) - Math.min(...scales), '六根柱子同尺寸 —— 真机上是一排复制粘贴的墓碑').toBeGreaterThanOrEqual(0.2);
+    expect(new Set(columns.map(item => item.rotationY)).size, '朝向全等 —— 换个缩放而已，剪影仍全同').toBeGreaterThan(2);
+    for (const scale of scales) {
+      expect(scale, '缩放越界就是在偷改观感水位').toBeGreaterThanOrEqual(0.75);
+      expect(scale).toBeLessThanOrEqual(1.3);
+    }
+    // 进深也要错落，一整排同进深会读成一面墙
+    expect(new Set(columns.map(item => item.position[2])).size).toBeGreaterThan(1);
+  });
+
+  it('碎石既不进站位带、也不从火盆 / 残柱 / 中线里长出来', () => {
+    const items = planStageProps(MAX_STAGE_GRIT);
+    const blockers = items.filter(item => item.kind !== 'grit').map(item => [item.position[0], item.position[2]] as const);
+    const grits = items.filter(item => item.kind === 'grit');
+    expect(grits.length, '封顶数量下碎石一个都没铺').toBeGreaterThan(0);
+    for (const item of grits) {
+      expect(Math.abs(item.position[2]), '碎石进了两军脚下的站位带，会从模型腿间戳出来').toBeGreaterThanOrEqual(STAGE_GRIT_LANE_ABS_Z);
+      expect(Math.abs(item.position[0]), '碎石压在中央中线上，把那条线打断').toBeGreaterThanOrEqual(0.45);
+      for (const [bx, bz] of blockers) {
+        const near = Math.abs(bx - item.position[0]) < 0.9 && Math.abs(bz - item.position[2]) < 0.9;
+        expect(near, `碎石 ${item.key} 与道具 (${bx}, ${bz}) 重叠`).toBe(false);
+      }
+      expect(item.castShadow, '贴地碎石投影只会把刚补上的地面纹理糊成黑斑').toBe(false);
+      expect(item.scale).toBeGreaterThanOrEqual(0.75);
+      expect(item.scale).toBeLessThanOrEqual(1.35);
+    }
+  });
+
+  it('铺点是确定性的：同参数两次调用完全相同（computed 重算不许让碎石换位置）', () => {
+    const first = planStageProps(7);
+    const second = planStageProps(7);
+    expect(second.map(item => item.key)).toEqual(first.map(item => item.key));
+    expect(JSON.stringify(second)).toBe(JSON.stringify(first));
+    for (let i = 0; i < 40; i += 1) {
+      expect(stageCellHash01(i, 3), '哈希跑出 [0,1) 之外').toBeGreaterThanOrEqual(0);
+      expect(stageCellHash01(i, 3)).toBeLessThan(1);
+      expect(stageCellHash01(i, 3)).toBe(stageCellHash01(i, 3));
+    }
+    // 哈希必须散得开：连续 60 个格子里跑进同一个八分之一区间的不能是全部
+    const spread = new Set(Array.from({ length: 60 }, (_, i) => Math.floor(stageCellHash01(i, 1) * 8)));
+    expect(spread.size, '哈希退化，碎石会全挤在一小块').toBeGreaterThanOrEqual(6);
+  });
+
+  it('数量入参夹到合法区间：0 只留火盆与残柱，脏值不产出 NaN，超上限按封顶截断', () => {
+    const bare = planStageProps(0);
+    expect(bare.filter(item => item.kind === 'grit')).toHaveLength(0);
+    expect(bare.filter(item => item.kind === 'brazier')).toHaveLength(2);
+    expect(bare.filter(item => item.kind === 'monolith').length).toBeGreaterThanOrEqual(4);
+    for (const dirty of [-3, Number.NaN, Number.POSITIVE_INFINITY, 9999]) {
+      const items = planStageProps(dirty);
+      const grits = items.filter(item => item.kind === 'grit');
+      expect(grits.length, `脏值 ${dirty} 让铺点数跑飞`).toBeGreaterThanOrEqual(0);
+      expect(grits.length).toBeLessThanOrEqual(MAX_STAGE_GRIT);
+      for (const item of grits) expect(Number.isFinite(item.position[0]) && Number.isFinite(item.position[2])).toBe(true);
+    }
+  });
+
+  it('铺点网格覆盖到画面里的地面带（改前那片纯色就在这个范围内）', () => {
+    // 常量本身也被钉住：改动网格就等于改动"看得见多少地面"，必须是有意的
+    expect(STAGE_GRIT_COLS, '列数太少，横向铺不满可见地面').toBeGreaterThanOrEqual(9);
+    expect(STAGE_GRIT_ROWS, '行数太少，纵深铺不到火盆那一圈').toBeGreaterThanOrEqual(5);
+    expect(STAGE_GRIT_X0, '网格起点收得太紧，画面两侧仍是纯色').toBeLessThanOrEqual(-7);
+    expect(STAGE_GRIT_Z0, '网格远端太近，够不着改前的硬边').toBeLessThanOrEqual(-5);
+    expect(STAGE_GRIT_DZ).toBeGreaterThan(0.8);
+    expect(STAGE_GRIT_DX, '格距太宽，铺完仍是大片纯色').toBeGreaterThan(0.8);
+    // 避让量必须钉**绝对值**：上面几条比的是"碎石 ≥ 常量"，把常量本身改成 0 就一起通过了，
+    // 那种写法等于允许"把尺子刻度抹掉"而不是"不许越线"。
+    expect(STAGE_GRIT_LANE_ABS_Z, '站位带避让量被抹掉，碎石会从模型腿间戳出来').toBeGreaterThanOrEqual(1.0);
+    expect(STAGE_GRIT_MIN_CLEARANCE, '道具避让量被抹掉，碎石会从火盆 / 残柱身体里长出来').toBeGreaterThanOrEqual(0.9);
+    expect(MAX_STAGE_GRIT, '封顶被放开就是在拿帧率换纹理（一簇 5 件）').toBeLessThanOrEqual(12);
+    expect(STAGE_BRAZIER_X, '火盆横向量被抹掉，会退回到压在对峙线上').toBeGreaterThanOrEqual(3.6);
+    expect(Math.abs(STAGE_BRAZIER_Z), '火盆进深量被抹掉，会站到单位身前挡住两军').toBeGreaterThanOrEqual(1.5);
+    // 残柱排的进深与横排同样钉绝对值：改前那片纯背景就在这一排的位置上（两窗量到 13,13,22 / cov 0%）
+    expect(STAGE_MONOLITH_Z, '残柱排站得不够靠后，遮的就不是背景而是战场').toBeLessThanOrEqual(STAGE_BRAZIER_Z - 1);
+    expect(STAGE_MONOLITH_XS.length, '柱子少于四根撑不成"一排"').toBeGreaterThanOrEqual(4);
+    expect(
+      Math.max(...STAGE_MONOLITH_XS.map(x => Math.abs(x))),
+      '横排收得太紧，画面两侧仍是纯背景',
+    ).toBeGreaterThanOrEqual(8);
+    // 左右不许做成严格镜像：镜像的一排柱子在真机上读出来就是复制粘贴
+    expect(
+      STAGE_MONOLITH_XS.some((x, i) => x !== -STAGE_MONOLITH_XS[STAGE_MONOLITH_XS.length - 1 - i]),
+      '残柱横排被做成严格镜像，整排像同一根柱子摆了两遍',
+    ).toBe(true);
   });
 });
 

@@ -726,3 +726,163 @@ export function stageCameraTarget(units: readonly StageUnit[]): [number, number,
   }
   return [(minX + maxX) / 2, 0.8, (minZ + maxZ) / 2];
 }
+
+// ==================== 舞台身份层（氛围道具） ====================
+
+/**
+ * 舞台氛围道具的摆位（2026-12-10 战斗舞台身份批次）
+ *
+ * 起因是这一组真机数据：镜头里的可见地面只到 z ≈ +2.5、横向只到 x = ±3.6（相机距离
+ * 5.88、fov 42、宽高比 2.25 反解出来的四个下边角点），而地台本身宽 26 深 14 ——
+ * 于是画面下沿那一整片是**地台远端的硬边**（z = −7 那条直线），硬边以上是纯背景色。
+ * 地台表面六个采样窗的色桶数清一色为 **1**（均值 72~75、红蓝差 −46 到 −47），
+ * 后场两个窗量到 (13,13,22)、覆盖率 0%。合起来就是人工验收说的那句话：
+ * "灯够亮之后，像桌面上摆了两个玩具"。
+ *
+ * 三层各治一件事，位置全部是常量或哈希，**与战斗状态无关**（一场仗里道具不该挪位置）：
+ * - 火盆：两军外侧各一只，给全台唯一的暖色发光源（改前满图红蓝差 −33.9，无一处是暖的）；
+ * - 残柱：沿远端一排，柱顶抬到 y ≈ 2.1 高出原来的硬边，把"黑幕前的桌面"变成场地；
+ * - 碎石：在可见地面带上按哈希铺若干簇贴地碎石，补地面纹理（改前那是一片纯色）。
+ */
+
+/** 氛围道具类别（同时决定它是否参与投影、是否受低画质档裁剪） */
+export type StagePropKind = 'brazier' | 'monolith' | 'grit';
+
+/** 一件挂上舞台的氛围道具 */
+export interface StagePropItem {
+  /** 稳定键（`v-for` 用，绝不能用随机数或数组下标之外的可变值） */
+  key: string;
+  kind: StagePropKind;
+  /** `prop` 命名空间下的登记 id（渲染层用它 `resolveModel('prop', modelId)`） */
+  modelId: string;
+  position: [number, number, number];
+  rotationY: number;
+  /**
+   * 实例缩放（缺省 1）
+   *
+   * 只为**消重**而存在：第一轮六根残柱同尺寸同形，真机截图里读出来是一排复制粘贴的
+   * 墓碑栅栏。同一份配方靠 ±20% 的缩放错开，比再写两条配方便宜得多，也更符合"残柱
+   * 本来就有高有矮"。绝不用它去改观感水位（守卫钉在 0.75~1.3）。
+   */
+  scale: number;
+  /**
+   * 是否参与投影
+   *
+   * 只有火盆投影：它有 1.16 的身高，一道落在地台上的铁脚影子能把"摆在场上"这件事说实。
+   * 残柱与碎石一律不投影 —— 残柱在远端，投影会把阴影甩进两军的站位带；碎石是贴地件，
+   * 自己压自己脚下那圈像素，只会把刚补上的地面纹理糊成黑斑（与探索侧装饰层同一条理由）。
+   */
+  castShadow: boolean;
+}
+
+/** 火盆的横向位置（两军外侧）。取 4.3 而不是站位带外的 5+：真机可见地面横向只有 ±3.6，
+ *  但那是**画面下沿**（z = +2.5）的宽度；火盆摆在 z = −3.6，同一条视线在更远处摊得更开，
+ *  ±4.3 落在画面内且不与任何单位重叠。 */
+export const STAGE_BRAZIER_X = 4.3;
+/** 火盆的进深：略在单位身后，既不被两军整个挡住，又不至于挡在两军中间那条对峙线上 */
+export const STAGE_BRAZIER_Z = -3.6;
+/** 残柱排的进深（改前这里是纯背景，两个后场窗量到 13,13,22 / 覆盖率 0%） */
+export const STAGE_MONOLITH_Z = -6.3;
+/** 残柱的横向位置（左右对称但数值不对称，避免整排像复制粘贴） */
+export const STAGE_MONOLITH_XS: readonly number[] = [-8.6, -5.8, -3.0, 3.0, 5.9, 8.5];
+/** 碎石铺点网格的列数与行数（世界 X / Z），格距见下面两个常量 */
+export const STAGE_GRIT_COLS = 11;
+export const STAGE_GRIT_ROWS = 6;
+/** 碎石网格的起点与格距 */
+export const STAGE_GRIT_X0 = -8.4;
+export const STAGE_GRIT_Z0 = -5.6;
+export const STAGE_GRIT_DX = 1.55;
+export const STAGE_GRIT_DZ = 1.4;
+/** 碎石簇的数量上限（件数封顶：一簇 5 件，再多就是拿帧率换纹理） */
+export const MAX_STAGE_GRIT = 10;
+/** 碎石不得进入的进深带（|z| 小于该值就是两军脚下，碎石会从模型脚边戳出来） */
+export const STAGE_GRIT_LANE_ABS_Z = 1.2;
+/** 碎石与火盆 / 残柱的最小水平距离（免得碎石从道具身体里长出来） */
+export const STAGE_GRIT_MIN_CLEARANCE = 0.95;
+
+/**
+ * 碎石格子的确定性哈希（0~1）
+ *
+ * 必须确定性：`stageProps` 是 computed，站位一变就整表重算，用 `Math.random()` 会让
+ * 碎石每帧换位置（画面闪烁）。与探索侧 `decorCellHit` 同一条纪律，只是这里要的是
+ * **可排序的标量**（按哈希值取最小的 N 个格子），而不是一次性的布尔命中。
+ */
+export function stageCellHash01(i: number, j: number): number {
+  let h = (Math.imul(i | 0, 374761393) + Math.imul(j | 0, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h = (h ^ (h >>> 16)) >>> 0;
+  return h / 4294967296;
+}
+
+/**
+ * 摆出舞台氛围道具（纯函数，同参数必得同一份清单）
+ *
+ * @param gritCount 碎石簇数量（0 = 不铺；超过上限按上限截断）—— 由画质档决定，
+ *   低画质档传 0（铺点层最先砍，火盆与残柱是身份锚点，砍掉等于这批没做）
+ */
+export function planStageProps(gritCount: number = MAX_STAGE_GRIT): StagePropItem[] {
+  const items: StagePropItem[] = [];
+
+  for (const side of [-1, 1] as const) {
+    items.push({
+      key: `brazier-${side}`,
+      kind: 'brazier',
+      modelId: 'stage_brazier',
+      position: [side * STAGE_BRAZIER_X, 0, STAGE_BRAZIER_Z],
+      // 两只盆口稍稍朝向场地中心：完全同朝向时两只火盆像镜像复制
+      rotationY: side < 0 ? 0.32 : -0.28,
+      scale: 1,
+      castShadow: true,
+    });
+  }
+
+  STAGE_MONOLITH_XS.forEach((x, index) => {
+    // 进深按列做 ±0.42 的错落，一整排同进深的柱子会读成一面墙
+    const z = STAGE_MONOLITH_Z + (index % 3) * 0.42 - 0.42;
+    // 高度与朝向都按列错开：第一轮六根同尺寸同形，真机上是一排复制粘贴的墓碑
+    const h = stageCellHash01(index, 7);
+    items.push({
+      key: `monolith-${index}`,
+      kind: 'monolith',
+      modelId: 'stage_monolith',
+      position: [x, 0, z],
+      // 15° 一档而不是 45° 一档：45° 档里柱身的正面对称，转过去也看不出转了
+      rotationY: ((index * 7) % 24) * (Math.PI / 12),
+      scale: 0.78 + h * 0.42,
+      castShadow: false,
+    });
+  });
+
+  const wanted = Math.max(0, Math.min(MAX_STAGE_GRIT, Math.floor(Number.isFinite(gritCount) ? gritCount : 0)));
+  if (wanted > 0) {
+    const blockers: Array<[number, number]> = items.map(item => [item.position[0], item.position[2]]);
+    const cells: Array<{ i: number; j: number; h: number }> = [];
+    for (let j = 0; j < STAGE_GRIT_ROWS; j += 1) {
+      const z = STAGE_GRIT_Z0 + j * STAGE_GRIT_DZ;
+      if (Math.abs(z) < STAGE_GRIT_LANE_ABS_Z) continue;
+      for (let i = 0; i < STAGE_GRIT_COLS; i += 1) {
+        const x = STAGE_GRIT_X0 + i * STAGE_GRIT_DX;
+        if (Math.abs(x) < 0.45) continue; // 中线接缝上不放，放了就把那条线打断
+        if (blockers.some(([bx, bz]) => Math.abs(bx - x) < STAGE_GRIT_MIN_CLEARANCE && Math.abs(bz - z) < STAGE_GRIT_MIN_CLEARANCE)) continue;
+        cells.push({ i, j, h: stageCellHash01(i, j) });
+      }
+    }
+    // 按哈希升序取前 N 个：位置与散布都由哈希决定，重算永远得到同一批
+    cells.sort((a, b) => a.h - b.h);
+    for (const cell of cells.slice(0, wanted)) {
+      const x = STAGE_GRIT_X0 + cell.i * STAGE_GRIT_DX;
+      const z = STAGE_GRIT_Z0 + cell.j * STAGE_GRIT_DZ;
+      items.push({
+        key: `grit-${cell.i},${cell.j}`,
+        kind: 'grit',
+        modelId: 'stage_grit',
+        position: [x, 0, z],
+        rotationY: ((cell.i * 7 + cell.j * 13) % 8) * (Math.PI / 4),
+        scale: 0.8 + cell.h * 0.5,
+        castShadow: false,
+      });
+    }
+  }
+
+  return items;
+}

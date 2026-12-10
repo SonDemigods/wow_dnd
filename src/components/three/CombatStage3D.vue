@@ -26,11 +26,66 @@
       <TresHemisphereLight :args="[stageEnv.hemiSky, stageEnv.hemiGround, stageEnv.hemiIntensity]" />
       <TresFog attach="fog" :args="[stageEnv.fogColor, stageEnv.fogNear, stageEnv.fogFar]" />
 
-      <!-- 站位地台：一条横版对峙的地板，给两军一个共同的水平面 -->
-      <TresMesh :position="[0, -0.08, 0]">
-        <TresBoxGeometry :args="[26, 0.16, 14]" />
+      <!-- 站位地台：一条横版对峙的地板，给两军一个共同的水平面。
+           深度从 14 拉到 40、中心推到 z = −13：改前地台在 z = −7 就收尾，画面上沿因此是
+           一条"地板 vs 黑幕"的硬边（两个后场采样窗量到 13,13,22、覆盖率 0%），这正是
+           灯够亮之后观感变成"桌面上摆了两个玩具"的来源。拉到雾远端之外让远端自己融进
+           雾色，硬边消失，中段还顺带得到一条真实的雾梯度（近端均值 75 → 远端逐级压暗） -->
+      <TresMesh :position="[0, -0.08, -13]" :receive-shadow="preset.shadows">
+        <TresBoxGeometry :args="[26, 0.16, 40]" />
         <TresMeshStandardMaterial :color="stageEnv.groundColor" :roughness="0.92" :metalness="0.04" />
       </TresMesh>
+
+      <!-- 阵营地台：把"一整块均匀蓝灰"劈出两军各自的阵地。改前我方窗与敌方窗的读数
+           完全相同（74.2 / 74.3，红蓝差都是 −46.2），横版对峙这件事在画面里没有任何
+           对应物。分色走**色相**（暖砂岩 vs 冷板岩）而不是亮度 —— 方向光对水平台面的
+           照度左右本来就相同，拿亮度差去分两军等于只把一侧调亮。
+           顶面只抬到 y = 0.04：再高就把模型的脚埋掉，再低就与地台顶面共面 Z-fighting。
+
+           口径改过一次：第一轮是"左右各刷半个地板"（11.2 宽 × 14.4 深，中间一条贯通的
+           直线），真机截图里读出来是"地上刷了两块漆"，那条贯通边比色差本身更显眼。
+           改成两块各自独立的**对峙台**（7.0 × 9.0，压在各自站位带底下）之后，画面横向
+           的层次变成"地台 / 我方台 / 接缝 / 敌方台 / 地台"五段，硬边也只剩四条短的。 -->
+      <TresMesh :position="[-4.2, 0.025, -0.8]" :receive-shadow="preset.shadows">
+        <TresBoxGeometry :args="[7.0, 0.03, 9.0]" />
+        <TresMeshStandardMaterial :color="stageEnv.deckAllyColor" :roughness="0.9" :metalness="0.04" />
+      </TresMesh>
+      <!-- 敌方一侧给一点金属度：冷板岩带微微的镜面回应，与己方的哑光砂岩在材质语言上
+           也分开，不只是换个色号 -->
+      <TresMesh :position="[4.2, 0.025, -0.8]" :receive-shadow="preset.shadows">
+        <TresBoxGeometry :args="[7.0, 0.03, 9.0]" />
+        <TresMeshStandardMaterial :color="stageEnv.deckFoeColor" :roughness="0.72" :metalness="0.22" />
+      </TresMesh>
+
+      <!-- 中线接缝：两军之间那条对峙线在改前与两侧地台读数一模一样。一条微发光的黄铜条
+           给画面正中一个可聚焦的锚点，也把两块阵地缝成一个场地。强度取自
+           stageEnv.seamIntensity（ACES 线性段 0.45~1.6），模板里不写字面量。
+           宽度 0.11：第一轮写成 0.22，在 1340 宽的画布上摊成 30px 的宽带，配上奶黄色
+           直接读成"马路中心线"—— 接缝要的是嵌进石缝里的一条线，不是刷出来的标漆 -->
+      <TresMesh :position="[0, 0.035, -0.8]">
+        <TresBoxGeometry :args="[0.11, 0.05, 14.4]" />
+        <TresMeshStandardMaterial
+          :color="stageEnv.seamColor"
+          :emissive="stageEnv.seamColor"
+          :emissive-intensity="stageEnv.seamIntensity"
+          :roughness="0.45"
+          :metalness="0.6"
+        />
+      </TresMesh>
+
+      <!-- 身份层氛围道具（侧翼火盆 / 后场残柱 / 贴地碎石）：位置由 `planStageProps` 一次
+           算好、整场不动，与单位动画完全解耦 -->
+      <ProceduralModel
+        v-for="prop in stageProps"
+        :key="prop.key"
+        :entry="prop.entry"
+        :x="prop.position[0]"
+        :y="prop.position[1]"
+        :z="prop.position[2]"
+        :rotation-y="prop.rotationY"
+        :scale="prop.scale"
+        :cast-shadow="prop.castShadow"
+      />
 
       <ProceduralModel
         v-for="view in views"
@@ -139,7 +194,7 @@ const emit = defineEmits<{
   (e: 'select-enemy', enemyId: string): void;
 }>();
 
-const { preset, camera, views, hostRef, ready, compactLabels, onLoop, stageBanner, effectNodes } = useCombatStage3D({
+const { preset, camera, views, stageProps, hostRef, ready, compactLabels, onLoop, stageBanner, effectNodes } = useCombatStage3D({
   targetEnemyId: () => props.targetEnemyId,
   netSource: () => props.net,
 });

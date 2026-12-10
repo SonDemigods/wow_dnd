@@ -264,6 +264,30 @@ const DECOR_VISUALS: Record<string, { archetype: BodyArchetype; palette: ModelPa
   lava_vent: { archetype: 'lava_vent', palette: pal('#3a3340', '#57494e', '#8a4a2e', '#ff4a12') },
 };
 
+// ==================== 战斗舞台身份层 ====================
+
+/**
+ * 战斗舞台的氛围道具（与格子道具、主题装饰层都不相干，由 `planStageProps` 摆放）
+ *
+ * 同样登记在 `prop` 命名空间、同样**单独一张表**，理由与 `DECOR_VISUALS` 一致：
+ * `PROP_VISUALS` 的键就是格子类型，混进非格子键会把"格子 → 模型"那份契约说糊。
+ *
+ * 三条配方的调色板各管一件事，守卫按"原型 + 调色板两两不同"钉住：
+ * - 火盆给暖（`emissive` 必须是**深色饱和橙**，`#ff6a1e` 那一档在 ACES 下会渲成奶黄）；
+ * - 残柱走暖灰石色，必须比地台反照率亮一档 —— 它是背景剪影，压暗就与黑幕融为一体；
+ * - 碎石走中性石灰，但反照率必须比地台 `#3a3f52` 亮一档（守卫钉死），否则铺了等于没铺
+ *   （铺点是哈希决定的，看不见就没有第二条证据能发现它）。
+ */
+const STAGE_DECOR_VISUALS: Record<string, { archetype: BodyArchetype; palette: ModelPalette; scale?: number }> = {
+  stage_brazier: { archetype: 'stage_brazier', palette: pal('#3c3540', '#57494e', '#b8863c', '#e8480f') },
+  // 残柱第一轮给的是 #7b7266，真机上六根柱子亮成一片浅灰墓碑、把两军的剪影压了下去。
+  // 背景层的职责是让剪影读得开，不是自己抢画面，压暗一档仍高于地台即可
+  stage_monolith: { archetype: 'stage_monolith', palette: pal('#5f584c', '#4a443c', '#736a5d') },
+  // 碎石必须比地台反照率亮一档（守卫钉死），否则铺了等于没铺；第一轮给的冷蓝灰在暖砂岩
+  // 那半边上读成"谁扔了一把蓝色碎冰"，换成中性偏暖的石灰，两半边都贴得住
+  stage_grit: { archetype: 'stage_grit', palette: pal('#57504a', '#665e56', '#7a7268') },
+};
+
 // ==================== 装备槽位 ====================
 
 /** 稀有度 → 金属件颜色（档位视觉：common→legendary 逐级更亮） */
@@ -313,6 +337,7 @@ registerVisual('monster', BOSS_VISUALS);
 registerVisual('pet', PET_VISUALS);
 registerVisual('prop', PROP_VISUALS);
 registerVisual('prop', DECOR_VISUALS);
+registerVisual('prop', STAGE_DECOR_VISUALS);
 
 for (const [slot, visual] of Object.entries(EQUIP_VISUALS)) {
   put(defineEntry('equip', slot, visual.archetype, visual.palette));
