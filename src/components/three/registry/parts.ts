@@ -214,6 +214,25 @@ function ring(count: number, radius: number, shape: ModelPart['shape'], size: nu
   });
 }
 
+/**
+ * 熔岩件的**反照率**（不是发光色 —— 发光色走调色板的 emissive 槽）
+ *
+ * 真机截图连推两版才定下来，两条都得记下，否则一定会有人把它调回"看着更亮"的那一档：
+ *
+ *   1. **底色必须是暗色**。第一版发光件写 `color: 'emissive'`，底色也等于熔岩橙，而
+ *      `MeshStandardMaterial` 的最终出色是「漫反射 × 光强 + emissive」。火山档挂着五盏灯
+ *      （环境 2.2 + 主光 3.0 + 半球 1.2 + 冷补光 3.2 + 熔岩 6.5），漫反射那一项本身就已把橙
+ *      顶到接近饱和，再叠 emissive 就把绿、蓝通道一起推上去。
+ *   2. **强度不能靠堆**。渲染层走 ACES 电影级色调映射（TresJS 默认）× 曝光 1.45，它在亮部
+ *      是一条把三通道一起往白里压的曲线：`#ff6a1e` 在强度 1.6 时合成到 (237, 202, 102) ——
+ *      数值上"更亮"，观感上是**一摊奶黄**。同一份几何体把色换成更深的 `#ff4a12`、强度压到
+ *      1.15，合成约 (252, 155, 40)，反而又亮又饱和。
+ *
+ * 所以发光件的正确调法是"**底色压黑 + 发光色压深 + 强度留在线性段**"，不是把 intensity 调大。
+ * 上下限由 `styleConsistency` 守卫钉住（0.45 ~ 1.6），越界即失败。
+ */
+const SCORCHED_ROCK = '#2b0c04';
+
 /** 骨架原型规格 */
 export interface ArchetypeSpec {
   /** 部件工厂（按调色板展开部件树） */
@@ -682,6 +701,57 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
       part('icosahedron', { args: [0.52, 0], position: [0, 1.55, 0], scale: [1, 1.15, 1], color: 'body' }),
       part('icosahedron', { args: [0.34, 0], position: [0.34, 1.24, 0.1], color: 'body' }),
       part('icosahedron', { args: [0.3, 0], position: [-0.3, 1.34, -0.12], color: 'body' }),
+    ],
+  },
+  /**
+   * 熔岩口（火山主题的**主题装饰层**专用，不是格子道具）
+   *
+   * 为什么要有它：火山的"橙红从岩石里透出来"这件事，方向光做不出来。真机扫过
+   * `lavaIntensity` 0 → 8.5，画面上只是"暖砂岩 → 暖桃色砂岩"的连续变色，没有任何一处真的在亮 ——
+   * 平行光只能给反照率染色，给不出亮部。辉光必须由**自发光几何体**给，画面里得有一个
+   * 真在发光的物体，`lavaColor` 那盏低角度暖光只负责把它周围照亮。
+   *
+   * 与营火（`campfire`）的区分是**朝向**：营火是竖起来的火苗锥（顶到 0.74），
+   * 这里是全部压在 y ≤ 0.16 的横向熔岩池与放射裂缝 —— 读出来是"地面裂开、下面有浆"，
+   * 不是"地上着了堆柴"。标称高度刻意压在 0.3 以下，玩家不会误读成障碍格。
+   *
+   * 第一版被真机截图推翻的坑：裂缝埋在玄武岩地壳**底下** —— 压扁多面体的顶面在 y ≈ 0.10，
+   * 而裂缝中心只有 y ≈ 0.07，整条发光缝被盖得严严实实，画面上只剩几块黑斑，
+   * 七个的净贡献是满图亮度 +0.19、彩度 +0.26，属于"配了等于没配"那一类。现在的口径：
+   * 地壳只做**底托**（顶面 y = 0.04），所有发光件一律抬到它之上，熔岩池单独占住格子中心。
+   */
+  lava_vent: {
+    height: 0.25,
+    build: () => [
+      // 底托：一整块压扁的玄武板，让熔岩"从岩石里"冒出来而不是浮在地面上。
+      // 顶面压在 y = 0.04 且低于所有发光件 —— 高于它们就等于把发光件埋了。
+      part('box', { args: [0.92, 0.05, 0.86], position: [0, 0.015, 0], color: 'body', roughness: 0.95 }),
+      // 熔岩池：格子里最亮的一块，也是"这一片底下有浆"的唯一判据。
+      // 底色给烧焦的近黑而不是熔岩橙 —— 理由见 `SCORCHED_ROCK`。
+      // 形状用压扁的多面体而不是圆柱：正圆筒在俯角下是个干净椭圆，读出来是"地上扣了个橙盘子"；
+      // 多面体的轮廓本来就不规则，才读得出"地壳破开个洞、浆从洞里冒出来"。
+      part('icosahedron', { args: [0.32, 0], position: [-0.04, 0.06, 0.02], scale: [1.12, 0.22, 0.9], color: SCORCHED_ROCK, emissiveIntensity: 1.15, roughness: 0.35 }),
+      // 外圈岩壳：五块压扁碎岩围住池子，读得出"池子是地壳里破出来的洞"
+      ...[0, 1, 2, 3, 4].map(i => {
+        const a = (i / 5) * Math.PI * 2 + 0.5;
+        return part('icosahedron', {
+          args: [0.13, 0],
+          position: [Math.cos(a) * 0.4 - 0.04, 0.05, Math.sin(a) * 0.38 + 0.02],
+          scale: [1.15, 0.55, 0.95],
+          color: 'secondary',
+          roughness: 0.95,
+        });
+      }),
+      // 三条放射裂缝：从池子往外爬、长短不一，全部躺在底托之上
+      part('box', { args: [0.34, 0.05, 0.14], position: [0.34, 0.062, -0.05], rotation: [0, 0.12, 0], color: SCORCHED_ROCK, emissiveIntensity: 0.8, roughness: 0.45 }),
+      part('box', { args: [0.28, 0.046, 0.115], position: [-0.06, 0.058, 0.36], rotation: [0, 1.3, 0], color: SCORCHED_ROCK, emissiveIntensity: 0.75, roughness: 0.45 }),
+      part('box', { args: [0.24, 0.042, 0.1], position: [-0.33, 0.054, -0.24], rotation: [0, 0.75, 0], color: SCORCHED_ROCK, emissiveIntensity: 0.65, roughness: 0.5 }),
+      // 喷气口：矮岩台 + 口内熔浆，"口"是这件道具区别于"一摊岩浆"的判别件
+      part('cylinder', { args: [0.13, 0.17, 0.13, 8], position: [0.28, 0.085, 0.29], color: 'secondary', roughness: 0.9 }),
+      part('cylinder', { args: [0.085, 0.105, 0.05, 8], position: [0.28, 0.155, 0.29], color: SCORCHED_ROCK, emissiveIntensity: 1.3, roughness: 0.35 }),
+      // 熔岩泡：池面上两粒最亮的浆泡，说清"底下是液体"而不是"嵌了块橙色塑料"
+      part('sphere', { args: [0.045, 8, 6], position: [-0.1, 0.145, 0.06], color: SCORCHED_ROCK, emissiveIntensity: 1.5, roughness: 0.3 }),
+      part('sphere', { args: [0.032, 6, 6], position: [0.02, 0.138, -0.04], color: SCORCHED_ROCK, emissiveIntensity: 1.5, roughness: 0.3 }),
     ],
   },
   // ==================== 装备挂件 ====================

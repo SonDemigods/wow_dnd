@@ -6,7 +6,8 @@
  *   2. 让后续每提升一批配方就能上调一次下限，退化会被立刻抓住。
  *
  *   口径说明：
- *   - 只覆盖**探索场景里真正会渲染出来的八个格子道具**（`resolveCellProp` 的可达集）。
+ *   - 只覆盖**探索场景里真正会渲染出来的八个格子道具**（`resolveCellProp` 的可达集）
+ *     与主题装饰层的贴地氛围道具（`resolveModel('prop', decorProp)`，目前只有火山的熔岩口）。
  *     `wall` / `rock` 两条配方虽然登记在表里，但墙体实际由 `sceneObjects` 的 InstancedMesh
  *     + `createWallGeometry()` 的单个盒子几何画出、`rock` 只挂在 `invisible` 的 `empty` 上，
  *     两者都不进画面 —— 给不可见的配方定水位是给自己做假成绩，故排除。
@@ -18,7 +19,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { resolveCellProp } from '@/components/three/registry/ModelRegistry';
+import { resolveCellProp, resolveModel } from '@/components/three/registry/ModelRegistry';
 import type { ModelEntry, ModelPart } from '@/components/three/registry/model-types';
 
 /** 探索场景里真正会渲染的格子（`empty` 登记为不渲染，故排除） */
@@ -147,5 +148,34 @@ describe('探索场景道具的风格水位（防止配方被改回"积木块"�
     const board = prop('board').recipe.palette;
     expect(JSON.stringify(shop)).not.toBe(JSON.stringify(board));
     expect(shop.emissive, '商店招牌需要自发光锚点').toBeTruthy();
+  });
+
+  it('熔岩口必须与营火严格分开（横向裂缝 vs 竖向火苗），且不得省成一块发光板', () => {
+    const vent = profile(resolveModel('prop', 'lava_vent').entry.recipe.parts);
+    const fire = profile(prop('rest').recipe.parts);
+    // 语义撞车的判据：两者都是"地上的一团橙红"，只有朝向能把它们分开
+    expect(resolveModel('prop', 'lava_vent').entry.recipe.archetype).not.toBe(prop('rest').recipe.archetype);
+    const ventUp = vent.all.filter(p => (p.position?.[1] ?? 0) > 0.2);
+    expect(ventUp.length, '熔岩口里出现了立起来的件，会与营火的火苗混淆').toBe(0);
+    const fireUp = fire.all.filter(p => (p.position?.[1] ?? 0) > 0.4);
+    expect(fireUp.length, '营火的火苗被压平了，两者反而分不开').toBeGreaterThanOrEqual(1);
+    // 水位与可见道具同一档：三条裂缝 + 喷气口 + 碎岩 + 浆泡，缺一样就退化成"地上贴了块发光板"
+    expect(vent.parts, `熔岩口只有 ${vent.parts} 件`).toBeGreaterThanOrEqual(12);
+    expect(vent.shapes, `熔岩口只有 ${vent.shapes} 种基元`).toBeGreaterThanOrEqual(4);
+    expect(vent.emissive, `熔岩口发光件 ${vent.emissive} 个，撑不起"从岩石里透出来"`).toBeGreaterThanOrEqual(4);
+    // 发光件必须全部**高于底托**：第一版把裂缝埋在压扁多面体的顶面之下，真机上只剩几块黑斑
+    const crustTop = Math.max(...vent.all.filter(p => p.shape === 'box' && (p.args?.[2] ?? 1) > 0.8).map(p => (p.position?.[1] ?? 0) + (p.args?.[1] ?? 0) / 2));
+    const glow = vent.all.filter(p => (p.emissiveIntensity ?? 0) > 0);
+    for (const p of glow) {
+      expect(p.position?.[1] ?? 0, `发光件没抬到底托顶面 ${crustTop} 之上，会被埋掉`).toBeGreaterThan(crustTop);
+      // 发光件的底色必须是暗色：底色再写成发光色，五盏强灯的漫反射项会把橙洗成奶黄（真机截图推翻过）
+      expect(p.color, '发光件的底色写成了发光色 —— 强灯下会渲成一摊奶黄而不是岩浆').not.toBe('emissive');
+      // 强度留在 ACES 的线性段：≥1.6 实测合成到 (237,202,102) 奶黄；≤0.45 在满图里根本看不见
+      const ei = p.emissiveIntensity ?? 0;
+      expect(ei, `发光件强度 ${ei} 过高 —— ACES 亮部会把三通道一起压进白，橙会变成奶黄`).toBeLessThanOrEqual(1.6);
+      expect(ei, `发光件强度 ${ei} 过低 —— 与不铺分不出来，属于空转旋钮`).toBeGreaterThanOrEqual(0.45);
+    }
+    // 一张图上的空格能铺到十几个，件数同样要封顶（与怪物 / 宝箱同一帧率纪律）
+    expect(vent.parts, '熔岩口实例数大，件数封顶').toBeLessThanOrEqual(16);
   });
 });

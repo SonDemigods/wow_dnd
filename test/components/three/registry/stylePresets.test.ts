@@ -14,12 +14,15 @@ import {
   SCENE_FOG_FAR,
   SCENE_FOG_NEAR,
   SCENE_LAVA_DIRECTION,
+  decorCellHit,
   normalizeQuality,
   qualityPreset,
   resolveEnvironment,
   resolveEnvironmentByArea,
   type SceneEnvironment,
 } from '@/components/three/registry/stylePresets';
+import { resolveModel } from '@/components/three/registry/ModelRegistry';
+import type { ModelPart } from '@/components/three/registry/model-types';
 import { AREA_THEME_MAP, DEFAULT_AREA_THEME } from '@/config/exploration';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -56,6 +59,11 @@ function allThemeEnvironments(): SceneEnvironment[] {
     if (!byTheme.has(env.theme)) byTheme.set(env.theme, env);
   }
   return [...byTheme.values()];
+}
+
+/** 展开配方部件树（只数顶层等于没数） */
+function flattenParts(parts: ModelPart[]): ModelPart[] {
+  return parts.flatMap(p => [p, ...(p.children ? flattenParts(p.children) : [])]);
 }
 
 /** 总光量（粗略的环境照度指标，用来比较主题之间的明暗次序） */
@@ -380,5 +388,106 @@ describe('环境字段消费闭环（防死配置）', () => {
     // 三类材质都要吃到，漏一个就是"地面亮了墙还是黑的"
     const gains = statics.match(/new THREE\.Color\(input\.(?:surfaceColor|fogTileColor|wallColor)\)\.multiplyScalar\(gain\)/g) ?? [];
     expect(gains).toHaveLength(3);
+  });
+});
+
+/**
+ * 主题装饰层（2026-12-10 火山身份批次）
+ *
+ * 直接教训：`lavaIntensity` 从 0 扫到 8.5，画面只是"暖砂岩 → 暖桃色砂岩"的连续变色，
+ * **没有任何一处真的在发亮** —— 平行光只能给反照率染色，给不出亮部。所以
+ * "橙红从岩石里透出来"这件事必须由**自发光几何体**承担，灯只负责把它周围照亮。
+ *
+ * 下面几条沿用 `fillIntensity` / `lavaIntensity` 那套纪律：默认关死、白名单开放、
+ * 开了就必须看得出来、接上去的东西真的能发光。
+ */
+describe('主题装饰层（贴地自发光氛围道具）', () => {
+  const ENVS = allThemeEnvironments();
+  const COMPOSABLE_SRC = codeOnly(readFileSync(join(THREE_SRC, 'composables/useExplorationScene3D.ts'), 'utf8'));
+
+  it('只有火山主题铺装饰，其余主题一律为空（不许它变成第二个万能旋钮）', () => {
+    const themed = ENVS.filter(e => e.decorProp).map(e => e.theme).sort();
+    expect(themed).toEqual(['volcanic']);
+    for (const env of ENVS) {
+      expect(env.decorDensity, `${env.theme} 密度下界`).toBeGreaterThanOrEqual(0);
+      expect(env.decorDensity, `${env.theme} 密度上界`).toBeLessThanOrEqual(1);
+      // 没配道具却给密度 = 配了个永远不生效的数字
+      if (!env.decorProp) expect(env.decorDensity, `${env.theme} 没有装饰道具，密度必须是 0`).toBe(0);
+    }
+  });
+
+  it('装饰道具必须已登记、调色板必须有 emissive 槽、且贴地到不会被误读成可交互道具', () => {
+    const ids = [...new Set(ENVS.filter(e => e.decorProp).map(e => e.decorProp))];
+    expect(ids.length, '装饰层一个主题都没开，下面几条会对空集合成立').toBeGreaterThanOrEqual(1);
+    for (const id of ids) {
+      const { entry, usedFallback } = resolveModel('prop', id);
+      expect(usedFallback, `装饰道具 ${id} 未登记 —— 会在整片空格上铺灰阶占位体`).toBe(false);
+      expect(entry.recipe.palette.emissive, `装饰道具 ${id} 调色板没有 emissive 槽：配方写了 emissiveIntensity 也渲不出光`).toBeTruthy();
+      expect(entry.recipe.height, `装饰道具 ${id} 立得太高，玩家会误读成"这一格有东西"`).toBeLessThanOrEqual(0.35);
+      const emissive = flattenParts(entry.recipe.parts).filter(p => (p.emissiveIntensity ?? 0) > 0);
+      expect(emissive.length, `装饰道具 ${id} 只有 ${emissive.length} 个发光件，撑不起"从岩石里透出来"`).toBeGreaterThanOrEqual(4);
+      // 发光件必须全部贴地：抬起来的发光件就是第二个营火，语义直接撞车
+      for (const p of emissive) {
+        expect(p.position?.[1] ?? 0, `装饰道具 ${id} 的发光件离地过高，营火才是竖起来的，岩浆口必须趴着`).toBeLessThanOrEqual(0.2);
+      }
+      for (const env of ENVS) {
+        if (env.decorProp === id) {
+          expect(env.decorDensity, `${env.theme} 装饰密度过低，铺了等于没铺`).toBeGreaterThanOrEqual(0.25);
+        }
+      }
+    }
+  });
+
+  it('装饰层确实接进了装配层与模板（清单打了标记、装饰件不参与投影）', () => {
+    expect(COMPOSABLE_SRC).toMatch(/decorCellHit\(/);
+    expect(COMPOSABLE_SRC).toMatch(/decor:\s*true/);
+    // 贴地的发光薄片若参与投影，会在自己脚下甩一道黑影 —— 与"在发光"直接矛盾
+    const sceneVue = codeOnly(readFileSync(join(THREE_SRC, 'ExplorationScene3D.vue'), 'utf8'));
+    expect(sceneVue).toMatch(/:cast-shadow="preset\.shadows && !item\.decor"/);
+  });
+
+  it('decorCellHit 是确定性的（computed 重算不许把岩浆口挪位置）', () => {
+    for (let y = 0; y < 12; y++) {
+      for (let x = 0; x < 12; x++) {
+        expect(decorCellHit(x, y, 0.3)).toBe(decorCellHit(x, y, 0.3));
+      }
+    }
+    expect(decorCellHit(3, 7, 0)).toBe(false);
+    expect(decorCellHit(3, 7, 1)).toBe(true);
+  });
+
+  it('密度真的是铺设比例：0 不铺、1 全铺、中间档随密度上升且铺得散', () => {
+    const hitRate = (density: number): number => {
+      let hit = 0;
+      for (let y = 0; y < 20; y++) {
+        for (let x = 0; x < 20; x++) {
+          if (decorCellHit(x, y, density)) hit++;
+        }
+      }
+      return hit / 400;
+    };
+    expect(hitRate(0)).toBe(0);
+    expect(hitRate(1)).toBe(1);
+    const sparse = hitRate(0.15);
+    const actual = hitRate(0.3);
+    expect(sparse, '密度 0.15 却一个都不铺 —— 又是一个空转旋钮').toBeGreaterThan(0);
+    expect(actual, '密度加倍命中率没动 —— 哈希退化').toBeGreaterThan(sparse);
+    expect(actual).toBeGreaterThanOrEqual(0.18);
+    expect(actual).toBeLessThanOrEqual(0.45);
+    // 四个象限都要铺到，全挤在一小块说明哈希没散开
+    let quadrants = 0;
+    for (const [cx, cy] of [[0, 0], [10, 0], [0, 10], [10, 10]] as const) {
+      let any = false;
+      for (let y = cy; y < cy + 10 && !any; y++) {
+        for (let x = cx; x < cx + 10; x++) {
+          if (decorCellHit(x, y, 0.3)) {
+            any = true;
+            break;
+          }
+        }
+      }
+      if (any) quadrants++;
+    }
+    expect(quadrants, '岩浆口全挤在一小块，哈希退化').toBe(4);
   });
 });

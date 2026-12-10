@@ -91,6 +91,27 @@ export interface SceneEnvironment {
    * `AreaTheme`，这里只有一个标量增益，且由守卫钉住不得小于 1（不许反向压暗）。
    */
   tileAlbedoGain: number;
+  /**
+   * 主题装饰道具 id（`prop` 命名空间，**空串 = 不铺装饰**）
+   *
+   * 为什么非要有实体道具：火山的"橙红从岩石里透出来"用灯做不出来。真机把
+   * `lavaIntensity` 从 0 扫到 8.5，画面只是"暖砂岩 → 暖桃色砂岩"的连续变色，没有一处真的在亮 ——
+   * 平行光只能给反照率染色，给不出亮部。辉光必须由**自发光几何体**承担，画面里得有一个
+   * 真在发光的物体，`lavaColor` 那盏低角度暖光只负责把它周围照亮。
+   *
+   * 为什么铺在空格上：`cellType === 'empty'` 的格子在画面里是一整片没有任何特征的暗地面
+   * （真机量过：满图只有约四分之一是内容），它是"画面平、空"的主要来源。按主题在这些格子上
+   * 铺低矮的贴地熔岩口，同时补上主题身份与内容密度，且不碰任何玩法语义 —— 装饰层不可交互。
+   */
+  decorProp: string;
+  /**
+   * 装饰道具落在空格上的概率（0~1，**默认 0 等于不铺**）
+   *
+   * 与 `fillIntensity` / `lavaIntensity` 同一套纪律：默认关死，只开放给真机取证过的主题，
+   * 由守卫钉死白名单；开了就必须过"看得出来"的下限，否则又是一个空转旋钮。
+   * 铺设位置由 `decorCellHit` 的格子哈希决定 —— 同一张地图上位置稳定，不随每次重算抖动。
+   */
+  decorDensity: number;
   /** 暗角强度 0~1（驱动覆盖层渐变，来自 AreaTheme.vignette） */
   vignette: number;
 }
@@ -120,7 +141,7 @@ const THEME_ENVIRONMENT_EXTRA: Record<string, Partial<SceneEnvironment>> = {
   corrupt: { background: '#140f1c', ambientColor: '#8a6aa8', ambientIntensity: 2.1, directionalColor: '#c8a0ff', directionalIntensity: 3.7, hemisphereIntensity: 1.0, toneMappingExposure: 1.6, fogTileColor: '#1a1424', tileAlbedoGain: 1.6 },
   plains: { background: '#1c2416', ambientColor: '#b8c890', ambientIntensity: 1.5, directionalColor: '#fff6d8', directionalIntensity: 2.65, hemisphereIntensity: 0.75, toneMappingExposure: 1.5, fogTileColor: '#222a1c' },
   jungle: { background: '#0d1f12', ambientColor: '#6ab07a', ambientIntensity: 1.25, directionalColor: '#e8ffd0', directionalIntensity: 2.15, hemisphereIntensity: 0.6, toneMappingExposure: 1.5, fogTileColor: '#132a18' },
-  volcanic: { background: '#1e0d0a', ambientColor: '#c8a48f', ambientIntensity: 2.2, directionalColor: '#ffe0c0', directionalIntensity: 3.0, hemisphereIntensity: 1.2, toneMappingExposure: 1.45, fogTileColor: '#2a1611', tileAlbedoGain: 1.2, fillColor: '#4a7fe0', fillIntensity: 3.2, lavaColor: '#ff5a1e', lavaIntensity: 6.5 },
+  volcanic: { background: '#1e0d0a', ambientColor: '#c8a48f', ambientIntensity: 2.2, directionalColor: '#ffe0c0', directionalIntensity: 3.0, hemisphereIntensity: 1.2, toneMappingExposure: 1.45, fogTileColor: '#2a1611', tileAlbedoGain: 1.2, fillColor: '#4a7fe0', fillIntensity: 3.2, lavaColor: '#ff5a1e', lavaIntensity: 6.5, decorProp: 'lava_vent', decorDensity: 0.55 },
   frozen: { background: '#141c26', ambientColor: '#a8c8e0', ambientIntensity: 1.55, directionalColor: '#e8f4ff', directionalIntensity: 2.4, hemisphereIntensity: 0.8, toneMappingExposure: 1.4, fogTileColor: '#1e2833' },
   hive: { background: '#1c1710', ambientColor: '#c8a86a', ambientIntensity: 2.2, directionalColor: '#ffd89a', directionalIntensity: 3.9, hemisphereIntensity: 1.0, toneMappingExposure: 1.6, fogTileColor: '#241d14' },
   generic: { background: '#12121c', ambientColor: '#9a9ab0', ambientIntensity: 1.5, directionalColor: '#f2f2ff', directionalIntensity: 2.76, hemisphereIntensity: 0.72, toneMappingExposure: 1.5, fogTileColor: '#1a1a26' },
@@ -178,8 +199,29 @@ export function resolveEnvironment(theme: AreaTheme): SceneEnvironment {
     wallColor: theme.wallTone,
     fogTileColor: extra.fogTileColor ?? '#1a1a26',
     tileAlbedoGain: Math.max(1, extra.tileAlbedoGain ?? 1),
+    decorProp: extra.decorProp ?? '',
+    decorDensity: Math.min(1, Math.max(0, extra.decorDensity ?? 0)),
     vignette: theme.vignette,
   };
+}
+
+/**
+ * 某个格子是否落中主题装饰道具（纯函数，同坐标必得同结果）
+ *
+ * 必须是**确定性**的：`propItems` 是个 computed，格子状态一变就整表重算。若用
+ * `Math.random()`，每次重算都会把岩浆口挪一遍位置，画面会闪；用格子坐标做哈希，
+ * 则同一张地图上位置恒定，换区域才换一批。
+ *
+ * 只用 (x, y) 而不用地图种子：装饰是地面纹理的一部分，玩家在同一区域里来回走、
+ * 反复揭示同一格时不该看到它凭空出现或消失。
+ */
+export function decorCellHit(x: number, y: number, density: number): boolean {
+  if (density <= 0) return false;
+  if (density >= 1) return true;
+  let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h = (h ^ (h >>> 16)) >>> 0;
+  return h / 4294967296 < density;
 }
 
 /** 按区域 id 解析场景环境（未配置区域回退默认主题，与 2D 侧同口径） */

@@ -111,6 +111,8 @@ export type BodyArchetype =
   | 'pillar'
   | 'rock'
   | 'tree'
+  /** 主题装饰层专用：贴地自发光熔岩口（非格子道具，由 SceneEnvironment.decorProp 按主题铺） */
+  | 'lava_vent'
   // —— 装备挂件 ——
   | 'weapon'
   | 'shield'

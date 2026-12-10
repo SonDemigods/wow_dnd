@@ -239,6 +239,27 @@ const PROP_VISUALS: Record<string, { archetype: BodyArchetype; palette: ModelPal
   wall: { archetype: 'wall', palette: pal('#6a6258', '#3a3630', '#8a8278') },
 };
 
+// ==================== 主题装饰层 ====================
+
+/**
+ * 主题装饰道具（不是格子道具 —— 它们不对应任何 `CellType`、不可交互、纯氛围）
+ *
+ * 与格子道具同登记在 `prop` 命名空间下，由 `SceneEnvironment.decorProp` 按主题引用、
+ * 场景层按 `decorDensity` 铺在**已揭示的空格**上。之所以要单独一张表而不是塞进
+ * `PROP_VISUALS`：那张表的键就是格子类型，混进非格子键会让"格子 → 模型"这份契约变得
+ * 说不清（校验闸正是按格子类型派生期望集的）。
+ *
+ * `emissive` 槽在这里是**硬性**的：`buildProceduralModel` 只在调色板有 `emissive` 时才给
+ * 材质发自发光色，配方写了 `emissiveIntensity` 而调色板没这一槽，渲出来就是不发光的灰块
+ * （陷阱格踩过这个坑）。守卫钉死这一条。
+ */
+const DECOR_VISUALS: Record<string, { archetype: BodyArchetype; palette: ModelPalette; scale?: number }> = {
+  // 玄武岩走冷灰偏亮一档（必须比火山地面反照率更亮，否则整块岩石会糊成黑斑看不见）。
+  // 熔岩刻意取**深橙而不是亮橙**：ACES 在亮部会把三通道一起往白里压，亮橙配高强度会渲成奶黄
+  // （实测 #ff6a1e@1.6 → 237,202,102；#ff4a12@1.15 → 252,155,40），红色仍由发光体给，不由岩石给
+  lava_vent: { archetype: 'lava_vent', palette: pal('#3a3340', '#57494e', '#8a4a2e', '#ff4a12') },
+};
+
 // ==================== 装备槽位 ====================
 
 /** 稀有度 → 金属件颜色（档位视觉：common→legendary 逐级更亮） */
@@ -287,6 +308,7 @@ registerVisual('monster', MOB_VISUALS);
 registerVisual('monster', BOSS_VISUALS);
 registerVisual('pet', PET_VISUALS);
 registerVisual('prop', PROP_VISUALS);
+registerVisual('prop', DECOR_VISUALS);
 
 for (const [slot, visual] of Object.entries(EQUIP_VISUALS)) {
   put(defineEntry('equip', slot, visual.archetype, visual.palette));

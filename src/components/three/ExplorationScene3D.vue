@@ -39,7 +39,7 @@
       <primitive v-if="statics" :object="statics.wallRight" />
       <primitive v-if="statics" :object="statics.wallBottom" />
 
-      <!-- 已揭示格子的道具体（宝箱 / 篝火 / 陷阱 / 封印门…） -->
+      <!-- 已揭示格子的道具体（宝箱 / 篝火 / 陷阱 / 封印门…）与主题装饰层（火山的贴地岩浆口） -->
       <ProceduralModel
         v-for="item in propItems"
         :key="item.key"
@@ -47,7 +47,7 @@
         :x="item.x"
         :z="item.z"
         :rotation-y="item.rotationY"
-        :cast-shadow="preset.shadows"
+        :cast-shadow="preset.shadows && !item.decor"
       />
 
       <!-- 玩家棋子 -->

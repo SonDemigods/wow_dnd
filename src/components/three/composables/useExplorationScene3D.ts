@@ -18,7 +18,7 @@ import { useCharacterStore } from '@/modules/character';
 import { useGameStore } from '@/modules/game';
 import { useExplorationMove } from '@/composables/useExplorationMove';
 import { useExplorationSession } from '@/composables/useExplorationSession';
-import { resolveEnvironmentByArea, qualityPreset, type QualityPreset, type SceneEnvironment } from '../registry/stylePresets';
+import { resolveEnvironmentByArea, qualityPreset, decorCellHit, type QualityPreset, type SceneEnvironment } from '../registry/stylePresets';
 import { resolveCharacterModel, resolveModel } from '../registry/ModelRegistry';
 import { buildInstanceFields, planScene, screenToNdc, tileAtInstanceId, gridToWorld, type ScenePlan, type TilePlan } from './useExplorationScene';
 import { createSceneStatics, disposeSceneStatics, pickInstanceId, type SceneStaticObjects } from '../primitives/sceneObjects';
@@ -34,6 +34,8 @@ export interface ScenePropItem {
   x: number;
   z: number;
   rotationY: number;
+  /** 主题装饰层道具（贴地氛围件）：不参与投影，否则发光裂缝会在自己脚下甩一道黑影 */
+  decor?: boolean;
 }
 
 /** 装配结果（模板直接消费） */
@@ -170,6 +172,30 @@ export function useExplorationScene3D(): ExplorationScene3DHandle {
         z: wz,
         rotationY: ((tile.x * 7 + tile.y * 13) % 8) * (Math.PI / 4),
       });
+    }
+    // 主题装饰层：已揭示的空格上按主题铺贴地氛围道具（岩浆口等）。空格原本在画面里是
+    // 一整片无特征的暗地面，是"画面平"的主要来源；装饰不可交互，不改变任何格子语义。
+    const decorId = env.value.decorProp;
+    if (decorId) {
+      const decor = resolveModel('prop', decorId);
+      const player = explorationStore.playerPosition;
+      for (const tile of plan.value.tiles) {
+        if (tile.visibility !== 'explored' || tile.cellType !== 'empty') continue;
+        if (tile.sealedBoss) continue;
+        // 玩家脚下不铺：贴地的发光裂缝压在棋子底下会被棋子整个遮住，只剩半截难看
+        if (tile.x === player.x && tile.y === player.y) continue;
+        if (!decorCellHit(tile.x, tile.y, env.value.decorDensity)) continue;
+        const [wx, wz] = gridToWorld(tile.x, tile.y);
+        items.push({
+          key: `d${tile.x},${tile.y}`,
+          entry: decor.entry,
+          x: wx,
+          z: wz,
+          // 取与格子道具不同的系数，免得整片岩浆口朝向一致像铺了地砖
+          rotationY: ((tile.x * 5 + tile.y * 11) % 8) * (Math.PI / 4),
+          decor: true,
+        });
+      }
     }
     return items;
   });
