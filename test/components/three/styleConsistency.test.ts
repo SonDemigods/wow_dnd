@@ -21,10 +21,13 @@
  *     这一层的职责与生物不同，判据也换成对应的三件事：火盆要"在发光且是器具"（盆 + 朝上的火苗 +
  *     底色压黑的发光件）、残柱要"只做剪影"（零发光、要歪、要够高）、碎石要"贴地且不抢戏"
  *     （全部 y ≤ 0.12、零发光零金属、比地台亮一档且不偏冷）。
- *   - 第四个 describe 是**发光件的渲色纪律**，同时覆盖上述三组里真正会发光的道具：三件事一起卡 ——
+ *   - 第四个 describe 是**发光件的渲色纪律**，同时覆盖上述三组里真正会发光的道具：四件事一起卡 ——
  *     调色板 `emissive` 槽**双向**（彩度 ≥70 且通道均值 ≤130）、发光件**底色**必须是字面量近黑
- *     （均值 ≤40，不许复用任何槽位）、强度留在 ACES 线性段 0.45~1.6；再加一条"写了
- *     `emissiveIntensity` 则调色板必须有 `emissive` 槽"（缺槽时材质层落到 #000000，配了等于没配）。
+ *     （均值 ≤40，不许复用任何槽位）、强度留在 ACES 线性段 0.45~1.6、发光件经材质层后的**粗度**
+ *     不得低于 `EMISSIVE_MIN_ROUGHNESS`（自发光件上的镜面高光只把发光色洗白，见该条注释的消融证据）；
+ *     再加一条"写了 `emissiveIntensity` 则调色板必须有 `emissive` 槽"（缺槽时材质层落到 #000000，配了等于没配）。
+ *     粗度那条断言打在 `buildMaterial` 的产出上而非配方上 —— 配方里合法地存在低粗度结构件，
+ *     且真机被推翻的正是配方给熔岩口发光件写的 0.30~0.50。
  *     角色与怪物的发光眼不在范围内：那批症状是"不发光"而非"渲成粉白"，见下方 `GLOW_PROPS` 注释。
  *   - 水位线取的是**当前最弱配方的实测值**（本轮为 6 件 / 3 基元，由 crystal 与 chest / signpost 拉底），
  *     不是理想值。上一批的水位是 4 件 / 2 基元，每改一批就上调一次。
@@ -37,7 +40,7 @@ import { describe, expect, it } from 'vitest';
 import { listModelEntries, resolveCellProp, resolveEnemyModel, resolveModel } from '@/components/three/registry/ModelRegistry';
 import { COMBAT_STAGE_ENV } from '@/components/three/registry/stylePresets';
 import { planStageProps } from '@/components/three/composables/useCombatStage';
-import { resolvePartColor } from '@/components/three/primitives/buildProceduralModel';
+import { EMISSIVE_MIN_ROUGHNESS, buildMaterial, resolvePartColor } from '@/components/three/primitives/buildProceduralModel';
 import { LOCATIONS } from '@/data/config_locations';
 import type { ModelEntry, ModelPart } from '@/components/three/registry/model-types';
 
@@ -624,5 +627,60 @@ describe('发光件的渲色纪律（真机"粉白灯泡"坑：底色压黑 + �
       expect(dup, `${label} 与 ${dup ?? '自身'} 共用发光色 ${em} —— 同屏两团同色发光读不出语义差别`).toBeUndefined();
       seen.set(em, label);
     }
+  });
+
+  /**
+   * 发光件的**镜面高光**纪律（第九批真机取证）
+   *
+   * 断言必须打在 `buildMaterial` 的**产出**上，不能打在配方上：配方里确实有发光件写着低粗度
+   * （第七批给熔岩口写的 0.30~0.50，想做"岩浆湿亮感"），那正是被真机推翻的写法，
+   * 由材质层统一钳住。若哪天有人把 `buildMaterial` 里的钳制删掉，本条会立刻红 ——
+   * 这才是守卫，而不是把配方里的数字再抄一遍。
+   *
+   * 实测依据（神龛灯火 tight crop，逐项消融后还原）：冷补光 `#4a7fe0 @ 3.2` 在粗度 0.75 的宽
+   * GGX 瓣上糊出一枚发白三角面，7.91% 的高亮像素蓝通道 ≥95（同件其余面 72）；关掉那盏灯或
+   * 把粗度提到 0.85，同一扇窗 7.91% → 0.01%，而平均亮度只从 191.7 掉到 191.1（不是压暗换彩度）。
+   * `envMapIntensity` 1→0 与其余四盏灯逐项消融**一字不动** —— 探索场景 `scene.environment`
+   * 实测为 null，来源只有直接高光，不是环境贴图。
+   */
+  it('发光件经材质层后粗度不得低于下限（自发光件不吃镜面高光，否则被冷补光洗成粉白）', () => {
+    // 水位线写死在测试里，**不引用** EMISSIVE_MIN_ROUGHNESS：守卫要是拿被守卫的那个常量当尺子，
+    // 把 0.9 改成 0.3 就同时改掉了尺子和被量的东西，守卫全绿而粉白高光原样回来 —— 宝箱那条
+    // "自发光件 ≥1" 的自证式假守卫就是这么产生的。常量单独另卡一条。
+    const GLOW_MIN_ROUGHNESS = 0.9;
+    expect(EMISSIVE_MIN_ROUGHNESS, `材质层下限 EMISSIVE_MIN_ROUGHNESS 被降到 ${EMISSIVE_MIN_ROUGHNESS} —— 低于真机取证的水位线 ${GLOW_MIN_ROUGHNESS}（0.85 起高光才归零）`)
+      .toBeGreaterThanOrEqual(GLOW_MIN_ROUGHNESS);
+    for (const { label, entry } of GLOW_PROPS) {
+      const em = slot(entry, 'emissive');
+      for (const p of glowOf(entry)) {
+        const mat = buildMaterial({
+          color: resolvePartColor(p.color, entry.recipe.palette),
+          metalness: p.metalness,
+          roughness: p.roughness,
+          emissive: em || undefined,
+          emissiveIntensity: p.emissiveIntensity,
+          opacity: p.opacity,
+        });
+        expect(
+          mat.roughness,
+          `${label} 的发光件最终粗度 ${mat.roughness}（配方写 ${p.roughness ?? '缺省 0.75'}）低于水位线 ${GLOW_MIN_ROUGHNESS}` +
+            ` —— 冷补光 #4a7fe0@3.2 会在光滑的发光件上糊出一枚发白面（真机：7.91% 高亮像素蓝通道 ≥95，同件其余面 72）`,
+        ).toBeGreaterThanOrEqual(GLOW_MIN_ROUGHNESS);
+      }
+    }
+  });
+
+  it('粗度下限只管真的在发光的件（缺槽件与结构件不得被顺手钳成哑光）', () => {
+    const glow = buildMaterial({ color: '#1a0508', emissive: '#e08a10', emissiveIntensity: 1.05, roughness: 0.2 });
+    expect(glow.roughness, '发光件没被钳到下限，真机上那枚粉白高光会原样回来').toBeGreaterThanOrEqual(0.9);
+
+    // 缺 emissive 槽的件（60 多条登记项的发光眼就是这种）实际不发光，钳它只是白拿一块哑光
+    const dull = buildMaterial({ color: '#1a0508', emissiveIntensity: 1.05, roughness: 0.2 });
+    expect(dull.emissive.getHexString(), '缺 emissive 槽时材质层仍须落到 #000000（配了等于没配）').toBe('000000');
+    expect(dull.roughness, '不发光的件被顺手钳成哑光 —— 下限的作用域越界了').toBe(0.2);
+
+    // 结构件的反光语言是**故意**光滑的，下限不许顺手把它抹平
+    const structural = buildMaterial({ color: '#6e7480', metalness: 0.75, roughness: 0.3 });
+    expect(structural.roughness, '结构件粗度被下限覆盖 —— 金属反光焦点没了，"看起来粗糙"会回来').toBe(0.3);
   });
 });

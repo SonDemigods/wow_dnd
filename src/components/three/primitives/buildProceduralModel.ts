@@ -108,6 +108,27 @@ function materialKey(input: {
   ].join('|');
 }
 
+/**
+ * 发光件的粗度下限（第九批真机取证定的，不许调回 0.75）
+ *
+ * 自发光件**不该吃镜面高光**：它的观感由 `emissive` 主导（真机实测把灯火 `emissiveIntensity`
+ * 归零后整件合成亮度只剩 30.5 / 255，漫反射项本就 negligible），叠加上去的镜面项不产生任何
+ * "质感"，只会把发光色**洗白** —— 探索档挂着五盏强灯，其中冷色补光 `#4a7fe0 @ 3.2` 在
+ * roughness 0.75 的宽 GGX 瓣上给神龛灯火糊出一枚肉眼可辨的**发白三角面**：
+ * 该面蓝通道 107，同件其余面 72；整件 7.91% 的高亮像素蓝通道 ≥ 95。
+ *
+ * 两条互相独立的消融打的是同一个物理项，也都归零（真机 tight crop，每项测完还原）：
+ *   - 关掉那盏冷补光 → 7.91% → **0.01%**，蓝通道 77 → 72；
+ *   - 把这一件的粗度 0.75 → **0.85** → 7.91% → **0.01%**，平均亮度 191.7 → 191.1（没压暗）。
+ * 而 `envMapIntensity` 1→0、五盏灯里其余四盏、`metalness` 0.08→0 逐项消融**一字不动** ——
+ * 探索场景 `scene.environment` 实测为 null，全站没有任何环境贴图，洗白的来源只有直接高光。
+ *
+ * 0.85 起就已归零、1.0 相比 0.9 无额外收益，取下限 0.9 给视角变化留一档余量。
+ * 同一条规则也覆盖了第七批给熔岩口发光件写的 0.30~0.50 低粗度（"岩浆湿亮感"的尝试）：
+ * 真机上它糊出 2.94% 的粉白、蓝通道高达 156，提到 0.9 后 0.01% / 蓝 83，且平均亮度只降 0.4。
+ */
+export const EMISSIVE_MIN_ROUGHNESS = 0.9;
+
 /** 材质工厂（缓存复用；低模统一 MeshStandardMaterial，不引入着色器债务） */
 export function buildMaterial(input: {
   color: string;
@@ -118,11 +139,17 @@ export function buildMaterial(input: {
   opacity?: number;
   doubleSided?: boolean;
 }): THREE.MeshStandardMaterial {
+  const hasGlow = (input.emissiveIntensity ?? 0) > 0;
+  const emissive = hasGlow ? input.emissive ?? '#000000' : '#000000';
+  // 「真的在发光」= 写了强度 **且** 调色板给了 emissive 槽。
+  // 缺槽时 emissive 落到 #000000（配了等于没配），那种件钳粗度只是白拿一块哑光，故不钳。
+  const glowing = hasGlow && emissive !== '#000000';
+  const roughness = input.roughness ?? 0.75;
   const normalized = {
     color: input.color,
     metalness: input.metalness ?? 0.08,
-    roughness: input.roughness ?? 0.75,
-    emissive: input.emissiveIntensity && input.emissiveIntensity > 0 ? input.emissive ?? '#000000' : '#000000',
+    roughness: glowing ? Math.max(roughness, EMISSIVE_MIN_ROUGHNESS) : roughness,
+    emissive,
     emissiveIntensity: input.emissiveIntensity ?? 1,
     opacity: input.opacity ?? 1,
     doubleSided: input.doubleSided ?? false,
