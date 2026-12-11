@@ -32,6 +32,7 @@ import { resolveModel } from '@/components/three/registry/ModelRegistry';
 import { createSceneStatics, createWallGeometry, createWallSideGeometry } from '@/components/three/primitives/sceneObjects';
 import type { ModelPart } from '@/components/three/registry/model-types';
 import { MAX_STAGE_GRIT } from '@/components/three/composables/useCombatStage';
+import { TILE_SIZE, WALL_HEIGHT, WALL_THICKNESS } from '@/components/three/composables/useExplorationScene';
 import { AREA_THEME_MAP, DEFAULT_AREA_THEME } from '@/config/exploration';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -391,14 +392,14 @@ describe('环境字段消费闭环（防死配置）', () => {
   });
 
   it('暖色掠射不得正对相机可见的那对长侧面（第十一批：R 单通道削顶把墙面压成一片炽橙）', () => {
-    // 尺子取自墙体几何本身，不取被守卫的常量 —— 用被守卫的常量当尺子就是自证式假守卫。
     // 沿 Z 摆放的两场用 `createWallSideGeometry`（薄轴 X、长轴 Z）⇒ 那两面长侧面的法线是 ±X，
     // 正是远景机位正对、占画面主导的那两面（面积是顶面的 6 倍）。
-    const statics = codeOnly(readFileSync(join(THREE_SRC, 'primitives/sceneObjects.ts'), 'utf8'));
-    expect(
-      statics,
-      '沿 Z 摆放的墙段必须保持薄 X / 长 Z（法线 ±X），否则下面这条方位线失去依据',
-    ).toMatch(/createWallSideGeometry[\s\S]*?BoxGeometry\(\s*WALL_THICKNESS,\s*WALL_HEIGHT,\s*TILE_SIZE\s*\)/);
+    // 量**建出来的几何的厚度方向**，不读源码正则 —— 第十五批就是因为源码正则把
+    // `BoxGeometry(WALL_THICKNESS, WALL_HEIGHT, TILE_SIZE)` 写死，加了高度分段参数后整条线误红。
+    const sideParams = createWallSideGeometry().parameters as unknown as { width: number; height: number; depth: number };
+    expect(sideParams.width, '沿 Z 摆放的墙段必须是薄 X').toBe(WALL_THICKNESS);
+    expect(sideParams.depth, '沿 Z 摆放的墙段必须是长 Z').toBe(TILE_SIZE);
+    expect(sideParams.height, '沿 Z 摆放的墙段高度取墙体高度').toBe(WALL_HEIGHT);
 
     const [lx, , lz] = SCENE_LAVA_DIRECTION;
     const axial = Math.abs(lx) / Math.hypot(lx, lz);
@@ -457,21 +458,84 @@ describe('环境字段消费闭环（防死配置）', () => {
     expect(Array.from(b)).toEqual(Array.from(a));
   });
 
-  it('墙根 AO 的三个参数留在真机标定的带内，且墙体材质真的消费了顶点色', () => {
-    // 带端来自真机扫描：smoothstep 全高压暗那一版（floor 0.60）grad 更漂亮但满图均值掉 25%、
-    // 画面成暗红褐 —— 被 @5 截图抓住后撤掉。BAND 超过 0.5 就等价于"整面墙一起压暗"。
-    expect(WALL_AO_BAND).toBeGreaterThan(0);
-    expect(WALL_AO_BAND, '受影响底部高度占比不得过半，否则不是墙根遮蔽而是整面压暗').toBeLessThanOrEqual(0.5);
+  /**
+   * 墙根 AO 的守卫：**必须量建出来的几何**，不能只量常量。
+   *
+   * 第十二~十四批那一版只断言 `WALL_AO_BAND ∈ (0, 0.5]`，而墙几何是默认分段（`heightSegments = 1`）
+   * 的 `BoxGeometry` ⇒ 竖直方向只有 t=0、t=1 两排顶点，`t < BAND` 只在墙根那一排命中，**BAND 渲不出
+   * 任何东西**，那条断言守的是一个死常量（尺子取的就是被守卫的量本身 —— 自证式假守卫）。真机
+   * `__b15vtx` 实测：`segs [1,1,1] / vcount 24 / distinctT 2`，渲出来是一根整面高的线性斜坡 0.75→1.14。
+   *
+   * 现在下面这些量全部来自 `createWallGeometry()` / `createWallSideGeometry()` 真正产出的几何。
+   * 变异验证（能打死才叫守卫）：把分段数改回 1 → 第 3 条红；把剖面写成全高线性 → 第 4、5 条红。
+   */
+  type AoGeometry = {
+    getAttribute: (name: string) => { count: number; getY: (i: number) => number; array: ArrayLike<number> };
+    parameters?: { heightSegments?: number };
+  };
+  function aoProfileOf(geometry: AoGeometry) {
+    const position = geometry.getAttribute('position');
+    const color = geometry.getAttribute('color');
+    const half = WALL_HEIGHT / 2;
+    const pts: { t: number; v: number }[] = [];
+    for (let i = 0; i < position.count; i++) {
+      const t = Math.min(1, Math.max(0, (position.getY(i) + half) / WALL_HEIGHT));
+      pts.push({ t, v: color.array[i * 3] });
+    }
+    return pts;
+  }
+
+  it('墙根 AO 真的被几何表达出来（分段 + 顶点色剖面），而不是只写了三个常量', () => {
+    // 参数带宽（带端来自真机扫描，见 stylePresets 注释）：BAND 过半等价于"整面墙一起压暗"，
+    // 那一版 grad / colRel 全达标但画面成暗红褐、满图均值掉 25%，被 @5 截图抓住后撤掉。
+    expect(WALL_AO_BAND, '受影响底部高度占比不得过半，否则不是墙根遮蔽而是整面压暗').toBeGreaterThan(0);
+    expect(WALL_AO_BAND).toBeLessThanOrEqual(0.5);
     expect(WALL_AO_DEPTH, '墙根压暗比例').toBeGreaterThanOrEqual(0.1);
     expect(WALL_AO_DEPTH).toBeLessThanOrEqual(0.45);
     expect(WALL_AO_LIFT, '墙顶提亮上限（配平底部压暗、保住整体亮度）').toBeGreaterThanOrEqual(0.05);
     expect(WALL_AO_LIFT).toBeLessThanOrEqual(0.3);
+
+    const pairs: Array<[string, AoGeometry]> = [
+      ['沿 X', createWallGeometry() as unknown as AoGeometry],
+      ['沿 Z', createWallSideGeometry() as unknown as AoGeometry]
+    ];
+    for (const [label, geometry] of pairs) {
+      const pts = aoProfileOf(geometry);
+      const ts = Array.from(new Set(pts.map((p) => p.t))).sort((a, b) => a - b);
+      const at = (t: number) => pts.find((p) => Math.abs(p.t - t) < 1e-6)!.v;
+
+      // 1) 几何必须沿高度分段，否则下面全是空话
+      expect(geometry.parameters?.heightSegments ?? 0, `${label}墙几何必须沿高度分段`).toBeGreaterThanOrEqual(2);
+      // 2) 真实存在的 t 取值必须够多（一根线性斜坡只要 2 个）
+      expect(ts.length, `${label}墙几何的顶点高度档数太少，压不出"只压底部"的形状`).toBeGreaterThanOrEqual(5);
+      // 3) 决定性的一条：必须存在落在 (0, BAND) **内部**的顶点，否则 BAND 渲不出来
+      expect(ts.some((t) => t > 0 && t < WALL_AO_BAND), `${label}墙几何在 (0, BAND) 内没有顶点 ⇒ WALL_AO_BAND 是死常量`).toBe(true);
+      // 4) 墙根顶点色 = 1 − DEPTH；BAND 以上的顶点色必须已经回到 1 之上（只随 LIFT 提亮）
+      expect(at(0), `${label}墙墙根顶点色`).toBeCloseTo(1 - WALL_AO_DEPTH, 2);
+      for (const p of pts) {
+        if (p.t < WALL_AO_BAND) continue;
+        expect(p.v, `${label}墙 BAND 以上的顶点色不该还在压暗区（t=${p.t}）`).toBeGreaterThanOrEqual(1 - 0.02);
+        expect(p.v, `${label}墙 BAND 以上的顶点色超出 LIFT 上限（t=${p.t}）`).toBeLessThanOrEqual(1 + WALL_AO_LIFT + 0.02);
+      }
+      // 5) 底部那段必须明显比上段陡 —— 全高线性（第十二~十四批的实际状态）在这里斜率比是 1
+      const tIn = Math.max(...ts.filter((t) => t > 0 && t < WALL_AO_BAND));
+      const tOut = Math.min(...ts.filter((t) => t >= WALL_AO_BAND));
+      const slopeBelow = (at(tIn) - at(0)) / tIn;
+      const slopeAbove = (at(1) - at(tOut)) / (1 - tOut);
+      expect(slopeBelow, `${label}墙底部段斜率必须明显陡于上段，否则 BAND 形同不存在（全高线性）`).toBeGreaterThanOrEqual(slopeAbove * 2);
+      // 6) 单调不回头：顶点色随高度不得下降（下降就是横向条带断层）
+      for (let i = 1; i < ts.length; i++) {
+        expect(at(ts[i]), `${label}墙顶点色在 t=${ts[i]} 处随高度下降`).toBeGreaterThanOrEqual(at(ts[i - 1]) - 1e-6);
+      }
+    }
 
     // 接上去没人用等于没配：材质必须开 vertexColors，且两份墙几何都要过一遍 AO 上色
     const statics = codeOnly(readFileSync(join(THREE_SRC, 'primitives/sceneObjects.ts'), 'utf8'));
     expect(statics).toMatch(/wallMaterial[\s\S]*?vertexColors:\s*true/);
     expect(statics.match(/paintWallRootAO\(new THREE\.BoxGeometry/g) ?? [], '两份墙几何都要自带 AO').toHaveLength(2);
     expect(statics).toMatch(/setAttribute\('color',\s*new THREE\.BufferAttribute/);
+    // 分段数必须**真的传进构造函数**：只在 stylePresets 里定义、BoxGeometry 不接这个参数，就是死常量
+    expect(statics.match(/new THREE\.BoxGeometry\([^)]*WALL_AO_SEGMENTS[^)]*\)/g) ?? [], '两份墙几何都要把高度分段传进 BoxGeometry').toHaveLength(2);
     // 确定性纪律：AO 只由顶点 y 坐标算出，与地图 / 帧 / 随机数无关 —— 同一几何每次渲出的墙必须同色。
     // （`propItems` / `stageProps` 是 computed，那里用 Math.random 会让画面每帧闪，同一坑不许再踩。）
     const aoBody = statics.match(/function paintWallRootAO[\s\S]*?geometry\.setAttribute\('color'/);

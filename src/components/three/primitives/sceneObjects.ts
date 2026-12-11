@@ -7,7 +7,7 @@
 
 import * as THREE from 'three';
 import { FOG_TILE_Y, TILE_SIZE, WALL_HEIGHT, WALL_THICKNESS } from '../composables/useExplorationScene';
-import { WALL_AO_BAND, WALL_AO_DEPTH, WALL_AO_LIFT, WALL_TONE_FINE_JITTER, WALL_TONE_JITTER, WALL_TONE_LEVELS } from '../registry/stylePresets';
+import { WALL_AO_BAND, WALL_AO_DEPTH, WALL_AO_LIFT, WALL_AO_SEGMENTS, WALL_TONE_FINE_JITTER, WALL_TONE_JITTER, WALL_TONE_LEVELS } from '../registry/stylePresets';
 
 /** 已揭示地面瓦（薄盒，顶面可见、侧面给一点厚度感） */
 export function createTileGeometry(): THREE.BufferGeometry {
@@ -20,22 +20,24 @@ export function createFogTileGeometry(): THREE.BufferGeometry {
 }
 
 /**
- * 给墙段几何写"墙根环境遮蔽"顶点色（第十二批，收第十一批负面二"面内平"）
+ * 给墙段几何写"墙根环境遮蔽"顶点色（第十二批引入，第十五批才真正生效）
  *
  * 真机实测（五盏灯全开、逐场单独可见）：相机正对的长侧面**面内**亮度梯度 `grad` 只有
  * −0.013 ~ +0.012（归一化到窗口均值），即一整面墙从上到下是**同一个常量色**。逐灯消融
  * 证明这跟光照无关 —— 关掉五盏中的任意一盏，`grad` 纹丝不动。原因是几何层面的必然：
  * 墙段是平面盒体，同朝向所有顶点法线相同，纯方向光下必然渲成同一个值。
  *
- * 所以层次只能自己画进去。做法是**只在底部 `WALL_AO_BAND` 高度内**把顶点色从
- * `1 − WALL_AO_DEPTH` 线性抬到 1，其余高度保持 1 并随高度最多提亮 `WALL_AO_LIFT`：
+ * 所以层次只能自己画进去。形状是**只在底部 `WALL_AO_BAND` 高度内**把顶点色从
+ * `1 − WALL_AO_DEPTH` 线性抬到 1，其余高度只随高度最多提亮 `WALL_AO_LIFT`：
  * - 只压底部，是为了避开第一版 smoothstep 全高压暗 —— 那一版 grad / colRel 全部达标，
  *   画面却被乘成**暗红褐**、满图均值掉 25%（数值每项都能变好而画面更糟，被 @5 截图抓住）。
- * - 顶部对称提亮，是为了让均值近似守恒：实测满图 `mean 110.8 → 110.9`、`chroma 106.6 →
- *   106.2`、`R≥245 3.30% → 3.16%`，是**零损失**改造，不是拿整体变暗换"层次"。
+ * - 顶部对称提亮，是为了让均值近似守恒，不是拿整体变暗换"层次"。
  *
- * 顶点色允许 >1（线性空间下就是提亮），页内标定过：给同一几何加"下 0.45 / 上 1.0"的已知
- * 线性梯度，探针报出 grad 0.188~0.206（理论 0.253，列未跨满全高故偏低）—— 尺子有刻度。
+ * ⚠ 这个形状**依赖几何沿高度有分段**：`t` 只能取在真实存在的顶点上，`BoxGeometry` 默认
+ * `heightSegments = 1` 时全 24 个顶点里只有 t=0、t=1 两排，`t < WALL_AO_BAND` 只在墙根那一排
+ * 命中，下面这段 `if` 等于没写 —— 渲出来是一根整面高的线性斜坡，`BAND` 是死常量（第十二~十四批
+ * 就是这个状态，注释里的"只压底部"当时并不成立）。分段由 `WALL_AO_SEGMENTS` 提供，
+ * 守卫直接量**建出来的几何**里真实存在的 t 取值，不再只读常量。
  */
 function paintWallRootAO<T extends THREE.BufferGeometry>(geometry: T): T {
   const position = geometry.getAttribute('position');
@@ -56,12 +58,12 @@ function paintWallRootAO<T extends THREE.BufferGeometry>(geometry: T): T {
 
 /** 墙段（沿 X 方向延展的薄盒，实例矩阵负责摆放位置） */
 export function createWallGeometry(): THREE.BufferGeometry {
-  return paintWallRootAO(new THREE.BoxGeometry(TILE_SIZE, WALL_HEIGHT, WALL_THICKNESS));
+  return paintWallRootAO(new THREE.BoxGeometry(TILE_SIZE, WALL_HEIGHT, WALL_THICKNESS, 1, WALL_AO_SEGMENTS, 1));
 }
 
 /** 沿 Z 方向的墙段（左边墙用） */
 export function createWallSideGeometry(): THREE.BufferGeometry {
-  return paintWallRootAO(new THREE.BoxGeometry(WALL_THICKNESS, WALL_HEIGHT, TILE_SIZE));
+  return paintWallRootAO(new THREE.BoxGeometry(WALL_THICKNESS, WALL_HEIGHT, TILE_SIZE, 1, WALL_AO_SEGMENTS, 1));
 }
 
 /**
