@@ -7,7 +7,7 @@
 
 import * as THREE from 'three';
 import { FOG_TILE_Y, TILE_SIZE, WALL_HEIGHT, WALL_THICKNESS } from '../composables/useExplorationScene';
-import { WALL_AO_BAND, WALL_AO_DEPTH, WALL_AO_LIFT, WALL_TONE_JITTER } from '../registry/stylePresets';
+import { WALL_AO_BAND, WALL_AO_DEPTH, WALL_AO_LIFT, WALL_TONE_FINE_JITTER, WALL_TONE_JITTER, WALL_TONE_LEVELS } from '../registry/stylePresets';
 
 /** 已揭示地面瓦（薄盒，顶面可见、侧面给一点厚度感） */
 export function createTileGeometry(): THREE.BufferGeometry {
@@ -79,11 +79,31 @@ function wallToneHash(kx: number, kz: number): number {
 }
 
 /**
- * 给一个墙体实例场写逐实例反照率因子（第十三批，收第十二批负面一"段间平"）
+ * 档内细抖的第二个哈希：**必须与定档哈希换输入**（偏移常数 7919 / 104729），且必须**真的被调用**。
+ *
+ * 第十四批：量化成有限档之后，"同档的相邻两段"会得到**逐字节相同**的因子（去掉这一项，合成带上
+ * 同档相邻对里 0.37 完全相同），连起来就是一条没有块界的带。档内再叠一个独立哈希的 ±0.02 抖。
+ *
+ * 为什么单开一个偏移输入而不是复用 `wallToneHash`：细抖不能是**档号的函数** —— 那种写法同档邻居照样
+ * 逐字节相同，等于没有这一维。如实记：只是"复用同一个哈希"（不偏移）在数值上与真实现**分不出来**
+ * （合成带中位数 0.1523 vs 0.1409，各占比与最长连段全一样），所以偏移这条是形态约束；能真正卡住
+ * 退化的是行为守卫里"同档相邻逐字节相同 ≤2%"那条线。
+ */
+function wallToneFineHash(kx: number, kz: number): number {
+  return wallToneHash(kx + 7919, kz - 104729);
+}
+
+/**
+ * 给一个墙体实例场写逐实例反照率因子（第十三批引入，第十四批改为"量化定档 + 档内细抖"）
  *
  * 真机实测：十段一排的下边界墙，最亮段与最暗段只差 0.4%，四场归一化起伏只有 0.0013~0.0171
  * ⇒ 相邻段之间没有任何差别。顶点色 AO 只管**面内**（上亮下暗），光照只管**朝向之间**，
  * 段间这一层此前没有任何东西在管。
+ *
+ * 第十四批补的是**局部**这一层：上一批的连续哈希把全局起伏做出来了，但几何相邻的两段会撞上几乎
+ * 相同的值 —— 实测 44%~67% 的相邻对相对差 < 4%、最差一对 0.0003（左右两段同色）。`instRel` 这类
+ * 全局指标看不见它（一条墙上两段同色照样报 0.04），所以这里改成**量化定档**（不同档必然差
+ * `2·JITTER/(LEVELS−1)`）＋**档内细抖**（打断同档相邻的完全同值）。
  *
  * **只写抖动因子本身**（围绕 1 的灰度），不许预乘 `material.color`：three 的
  * `color_fragment` 是 `diffuseColor *= vColor`，而 `instanceColor` 进 `vColor` 之后渲染时还会
@@ -98,8 +118,11 @@ function paintWallTone<T extends THREE.InstancedMesh>(mesh: T): T {
   const color = new THREE.Color();
   for (let i = 0; i < mesh.count; i++) {
     mesh.getMatrixAt(i, matrix);
-    const r = wallToneHash(Math.round(matrix.elements[12] * 2), Math.round(matrix.elements[14] * 2));
-    color.setScalar(1 + (r - 0.5) * 2 * WALL_TONE_JITTER);
+    const kx = Math.round(matrix.elements[12] * 2);
+    const kz = Math.round(matrix.elements[14] * 2);
+    const slot = Math.min(WALL_TONE_LEVELS - 1, Math.floor(wallToneHash(kx, kz) * WALL_TONE_LEVELS));
+    const level = 1 - WALL_TONE_JITTER + (2 * WALL_TONE_JITTER * slot) / (WALL_TONE_LEVELS - 1);
+    color.setScalar(level + (wallToneFineHash(kx, kz) - 0.5) * 2 * WALL_TONE_FINE_JITTER);
     mesh.setColorAt(i, color);
   }
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;

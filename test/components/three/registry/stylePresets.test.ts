@@ -18,7 +18,9 @@ import {
   WALL_AO_BAND,
   WALL_AO_DEPTH,
   WALL_AO_LIFT,
+  WALL_TONE_FINE_JITTER,
   WALL_TONE_JITTER,
+  WALL_TONE_LEVELS,
   decorCellHit,
   normalizeQuality,
   qualityPreset,
@@ -535,10 +537,10 @@ describe('环境字段消费闭环（防死配置）', () => {
         expect(arr[i * 3 + 2], `${name} 因子必须是灰度，不许偷偷改色相`).toBe(r);
         factors.push(r);
       }
-      // 带端（1 ± 0.12）来自真机扫描，**不取被守卫的常量本身当尺子**：
+      // 带端（1 ± 0.15 ± 0.02 再留余量）来自真机扫描，**不取被守卫的常量本身当尺子**：
       // 越过下界 = 开始读成"把墙压暗造层次"，越过上界 = 逐块跳色（反向对照那档棋盘就是这个观感）。
-      expect(Math.min(...factors), `${name} 最暗因子（越界即拿整体压暗换段间起伏）`).toBeGreaterThanOrEqual(0.88 - 1e-4);
-      expect(Math.max(...factors), `${name} 最亮因子（越界即逐块跳色）`).toBeLessThanOrEqual(1.12 + 1e-4);
+      expect(Math.min(...factors), `${name} 最暗因子（越界即拿整体压暗换段间起伏）`).toBeGreaterThanOrEqual(0.82 - 1e-4);
+      expect(Math.max(...factors), `${name} 最亮因子（越界即逐块跳色）`).toBeLessThanOrEqual(1.18 + 1e-4);
       // 反向哨兵：因子若是"预乘过 material.color"的完整颜色，量级会塌到 0.03 左右 —— 上一批的页内
       // 探针正是这么把这条路线误判成"失败"的（three 会再乘一次材质色 ⇒ color² 平方压暗）。
       const distinct = new Set(factors.map((v) => v.toFixed(4)));
@@ -557,10 +559,30 @@ describe('环境字段消费闭环（防死配置）', () => {
   });
 
   it('逐实例抖动留在真机标定的带内，且只给墙、只用因子、不写随机数', () => {
-    // 带端同样来自真机扫描：0.08 那档在 @1.6 同帧裁剪里与改前看不出区别（"看得出来"下限之下），
-    // 0.16 往上逐块跳色的风险开始抬头；0.12 是四场 instRel 0.032~0.049 / ratio 1.12~1.18 那一档。
-    expect(WALL_TONE_JITTER, '低于这个幅度在远景就看不出来，等于只拧了一下旋钮').toBeGreaterThanOrEqual(0.06);
-    expect(WALL_TONE_JITTER, '高于这个幅度读起来是逐块跳色而不是石砌块感').toBeLessThanOrEqual(0.18);
+    // 带端来自真机扫描（玩家尺度 CSS 像素取样）+ 合成带的可达性预检（`wow_dnd_repro/b14_guard_calib2.js`
+    // 把"只换细抖哈希偏移常数"的 121 组**统计等价**实现各跑一遍取最坏值），定线原则是：等价实现不许误红、
+    // 退化实现必须红。下面每一条都按这个原则重标过一遍，不再用"看着像界"的数。
+    //
+    // 三条带必须**自洽**：行为守卫的因子带端是 [0.82, 1.18]（= 1 ± 0.18），而最暗 / 最亮因子的理论极值是
+    // 1 ∓ (JITTER + FINE)，所以 `JITTER + FINE <= 0.18` 是这三条带的公共边界。上一版把 JITTER 上界填 0.18、
+    // FINE 上界填 0.04，两者相加 0.22 早就把行为带端顶破 —— 守卫自己互相打脸（变异 FINE=0.05 同时打红
+    // 静态带和因子带就是证据），所以把自洽式写死在这里。
+    expect(WALL_TONE_JITTER + WALL_TONE_FINE_JITTER, '两条幅度之和不得顶破行为守卫的因子带端 1±0.18')
+      .toBeLessThanOrEqual(0.18);
+    // JITTER 下界 0.12 与相邻对行为线对齐：0.12 是上一批真机实测的"零余量"档（四场最低中位数 0.0503），
+    // 再往下合成带的 <10% 占比就破 0.45 那条线（离线实测 0.10 → 0.531、0.08 → 0.735），
+    // 带上出现"静态放行、行为打红"的档位说明守卫没标定好。上界 0.16 由上面那条自洽式给出。
+    expect(WALL_TONE_JITTER, '低于这个幅度相邻两段还是撞成同色，等于只拧了一下旋钮').toBeGreaterThanOrEqual(0.12);
+    expect(WALL_TONE_JITTER, '高于这个幅度读起来是逐块跳色而不是石砌块感（且会顶破行为带端）').toBeLessThanOrEqual(0.16);
+    // 档数只放行 3：4 档真机 wall-right 中位数 0.0421 破线、5 档掉回 0.0305~0.0551，
+    // 合成带上 4 档的 <10% 占比也到 0.451（贴着行为线）。留一个已知会塌的档位等于没留守卫。
+    expect(WALL_TONE_LEVELS, '只这一档真机达标：2 档是两色棋盘，4 / 5 档档间下限不足').toBe(3);
+    // 细抖下界是**纯静态**约束（如实记）：0.002 与 0.02 在合成带的任何统计量上都分不出来
+    // （中位数 0.1405 vs 0.1409、逐字节相同占比都为 0），所以这一维只能静态钉；行为侧只守
+    // "同档相邻不得逐字节相同"那条硬线（见下一条用例的 exactRatio）。
+    expect(WALL_TONE_FINE_JITTER, '档内细抖低于此值打不断同档相邻的完全同值（实测 0 ⇒ 同档并成一条无块界的带）')
+      .toBeGreaterThanOrEqual(0.01);
+    expect(WALL_TONE_FINE_JITTER, '档内细抖高过此值就淹掉"量化保证的档间下限"（且受自洽式约束）').toBeLessThanOrEqual(0.02);
 
     const statics = codeOnly(readFileSync(join(THREE_SRC, 'primitives/sceneObjects.ts'), 'utf8'));
     // 四场都要上色：少一场就是"三面有层次、一面还是整块挤出板"
@@ -570,13 +592,113 @@ describe('环境字段消费闭环（防死配置）', () => {
     // 哈希必须是确定性的网格哈希（与 decorCellHit 同一条 Math.imul 路线），
     // 不许退化成"实例序号奇偶"那种规则棋盘 —— 反向对照证明棋盘数值上同样达标，肉眼却是机器纹。
     expect(statics, '逐实例因子必须走确定性网格哈希').toMatch(/Math\.imul/);
+    // 档内细抖的哈希必须**换输入**（偏移常数）。如实记：把偏移去掉、复用定档哈希，在合成带上与真实现
+    // **不可分**（中位数 0.1523 vs 0.1409，各占比与最长连段全都一样），所以这条是**形态约束**
+    // —— 防的是"细抖退化成档号的函数"那一类塌法（那种写法同档相邻又逐字节相同，由行为侧的 exactRatio 抓）。
+    expect(statics, '档内细抖的哈希必须用偏移过的输入，不许与定档哈希同一个输入')
+      .toMatch(/wallToneHash\([^)]*[+-]\s*\d{4,}/);
 
     const body = statics.match(/function paintWallTone[\s\S]*?mesh\.setColorAt\(i,\s*color\);/);
     expect(body, '找不到 paintWallTone').toBeTruthy();
     const code = body![0];
+    // 细抖必须**真的被调用**：写成"档号的函数"时文件里那份偏移哈希还留着（上一条正则照样绿），
+    // 但同档相邻又回到逐字节相同 —— 所以形态与行为两侧都要卡（行为侧见下一条的 exactRatio）。
+    expect(code, '档内细抖必须真的被调用（退化成档号的函数＝同档相邻又逐字节相同）').toMatch(/wallToneFineHash\(/);
     expect(code, '逐实例因子不得用随机数（同一张地图每次重建必须同一批墙色）').not.toMatch(/Math\.random/);
     expect(code, '因子只能是围绕 1 的灰度，不许预乘 material.color（three 会再乘一次 ⇒ color² 平方压暗）')
       .not.toMatch(/material\.color|multiplyScalar/);
+  });
+
+  it('几何相邻的两段墙必须看得出差别（全局 instRel 看不见"相邻撞同色"，第十四批的靶心）', () => {
+    // 上一批的连续哈希把**全局**起伏做到了（instRel 0.037~0.043），但按世界 XZ 排好后逐对量相邻段：
+    // 相对差中位数只有 0.0308~0.0445、**44%~67% 的相邻对相对差 < 4%**、最差一对 0.0003（左右两段同色），
+    // 下边界墙还出现过 3 段连续同色。instRel / ratio / 满图指标对这件事全部瞎 —— 它们是全局量。
+    //
+    // 线的来源：`wow_dnd_repro/b14_guard_calib2.js` 离线标定。做法是把"只换细抖哈希偏移常数"的
+    // 121 组**统计等价**实现各跑一遍取最坏值，再要求每条线同时满足"等价实现不误红 / 退化实现必须红"：
+    //   本批实现（10 条带 123 段 / 113 对）  中位数 0.1409、<4% 占比 0.372、<10% 占比 0.372、
+    //                                       逐字节相同 0、最长同色连段 4
+    //   121 组等价实现的最坏值                中位数 0.1312、<4% 与 <10% 占比 ≤0.372、逐字节相同 0、连段 4
+    //   退化端：因子全写 1 → 中位数 0 / 占比 1 / 连段 16；±0.15 交替 → 中位数 0.30 / 占比 0 / 连段 1；
+    //           幅度 0.05 → 中位数 0.0464、<4% 0.469、<10% 0.894、连段 6；幅度 0.10 → <10% 0.531；
+    //           档数 2 → 中位数 0.0261、<4% 0.549、连段 9；档数 4 → <10% 0.451；档数 5 → <10% 0.540。
+    //
+    // **被否掉的写法（如实记，别再改回去）**：这一条最早写的是"最长同色连段（相邻相对差 <1%）≤ 2"，
+    // 贴"3 段连色就看不出那是三块"的直觉，但 121 组等价实现的 maxRun 分布是 {2:21, 3:87, 4:13} ——
+    // 这条线会把 **78%~83% 的等价实现判红**，红不红纯看哈希运气（两个只换偏移常数 / 只把细抖取反的
+    // 反向对照都被它打红过）。改成"<5% 记为同色"后同一批等价实现的连段恒为 4，退化端仍拉得开。
+    // 一条靠运气绿的线不是守卫，是把抽样波动当成了性质。
+    // 真实地图里一条墙带就是 8~16 段，所以按十条带分别统计再合计（早先只量一条 24 段时抽到过
+    // 11/23 = 0.478 踩线 —— 抽样波动，不是实现变坏；把线放宽到能容它就是自证式假守卫，所以加样本）。
+    const BANDS = [8, 10, 12, 14, 16, 9, 15, 13, 11, 15].map((len, i) => ({ z: i * 7 + 1, len }));
+    const total = BANDS.reduce((a, b) => a + b.len, 0);
+    const m = new Float32Array(total * 16);
+    const ranges: Array<{ from: number; len: number }> = [];
+    let w = 0;
+    for (const band of BANDS) {
+      ranges.push({ from: w, len: band.len });
+      for (let i = 0; i < band.len; i++, w++) {
+        const o = w * 16;
+        m[o] = 1; m[o + 5] = 1; m[o + 10] = 1; m[o + 15] = 1;
+        m[o + 12] = i; // 世界 X 每段一格 ⇒ 同一条带内相邻两点间距正好 1.0（真相邻）
+        m[o + 13] = 0.36;
+        m[o + 14] = band.z;
+      }
+    }
+    const statics = createSceneStatics({
+      groundMatrices: m, groundCount: 0,
+      fogMatrices: m, fogCount: 0,
+      wallTopMatrices: m, wallTopCount: total,
+      wallLeftMatrices: m, wallLeftCount: 0,
+      wallRightMatrices: m, wallRightCount: 0,
+      wallBottomMatrices: m, wallBottomCount: 0,
+      surfaceColor: '#332a33',
+      fogTileColor: '#1a1a26',
+      wallColor: '#7e4a30',
+      tileAlbedoGain: 1.2,
+      shadows: false,
+    });
+    const arr = statics.wallTop.instanceColor?.array as Float32Array | undefined;
+    expect(arr, '长墙带必须带上逐实例色').toBeTruthy();
+    const factorOf = (i: number) => arr![i * 3];
+
+    const rel: number[] = [];
+    let identical = 0;
+    let maxRun = 1;
+    for (const band of ranges) {
+      let run = 1;
+      for (let i = 1; i < band.len; i++) {
+        const a = factorOf(band.from + i - 1);
+        const b = factorOf(band.from + i);
+        const d = Math.abs(a - b) / ((a + b) / 2);
+        rel.push(d);
+        if (a === b) identical++;
+        // "同色"取相对差 < 5%：档内细抖只有 ±0.02，同档相邻两段的相对差天然落在 4% 以内，
+        // 用 <1% 判同色等于只抓"逐字节相同"那一种塌法，还会把结果交给哈希运气（见上方标定）。
+        run = d < 0.05 ? run + 1 : 1;
+        if (run > maxRun) maxRun = run;
+      }
+    }
+    const sorted = rel.slice().sort((a, b) => a - b);
+    const p50 = sorted[Math.floor(sorted.length / 2)];
+    const below004 = rel.filter((v) => v < 0.04).length;
+    const below010 = rel.filter((v) => v < 0.1).length;
+    expect(rel.length, '相邻对样本数（样本太少时占比没有意义）').toBeGreaterThanOrEqual(100);
+    expect(p50, '相邻两段的相对差中位数（低于此值整条墙读成一条没有块界的挤出带）').toBeGreaterThanOrEqual(0.05);
+    expect(below004 / rel.length, '相对差 < 4% 的相邻对占比（同档相邻的占比上限 ≈ 1/档数）').toBeLessThanOrEqual(0.45);
+    // 这一条才是"档间下限"：量化保证不同档之间必然差 2·JITTER/(档数−1)，档太密或幅度太小时
+    // 掉进 4%~10% 这一段的相邻对会变多（实测 幅度 0.10 → 0.531、4 档 → 0.451、5 档 → 0.540）。
+    expect(below010 / rel.length, '相对差 < 10% 的相邻对占比（档间下限塌下来的信号）').toBeLessThanOrEqual(0.45);
+    // 档内细抖的硬线：同档相邻**逐字节相同**的占比。健康实现是 0（121 组等价实现全为 0），
+    // 去掉细抖 / 把细抖写成档号的函数 ⇒ 这一项直接跳到 1/档数 ≈ 0.33。
+    expect(identical / rel.length, '同档相邻逐字节相同的相邻对占比（档内细抖没起作用）').toBeLessThanOrEqual(0.02);
+    expect(maxRun, '最长同色连段（相对差 <5% 记为同色；健康实现恒为 4，退化端 6~16）').toBeLessThanOrEqual(5);
+    // 反向哨兵：整条不许退化成"两值交替"的规则棋盘 —— 棋盘在数值上更漂亮（实测中位数 0.16~0.20、
+    // 连段 1），肉眼却是等间隔的机器拉链，所以这里同时卡"不得是严格二值交替"。
+    const allFactors: number[] = [];
+    for (let i = 0; i < total; i++) allFactors.push(factorOf(i));
+    expect(new Set(allFactors.map((v) => v.toFixed(3))).size, '因子不得退化成两值交替的规则棋盘')
+      .toBeGreaterThan(2);
   });
 
   it('反照率增益真的落在地面 / 墙体 / 迷雾瓦的材质上（透传下去没人用等于没调）', () => {
