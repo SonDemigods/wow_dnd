@@ -15,6 +15,9 @@ import {
   SCENE_FOG_FAR,
   SCENE_FOG_NEAR,
   SCENE_LAVA_DIRECTION,
+  WALL_AO_BAND,
+  WALL_AO_DEPTH,
+  WALL_AO_LIFT,
   decorCellHit,
   normalizeQuality,
   qualityPreset,
@@ -23,6 +26,7 @@ import {
   type SceneEnvironment,
 } from '@/components/three/registry/stylePresets';
 import { resolveModel } from '@/components/three/registry/ModelRegistry';
+import { createWallGeometry, createWallSideGeometry } from '@/components/three/primitives/sceneObjects';
 import type { ModelPart } from '@/components/three/registry/model-types';
 import { MAX_STAGE_GRIT } from '@/components/three/composables/useCombatStage';
 import { AREA_THEME_MAP, DEFAULT_AREA_THEME } from '@/config/exploration';
@@ -417,6 +421,59 @@ describe('环境字段消费闭环（防死配置）', () => {
     expect(volcanic, '缺 volcanic 主题环境').toBeTruthy();
     expect(volcanic!.lavaIntensity, '暖光强度不许被当成本批跨度的调节旋钮').toBeGreaterThanOrEqual(6);
     expect(volcanic!.tileAlbedoGain, '地面反照率增益是本批"无拆东墙补西墙"检查的固定项').toBe(1.2);
+  });
+
+  it('墙段几何出厂就带墙根 AO 顶点色（面内层次的唯一来源，量真函数而不是读源码）', () => {
+    // 第十一批留下的负面：一整面墙从上到下是同一个常量色，实测归一化面内梯度只有 ±0.013，
+    // 且关掉五盏灯中的任意一盏它都不动 ⇒ 平面盒体 + 纯方向光的几何必然，层次必须自己画进去。
+    for (const [name, geo] of [['createWallGeometry', createWallGeometry()], ['createWallSideGeometry', createWallSideGeometry()]] as const) {
+      const color = geo.getAttribute('color');
+      const position = geo.getAttribute('position');
+      expect(color, `${name} 必须自带 color 顶点属性（wallMaterial 已开 vertexColors，缺了就渲成黑色）`).toBeTruthy();
+      expect(color.count, `${name} 顶点色数量必须与顶点数一致`).toBe(position.count);
+
+      let bottom = Infinity;
+      let top = -Infinity;
+      let sum = 0;
+      for (let i = 0; i < position.count; i++) {
+        const v = color.getX(i);
+        sum += v;
+        if (position.getY(i) < 0) bottom = Math.min(bottom, v);
+        else top = Math.max(top, v);
+      }
+      // 方向：墙根必须更暗（反了就是"把墙顶刷暗冒充层次"）
+      expect(bottom, `${name} 墙根必须比墙顶暗`).toBeLessThan(top);
+      expect(bottom / top, `${name} 墙根/墙顶比`).toBeLessThanOrEqual(0.85);
+      // 不许拿"整体变暗"换层次：顶部必须仍被提到 1 以上，且顶点色均值不得塌下去
+      expect(top, `${name} 墙顶必须仍被提亮（LIFT 不许被删）`).toBeGreaterThanOrEqual(1.05);
+      expect(sum / position.count, `${name} 顶点色均值（实测满图零亮度损失的对应量）`).toBeGreaterThanOrEqual(0.92);
+    }
+    // K5 确定性：同一工厂函数连建两次必须逐字节相同（墙色不许随重建而变）
+    const a = createWallGeometry().getAttribute('color').array as Float32Array;
+    const b = createWallGeometry().getAttribute('color').array as Float32Array;
+    expect(Array.from(b)).toEqual(Array.from(a));
+  });
+
+  it('墙根 AO 的三个参数留在真机标定的带内，且墙体材质真的消费了顶点色', () => {
+    // 带端来自真机扫描：smoothstep 全高压暗那一版（floor 0.60）grad 更漂亮但满图均值掉 25%、
+    // 画面成暗红褐 —— 被 @5 截图抓住后撤掉。BAND 超过 0.5 就等价于"整面墙一起压暗"。
+    expect(WALL_AO_BAND).toBeGreaterThan(0);
+    expect(WALL_AO_BAND, '受影响底部高度占比不得过半，否则不是墙根遮蔽而是整面压暗').toBeLessThanOrEqual(0.5);
+    expect(WALL_AO_DEPTH, '墙根压暗比例').toBeGreaterThanOrEqual(0.1);
+    expect(WALL_AO_DEPTH).toBeLessThanOrEqual(0.45);
+    expect(WALL_AO_LIFT, '墙顶提亮上限（配平底部压暗、保住整体亮度）').toBeGreaterThanOrEqual(0.05);
+    expect(WALL_AO_LIFT).toBeLessThanOrEqual(0.3);
+
+    // 接上去没人用等于没配：材质必须开 vertexColors，且两份墙几何都要过一遍 AO 上色
+    const statics = codeOnly(readFileSync(join(THREE_SRC, 'primitives/sceneObjects.ts'), 'utf8'));
+    expect(statics).toMatch(/wallMaterial[\s\S]*?vertexColors:\s*true/);
+    expect(statics.match(/paintWallRootAO\(new THREE\.BoxGeometry/g) ?? [], '两份墙几何都要自带 AO').toHaveLength(2);
+    expect(statics).toMatch(/setAttribute\('color',\s*new THREE\.BufferAttribute/);
+    // 确定性纪律：AO 只由顶点 y 坐标算出，与地图 / 帧 / 随机数无关 —— 同一几何每次渲出的墙必须同色。
+    // （`propItems` / `stageProps` 是 computed，那里用 Math.random 会让画面每帧闪，同一坑不许再踩。）
+    const aoBody = statics.match(/function paintWallRootAO[\s\S]*?geometry\.setAttribute\('color'/);
+    expect(aoBody, '找不到 paintWallRootAO').toBeTruthy();
+    expect(aoBody![0], '墙根 AO 不得使用随机数（必须纯由顶点高度决定，否则同一张地图每次渲出的墙不一样）').not.toMatch(/Math\.random/);
   });
 
   it('反照率增益真的落在地面 / 墙体 / 迷雾瓦的材质上（透传下去没人用等于没调）', () => {
