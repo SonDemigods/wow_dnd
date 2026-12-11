@@ -18,6 +18,7 @@ import {
   WALL_AO_BAND,
   WALL_AO_DEPTH,
   WALL_AO_LIFT,
+  WALL_TONE_JITTER,
   decorCellHit,
   normalizeQuality,
   qualityPreset,
@@ -26,7 +27,7 @@ import {
   type SceneEnvironment,
 } from '@/components/three/registry/stylePresets';
 import { resolveModel } from '@/components/three/registry/ModelRegistry';
-import { createWallGeometry, createWallSideGeometry } from '@/components/three/primitives/sceneObjects';
+import { createSceneStatics, createWallGeometry, createWallSideGeometry } from '@/components/three/primitives/sceneObjects';
 import type { ModelPart } from '@/components/three/registry/model-types';
 import { MAX_STAGE_GRIT } from '@/components/three/composables/useCombatStage';
 import { AREA_THEME_MAP, DEFAULT_AREA_THEME } from '@/config/exploration';
@@ -474,6 +475,108 @@ describe('环境字段消费闭环（防死配置）', () => {
     const aoBody = statics.match(/function paintWallRootAO[\s\S]*?geometry\.setAttribute\('color'/);
     expect(aoBody, '找不到 paintWallRootAO').toBeTruthy();
     expect(aoBody![0], '墙根 AO 不得使用随机数（必须纯由顶点高度决定，否则同一张地图每次渲出的墙不一样）').not.toMatch(/Math\.random/);
+  });
+
+  /**
+   * 造一份够用的实例场输入（矩阵平移分量按半格错开，保证逐实例哈希的输入互不相同）。
+   * 墙段中心本来就落在格子边界（±0.5）上，所以这里也用半格步长，与 `buildInstanceFields` 同口径。
+   */
+  function wallMatrixSet(count: number): Float32Array {
+    const m = new Float32Array(Math.max(1, count) * 16);
+    for (let i = 0; i < count; i++) {
+      const o = i * 16;
+      m[o] = 1; m[o + 5] = 1; m[o + 10] = 1; m[o + 15] = 1;
+      m[o + 12] = i * 0.5;
+      m[o + 13] = 0.36;
+      m[o + 14] = (i % 7) * 0.5;
+    }
+    return m;
+  }
+
+  /** 按真机同一份参数建一次静态对象（守卫量的是"出厂就长什么样"，不是源码里写了什么） */
+  function buildStaticsTwins() {
+    const shared = {
+      groundMatrices: wallMatrixSet(20), groundCount: 20,
+      fogMatrices: wallMatrixSet(0), fogCount: 0,
+      wallTopMatrices: wallMatrixSet(12), wallTopCount: 12,
+      wallLeftMatrices: wallMatrixSet(13), wallLeftCount: 13,
+      wallRightMatrices: wallMatrixSet(10), wallRightCount: 10,
+      wallBottomMatrices: wallMatrixSet(10), wallBottomCount: 10,
+      surfaceColor: '#332a33',
+      fogTileColor: '#1a1a26',
+      wallColor: '#7e4a30',
+      tileAlbedoGain: 1.2,
+      shadows: false,
+    } as const;
+    return [createSceneStatics({ ...shared }), createSceneStatics({ ...shared })];
+  }
+
+  it('四个墙体实例场出厂就带逐实例明暗因子（段间层次的唯一来源，量真函数而不是读源码）', () => {
+    // 第十二批如实留下的负面：把每段墙的长侧面面心亮度逐个量出来，十段一排的下边界墙最亮段与最暗段
+    // 只差 **0.4%**（ratio 1.004），四场归一化起伏只有 0.0013~0.0171 ⇒ 相邻段之间没有任何差别。
+    // 顶点色 AO 管**面内**、灯位管**朝向之间**，段间这一层此前没有任何东西在管。
+    const [statics, again] = buildStaticsTwins();
+    const WALLS = [
+      ['wallTop', statics.wallTop, again.wallTop],
+      ['wallLeft', statics.wallLeft, again.wallLeft],
+      ['wallRight', statics.wallRight, again.wallRight],
+      ['wallBottom', statics.wallBottom, again.wallBottom],
+    ] as const;
+
+    for (const [name, mesh, twin] of WALLS) {
+      const ic = mesh.instanceColor;
+      expect(ic, `${name} 必须带 instanceColor（段间层次的唯一通道）`).toBeTruthy();
+      expect(ic!.count, `${name} 逐实例色数量必须等于实例数`).toBe(mesh.count);
+      const arr = ic!.array as Float32Array;
+      const factors: number[] = [];
+      for (let i = 0; i < mesh.count; i++) {
+        const r = arr[i * 3];
+        expect(arr[i * 3 + 1], `${name} 因子必须是灰度，不许偷偷改色相`).toBe(r);
+        expect(arr[i * 3 + 2], `${name} 因子必须是灰度，不许偷偷改色相`).toBe(r);
+        factors.push(r);
+      }
+      // 带端（1 ± 0.12）来自真机扫描，**不取被守卫的常量本身当尺子**：
+      // 越过下界 = 开始读成"把墙压暗造层次"，越过上界 = 逐块跳色（反向对照那档棋盘就是这个观感）。
+      expect(Math.min(...factors), `${name} 最暗因子（越界即拿整体压暗换段间起伏）`).toBeGreaterThanOrEqual(0.88 - 1e-4);
+      expect(Math.max(...factors), `${name} 最亮因子（越界即逐块跳色）`).toBeLessThanOrEqual(1.12 + 1e-4);
+      // 反向哨兵：因子若是"预乘过 material.color"的完整颜色，量级会塌到 0.03 左右 —— 上一批的页内
+      // 探针正是这么把这条路线误判成"失败"的（three 会再乘一次材质色 ⇒ color² 平方压暗）。
+      const distinct = new Set(factors.map((v) => v.toFixed(4)));
+      expect(distinct.size, `${name} 必须真的逐块不同（全场写同一个值等于没做）`).toBeGreaterThanOrEqual(3);
+      const mean = factors.reduce((a, v) => a + v, 0) / factors.length;
+      expect(mean, `${name} 因子均值（起伏不许是拿整体变暗 / 变亮换来的）`).toBeGreaterThanOrEqual(0.93);
+      expect(mean, `${name} 因子均值`).toBeLessThanOrEqual(1.07);
+      // 确定性：同一输入连建两次逐字节相同（computed 重建、换图重进都不许换一批墙色）
+      expect(Array.from(twin.instanceColor!.array as Float32Array), `${name} 连建两次的因子序列必须逐字节相同`)
+        .toEqual(Array.from(arr));
+    }
+
+    // 逐实例色只准给墙：地面 / 迷雾各有材质，跟着一起抖就是第二个万能旋钮
+    expect(statics.ground.instanceColor, '地面不许带逐实例色').toBeFalsy();
+    expect(statics.fogTiles.instanceColor, '迷雾瓦不许带逐实例色').toBeFalsy();
+  });
+
+  it('逐实例抖动留在真机标定的带内，且只给墙、只用因子、不写随机数', () => {
+    // 带端同样来自真机扫描：0.08 那档在 @1.6 同帧裁剪里与改前看不出区别（"看得出来"下限之下），
+    // 0.16 往上逐块跳色的风险开始抬头；0.12 是四场 instRel 0.032~0.049 / ratio 1.12~1.18 那一档。
+    expect(WALL_TONE_JITTER, '低于这个幅度在远景就看不出来，等于只拧了一下旋钮').toBeGreaterThanOrEqual(0.06);
+    expect(WALL_TONE_JITTER, '高于这个幅度读起来是逐块跳色而不是石砌块感').toBeLessThanOrEqual(0.18);
+
+    const statics = codeOnly(readFileSync(join(THREE_SRC, 'primitives/sceneObjects.ts'), 'utf8'));
+    // 四场都要上色：少一场就是"三面有层次、一面还是整块挤出板"
+    expect(statics.match(/paintWallTone\(makeField\(/g) ?? [], '四个墙体实例场都要上逐实例色').toHaveLength(4);
+    // 接上去没人生效等于没接：instanceColor 必须标 needsUpdate
+    expect(statics, 'instanceColor 必须标 needsUpdate，否则改了缓冲不生效').toMatch(/instanceColor[\s\S]{0,80}needsUpdate\s*=\s*true/);
+    // 哈希必须是确定性的网格哈希（与 decorCellHit 同一条 Math.imul 路线），
+    // 不许退化成"实例序号奇偶"那种规则棋盘 —— 反向对照证明棋盘数值上同样达标，肉眼却是机器纹。
+    expect(statics, '逐实例因子必须走确定性网格哈希').toMatch(/Math\.imul/);
+
+    const body = statics.match(/function paintWallTone[\s\S]*?mesh\.setColorAt\(i,\s*color\);/);
+    expect(body, '找不到 paintWallTone').toBeTruthy();
+    const code = body![0];
+    expect(code, '逐实例因子不得用随机数（同一张地图每次重建必须同一批墙色）').not.toMatch(/Math\.random/);
+    expect(code, '因子只能是围绕 1 的灰度，不许预乘 material.color（three 会再乘一次 ⇒ color² 平方压暗）')
+      .not.toMatch(/material\.color|multiplyScalar/);
   });
 
   it('反照率增益真的落在地面 / 墙体 / 迷雾瓦的材质上（透传下去没人用等于没调）', () => {

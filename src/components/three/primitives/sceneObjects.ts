@@ -7,7 +7,7 @@
 
 import * as THREE from 'three';
 import { FOG_TILE_Y, TILE_SIZE, WALL_HEIGHT, WALL_THICKNESS } from '../composables/useExplorationScene';
-import { WALL_AO_BAND, WALL_AO_DEPTH, WALL_AO_LIFT } from '../registry/stylePresets';
+import { WALL_AO_BAND, WALL_AO_DEPTH, WALL_AO_LIFT, WALL_TONE_JITTER } from '../registry/stylePresets';
 
 /** 已揭示地面瓦（薄盒，顶面可见、侧面给一点厚度感） */
 export function createTileGeometry(): THREE.BufferGeometry {
@@ -62,6 +62,48 @@ export function createWallGeometry(): THREE.BufferGeometry {
 /** 沿 Z 方向的墙段（左边墙用） */
 export function createWallSideGeometry(): THREE.BufferGeometry {
   return paintWallRootAO(new THREE.BoxGeometry(WALL_THICKNESS, WALL_HEIGHT, TILE_SIZE));
+}
+
+/**
+ * 墙体逐实例明暗抖动的确定性哈希（与 `decorCellHit` 同一条 `Math.imul` 网格哈希）
+ *
+ * 必须确定性：`createSceneStatics` 会随网格状态变化重建缓冲，用 `Math.random()` 等于同一张地图
+ * 每次重建都换一批墙色、画面每帧闪（`propItems` / `planStageProps` 是同一坑的先例）。
+ * 输入用**半格整数格**（世界坐标 × 2 再取整）：墙段中心落在格子边界上，即 `±0.5`，
+ * 直接 `Math.round(-0.5)` 在 JS 里塌成 `-0`，会把对称两侧的墙段并成同一个值。
+ */
+function wallToneHash(kx: number, kz: number): number {
+  let h = (Math.imul(kx | 0, 374761393) + Math.imul(kz | 0, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/**
+ * 给一个墙体实例场写逐实例反照率因子（第十三批，收第十二批负面一"段间平"）
+ *
+ * 真机实测：十段一排的下边界墙，最亮段与最暗段只差 0.4%，四场归一化起伏只有 0.0013~0.0171
+ * ⇒ 相邻段之间没有任何差别。顶点色 AO 只管**面内**（上亮下暗），光照只管**朝向之间**，
+ * 段间这一层此前没有任何东西在管。
+ *
+ * **只写抖动因子本身**（围绕 1 的灰度），不许预乘 `material.color`：three 的
+ * `color_fragment` 是 `diffuseColor *= vColor`，而 `instanceColor` 进 `vColor` 之后渲染时还会
+ * 再乘一次材质色。上一批的页内探针预乘了一遍，实际得到 `color²` 的平方压暗（满图均值 110 → 70），
+ * 据此判"逐实例抖动路线失败"是不成立的 —— 本批用正确的因子重测，该路线成立并被采用。
+ *
+ * 与 `paintWallRootAO` 是乘法叠加，互不干扰：一个管竖直方向，一个管段与段之间。
+ */
+function paintWallTone<T extends THREE.InstancedMesh>(mesh: T): T {
+  if (mesh.count <= 0) return mesh;
+  const matrix = new THREE.Matrix4();
+  const color = new THREE.Color();
+  for (let i = 0; i < mesh.count; i++) {
+    mesh.getMatrixAt(i, matrix);
+    const r = wallToneHash(Math.round(matrix.elements[12] * 2), Math.round(matrix.elements[14] * 2));
+    color.setScalar(1 + (r - 0.5) * 2 * WALL_TONE_JITTER);
+    mesh.setColorAt(i, color);
+  }
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  return mesh;
 }
 
 /** 场景静态对象（创建即缓存，不随帧重建） */
@@ -142,7 +184,9 @@ export function createSceneStatics(input: {
   const groundMaterial = new THREE.MeshStandardMaterial({ color: new THREE.Color(input.surfaceColor).multiplyScalar(gain), roughness: 0.9, metalness: 0.02 });
   const fogMaterial = new THREE.MeshStandardMaterial({ color: new THREE.Color(input.fogTileColor).multiplyScalar(gain), roughness: 1, metalness: 0 });
   // vertexColors 打开的是两份墙几何出厂自带的"墙根 AO"顶点色（见 paintWallRootAO）；
-  // 地面 / 迷雾用的是各自材质，没有 color 属性，不受影响。
+  // 段与段之间的差别走下面的 instanceColor（见 paintWallTone）—— three 把材质色、顶点色、
+  // 逐实例色三者相乘，所以两条层次是乘法叠加，各自只管一个方向。
+  // 地面 / 迷雾用的是各自材质，没有 color 属性、也不上逐实例色，不受影响。
   const wallMaterial = new THREE.MeshStandardMaterial({ color: new THREE.Color(input.wallColor).multiplyScalar(gain), roughness: 0.85, metalness: 0.05, vertexColors: true });
 
   const ground = makeField(groundGeometry, groundMaterial, input.groundMatrices, input.groundCount);
@@ -151,14 +195,14 @@ export function createSceneStatics(input: {
   fogTiles.position.y = FOG_TILE_Y;
   fogTiles.name = 'fog-field';
 
-  const wallTop = makeField(wallTopGeometry, wallMaterial, input.wallTopMatrices, input.wallTopCount);
+  const wallTop = paintWallTone(makeField(wallTopGeometry, wallMaterial, input.wallTopMatrices, input.wallTopCount));
   wallTop.name = 'wall-top-field';
-  const wallLeft = makeField(wallLeftGeometry, wallMaterial, input.wallLeftMatrices, input.wallLeftCount);
+  const wallLeft = paintWallTone(makeField(wallLeftGeometry, wallMaterial, input.wallLeftMatrices, input.wallLeftCount));
   wallLeft.name = 'wall-left-field';
   // 地图外边界墙：形状与已有墙段一致，直接复用同一份几何与材质，只多两个 draw call
-  const wallRight = makeField(wallLeftGeometry, wallMaterial, input.wallRightMatrices, input.wallRightCount);
+  const wallRight = paintWallTone(makeField(wallLeftGeometry, wallMaterial, input.wallRightMatrices, input.wallRightCount));
   wallRight.name = 'wall-right-field';
-  const wallBottom = makeField(wallTopGeometry, wallMaterial, input.wallBottomMatrices, input.wallBottomCount);
+  const wallBottom = paintWallTone(makeField(wallTopGeometry, wallMaterial, input.wallBottomMatrices, input.wallBottomCount));
   wallBottom.name = 'wall-bottom-field';
 
   if (input.shadows) {
