@@ -383,6 +383,42 @@ describe('环境字段消费闭环（防死配置）', () => {
     expect(SCENE_FILL_DIRECTION[1]).toBeLessThanOrEqual(6);
   });
 
+  it('暖色掠射不得正对相机可见的那对长侧面（第十一批：R 单通道削顶把墙面压成一片炽橙）', () => {
+    // 尺子取自墙体几何本身，不取被守卫的常量 —— 用被守卫的常量当尺子就是自证式假守卫。
+    // 沿 Z 摆放的两场用 `createWallSideGeometry`（薄轴 X、长轴 Z）⇒ 那两面长侧面的法线是 ±X，
+    // 正是远景机位正对、占画面主导的那两面（面积是顶面的 6 倍）。
+    const statics = codeOnly(readFileSync(join(THREE_SRC, 'primitives/sceneObjects.ts'), 'utf8'));
+    expect(
+      statics,
+      '沿 Z 摆放的墙段必须保持薄 X / 长 Z（法线 ±X），否则下面这条方位线失去依据',
+    ).toMatch(/createWallSideGeometry[\s\S]*?BoxGeometry\(\s*WALL_THICKNESS,\s*WALL_HEIGHT,\s*TILE_SIZE\s*\)/);
+
+    const [lx, , lz] = SCENE_LAVA_DIRECTION;
+    const axial = Math.abs(lx) / Math.hypot(lx, lz);
+    // 真机两条实测水位（五盏灯全开、该场单独可见）：
+    //   方位系数 0.796（旧值 [8,1.1,-6]）→ ±X 两场亮度跨度只有 3.6 / 5.4，R≥245 占 2.53% / 19.4%
+    //   方位系数 0.206（现值 [2,1.1,-9.5]）→ 跨度回到 25.7 / 23.3，R≥245 归零，彩度仍 151.8
+    // 0.35 卡在两档之间；它同时挡住"顺手把暖光挪回正对相机的面上"这种回归。
+    expect(axial, '暖光对 ±X 长侧面的入射余弦（相机正对的那两面）').toBeLessThanOrEqual(0.35);
+  });
+
+  it('上面那条跨度不许靠"把墙体压成暗棕"或"把暖光强度调没"来换（K6 两条否决线）', () => {
+    // 跨度是 p90 − p10，把整体压暗也能"拉开"它 —— 所以按真机水位把墙体反照率钉住。
+    // volcanic 的 wallTone 实测 #7e4a30 → 均值 82.7 / 彩度 78；"压成暗棕"作弊形如 #5a3420
+    // （均值 58 / 彩度 58）会同时撞下面两条线。
+    const tone = AREA_THEME_MAP.burning_steppes.wallTone;
+    const [tr, tg, tb] = [1, 3, 5].map(i => parseInt(tone.slice(i, i + 2), 16));
+    expect((tr + tg + tb) / 3, `${tone} 墙体反照率均值`).toBeGreaterThanOrEqual(72);
+    expect(Math.max(tr, tg, tb) - Math.min(tr, tg, tb), `${tone} 墙体反照率彩度`).toBeGreaterThanOrEqual(60);
+
+    // 强度路线是错药：真机把 lavaIntensity 从 6.5 降到 5.0 / 4.0 / 3.0 全都不达标，降到 2.0 才勉强
+    // 够跨度，却把地面彩度从 33.8 洗到 25.6（牺牲氛围换跨度），且本身撞 `≥ 4` 那条既有守卫。
+    const volcanic = allThemeEnvironments().find(e => e.theme === 'volcanic');
+    expect(volcanic, '缺 volcanic 主题环境').toBeTruthy();
+    expect(volcanic!.lavaIntensity, '暖光强度不许被当成本批跨度的调节旋钮').toBeGreaterThanOrEqual(6);
+    expect(volcanic!.tileAlbedoGain, '地面反照率增益是本批"无拆东墙补西墙"检查的固定项').toBe(1.2);
+  });
+
   it('反照率增益真的落在地面 / 墙体 / 迷雾瓦的材质上（透传下去没人用等于没调）', () => {
     const statics = codeOnly(readFileSync(join(THREE_SRC, 'primitives/sceneObjects.ts'), 'utf8'));
     expect(statics).toMatch(/input\.tileAlbedoGain/);
