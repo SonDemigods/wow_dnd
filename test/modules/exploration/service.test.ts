@@ -1562,32 +1562,66 @@ describe('generateMazeWalls 迷宫墙生成', () => {
   });
 
   it('隐藏房间保留至少 1 个开放方向作为入口（非全封闭死路）', () => {
-    // Arrange：高 item 概率 + 大网格确保生成隐藏房间
-    const rng = createSeededRng(314);
-    const grid = generateGrid(makeGridConfig({
-      size: 10,
-      eventProbability: makeProbability({
-        monster: 0, item: 80, trap: 0, event: 0, empty: 20,
-      }),
-    }));
-    // Act
-    const mazeGrid = generateMazeWalls(grid, 10, rng);
-    // Assert：每个隐藏房间至少 1 个开放方向（保证揭示后可进入，非全封闭死路）
-    // 注：实现会尝试封到 1 个入口，但保护格方向不封、BFS 失败回退的方向不封，
-    // 故实际可能保留 1~2 个入口。未揭示时 isPassable 仍拦截进入 → 不可达密室语义成立。
-    const hiddenCells = mazeGrid.flat().filter(c => c.hidden);
-    expect(hiddenCells.length).toBeGreaterThan(0);
-    for (const cell of hiddenCells) {
-      const openDirs = [
-        { wall: 'top' as const, dx: 0, dy: -1 },
-        { wall: 'right' as const, dx: 1, dy: 0 },
-        { wall: 'bottom' as const, dx: 0, dy: 1 },
-        { wall: 'left' as const, dx: -1, dy: 0 },
-      ].filter(d => !cell.walls![d.wall]);
-      // 至少 1 个入口（非全封闭），且不超过 2 个（封墙逻辑生效）
-      expect(openDirs.length).toBeGreaterThanOrEqual(1);
-      expect(openDirs.length).toBeLessThanOrEqual(2);
+    // Arrange：高 item 概率 + 大网格确保生成隐藏房间。
+    // **generateGrid 也必须注入种子**：它默认用 defaultRng（Math.random），隐藏房间落在哪些
+    // 格子是随机的，本条原先因此在约 6% 的运行里随机翻红（第十八批取证：600 个种子的入口数
+    // 分布 1→1101 / 2→329 / 3→25 / 4→1）。改成 30 组固定种子逐一裁决，既覆盖多种布局又不会随机红。
+    const hiddenProbability = makeProbability({
+      monster: 0, item: 80, trap: 0, event: 0, empty: 20,
+    });
+    const hiddenRoomSeeds = [
+      314, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610,
+      7, 17, 27, 37, 47, 57, 67, 77, 87, 97, 107, 117, 127, 137, 147,
+    ];
+    let hiddenTotal = 0;
+    let singleEntranceTotal = 0;
+    for (const seed of hiddenRoomSeeds) {
+      const grid = generateGrid(makeGridConfig({
+        size: 10,
+        eventProbability: hiddenProbability,
+      }), createSeededRng(seed));
+      // Act
+      const mazeGrid = generateMazeWalls(grid, 10, createSeededRng(seed * 7919 + 11));
+      const hiddenCells = mazeGrid.flat().filter(c => c.hidden);
+      // Assert 一：每个隐藏房间至少 1 个开放方向（保证揭示后可进入，非全封闭死路）
+      expect(hiddenCells.length).toBeGreaterThan(0);
+      let singleEntranceCells = 0;
+      for (const cell of hiddenCells) {
+        const openDirs = [
+          { wall: 'top' as const, dx: 0, dy: -1 },
+          { wall: 'right' as const, dx: 1, dy: 0 },
+          { wall: 'bottom' as const, dx: 0, dy: 1 },
+          { wall: 'left' as const, dx: -1, dy: 0 },
+        ].filter(d => {
+          const nx = cell.x + d.dx;
+          const ny = cell.y + d.dy;
+          // 越界方向不算入口（入口必须通向真实格子）
+          if (nx < 0 || nx >= 10 || ny < 0 || ny >= 10) return false;
+          return !cell.walls![d.wall];
+        });
+        expect(openDirs.length).toBeGreaterThanOrEqual(1);
+        if (openDirs.length === 1) singleEntranceCells++;
+      }
+      hiddenTotal += hiddenCells.length;
+      singleEntranceTotal += singleEntranceCells;
+      // Assert 二：整网格结构连通（10×10 全可达），且**没有退化成"全开放兜底"**。
+      // 步骤 E 的兜底是把所有墙位清零重来，一旦发生，隐藏房间会四向全开、迷宫不再是迷宫；
+      // 而"封墙把网格封断"正是步骤 D 的回退要防的事，所以这里必须能区分"封好了"与"封崩了兜底"。
+      // 基线实测 30 张图的墙位数为 166~186（共 400 个墙位），兜底触发则是 0 ⇒ 线取 > 0。
+      // 原先此处写死 `openDirs.length <= 2` 属过度约束：600 个种子中入口数 ≥3 的隐藏房间有 26 个，
+      // 其中 23 个的多余开口与保护格无关（保护格方向本就不许封），只能由连通性回退造成。
+      const sealedWallSlots = mazeGrid.flat().reduce((sum, c) => sum
+        + (c.walls?.top ? 1 : 0) + (c.walls?.right ? 1 : 0)
+        + (c.walls?.bottom ? 1 : 0) + (c.walls?.left ? 1 : 0), 0);
+      expect(sealedWallSlots).toBeGreaterThan(0);
+      expect(bfsReachableCount(mazeGrid, findStartPosition(mazeGrid))).toBe(10 * 10);
     }
+    // Assert 三：封墙逻辑确实生效 —— 多数隐藏房间被收到只剩 1 个入口，
+    // 否则 Assert 一会因为"根本没封墙"而恒真。
+    // 门槛 50% 取自实测：本用例这 30 张图是 52/69 = 75%（600 个种子的更大样本是 1101/1456 = 75.6%，
+    // 入口数分布 1→1101 / 2→329 / 3→25 / 4→1）。把步骤 D 整个跳过会掉到该线以下（已用变异验证）。
+    // 逐张图不单独要求：隐藏房间只有 1~3 个，实测 30 张里有 2 张（seed 1 / 55）两个房间都留了 2 个入口。
+    expect(singleEntranceTotal / hiddenTotal).toBeGreaterThanOrEqual(0.5);
   });
 
   it('网格尺寸 1×1 时不抛错（边界防御）', () => {
