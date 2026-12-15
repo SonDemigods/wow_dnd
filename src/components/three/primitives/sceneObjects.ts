@@ -7,7 +7,7 @@
 
 import * as THREE from 'three';
 import { FOG_TILE_Y, TILE_SIZE, WALL_HEIGHT, WALL_THICKNESS } from '../composables/useExplorationScene';
-import { WALL_AO_BAND, WALL_AO_DEPTH, WALL_AO_LIFT, WALL_AO_SEGMENTS, WALL_TONE_FINE_JITTER, WALL_TONE_JITTER, WALL_TONE_LEVELS } from '../registry/stylePresets';
+import { WALL_AO_BAND, WALL_AO_DEPTH, WALL_AO_LIFT, WALL_AO_SEGMENTS, WALL_TONE_FINE_JITTER, WALL_TONE_JITTER, WALL_TONE_LEVELS, wallAoCurve } from '../registry/stylePresets';
 
 /** 已揭示地面瓦（薄盒，顶面可见、侧面给一点厚度感） */
 export function createTileGeometry(): THREE.BufferGeometry {
@@ -28,7 +28,7 @@ export function createFogTileGeometry(): THREE.BufferGeometry {
  * 墙段是平面盒体，同朝向所有顶点法线相同，纯方向光下必然渲成同一个值。
  *
  * 所以层次只能自己画进去。形状是**只在底部 `WALL_AO_BAND` 高度内**把顶点色从
- * `1 − WALL_AO_DEPTH` 线性抬到 1，其余高度只随高度最多提亮 `WALL_AO_LIFT`：
+ * `1 − WALL_AO_DEPTH` 沿 `wallAoCurve` 抬到 1，其余高度只随高度最多提亮 `WALL_AO_LIFT`：
  * - 只压底部，是为了避开第一版 smoothstep 全高压暗 —— 那一版 grad / colRel 全部达标，
  *   画面却被乘成**暗红褐**、满图均值掉 25%（数值每项都能变好而画面更糟，被 @5 截图抓住）。
  * - 顶部对称提亮，是为了让均值近似守恒，不是拿整体变暗换"层次"。
@@ -47,7 +47,9 @@ function paintWallRootAO<T extends THREE.BufferGeometry>(geometry: T): T {
     // 局部 y ∈ [−half, +half] → t ∈ [0, 1]，t = 0 是墙根
     const t = Math.min(1, Math.max(0, (position.getY(i) + half) / WALL_HEIGHT));
     let v = 1 + WALL_AO_LIFT * t;
-    if (t < WALL_AO_BAND) v *= (1 - WALL_AO_DEPTH) + WALL_AO_DEPTH * (t / WALL_AO_BAND);
+    // 压暗区内的形状走 `wallAoCurve`（第十六批起是 s²，不是匀速直线）：让最暗的部分留在贴地处，
+    // 而不是从墙根就匀速往回亮 —— 后者渲出来是"下半截 uniformly 发灰"，不是接触阴影。
+    if (t < WALL_AO_BAND) v *= (1 - WALL_AO_DEPTH) + WALL_AO_DEPTH * wallAoCurve(t / WALL_AO_BAND);
     colors[i * 3] = v;
     colors[i * 3 + 1] = v;
     colors[i * 3 + 2] = v;

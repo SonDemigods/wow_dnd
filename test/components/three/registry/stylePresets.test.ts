@@ -23,6 +23,7 @@ import {
   WALL_TONE_LEVELS,
   decorCellHit,
   normalizeQuality,
+  wallAoCurve,
   qualityPreset,
   resolveEnvironment,
   resolveEnvironmentByArea,
@@ -527,6 +528,14 @@ describe('环境字段消费闭环（防死配置）', () => {
       for (let i = 1; i < ts.length; i++) {
         expect(at(ts[i]), `${label}墙顶点色在 t=${ts[i]} 处随高度下降`).toBeGreaterThanOrEqual(at(ts[i - 1]) - 1e-6);
       }
+      // 7) 暗部必须**贴地**，而不是沿 BAND 匀速回亮（第十六批新增的那一维）。
+      //    在 BAND 内最低那一排顶点上，"沿 AO 量程回升的比例"必须明显低于"它在高度上的比例"；
+      //    线性剖面两者**恰好相等**（回升比例 = s），所以这一条能打死"把剖面换回线性"。
+      //    ⚠ 如实记：这条的判别力取决于最低那排内顶点落在 BAND 的哪个位置（s 越接近 1 余量越小），
+      //    真正无条件兜住线性的是下面直接量 `wallAoCurve` 的那条。
+      const sIn = tIn / WALL_AO_BAND;
+      const recover = (at(tIn) - at(0)) / WALL_AO_DEPTH;
+      expect(recover, `${label}墙在 t=${tIn.toFixed(4)}（BAND 内 ${(sIn * 100).toFixed(1)}%）处已回升 ${(recover * 100).toFixed(1)}%，暗部没有贴地（线性剖面在此处恰好回升 ${(sIn * 100).toFixed(1)}%）`).toBeLessThanOrEqual(0.75 * sIn);
     }
 
     // 接上去没人用等于没配：材质必须开 vertexColors，且两份墙几何都要过一遍 AO 上色
@@ -541,6 +550,35 @@ describe('环境字段消费闭环（防死配置）', () => {
     const aoBody = statics.match(/function paintWallRootAO[\s\S]*?geometry\.setAttribute\('color'/);
     expect(aoBody, '找不到 paintWallRootAO').toBeTruthy();
     expect(aoBody![0], '墙根 AO 不得使用随机数（必须纯由顶点高度决定，否则同一张地图每次渲出的墙不一样）').not.toMatch(/Math\.random/);
+    // 曲线必须**真的被调用**：只在预设表里定义、上色时不用，就是第二个死常量
+    expect(statics, 'paintWallRootAO 没有消费 wallAoCurve（剖面形状改了也不会生效）').toMatch(/wallAoCurve\s*\(/);
+  });
+
+  /**
+   * 墙根 AO 的**剖面形状**守卫（第十六批）
+   *
+   * 为什么上面那组几何断言不够：它们全是形状**类**的（分段够多、BAND 内有顶点、底部比上段陡、
+   * 单调不降），把剖面从 `s²` 换回 `s` 它们**一条都不会红** —— 而这一批比出来的正是这一维：
+   * 真机同会话消融里 `s²` 的四场 `grad` 比线性高 +0.022 ~ +0.037，√s 低 0.022~0.027，
+   * smoothstep 低 0.003~0.004。守卫打不死的变化，等于允许下一个人把它悄悄删掉。
+   */
+  it('墙根 AO 的剖面是"暗部贴地"的凹形，不是匀速斜坡', () => {
+    expect(wallAoCurve(0), 's=0（贴地）必须压到最深').toBe(0);
+    expect(wallAoCurve(1), 's=1（BAND 顶）必须完全不压，否则 BAND 以上会出现第二道接缝').toBe(1);
+    let prev = -Infinity;
+    for (let i = 0; i <= 20; i++) {
+      const s = i / 20;
+      const v = wallAoCurve(s);
+      expect(v, `wallAoCurve(${s.toFixed(2)}) 越出 [0,1]（>1 会把墙渲得比无 AO 还亮）`).toBeGreaterThanOrEqual(0);
+      expect(v).toBeLessThanOrEqual(1);
+      expect(v, `wallAoCurve 在 s=${s.toFixed(2)} 处不单调（剖面上回去就在墙上画出横向条带）`).toBeGreaterThanOrEqual(prev);
+      prev = v;
+    }
+    // 凹形的两条硬线：走到 BAND 的一半 / 四分之一高度，沿量程最多只能回升 35% / 15%。
+    // 本批扫过的四种剖面在这里全部分层：s² = 0.25 / 0.0625（过），s = 0.50 / 0.25（红），
+    // √s = 0.71 / 0.50（红），smoothstep = 0.50 / 0.0625（中点红）。
+    expect(wallAoCurve(0.5), '剖面在中点回升过多 ⇒ 暗部被抬离地面，渲出来是下半截 uniformly 发灰而不是接触阴影').toBeLessThanOrEqual(0.35);
+    expect(wallAoCurve(0.25), '剖面在 1/4 高度就回升过多 ⇒ 最贴地那一小段的最暗值被抹平（smoothstep 当初的失败方式）').toBeLessThanOrEqual(0.15);
   });
 
   /**
