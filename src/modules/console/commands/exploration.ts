@@ -11,6 +11,7 @@ import { useMapStore } from '@/modules/map';
 import { useCharacterStore } from '@/modules/character';
 import { db } from '@/modules/data';
 import { registerCommand, logTag, STYLE } from '../framework';
+import { errorReporter } from '@/utils/errorReport';
 
 /**
  * 重置探索
@@ -78,6 +79,18 @@ registerCommand({
     const playerLevel = useCharacterStore().level;
     const success = mapStore.enterZone(locationId, playerLevel);
     if (success) {
+      // BUG-003：enterZone 只改 mapStore.currentLocation，而 3D 场景主题与探索网格取自
+      // explorationStore.currentAreaId。只传送不进区时会出现"顶栏写着熔火平原、画面仍是
+      // 蓝晶岛配色"（基准图取证就是这么踩到的）。这里补一次真实进入，保证两端一致。
+      // 调试命令直接覆盖当前探索进度，不弹"丢弃进度"确认（玩家路径仍走 MapView）。
+      try {
+        await useExplorationStore().enterArea(locationId);
+      } catch (err) {
+        errorReporter.report(err, 'manual', {
+          context: `goto 已切换地点但进入探索区域失败（locationId=${locationId}）`,
+        });
+        return { success: false, message: `已切换地点，但进入探索区域失败: ${(err as Error).message}` };
+      }
       return { success: true, message: `已传送到 ${locationId}` };
     }
     return {

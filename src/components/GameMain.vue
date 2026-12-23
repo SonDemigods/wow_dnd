@@ -16,7 +16,8 @@
         <ResourceBar v-if="showManaBar" icon="magic-palm" iconGradient="mana" name="法力" :current="currentMp" :max="maxMp" :percent="mpPercent" type="mp" />
         <!-- P21-034：key 用资源类型本身（`ResourceSystem.type` 为该职业内的唯一身份），不再掺数组下标 -->
         <ClassResourceBar v-for="sys in classResourceSystems" :key="sys.type" :resource-system="sys" />
-        <ResourceBar icon="star-formation" iconGradient="gold" name="经验" :current="exp" :max="expToNext" :percent="expPercent" type="exp" />
+        <!-- BUG-005：满级时 expToNextLevel 为 Infinity，直接插值会显示「0/Infinity」，这里降级为 MAX -->
+        <ResourceBar icon="star-formation" iconGradient="gold" name="经验" :current="exp" :max="Number.isFinite(expToNext) ? expToNext : 'MAX'" :percent="expPercent" type="exp" />
       </div>
     </div>
 

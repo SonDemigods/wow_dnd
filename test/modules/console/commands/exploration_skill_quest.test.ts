@@ -18,6 +18,9 @@ const explorationMock = {
   isExploring: false,
   reset: vi.fn(),
   revealAllCells: vi.fn().mockResolvedValue(undefined),
+  // BUG-003：goto 成功后需真实进入区域（同步 explorationStore.currentAreaId），
+  // 否则 3D 场景主题仍是旧区域
+  enterArea: vi.fn().mockResolvedValue(undefined),
 };
 
 vi.mock('@/modules/exploration/store', () => ({
@@ -142,9 +145,10 @@ describe('console/commands - 探索/技能/任务类命令', () => {
         // Act
         const result = await exec('goto ironforge');
 
-        // Assert：P15-616 enterZone 需带 playerLevel 参数
+        // Assert：P15-616 enterZone 需带 playerLevel 参数；BUG-003 追加真实进入区域
         expect(result).toEqual({ success: true, message: '已传送到 ironforge' });
         expect(mapMock.enterZone).toHaveBeenCalledWith('ironforge', 10);
+        expect(explorationMock.enterArea).toHaveBeenCalledWith('ironforge');
       });
 
       it('地点不存在时返回未找到提示且不调用 enterZone', async () => {

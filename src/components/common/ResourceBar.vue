@@ -39,7 +39,8 @@ withDefaults(defineProps<{
   iconGradient?: string;
   name: string;
   current: number;
-  max: number;
+  /** 上限；满级等不可再增长时传 'MAX' 之类的文本，避免出现 0/Infinity */
+  max: number | string;
   percent: number;
   type?: string;
 }>(), {
