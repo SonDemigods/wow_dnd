@@ -30,8 +30,8 @@
 | B3 | ESLint | 0 error | PASS | `pnpm lint`：0 error、131 warning（warning 不阻塞） |
 | B4 | 全量单测 | 0 失败 | PASS | 321 文件 / 8833 用例全部通过；Vitest 1286.57s，实际 21m30.877s |
 | B5 | CI 测试子集 | `scripts/ci.sh` 子集全绿 | PASS | 78 文件 / 1707 用例通过；Vitest 301.16s，整条流水线 6m08.564s（含 install/build/lint） |
-| B6 | 产物完整性 | ZIP 内含 `index.html`、`assets/`、Draco 解码器 | 待回填 | `/workspace/wow_dnd-v1.1.0-dist.zip` |
-| B7 | 产物校验和 | 记录 SHA-256 | 待回填 | 见发布单 §8 |
+| B6 | 产物完整性 | ZIP 内含 `index.html`、`assets/`、Draco 解码器 | PASS | `wow_dnd-v1.1.0-dist.zip`：83 个文件、1.3 MB，含 `assets/draco/draco_decoder.wasm` 与 `draco_wasm_wrapper.js` |
+| B7 | 产物校验和 | 记录 SHA-256 | PASS | `8af23aea00062839d372214bc0ab2f5d5be8526a055d87df4fef9d0766f0923d` |
 | B8 | e2e | 作为发布门禁 | N/A | e2e 辅助函数与现界面脱节，未纳入门禁（已登记） |
 
 ---
@@ -86,12 +86,10 @@
 
 ## F. 复跑记录（发布前）
 
-待回填：
-
 | 项 | 结果 |
 | --- | --- |
-| 全量单测 | 文件数 / 用例数 / 耗时 / passed / failed |
-| 测试子集 | 文件数 / 用例数 / 耗时 / 结果 |
-| 构建 | 退出码 / 耗时 / 产物大小 |
-| ESLint | error / warning |
-| ZIP | 文件数 / 大小 / SHA-256 |
+| 全量单测 | 321 文件 / 8833 用例，全部通过；Vitest 1286.57s，实际 21m30.877s |
+| 测试子集 | 78 文件 / 1707 用例，全部通过；Vitest 301.16s；整条 CI 6m08.564s |
+| 构建 | 退出码 0；合并后 main 实测 38.62s（Vite 17.09s）；`dist/` 4.7 MB |
+| ESLint | 0 error / 131 warning |
+| ZIP | 83 个文件 / 1.3 MB / SHA-256 `8af23aea00062839d372214bc0ab2f5d5be8526a055d87df4fef9d0766f0923d` |
