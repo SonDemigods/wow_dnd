@@ -505,6 +505,27 @@ describe('useEquipmentStore - 装备 Store', () => {
       expect(store.equipment.weapon2).toBeNull();
     });
 
+    it('重复 initialize 且同一槽位仍是同一件装备时沿用原 equippedAt', async () => {
+      // 回归：每次 initialize 都把全部槽位盖成同一个 Date.now()，会让"第二次穿戴"
+      // 看起来连其它槽位的穿戴时间一起改了（TODO §1.3 的附带观察）。
+      const weapon = makeWeapon({ id: 'w1' });
+      vi.mocked(equipmentDbService.getAllEquipmentTemplates).mockResolvedValue([weapon]);
+      vi.mocked(equipmentDbService.getEquipment).mockResolvedValue({
+        weapon1: 'w1', weapon2: null, helm: null, chest: null, gloves: null, legs: null, boots: null,
+      });
+
+      const store = useEquipmentStore();
+      mocks.gameStore.currentCharacterId = 'char-1';
+      await store.initialize('char-1');
+      const firstEquippedAt = store.equipment.weapon1?.equippedAt;
+      expect(firstEquippedAt).toEqual(expect.any(Number));
+
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await store.initialize('char-1');
+
+      expect(store.equipment.weapon1?.equippedAt).toBe(firstEquippedAt);
+    });
+
     it('DB 中不存在的装备 ID 会被忽略并按空槽处理且上报（P15-211）', async () => {
       const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
       vi.mocked(equipmentDbService.getAllEquipmentTemplates).mockResolvedValueOnce([]);

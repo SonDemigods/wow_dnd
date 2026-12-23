@@ -519,7 +519,15 @@ function equipItem(itemId: string) {
   // P3.2：过滤掉被双手武器锁定的槽位（weapon1 双手时 weapon2 不可选）
   const usableSlots = slots.filter(slot => !equipmentStore.isSlotLocked(slot));
   if (usableSlots.length === 0) {
-    toast.show({ message: '副手槽被双手武器占用，无法装备', type: 'warning' });
+    // 旧文案把"槽位全不可用"一律写成"副手槽被双手武器占用"：只有副手槽的盾牌恰好成立，
+    // 多槽装备则会把"没有可用槽位"误报成副手问题。改为按实际被锁槽位给话，并点名装备。
+    const lockedSlots = slots.filter(slot => equipmentStore.isSlotLocked(slot));
+    toast.show({
+      message: lockedSlots.length === slots.length
+        ? `${lockedSlots.map(slot => SLOT_CONFIG[slot].name).join('、')}槽被双手武器占用，请先卸下双手武器再装备「${equipTemplate.name}」`
+        : `「${equipTemplate.name}」所需的槽位当前不可用`,
+      type: 'warning',
+    });
     return;
   }
 

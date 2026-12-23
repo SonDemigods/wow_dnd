@@ -208,8 +208,15 @@ export function useEquipmentState() {
         const template = map.get(itemId);
         // P14-306：DB 仅存 itemId 不存 equippedAt，重载后回退为加载时刻。
         // 当前无功能依赖穿戴时长（equippedAt 无读取方），若未来需要持久化需扩展 DB 结构。
+        // 同一槽位若仍是同一件装备（重复 initialize / 重新进游戏），沿用内存里的时间戳，
+        // 否则每次初始化都会把所有槽位重盖成同一个 Date.now()，"第二次穿戴"看起来像
+        // 把别的槽位的穿戴时间一起改了。
         if (template) {
-          resolved[slot] = { item: template, equippedAt: Date.now() };
+          const previous = equipment.value[slot];
+          resolved[slot] = {
+            item: template,
+            equippedAt: previous?.item.id === itemId ? previous.equippedAt : Date.now(),
+          };
         } else {
           missingTemplates.push({ slot, itemId });
         }
