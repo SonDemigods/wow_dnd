@@ -14,6 +14,7 @@
 import { onScopeDispose } from 'vue';
 import * as THREE from 'three';
 import { buildProceduralModel, clearProceduralCaches } from '../primitives/buildProceduralModel';
+import { errorReporter } from '@/utils/errorReport';
 import type { ModelEntry } from '../registry/model-types';
 
 /** LRU 缓存运行指标 */
@@ -147,7 +148,7 @@ async function loadGltfLoader(dracoDecoderPath: string): Promise<THREE.Loader<un
 /** 默认 LRU 容量（同屏同类模型共享一条，200 足够覆盖 10×10 网格 + 战斗舞台） */
 export const MODEL_CACHE_CAPACITY = 200;
 
-/** Draco 解码器随包路径（当前无 glb 条目，占位以便将来直接投放资源） */
+/** Draco 解码器随包路径（`vite.config` 的 dracoDecoderAssets 在 dev/build 两侧下发真实文件） */
 export const DRACO_DECODER_PATH = '/assets/draco/';
 
 /** 模型加载器句柄 */
@@ -224,8 +225,15 @@ export function getSharedModelLoader(): ModelLoaderHandle {
         if (entry.scale && entry.scale !== 1) group.scale.setScalar(entry.scale);
         cache.set(key, group);
       } catch (err) {
-        // 资产缺失/解析失败退回程序化占位体，保证表现层不因单条资产挂掉
-        console.warn(`[3D] 模型 ${entry.path ?? entry.id} 加载失败，退回程序化配方`, err);
+        // 资产缺失/解析失败退回程序化占位体，保证表现层不因单条资产挂掉；
+        // 但必须可观测：静默回落会让"资产放进去了却不生效"永远查不到（Draco 解码器
+        // 目录缺失时正是这条路径）。上报走统一 errorReporter，dev 下同时打红。
+        console.error(`[3D] 模型 ${entry.path ?? entry.id} 加载失败，已退回程序化配方`, err);
+        errorReporter.report(err, 'manual', {
+          context: '3D 模型资产加载失败，已退回程序化配方（检查 glb 路径与 /assets/draco/ 解码器）',
+          modelId: entry.id,
+          path: entry.path,
+        });
         cache.set(key, build(entry));
       } finally {
         inflight.delete(key);

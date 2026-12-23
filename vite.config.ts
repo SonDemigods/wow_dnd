@@ -5,12 +5,56 @@
  */
 
 import { defineConfig } from 'vite'
+import type { Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { fileURLToPath, URL } from 'node:url'
+import { createReadStream, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 // 3D 化改造 D0：TresJS 的 `<TresXxx>` / `<primitive>` 是运行时由 catalogue 解析的自定义元素，
 // 必须交给 Vue 模板编译器放行，否则会被当成未注册组件报 "Failed to resolve component"。
 // 走独立子路径导入，避免把 three 本体拽进构建配置进程。
 import tresTemplateOptions from '@tresjs/core/template-compiler-options'
+
+const projectRoot = fileURLToPath(new URL('.', import.meta.url))
+
+/**
+ * Draco 解码器随包下发插件
+ *
+ * `DRACOLoader.setDecoderPath('/assets/draco/')` 只接受**目录**，且按固定文件名请求
+ * `draco_wasm_wrapper.js` + `draco_decoder.wasm`。这两个文件不能走 Vite 的 `?url`
+ * （会带 hash），也不能依赖 CDN（静态部署红线：断网即玩）。因此从 `three` 包里原样
+ * 拷到 `assets/draco/`：dev 走中间件直出，build 走 `emitFile` 落进 dist。
+ *
+ * 之前这条路径只是占位（`public/` 下没有这些文件），任何 Draco 压缩的 glb 都会解码失败，
+ * 并被 `useModelLoader` 的 catch 静默退回程序化配方 —— 资产"放进去却不生效"。
+ */
+function dracoDecoderAssets(): Plugin {
+  const SOURCE_DIR = resolve(projectRoot, 'node_modules/three/examples/jsm/libs/draco/gltf')
+  const FILES = ['draco_wasm_wrapper.js', 'draco_decoder.wasm'] as const
+
+  return {
+    name: 'wow-dnd:draco-decoder-assets',
+    configureServer(server) {
+      server.middlewares.use('/assets/draco', (req, res, next) => {
+        const name = decodeURIComponent((req.url ?? '').split('?')[0].replace(/^\//, ''))
+        if (!FILES.includes(name as (typeof FILES)[number])) return next()
+        res.setHeader('Content-Type', name.endsWith('.wasm') ? 'application/wasm' : 'application/javascript')
+        createReadStream(resolve(SOURCE_DIR, name))
+          .on('error', next)
+          .pipe(res)
+      })
+    },
+    generateBundle() {
+      for (const name of FILES) {
+        this.emitFile({
+          type: 'asset',
+          fileName: `assets/draco/${name}`,
+          source: readFileSync(resolve(SOURCE_DIR, name)),
+        })
+      }
+    },
+  }
+}
 
 /**
  * Vite项目配置
@@ -21,8 +65,9 @@ export default defineConfig({
    * Vite插件配置
    * @plugin vue - Vue 3单文件组件支持插件
    *   template 透传 TresJS 的 `isCustomElement`，让 `<TresXxx>` / `<primitive>` 走 catalogue 解析
+   * @plugin dracoDecoderAssets - 把 three 自带的 Draco 解码器随包下发到 /assets/draco/
    */
-  plugins: [vue({ template: tresTemplateOptions.template })],
+  plugins: [vue({ template: tresTemplateOptions.template }), dracoDecoderAssets()],
 
   /**
    * 模块解析配置
