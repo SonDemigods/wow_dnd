@@ -22,6 +22,7 @@ import {
 import type { useCombatState } from './useCombatState';
 import type { useCombatLog } from './useCombatLog';
 import { eventBus, GameEvents } from '@/modules/bus';
+import { errorReporter } from '@/utils/errorReport';
 import { pickEnemySlot, countFreeEnemySlots } from '../service';
 import {
   BOSS_COUNTER_DAMAGE_RATIO,
@@ -236,28 +237,40 @@ export function useBossMechanics(
             if (minion) discardMinion(minion.id);
             return;
           }
-          if (minion) {
-            // P20-014：`createMinion` 走 enemy Store 的通用创建口，默认标 native；
-            // 此处改写为机制来源，胜利结算据此折算 exp/gold、跳过区域掉落、
-            // 不上报击杀任务进度（见 enemy/service.ts isMechanicSummon 的三处消费口径）
-            minion.origin = origin;
-            enhance?.(minion);
-            // P20-013②：与开战布阵共用 pickEnemySlot（小怪优先前排），名额已预先按空格数钳制
-            // P21-047：钳制之后仍有 await 间隙，双 Boss 同回合交错召唤可把空格吃光，
-            // 此时已创建实例必须撤销，否则成为"在 enemy Store 里、不在战斗里"的孤儿
-            const slot = pickEnemySlot(Object.values(state.enemyPositions.value), ['front', 'back']);
-            if (!slot) {
-              discardMinion(minion.id);
-              break;
-            }
-            state.enemyPositions.value = {
-              ...state.enemyPositions.value,
-              [minion.id]: slot
-            };
-            state.enemyIds.value.push(minion.id);
-            runtime.summonedEnemyIds = [...(runtime.summonedEnemyIds ?? []), minion.id];
-            newMinions.push({ id: minion.id, name: minion.name });
+          if (!minion) {
+            // BUG-008：模板缺失时 createMinion 返回 null，旧代码静默跳过 —— 玩家只看到
+            // "召唤了" 的台词却没有任何小怪。这里把失败显式化（上报 + 一条战斗日志）。
+            errorReporter.report(new Error(`召唤物模板不存在: ${minionId}`), 'manual', {
+              context: `Boss「${base.name}」召唤失败：createEnemy('${minionId}') 返回 null（模板缺失或等级非法）`,
+            });
+            log.addCombatLog({
+              actorType: 'system', actorId: 'system', actorName: '系统',
+              eventType: 'combat_event', targetType: 'enemy', targetId: minionId,
+              targetName: minionId, isCrit: false, isDodge: false,
+              message: `${base.name} 的召唤仪式没有生效……`,
+            });
+            break;
           }
+          // P20-014：`createMinion` 走 enemy Store 的通用创建口，默认标 native；
+          // 此处改写为机制来源，胜利结算据此折算 exp/gold、跳过区域掉落、
+          // 不上报击杀任务进度（见 enemy/service.ts isMechanicSummon 的三处消费口径）
+          minion.origin = origin;
+          enhance?.(minion);
+          // P20-013②：与开战布阵共用 pickEnemySlot（小怪优先前排），名额已预先按空格数钳制
+          // P21-047：钳制之后仍有 await 间隙，双 Boss 同回合交错召唤可把空格吃光，
+          // 此时已创建实例必须撤销，否则成为"在 enemy Store 里、不在战斗里"的孤儿
+          const slot = pickEnemySlot(Object.values(state.enemyPositions.value), ['front', 'back']);
+          if (!slot) {
+            discardMinion(minion.id);
+            break;
+          }
+          state.enemyPositions.value = {
+            ...state.enemyPositions.value,
+            [minion.id]: slot
+          };
+          state.enemyIds.value.push(minion.id);
+          runtime.summonedEnemyIds = [...(runtime.summonedEnemyIds ?? []), minion.id];
+          newMinions.push({ id: minion.id, name: minion.name });
         }
         // 所有小怪创建完成后，一次性重建先攻顺序
         if (newMinions.length > 0) {

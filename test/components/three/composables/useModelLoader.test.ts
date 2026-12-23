@@ -4,7 +4,7 @@
  *   这些是"同屏 100 个同类怪物也只有一份 Group"的直接保证，属性能命门。
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as THREE from 'three';
 import {
   MODEL_CACHE_CAPACITY,
@@ -14,6 +14,15 @@ import {
   recipeKey,
 } from '@/components/three/composables/useModelLoader';
 import { resolveModel } from '@/components/three/registry/ModelRegistry';
+
+// BUG-006：钉住"加载失败必须可观测"。只替换 GLTFLoader 的 loadAsync 行为，DRACOLoader 仍走真实实现。
+vi.mock('three/examples/jsm/loaders/GLTFLoader.js', () => ({
+  GLTFLoader: class {
+    setDRACOLoader(): void { /* noop */ }
+    loadAsync(): Promise<never> { return Promise.reject(new Error('404 Not Found')); }
+  },
+}));
+vi.mock('@/utils/errorReport', () => ({ errorReporter: { report: vi.fn() } }));
 
 describe('createModelCache LRU 语义', () => {
   it('超容量逐出最久未使用项并计入 evictions', () => {
@@ -170,5 +179,28 @@ describe('共享模型加载器', () => {
     first.acquire(resolveModel('monster', 'mob_tiger').entry);
     disposeSharedModelLoader();
     expect(getSharedModelLoader()).not.toBe(first);
+  });
+});
+
+
+describe('预载失败的可观测性（BUG-006）', () => {
+  it('glb 加载失败时上报 errorReporter、并退回程序化配方而不是抛给调用方', async () => {
+    disposeSharedModelLoader();
+    const { errorReporter } = await import('@/utils/errorReport');
+    const loader = getSharedModelLoader();
+    const entry = { ...resolveModel('monster', 'mob_not_registered').entry, path: '/models/missing.glb' };
+
+    await expect(loader.preload([entry])).resolves.toBeUndefined();
+
+    expect(vi.mocked(errorReporter.report)).toHaveBeenCalledTimes(1);
+    const [err, source, context] = vi.mocked(errorReporter.report).mock.calls[0];
+    expect(String(err)).toContain('404');
+    expect(source).toBe('manual');
+    expect(JSON.stringify(context)).toContain('missing.glb');
+    // 退回程序化配方后仍可取到可挂载副本
+    const group = loader.template(entry);
+    expect(group).toBeInstanceOf(THREE.Group);
+    expect(group.children.length).toBeGreaterThan(0);
+    disposeSharedModelLoader();
   });
 });

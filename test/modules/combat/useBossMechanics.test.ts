@@ -974,7 +974,7 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
       expect(bossCtx.createMinion).toHaveBeenCalledWith('mob_skeleton', 3);
     });
 
-    it('createMinion 返回 null 时跳过该小怪但仍处理其他小怪', async () => {
+    it('createMinion 返回 null 时立即停止（同 id 再试也是 null）并留一条失败日志', async () => {
       const state = makeStateMock();
       const log = makeLogMock();
       const bossCtx = makeBossCtxMock({
@@ -994,18 +994,17 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
       boss.applyMechanicEffect(bossInstance, mechOf(phase, 'summon_minions'));
       await flushPromises();
 
-      // 仅 m2 被添加
-      expect(state.enemyIds.value).toEqual(['m2']);
-      expect(state.enemyPositions.value['m2']).toEqual({ row: 'front', col: 0 });
-      // 仍然调用 rebuildInitiativeOrder（因为 newMinions.length > 0）
-      expect(bossCtx.rebuildInitiativeOrder).toHaveBeenCalledTimes(1);
-      // 仅一条日志
+      // BUG-008：模板缺失是同 id 的确定性失败，不再空转第二次；且必须留下可观测痕迹
+      expect(bossCtx.createMinion).toHaveBeenCalledTimes(1);
+      expect(state.enemyIds.value).toEqual([]);
+      expect(bossCtx.rebuildInitiativeOrder).not.toHaveBeenCalled();
       expect(log.addCombatLog).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(vi.mocked(log.addCombatLog).mock.calls[0])).toContain('召唤仪式没有生效');
       // pendingSummons 被重置（runtime 字段）
       expect(bossInstance.runtime.pendingSummons).toBe(0);
     });
 
-    it('所有 createMinion 都返回 null 时不调用 rebuildInitiativeOrder 与日志', async () => {
+    it('所有 createMinion 都返回 null 时不重建先攻、但必须留一条失败日志（BUG-008）', async () => {
       const state = makeStateMock();
       const log = makeLogMock();
       const bossCtx = makeBossCtxMock({
@@ -1024,7 +1023,9 @@ describe('useBossMechanics - Boss 机制 Composable', () => {
       await flushPromises();
 
       expect(bossCtx.rebuildInitiativeOrder).not.toHaveBeenCalled();
-      expect(log.addCombatLog).not.toHaveBeenCalled();
+      // 旧实现是一条日志都没有（玩家只看到"召唤了"却什么都没出现）；现在至少一条失败日志
+      expect(log.addCombatLog).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(vi.mocked(log.addCombatLog).mock.calls[0])).toContain('召唤仪式没有生效');
       // finally 仍重置 pendingSummons（runtime 字段）
       expect(bossInstance.runtime.pendingSummons).toBe(0);
     });

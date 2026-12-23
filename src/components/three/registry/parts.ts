@@ -398,22 +398,23 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
   },
   // ==================== 元素 / 构造 ====================
   /**
-   * 史莱姆（Boss 召唤物 `minionId` 的**缺省兜底 id**）
+   * 史莱姆（**当前不可达**：无注册表条目、无敌人模板）
    *
-   * 业务侧（`useBossMechanics`）三处召唤分支都写成 `minionId ?? 'slime'`，所以只要某条
-   * Boss 机制没显式配 `minionId`，这个原型就会真的上场；当前全部配置都配了真实怪 id，
-   * 故它目前不出画面 —— 但"默认值不可达"是配置巧合，不是结构保证，配方不能停在占位体。
+   * 事实更正（BUG-001，2026-12-23 测试核验）：
+   * - `resolveEnemyModel('slime')` 命不中注册表，回退 `DEFAULT_MOB_VISUAL`（`quadruped` 灰色占位），
+   *   根本走不到这份配方；
+   * - `createEnemy('slime')` 因 `config_mobs` 无该模板而返回 `null`，真实后果是**召唤物不出现**，
+   *   不是"黑块上场"；
+   * - 旧配方里 `color: 'emissive'` 经 `resolvePartColor` 解析为 `palette.emissive ?? palette.accent`，
+   *   即回退到强调色（如 `#c8a24a`），也不会是纯黑。
    *
-   * 旧配方 4 件 / 1 种基元（一颗球 + 一颗"发光"核心 + 两只眼睛），且核心用的是
-   * `color: 'emissive'`：该原型没有登记调色板，缺 `emissive` 槽时材质层落到 `#000000`，
-   * 即使上场也是一颗黑色石头。本轮按生物水位重写（≥6 件 / ≥3 基元 / ≥1 金属锚点）：
-   *   - 半透明胶体主体 + 贴地盘（接触阴影）+ 三滴下垂黏液（"它在往下淌"的轮廓语言）；
-   *   - 体内悬浮核与气泡（accent / secondary 两档，不依赖 emissive 槽）；
-   *   - **吞进去的战利品**：两枚金属碎件（`metalness 0.8`），透过胶体读得出层次，
-   *     也是"史莱姆"区别于"一团果冻"的唯一材质锚点。
+   * 那为什么保留重写后的版本：这是**给将来真实史莱姆怪准备的前瞻配方**，不是缺陷修复。
+   * 回退会把一份已通过结构守卫的配方换回"一颗球 + 两只眼"的占位体，而真正让召唤物
+   * 不出现的是"缺省 id 无模板"（已由 `useBossMechanics` 的失败上报 + 战斗日志显式化），
+   * 与配方无关。配方本身零运行时成本（不可达 ⇒ 不会被构建）。
    *
-   * 水位由 `test/components/three/styleConsistency.test.ts` 的专职用例钉住
-   * （不走 `resolveEnemyModel`：注册表里没有业务 id 指向它）。
+   * 结构水位由 `styleConsistency` 的专职用例按本文件实际件数逐条钉住：
+   * 13 件 / 5 种基元 / 2 枚金属件，且不得引用未登记调色板的 `emissive` 槽、不得出现近黑部件。
    */
   slime: {
     height: 0.62,

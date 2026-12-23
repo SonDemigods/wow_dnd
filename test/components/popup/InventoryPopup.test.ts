@@ -538,6 +538,56 @@ describe('InventoryPopup 背包弹窗组件', () => {
     });
   });
 
+  // BUG-006：副手槽被锁时的提示必须按"实际被锁槽位"给话，不能一律说副手
+  describe('副手槽锁定的提示文案', () => {
+    it('仅副手槽的盾牌被双手武器占用时，提示点名副手槽与装备名且不发起装备', async () => {
+      const pinia = createStubPinia();
+      const inventoryStore = useInventoryStore();
+      const equipmentStore = useEquipmentStore();
+      const shield: EquipmentItem = {
+        id: 'shield_01',
+        name: '橡木盾',
+        kind: 'equipment',
+        subtype: 'shield',
+        capabilities: ['describable', 'equippable'],
+        rarity: 'common',
+        icon: 'shield',
+        description: '测试用盾牌',
+        value: 10,
+        stackable: false,
+        consumable: false,
+        bonus: {},
+        slots: ['weapon2'],
+        occupies: ['weapon2'],
+      };
+      inventoryStore.$patch((state) => {
+        state.inventory = [{ itemId: 'shield_01', count: 1 }];
+      });
+      vi.mocked(inventoryStore.getItemInfo).mockImplementation(
+        (id: string) => (id === 'shield_01' ? shield : null)
+      );
+      vi.mocked(equipmentStore.getEquipmentTemplate).mockReturnValue(shield);
+      vi.mocked(equipmentStore.isSlotLocked).mockReturnValue(true);
+
+      const toast = useToast();
+      toast.close();
+      const wrapper = mount(InventoryPopup, {
+        props: { visible: true },
+        global: { plugins: [pinia] },
+      });
+
+      await wrapper.find('.item-slot').trigger('click');
+      await wrapper.find('.action-btn.equip').trigger('click');
+      await flushPromises();
+
+      expect(equipmentStore.equipItem).not.toHaveBeenCalled();
+      expect(toast.type.value).toBe('warning');
+      expect(toast.message.value).toContain('副手槽被双手武器占用');
+      expect(toast.message.value).toContain('橡木盾');
+      toast.close();
+    });
+  });
+
   // P21-036：穿戴门禁失败原因由 Store 回传，UI 直显不再猜
   describe('P21-036 装备失败原因直显', () => {
     it('穿戴被拒时 toast 直显 Store 回传的中文原因', async () => {
