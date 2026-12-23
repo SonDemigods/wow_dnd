@@ -8,8 +8,9 @@ import { defineConfig } from 'vite'
 import type { Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { fileURLToPath, URL } from 'node:url'
-import { createReadStream, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { createReadStream, readFileSync, existsSync } from 'node:fs'
+import { resolve, dirname } from 'node:path'
+import { createRequire } from 'node:module'
 // 3D 化改造 D0：TresJS 的 `<TresXxx>` / `<primitive>` 是运行时由 catalogue 解析的自定义元素，
 // 必须交给 Vue 模板编译器放行，否则会被当成未注册组件报 "Failed to resolve component"。
 // 走独立子路径导入，避免把 three 本体拽进构建配置进程。
@@ -29,17 +30,56 @@ const projectRoot = fileURLToPath(new URL('.', import.meta.url))
  * 并被 `useModelLoader` 的 catch 静默退回程序化配方 —— 资产"放进去却不生效"。
  */
 function dracoDecoderAssets(): Plugin {
-  const SOURCE_DIR = resolve(projectRoot, 'node_modules/three/examples/jsm/libs/draco/gltf')
   const FILES = ['draco_wasm_wrapper.js', 'draco_decoder.wasm'] as const
+
+  /** 依次尝试「工程内 node_modules」与「three 包真实安装位置」，都找不到就抛错并列出尝试路径 */
+  function resolveSourceDir(): string {
+    const candidates = [resolve(projectRoot, 'node_modules/three/examples/jsm/libs/draco/gltf')]
+    try {
+      const threePkg = createRequire(import.meta.url).resolve('three/package.json')
+      candidates.push(resolve(dirname(threePkg), 'examples/jsm/libs/draco/gltf'))
+    } catch {
+      // three 未安装：保留第一条候选，交给下方存在性检查报错
+    }
+    for (const dir of candidates) {
+      if (FILES.every(f => existsSync(resolve(dir, f)))) return dir
+    }
+    throw new Error(
+      `[draco] 找不到 Draco 解码器文件（需要 ${FILES.join(' / ')}）。已尝试：\n` +
+        candidates.map(d => `  - ${d}`).join('\n') +
+        '\n请确认 `three` 依赖已安装，或改用 `three/examples/jsm/libs/draco/gltf` 的可用版本。',
+    )
+  }
+
+  let sourceDir = ''
 
   return {
     name: 'wow-dnd:draco-decoder-assets',
+    configResolved() {
+      // BUG-007：提前校验，构建阶段直接失败，而不是等到运行时由浏览器拿 404/HTML
+      sourceDir = resolveSourceDir()
+    },
     configureServer(server) {
       server.middlewares.use('/assets/draco', (req, res, next) => {
         const name = decodeURIComponent((req.url ?? '').split('?')[0].replace(/^\//, ''))
-        if (!FILES.includes(name as (typeof FILES)[number])) return next()
+        if (!FILES.includes(name as (typeof FILES)[number])) {
+          // BUG-007：该前缀归本插件所有，未知名字也要显式 404，不能落进 SPA 兜底返回 200 text/html
+          res.statusCode = 404
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+          res.end(`[draco] 未知的解码器资源: ${name}（可用: ${FILES.join(' / ')}）`)
+          return
+        }
+        const file = resolve(sourceDir, name)
+        if (!existsSync(file)) {
+          // BUG-007：缺文件时不能落进 SPA 兜底返回 200 text/html —— 那会让
+          // DRACOLoader 把 HTML 当 JS/WASM 解析，报错信息完全对不上根因
+          res.statusCode = 404
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+          res.end(`[draco] 解码器文件缺失: ${file}`)
+          return
+        }
         res.setHeader('Content-Type', name.endsWith('.wasm') ? 'application/wasm' : 'application/javascript')
-        createReadStream(resolve(SOURCE_DIR, name))
+        createReadStream(file)
           .on('error', next)
           .pipe(res)
       })
@@ -49,7 +89,7 @@ function dracoDecoderAssets(): Plugin {
         this.emitFile({
           type: 'asset',
           fileName: `assets/draco/${name}`,
-          source: readFileSync(resolve(SOURCE_DIR, name)),
+          source: readFileSync(resolve(sourceDir, name)),
         })
       }
     },
