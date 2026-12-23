@@ -1,8 +1,13 @@
 # 战争艺术：地下城（Art of War: Dungeons）
 
-一款基于西方魔幻世界观的单人地下城冒险策略 Web 游戏。扮演冒险者深入地下城，在回合制战斗中运用技能与策略击败敌人，探索未知区域，完成任务，收集装备，书写属于你的冒险传奇。
+一款基于西方魔幻世界观的回合制地下城冒险 Web 游戏。扮演冒险者深入地下城，在回合制战斗中运用技能与策略击败敌人，探索未知区域，完成任务，收集装备，书写属于你的冒险传奇。
 
-纯前端应用，所有游戏数据存储在浏览器 IndexedDB 中，无需后端服务器，打开即玩。
+纯前端应用，所有游戏数据存储在浏览器 IndexedDB 中，单人模式无需任何服务器，打开即玩。v1.1.0 在单机玩法之上提供两套可选能力：
+
+- **全实时 3D 表现**：探索场景、战斗舞台与角色/宠物预览可选 3D 档（three.js + TresJS 程序化低模），2D 档永久保留为降级路径。
+- **浏览器点对点联机**：基于 WebRTC DataChannel 的协作副本（2~4 人）、1v1 对战与只读观战，无游戏服务端；信令走连接码人工复制粘贴，另附一个可选的零依赖本地信令小工具 `scripts/net-relay`。
+
+> 本轮发布版本：**v1.1.0（REL-001）**。发布单、面向用户的发布说明、检查表与回滚方案见 [`doc/release/`](doc/release/)。
 
 ---
 
@@ -74,6 +79,54 @@
 - 数据导入/导出（JSON/CSV）、单表重置默认值、引用完整性检查
 - 仪表盘：数据统计概览、全局备份/恢复/重置
 
+### 3D 场景与模型（可选渲染档，v1.1.0）
+
+- 系统设置 →「画面渲染」可选 **自动 / 2D / 3D**，画质可选 **高 / 中 / 低**；设备不支持 WebGL2 时自动回退 2D，2D 是永久保留的降级档
+- 两条档位共用同一套 Store 与数值结算路径，3D 只替换表现层，不改变玩法结果
+- 3D 探索场景：实例化地形瓦、迷雾与右/下边界墙；八类格子道具（宝箱、陷阱、神龛、篝火、商店摊位、路牌、传送门、水晶）；11 个区域主题的光照/雾/色调；轨道相机、点击移动与移动端触控（单指旋转、双指捏合缩放与平移）
+- 3D 战斗舞台：按先攻序投影站位，DOM billboard 名字/血条/主资源条与可点选热区，冲锋、受击、暴击顿帧、震屏、Boss 阶段与胜负演出；技能栏/日志等操作面板仍为 DOM
+- 模型体系：three.js + TresJS 的**程序化低模**，`ModelRegistry` 单源登记（种族/职业/怪物/Boss/宠物/格子/装备槽），几何与材质按配方指纹共享并用 LRU 缓存；角色概览与宠物图鉴提供 3D 预览窗，已穿戴的武器/盾/头盔挂到角色挂点
+- 加载与降级：3D 代码与 `vendor-three` 独立分包懒加载，首屏不加载 three；Draco 解码器随包本地化（不走 CDN）；加载占位、失败重试与「切回 2D」出口统一为 `Scene3DStatus`
+- 性能口径：目标为集显笔记本 ≥30fps；开发机独显实测探索满图与 3 敌战斗三档均 ≥30fps，集显真机项仍待人工验收（见 [`3D_REAL_DEVICE_CHECKLIST.md`](doc/project/3D_REAL_DEVICE_CHECKLIST.md)）
+
+### 联机：协作副本 / 对战 / 观战（可选，v1.1.0）
+
+- **协作副本**：2~4 人（房主 + 至多 3 名队友），共享探索网格与回合制战斗；房主浏览器运行现有单机引擎，队友只发送意图并接收事件流与快照
+- **对战（1v1）**：固定 2 名选手，没有探索网格；胜负只记战绩，不发经验、金币与掉落；固定禁用消耗品；房主侧对客侧面板做复算校验，改面板数字会被拒
+- **观战**：独立只读席位，最多 2 人，两种房型都可加入；不进战斗、不参与结算、零上行
+- **拓扑与权威**：星型 WebRTC（只有房主 ↔ 队友链路，队友之间不直连），房主权威；两条 DataChannel：`ctl` 有序可靠（握手/心跳/意图/结算）、`snap` 可靠可跳序（回合快照，晚到者以最新快照追平）
+- **协议**：`NET_PROTOCOL_VERSION = 2`，全部报文带版本字段；版本不一致在握手期显式拒绝并提示「双方需同版本」；心跳 2s，连续 5 拍（10s）判掉线，30s 未恢复从成员表清除
+- **信令**：连接码 = `base64url(JSON(SDP + ICE + 版本 + 昵称 + 房间规则))`，默认人工复制粘贴，无服务端；默认 STUN 为 Google 公共 STUN，公网对称 NAT 可在联机面板「高级」填入自建 TURN
+- **收益落本地**：联机收益由各自客户端在收到结算事件后写本地存档，写库未成功不宣称到账
+- **边界**：房主关闭页面即对局中断，v1 不做房主迁移；协作定位为「信任队友角色面板」，管理后台的多人权限仍属后续项
+
+#### 可选：net-relay 本地信令中继
+
+`scripts/net-relay` 是一个**零依赖、不进前端构建**的 Node 小工具，只负责在同一个会议号下搬运 offer/answer 连接码，省去公网环境下来回粘贴。它不承载账号、存档或任何长期凭据，也没有内置 TLS 与鉴权。
+
+```bash
+# 任选一种启动方式（Node 20+）
+pnpm net-relay
+node scripts/net-relay/server.mjs --port 5360 --host 0.0.0.0 --room ABCD12
+```
+
+启动后按打印出的地址填写：本机用 `http://127.0.0.1:5360`，局域网队友用 `http://<本机IP>:5360`；双方在联机面板「自动信令」区填**相同的中继地址与会议号**即可自动握手。不启动中继时，人工复制粘贴连接码的路径完全可用。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/health` | 探活与协议标识 |
+| GET | `/stream?room=<会议号>` | 打开 SSE；首帧 `relay` 带 `peer` 令牌，随后回放已发生的步骤 |
+| POST | `/publish?room=<会议号>` | 投递 `{ peer, kind, forId, code, nick }`；`kind` 为 `offer` / `answer` / `relay-error` |
+| GET | `/` | 纯文本状态页：在场会议号与人数 |
+
+部署要点：
+
+- 中继必须跑在**双方都能访问**的机器上（局域网 IP，或公网主机/反向代理）；它和静态站点彼此独立，`dist/` 不需要包含它
+- **一个会议号 = 一条邀请链路（1 房主 ↔ 1 队友）**；多人请各开一个会议号，或继续使用人工邀请码
+- 中继只在内存登记，**重启即失效**；会议号 30 分钟空闲回收，最多 64 个会议号，单个连接码上限 64KB，请求体上限 96KB
+- 页面若跑在 HTTPS 下，HTTP 中继会被浏览器按混合内容拦截；需要把中继放到 HTTPS 反向代理之后（脚本本身不提供 TLS）
+- 局域网场景不要求公网；公网跨对称 NAT 仍建议自建 TURN，而不是把中继当作数据中继（它只搬运信令）
+
 ---
 
 ## 技术栈
@@ -81,8 +134,10 @@
 | 类别 | 技术 | 版本 |
 |------|------|------|
 | 前端框架 | Vue 3（Composition API + `<script setup>`） | ^3.4.0 |
+| 3D 渲染 | three.js + TresJS（程序化低模，按需懒加载） | 0.187.0 / 5.12.0 |
+| 联机 | 原生 WebRTC DataChannel（无新增依赖） | — |
 | 构建工具 | Vite | ^6.0.0 |
-| 类型系统 | TypeScript（strict 严格模式） | ^5.3.0 |
+| 类型系统 | TypeScript（strict 严格模式） | ^5.5.0 |
 | 状态管理 | Pinia | ^2.1.7 |
 | CSS 预处理 | Less（全局变量自动注入） | ^4.2.0 |
 | 数据持久化 | Dexie（IndexedDB 封装） | ^4.4.2 |
@@ -98,38 +153,59 @@
 
 ---
 
-## 快速开始
+## 运行、构建与测试
+
+**环境**：Node.js 20+（本轮验证使用 22.23.4）、pnpm 11（`packageManager` 锁定 `pnpm@11.17.0`）。首次使用建议先 `corepack enable`。
 
 ```bash
-# 克隆项目
-git clone <仓库地址>
-cd wow_dnd
+# 安装依赖（严格按锁文件）
+pnpm install --frozen-lockfile
 
-# 安装依赖
-pnpm install
-
-# 启动开发服务器
+# 开发服务器（默认 http://localhost:5173）
 pnpm dev
 
-# 类型检查 + 生产构建
+# 类型检查（vue-tsc）+ 生产构建，产物在 dist/
 pnpm build
 
-# 预览构建产物
+# 本地预览 dist
 pnpm preview
 
-# 单元测试（Vitest）
-pnpm test          # 单次运行
-pnpm test:watch    # 监听模式
-pnpm test:coverage # 含覆盖率报告
-pnpm test:ui       # 可视化测试面板
+# 单元测试（Vitest + jsdom + fake-indexeddb）
+pnpm test                 # 单次全量
+pnpm test:watch           # 监听模式
+pnpm test:coverage        # 覆盖率（v8）
+pnpm test:ui              # 可视化面板
+pnpm test -- test/modules/net   # 只跑某个目录/文件
 
-# 性能基准测试
+# 性能基准（独立配置）
 pnpm bench
 
-# 代码检查（ESLint）
+# 代码检查
 pnpm lint
-pnpm lint:fix     # 自动修复
+pnpm lint:fix
 ```
+
+### 脚本清单
+
+| 脚本 | 作用 | 备注 |
+| --- | --- | --- |
+| `pnpm dev` | 启动 Vite 开发服务器 | 3D 改动必须用真实浏览器看，`dist/` 看不到未重新构建的改动 |
+| `pnpm build` | `vue-tsc` 类型检查 + `vite build` | 产物 `dist/`；Draco 解码器会随包写入 `dist/assets/draco/` |
+| `pnpm preview` | 预览生产构建 | 可用于局域网静态站点验证 |
+| `pnpm test` | 全量单元测试 | 321 个测试文件，耗时见下方说明 |
+| `pnpm test:watch` | 监听模式 | 开发时使用 |
+| `pnpm test:coverage` | 覆盖率报告 | 全局阈值 statements/lines/functions 90%、branches 85% |
+| `pnpm test:ui` | Vitest UI | 需要浏览器面板 |
+| `pnpm bench` | 性能基准 | 独立 `vitest.bench.config.ts` |
+| `pnpm net-relay` | 启动本地信令中继 | 零依赖 Node 脚本，见上节 |
+| `pnpm lint` / `pnpm lint:fix` | ESLint 检查/修复 | 当前 0 error、131 warning |
+
+### 测试与 CI
+
+- 全量单测 **321 个文件、8833 个用例**，在本机（Node 22 / 无 GPU 的 jsdom 环境）**单次约 21 分钟**（本轮实测 1286.57 秒，其中用例执行仅 61.83 秒，其余是 jsdom 环境与模块导入开销）；耗时主要来自 `test/components/` 与 `test/modules/` 的大量环境初始化。
+- 因此仓库提供 **最小 CI**：[`scripts/ci.sh`](scripts/ci.sh) 串行执行 `install → build → lint → 测试子集`，测试子集优先覆盖纯逻辑与发布关键面（`test/modules/net`、`test/scripts`、`test/utils`、`test/config`、`test/data`），实测 78 个文件 / 1707 个用例、整条流水线约 6 分钟（Vitest 子集 301.16s）。全量测试仍应在发布前本地或夜间流水线执行，不能用工位子集替代放行结论。
+- Gitee Go 流水线配置见 [`.workflow/ci.yml`](.workflow/ci.yml)；若仓库未启用 Gitee Go，可直接在任意 CI 中执行 `bash scripts/ci.sh`（需自行安装 Node 20+ 与 pnpm）。
+- Playwright 配置与 `test/e2e/` 用例仍在仓库中，但**当前 e2e 辅助函数与现界面入口脱节**（`.add-character` → `.menu-btn-start`），且没有 npm 脚本；本轮不把 e2e 作为发布门禁，详见「已知限制」。
 
 ---
 
@@ -147,24 +223,34 @@ wow_dnd/
 ├── vitest.bench.config.ts        # 性能基准测试配置
 ├── playwright.config.ts          # Playwright E2E 测试配置
 ├── eslint.config.js              # ESLint 扁平化配置
-├── doc/                          # 设计文档
+├── scripts/
+│   ├── ci.sh                     # 最小 CI：install → build → lint → 测试子集
+│   └── net-relay/                # 可选零依赖信令中继（Node 原生，不进前端构建）
+├── .workflow/ci.yml              # Gitee Go 流水线（调用 scripts/ci.sh）
+├── doc/                          # 设计、验收与发布文档
 │   ├── module/                   # 模块设计文档（13 个）
 │   ├── UI/                       # UI 设计规格（3 个）
-│   ├── project/                  # 项目信息文档（5 个）
+│   ├── project/                  # 项目信息 / 3D 人工验收 / 基准图
+│   ├── plans/                    # 3D 化与联机实现方案
+│   ├── release/                  # REL-001 发布单、发布说明、检查表、回滚方案
 │   └── fixed/                    # 修复记录
 ├── test/                         # 测试代码（单元测试 + e2e，按模块镜像 src 结构）
 └── src/
     ├── main.ts                   # 应用入口：初始化 DB → 导入数据 → 创建 Vue 应用 → 挂载控制台命令
     ├── App.vue                   # 根组件：管理三大视图切换（角色选择 / 游戏 / 管理后台）
     ├── env.d.ts                  # Vite 环境类型声明（含 Window.__gameState 扩展）
-    ├── composables/              # Vue 组合式函数（7 个）
+    ├── composables/              # Vue 组合式函数（13 个）
     │   ├── useToast.ts           # Toast 提示
     │   ├── useSkillDisplay.ts    # 技能展示
     │   ├── useResponsiveGrid.ts  # 响应式网格（虚拟滚动列数计算）
-    │   ├── useGameActions.ts    # 游戏动作调度（弹窗打开/关闭、跨弹窗跳转）
+    │   ├── useGameActions.ts     # 游戏动作调度（弹窗打开/关闭、跨弹窗跳转）
     │   ├── useCharacterCreation.ts # 角色创建流程
     │   ├── useCharacterMounts.ts  # 角色坐骑管理
-    │   └── useCombatUiHelpers.ts   # 战斗 UI 辅助
+    │   ├── useCombatUiHelpers.ts  # 战斗 UI 辅助
+    │   ├── useExplorationMove.ts / useExplorationSession.ts # 探索移动意图与进入区域
+    │   ├── useModelPreview.ts     # 3D 预览窗挂载控制
+    │   ├── useNetDuel.ts / useNetTurnConfig.ts # 对战运行时与回合规则
+    │   └── useNetRelaySignaling.ts # 联机面板「自动信令」编排
     ├── config/                   # 全局配置常量（14 个文件）
     │   ├── character.ts          # 角色等级/属性/经验值配置
     │   ├── combat.ts             # 战斗配置
@@ -242,7 +328,7 @@ wow_dnd/
     │   │   ├── RiskIndicator.vue   # 风险指示器
     │   │   ├── MenuBadge.vue       # 菜单角标组件
     │   │   └── PetHpBar.vue        # 宠物血条组件
-    │   ├── popup/                # 弹窗组件（17 个 + panels/ 8 个面板子组件）
+    │   ├── popup/                # 弹窗组件（20 个 + panels/ 8 个面板子组件）
     │   │   ├── CharacterInfoPopup.vue # 角色详情弹窗（分段：概览/属性/装备/坐骑）
     │   │   ├── InventoryPopup.vue     # 背包弹窗（搜索/筛选/排序）
     │   │   ├── CombatPopup.vue        # 战斗界面弹窗
@@ -252,6 +338,10 @@ wow_dnd/
     │   │   ├── QuestBoardPopup.vue    # 任务板弹窗
     │   │   ├── AdventureLogPopup.vue  # 冒险日志弹窗
     │   │   ├── PetSummonPopup.vue     # 宠物召唤弹窗
+    │   │   ├── PetCodexPopup.vue      # 宠物图鉴（含 3D 预览）
+    │   │   ├── NetRoomPopup.vue       # 联机房间面板（建房/加房/观战/自动信令）
+    │   │   ├── NetCombatMirrorPopup.vue # 队友/对手/观战的战斗镜像
+    │   │   ├── NetGridMirrorPopup.vue # 协作副本的共享网格镜像
     │   │   ├── ArchiveManagerPopup.vue # 存档管理弹窗（备份/导入）
     │   │   ├── MultiOptionEventPopup.vue # 多选项事件弹窗
     │   │   ├── CharacterSelectPopup.vue # 角色选择确认弹窗
@@ -263,6 +353,12 @@ wow_dnd/
     │   │   └── panels/              # 面板子组件（分段标签内容，无 BasePopup 外壳）
     │   │       ├── CharacterOverview / CharacterAttributes / CharacterEquipment / CharacterMounts
     │   │       ├── SkillsPanel / TalentsPanel / QuestPanel / LogPanel
+    │   ├── three/                # 3D 渲染层（只读 Store 投影，不写业务状态）
+    │   │   ├── ExplorationScene3D.vue / CombatStage3D.vue / ModelViewer.vue
+    │   │   ├── ProceduralModel.vue  # 程序化低模装配与挂点
+    │   │   ├── registry/           # ModelRegistry（单源登记）/ parts（配方）/ stylePresets（主题）
+    │   │   ├── primitives/         # 场景几何、墙体、战斗特效
+    │   │   └── composables/        # 场景/相机/模型加载/事件动画/镜像快照投影
     │   └── admin/                # 后台管理组件
     │       ├── AdminLayout.vue     # 管理后台布局（一级/二级菜单）
     │       ├── DashboardPanel.vue  # 仪表盘（统计/概览/快捷操作）
@@ -273,7 +369,7 @@ wow_dnd/
     │       ├── fields/             # 字段子组件（7 个：Text/Textarea/Select/Multiselect/Switch/Color/Json）
     │       ├── composables/        # 后台管理组合式函数（useConfigTableMeta / useConfigCrud / useFormValidation）
     │       └── config-meta/        # 配置元信息（columns / formFields / dictionaries）
-    └── modules/                  # 核心业务模块（23 个模块，每个模块独立封装）
+    └── modules/                  # 核心业务模块（24 个模块，每个模块独立封装）
         ├── index.ts              # 模块统一导出（显式命名导出）
         ├── admin/                # 后台管理模块（配置表 CRUD + AdminQueryService + referenceGraph + defaultData）
         ├── animation/            # 动画特效模块
@@ -295,6 +391,7 @@ wow_dnd/
         ├── item-template/        # 物品模板模块（模板缓存与查询）
         ├── log/                  # 冒险日志模块
         ├── map/                  # 地图/区域模块
+        ├── net/                  # 联机模块（协议 v2 / 房间状态机 / WebRTC / 房主与客侧运行时 / 中继客户端）
         ├── quest/                # 任务模块
         ├── shop/                 # 商店模块
         └── skill/                # 技能模块（技能解锁/装备/使用）
@@ -485,6 +582,43 @@ modules/<模块名>/
 
 ---
 
+## 已知限制
+
+以下条目均为**本轮明确保留**的现状，不是遗漏；发布单 REL-001 与验收文档里有对应登记。
+
+### 数据与部署
+
+- **纯前端、本地存档**：无账号、无云同步。数据在浏览器 IndexedDB（库名 `wow_dnd_game_v1`），清理站点数据/换浏览器/换设备都不会自动带走；请用「存档管理」手动导出备份。
+- **静态部署**：`pnpm build` 的 `dist/` 可放到任意静态服务器；没有后端进程、没有服务端监控与告警。上线后的可用性依赖托管平台的静态文件服务与访问日志。
+- **回滚有数据代际约束**：v1.1.0 的 `DB_SCHEMA_VERSION = 3`，上一版 1.0.0 为 `1`。Dexie 不支持版本降级，直接把静态站点回滚到 1.0.0 后，浏览器里已有的 v3 库会打不开；回滚必须同时清理站点数据或导入升级前备份。详见 [REL-001 回滚方案](doc/release/REL-001_ROLLBACK.md)。
+
+### 3D 表现
+
+- **需要 WebGL2**：不支持 WebGL2 的设备自动回退 2D；软件渲染（如 SwiftShader）只能用于构图/明暗比对，不代表真机色彩与帧率。
+- **程序化低模，无外部 glb**：本轮不引入外部 glb 资产，模型由 `parts.ts` 配方程序化装配；加载器保留了 glb 路径与 Draco 解码，但发布资产不使用。
+- **画面接受现状**：墙面偏平/偏冷、墙根 AO 段间层次弱、远景墙面细节少，是程序化低模 + 无 IBL 的既定上限，按 [3D 验收清单 §8](doc/project/3D_MANUAL_ACCEPTANCE.md) 接受，不再作为缺陷。
+- **亮度余量变薄**：全画幅过曝约 0.215%~0.273%（预算 0.5%）、中心窗最高 110.8；任何再加光/提曝光的改动必须先复核这两个数。
+- **真机六项未执行**：触控手感、已穿戴挂件观感、弱网加载占位、首帧闪黑、集显帧率、低画质观感需要真实设备人工验收，沙箱无法替代。步骤与判定见 [3D 真机手测清单](doc/project/3D_REAL_DEVICE_CHECKLIST.md)。
+- **调试命令已知报错**：`cmd.revealAll()` 之后地图落库会出现 `DataCloneError`（`[map] 保存地图状态失败`）；**仅该调试命令可触发**，正常点击探索不复现，本轮不修。
+- **构建体积**：构建会提示存在 >500KB 的 chunk（`vendor-three` 约 806KB、入口约 919KB，均为未压缩）；three 已独立分包并在 3D 档按需加载，首屏不加载 three，但首屏基础体积仍然偏大。
+
+### 联机
+
+- **房主权威且无迁移**：房主关闭页面即对局中断，v1 不做房主迁移、不做断线重连后的局面恢复（迟入者以最新快照追平）。
+- **NAT 与信令**：公网对称 NAT 可能打洞失败，需要玩家自建 TURN；`net-relay` 只是可选信令搬运工具，不提供 TLS/鉴权、不做数据中继、重启即失效。
+- **协议不跨版本兼容**：当前 `NET_PROTOCOL_VERSION = 2`，版本不一致会在握手期被拒绝；本轮不做协议 v3。
+- **PvP 规则**：固定 2 人、无探索网格、无经验/金币/掉落、禁用消耗品；胜负只记战绩。观战最多 2 人且只读。
+- **协作信任模型**：协作侧接受「信任队友角色面板」，房主侧做区间校验；管理后台的多人权限中间件仍属后续项。
+
+### 工程与测试
+
+- **全量测试耗时**：321 个测试文件、8833 个用例，单次全量在无 GPU 的 jsdom 环境实测约 21 分钟（1286.57 秒）；CI 只跑关键子集，全量需在发布前另行执行。
+- **E2E 与现界面脱节**：`test/e2e/helpers.ts` 仍按旧入口 `.add-character` 编写，当前入口是 `.menu-btn-start` → `CharacterSelectPopup`；5 条 e2e 用例会在第一步卡住，且没有 npm 脚本，本轮不作为发布门禁。
+- **版本号显示未同步**：应用内 `APP_VERSION` 与 `package.json` 的 `version` 仍为 `1.0.0`；本次按发布要求打 tag `v1.1.0`，但约束是不改产品源码，因此「关于 / 系统设置」仍显示 v1.0.0。该差异已在 REL-001 登记，需研发在后续版本统一。
+- **本轮范围外**：附魔/分解、Boss 缩放、联机协议 v3、外部 glb 资产均不在 v1.1.0 范围内。
+
+---
+
 ## 设计文档
 
 项目的模块设计、UI 规格和项目信息文档位于 `doc/` 目录：
@@ -515,3 +649,15 @@ modules/<模块名>/
 - [业务流程](doc/project/BUSINESS_PROCESSES.md)
 - [数据流](doc/project/DATA_FLOW.md)
 - [依赖关系图](doc/project/DEPENDENCY_GRAPH.md)
+- [3D 真机验收清单（六项）](doc/project/3D_REAL_DEVICE_CHECKLIST.md)
+- [3D 人工验收判据与执行记录](doc/project/3D_MANUAL_ACCEPTANCE.md)
+
+### 实现方案（doc/plans/）
+- [3D 化实现方案](doc/plans/2026-11-25-3d-conversion-design.md)
+- [IP 联机实现方案](doc/plans/2026-11-25-ip-multiplayer-design.md)
+
+### 发布文档（doc/release/）
+- [REL-001 发布单](doc/release/REL-001.md)
+- [v1.1.0 发布说明（面向用户）](doc/release/REL-001_RELEASE_NOTES.md)
+- [REL-001 发布检查表](doc/release/REL-001_CHECKLIST.md)
+- [REL-001 回滚方案](doc/release/REL-001_ROLLBACK.md)

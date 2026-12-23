@@ -77,7 +77,7 @@
 - [x] **副手槽误导文案已修（2026-12-23）**：`InventoryPopup.equipItem` 的 `usableSlots.length === 0` 分支改为按**实际被锁槽位**给话并点名装备；补组件用例断言"提示含副手槽 + 装备名 + 不发起装备"。
 - [x] **满级 HUD `0/Infinity` 已修（BUG-005）**：`GameMain` 对 `expToNext` 做有限性判断，非有限时传 `'MAX'`（`ResourceBar.max` 放宽为 `number | string`）。截图实测 Lv20 显示 `0/MAX`、Lv1 仍为 `0/100`。
 - [x] **`cmd.goto` 只改 mapStore 已修（BUG-003）**：`goto` 在 `enterZone` 成功后追加 `explorationStore.enterArea(locationId)`，失败时上报并返回失败（不再假装成功）。修复后重拍熔火平原基准图，主题为暗红棕 + 暖橙，与蓝晶岛基准图明确不同。
-- [ ] **BUG-008（部分修，需求澄清）**：核验单写的是"`lime` 漏配 `minionId`"，但**全仓不存在 `lime` 这个标识符**（`grep -rn lime` 仅命中 `game-icons:slime` 图标名），且 5 处 `summon_minions` 全部配了 `minionId`。真实存在的隐患是缺省值 `'slime'` 在 `config_mobs` 无模板 ⇒ `createEnemy` 返回 `null` ⇒ **召唤物不出现且无任何提示**。已把该失败路径显式化：`useBossMechanics` 在 `createMinion` 返回 null 时上报 `errorReporter`、写一条"召唤仪式没有生效……"战斗日志并停止空转（同 id 重试必然再失败），两条旧用例同步改写。
+- [ ] **BUG-008（部分修，测试交接口述笔误）**：测试交接口述写作 `lime`，经核对为**口述笔误（应为 `slime`）**；仓库中不存在 `lime` 这个标识符（`grep -rn lime` 仅命中图标名 `game-icons:slime`），且 5 处 `summon_minions` 全部配了 `minionId`。真实存在的隐患是缺省值 `'slime'` 在 `config_mobs` 无模板 ⇒ `createEnemy` 返回 `null` ⇒ **召唤物不出现且无任何提示**。已把该失败路径显式化：`useBossMechanics` 在 `createMinion` 返回 null 时上报 `errorReporter`、写一条"召唤仪式没有生效……"战斗日志并停止空转（同 id 重试必然再失败），两条旧用例同步改写。
 - [ ] **已知项（未修）**：控制台 `cmd.revealAll()` 之后地图落库报 `DataCloneError: #<Object> could not be cloned`（`[map] 保存地图状态失败`）。**仅调试命令可触发**，正常点击探索路径不复现（同脚本不调 `revealAll` 时 0 报错）；本轮基准图仍用它，故日志里会出现这条。修它要查 revealAll 往 map 状态里塞了什么非结构化值。
 - [ ] **已知项（未修）**：`test/e2e/helpers.ts` 已与现界面脱节 —— 写的是「标题出现后直接点 `.add-character`」，而当前入口是 `.menu-btn-start` → `CharacterSelectPopup`。5 条 e2e 用例因此在现版本上会卡在第一步；本沙箱无浏览器也未执行，登记待修。
 
@@ -106,7 +106,7 @@
 - [x] 先攻序投影站位 + DOM billboard 血条 / 名字 / 飘字 + 热区点选目标
 - [x] 冲锋 / 受击 / 暴击顿帧 / 震屏 / Boss 阶段 / 胜负演出
 - [x] `CombatPopup` 3D 档只替换演出层，操作面板全保留 DOM
-- [x] 战斗演出整改（真机五轮取证）：舞台高 300px、最高单位占屏 32.5%、矮怪 23%、头顶标签与热区两两不重叠、生命与主资源条带数值、三维特效出手峰值 3277px²、2D 档左右对峙无空位占位，见 LQ-10 ~ LQ-28
+- [x] 战斗演出整改（真机五轮取证）：舞台高 300px、最高单位占屏 32.5%、矮怪 23.02%、头顶标签与热区两两不重叠、生命与主资源条带数值、三维特效出手峰值 3277px²、2D 档左右对峙无空位占位，见 LQ-10 ~ LQ-28
 
 ### 2.4 D2 余项：联机镜像战斗舞台（2026-12-08）— 已完成
 
