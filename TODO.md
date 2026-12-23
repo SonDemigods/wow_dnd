@@ -72,6 +72,7 @@
 - [x] **二次穿戴重盖 `equippedAt` 已修（2026-12-23）**：`useEquipmentState.initialize` 在同槽位仍是同一件装备时沿用内存里的时间戳（DB 只存 itemId，无法还原真实时间；`equippedAt` 当前无读取方）。
 - [x] **副手槽误导文案已修（2026-12-23）**：`InventoryPopup.equipItem` 的 `usableSlots.length === 0` 分支改为按**实际被锁槽位**给话并点名装备，不再一律说"副手槽被双手武器占用"。
 - [ ] **已知项（本轮新增观察，未修）**：控制台 `cmd.revealAll()` 之后地图落库报 `DataCloneError: #<Object> could not be cloned`（`[map] 保存地图状态失败`）。**仅调试命令可触发**，正常点击探索路径不复现（同脚本不调 `revealAll` 时 0 报错），故不阻塞交付；修它要查 revealAll 往 map 状态里塞了什么非结构化值。
+- [ ] **已知项（本轮新增观察，未修）**：`test/e2e/helpers.ts` 已与现界面脱节 —— 写的是「标题出现后直接点 `.add-character`」，而当前入口是 `.menu-btn-start` → `CharacterSelectPopup`（本轮基准图脚本按新流程才跑通）。5 条 e2e 用例因此在现版本上会卡在第一步；本沙箱无浏览器也未执行，登记待修。
 - [ ] 附带观察（未处理）：`InventoryPopup.vue` 的「副手槽被双手武器占用」历史文案已按上条重写；若后续再出现"装备不可用"类提示，统一走同一分派逻辑，不要再写死槽位名。
 
 
