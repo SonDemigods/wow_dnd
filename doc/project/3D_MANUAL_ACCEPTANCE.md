@@ -229,7 +229,25 @@
 
 | 项 | 结论 |
 |---|---|
-| 生物组水位 | `slime` 4 件/1 基元 → **13 件/5 基元/2 金属锚点**，并修掉"核心引用未登记 emissive 槽"的隐患；`aberration` 已于 2026-12-10 重写为 20 件/5 基元。守卫：`styleConsistency.test.ts`（含 slime 专职用例） |
+| 生物组水位 | `slime` 4 件/1 基元 → **13 件/5 基元/2 金属件**（**见 §9 更正：该原型在 `resolveEnemyModel` 与 `createEnemy` 两条路上都不可达，本次重写是前瞻资产而非缺陷修复**）；`aberration` 已于 2026-12-10 重写为 20 件/5 基元。守卫：`styleConsistency.test.ts`（等值卡 13/5/2 + 禁 emissive 槽 + 禁近黑部件） |
 | 火山熔岩口 | `lava_vent` 配方已在（12 件、自发光 0.65~1.5），并以 `decorProp` 铺进 volcanic 主题；原 TODO 的"场景里没有"已作废 |
 | 亮度/过曝 | 本轮不改光，作为已知项交接（理由见 §8.6） |
+
+---
+
+## 9. 测试核验修正单回写（2026-12-23 第二轮，BUG-001 ~ BUG-008）
+
+> 来源：测试角色「有条件通过」结论中的三处事实偏差 + 五条补充要求。**本节更正 §8 表格与上一轮提交说明中的不实表述**。
+
+| 编号 | 事实核验 | 处理 |
+|---|---|---|
+| BUG-001 | `resolveEnemyModel('slime')` → 注册表无条目，回退 `DEFAULT_MOB_VISUAL`（`quadruped`）；`createEnemy('slime')` → `config_mobs` 无模板，返回 `null`，真实后果是**召唤物不出现**。旧配方 `color:'emissive'` 经 `resolvePartColor` 落到 `palette.emissive ?? palette.accent`（如 `#c8a24a`），**不是 #000000**。原表述"黑块上场"不成立 | 更正 TODO §1.1、`parts.ts` 注释、`styleConsistency.test.ts` 头注；配方**保留**但改称"前瞻资产"，理由写进 §1.1：不可达 ⇒ 零运行时成本，回退只会换回更差的占位体，真正该修的是缺省 id 无模板（BUG-008） |
+| BUG-002 | 文档写 13 件/5 基元/2 锚点，用例只卡 ≥6/≥3/≥1；且只查 `emissive` 槽，换成纯黑字面色仍能通过 | 用例改为**等值** 13 / 5 / 2，并新增两条判据：不得引用 `emissive` 槽、任何 `#RRGGBB` 字面色亮度 > 0.06 |
+| BUG-003 | 旧"熔火平原"基准图实为蓝晶岛；根因 `cmd.goto` 只改 `mapStore.currentLocation` | `goto` 在 `enterZone` 成功后追加 `explorationStore.enterArea()`（失败上报并返回失败）；两张基准图**全部重拍**并核对：蓝晶岛冷蓝、熔火平原暗红棕 + 暖橙，HUD 区域名与主题一致 |
+| BUG-004 | 真机清单里 `cmd.spawn('mob_slime')` 是不存在的 id | 改为 `mob_skeleton`（帧率项给出 `mob_imp` 备选），两者均为 `config_mobs` 真实模板 |
+| BUG-005 | 满级 HUD 显示 `0/Infinity` | `expToNext` 非有限时传 `'MAX'`（`ResourceBar.max: number \| string`）；截图实测 Lv20 = `0/MAX`、Lv1 = `0/100` |
+| BUG-006 | 缺两条永久单测 | 新增：① `useModelLoader` glb 失败 → `errorReporter.report` 一次 + 退回程序化配方可取到 Group；② `InventoryPopup` 副手锁定 → toast 含"副手槽被双手武器占用"与装备名、且不调用 `equipItem` |
+| BUG-007 | Draco 插件硬依赖 `node_modules/three` 路径；dev 缺文件会落进 SPA 返回 200 `text/html` | 插件改为「工程内路径 → `require.resolve('three/package.json')`」两段解析，`configResolved` 缺件直接构建失败并列出尝试路径；中间件对未知/缺失资源返回 404 text/plain。实测 200 的 MIME 正确、未知名 404 |
+| BUG-008 | 核验单所述 `lime` 在仓库中**不存在**（`grep -rn lime` 仅命中图标名 `game-icons:slime`），5 处 `summon_minions` 均配了 `minionId` | 按"无法按原文复现"处理并登记：真实隐患是缺省 `'slime'` 无模板 ⇒ 召唤物静默消失。已把 `createMinion → null` 显式化（上报 + "召唤仪式没有生效……"日志 + 停止空转），两条旧用例同步改写；`lime` 是否指某条未提交配置，待测试角色补充复现路径 |
+
 

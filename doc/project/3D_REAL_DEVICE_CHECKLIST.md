@@ -18,6 +18,7 @@
 | 能力确认 | DevTools 执行 `document.querySelector('canvas').getContext('webgl2') !== null` 必须为 `true`；为 `false` 时该条作废，记录设备信息即可 |
 | 记录格式 | 每条给出：设备（机型 / 浏览器版本 / 是否集显）、步骤、观察到的现象、判定（PASS / FAIL / BLOCKED）、证据（截图路径或录屏帧号），最后一行写「本条结论」 |
 | 禁止 | 不写"看着还行""应该没问题"；不用"和之前差不多"替代数值或截图 |
+| 指令 | 文中 `cmd.spawn('mob_skeleton')` / `cmd.spawn('mob_imp')` 均为 `config_mobs` 真实模板 id（BUG-004 更正，旧稿的 `mob_slime` 不存在）；`cmd.goto(<区域id>)` 会同时进入该区域（BUG-003 修复后） |
 
 ---
 
@@ -74,7 +75,7 @@
 **步骤**
 1. DevTools → Network → 预设「Slow 3G」（或自定义 400ms / 200kbps）。
 2. 首次进游戏，切到 3D 档，进入区域探索；记录从点击到画面出现的时间。
-3. 再打开一次战斗（`cmd.spawn('mob_slime')` 或正常触发），记录舞台出现时间。
+3. 再打开一次战斗（`cmd.spawn('mob_skeleton')`，或正常触发同区域怪），记录舞台出现时间。
 4. 另起一次：Network → 勾「Offline」，刷新页面后进 3D 场景，观察失败态。
 
 **观察点**
@@ -113,7 +114,7 @@
 
 **步骤**
 1. 画质「高」，进入探索，`cmd.revealAll()` 铺满满图，静置 5 秒后连续计帧 5 秒（DevTools Performance 或 `requestAnimationFrame` 计数）。
-2. 同一档位进入一场 3 敌战斗（`cmd.spawn(...)`），在动画播放期间计帧 5 秒。
+2. 同一档位进入一场 3 敌战斗（连发三次 `cmd.spawn('mob_skeleton')`，或 `cmd.spawn('mob_imp')`），在动画播放期间计帧 5 秒。
 3. 画质切「中」「低」各重复第 1 步。
 
 **观察点**

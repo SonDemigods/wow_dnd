@@ -34,7 +34,11 @@
   - 守卫 `test/components/three/styleConsistency.test.ts` 水位同步上调：部件 **4→6**、基元 **2→3**，并新增「每个道具至少一个视觉锚点（金属或自发光）」「高频格子件数封顶」「宝箱必须有箍与锁孔微光」「水晶必须有悬浮件」「路牌必须有两块以上指向牌」「神龛 / 传送门双重可分」，共 11 条。
 
 **待办**
-- [x] **生物组水位收口（2026-12-23）**：`slime` 已按生物水位重写 —— 13 件 / 5 种基元 / 2 枚金属锚点（旧 4 件 / 1 基元，且核心写 `color:'emissive'` 而该原型无调色板 ⇒ 缺槽落黑，即使上场也是黑块）；`aberration` 早在 2026-12-10 已重写为 20 件 / 5 种基元，本项原述的「10 件 / 2 种」是旧数据。两者水位由 `test/components/three/styleConsistency.test.ts` 钉住（slime 走 `ARCHETYPE_BUILDERS.slime` 专职用例，理由见该文件头注：它是 `minionId ?? 'slime'` 的缺省兜底 id）。
+- [x] **生物组水位收口（2026-12-23，含 BUG-001/BUG-002 更正）**：
+  - 事实更正：`slime` 在**两条真实路径上都不可达** —— `resolveEnemyModel('slime')` 命不中注册表，回退 `DEFAULT_MOB_VISUAL`（`quadruped` 灰色占位）；`createEnemy('slime')` 因 `config_mobs` 无该模板返回 `null`，真实后果是**召唤物不出现**。此前文档里"缺 emissive 槽 ⇒ 黑块上场"的说法不成立：`resolvePartColor` 对 `emissive` 的回退是 `palette.accent`（如 `#c8a24a`），且该原型根本走不到渲染。
+  - 因此本次配方重写定位为**前瞻资产**（不是缺陷修复）：保留 13 件 / 5 种基元 / 2 枚金属件的版本，回退只会把一份通过结构守卫的配方换回"一颗球 + 两眼"；真正要修的是"缺省 id 无模板"，见 §1.3 BUG-008。
+  - 守卫已按文档等值卡死（13/5/2），并补两条此前漏掉的判据：不得引用 `emissive` 槽、任何字面色不得近黑（亮度 > 0.06）。
+  - `aberration` 早在 2026-12-10 已重写为 20 件 / 5 种基元，原「10 件 / 2 种」是旧数据。
 - [x] **画面整体偏暗 → 已收口**：十一个主题逐个真机取证达标（见 2.9 第二批），仅剩主观暗角观感，转入 §1.2 人工项。
 - [x] **火山主题"整片高饱和红"已修**（2026-12-09 第四批，详见 2.9）。
 - [x] **火山"熔岩辉光"已落（原「场景里目前没有」已过时）**：`lava_vent` 配方（12 件 / 基底岩板 + 熔岩池 + 放射裂缝 + 喷气口 + 浆泡，自发光强度 0.65~1.5）已登记进 `ModelRegistry`，并在 `stylePresets` 的 `volcanic` 主题里作为 `decorProp` 以 `decorDensity 0.55` 铺设（commit `2d2265c`，2026-12-10）；`styleConsistency` 有「熔岩口必须与营火严格分开」守卫。
@@ -46,10 +50,10 @@
 
 1. **终止对象**：`doc/project/3D_MANUAL_ACCEPTANCE.md` 的「2.4 探索场景氛围」线（第二十一 ~ 二十七批，全部 docs-only；最后一次生产代码改动是 2026-12-15 的 `064f369`）。
 2. **终止理由**：① 27 批、8 天、0 行生产代码，批次级出口始终是「(γ) 未定」；② 判据本身在 26/27 两批内被查出 9 次同类读数错误（M-b26-1 起），说明这条度量链的**工具**比被测对象更不稳定；③ 已通过的 2.1/2.2/2.3/3.x 等真机项足以支撑"能看、能玩、能分辨"，继续追"墙根 AO 的统计显著性"不改变玩家可见结果。
-3. **接受范围**：以 `doc/project/baseline/exploration-3d-baseline.png`（蓝晶岛，Lv1，满图）与 `exploration-3d-baseline-volcanic.png`（熔火平原，Lv20，满图）为**唯一视觉基准**。这两张图代表了"可接受的现状"：网格/墙体/迷雾/道具/HUD 齐全，墙面逐实例明暗与墙根 AO 以图上所见为准。
+3. **接受范围**：以 `doc/project/baseline/exploration-3d-baseline.png`（蓝晶岛 `azuremyst`，Lv1，满图）与 `exploration-3d-baseline-volcanic.png`（熔火平原 `burning_steppes`，Lv20，满图）为**唯一视觉基准**。这两张图代表了"可接受的现状"：网格/墙体/迷雾/道具/HUD 齐全，墙面逐实例明暗与墙根 AO 以图上所见为准。**两张图主题必须不同**（冷蓝 vs 暗红棕 + 暖橙墙体）；2026-12-23 已重拍并核对 —— 旧版"熔火平原"图实为蓝晶岛，根因是 `cmd.goto` 只改 `mapStore` 不改 `explorationStore.currentAreaId`（BUG-003，已修）。
 4. **判定方式**：改 3D 表现后，按同一采集口径（1280×800、默认机位、`revealAll`、同一区域）重拍，与基准图并排看：**结构件不得消失、墙体不得变回单一常量色、道具不得糊成色块**即通过；不再做逐像素统计与显著性判定，也不接受以新统计口径推翻本结论。
 5. **保留项**：已知的"墙面偏平/偏冷"观感**不再作为缺陷登记**（它是程序化低模 + 无 IBL 的上限，见设计稿 LQ-1）；若将来换 glb 资产（本轮不做），基线图随之作废并重拍。
-6. **基准图采集环境**：headless Chromium + SwiftShader（软件 WebGL2，非真实 GPU），因此图只用于**构图/几何/明暗关系**比对，不用来判色彩数值；真机色彩以 §1.2 的人工项为准。
+6. **基准图采集口径**：`pnpm dev` → 渲染模式「3D」→ 进区（或修好后的 `cmd.goto(<区域id>)`：会同步 `currentAreaId` 并真实进区）→ 切到「探索」页签 → `cmd.revealAll()` → 等相机收敛 3.5s → 1280×800 截图。环境为 headless Chromium + SwiftShader（软件 WebGL2，非真实 GPU），因此图只用于**构图/几何/明暗关系**比对，不用来判色彩数值；真机色彩以 §1.2 的人工项为准。
 
 
 ### 1.2 人工验收清单的真机手测项（必须人做，不可自动化替代）
@@ -67,13 +71,15 @@
 
 ### 1.3 资产与工程遗留
 
-- [x] **Draco 解码器已落盘（2026-12-23）**：`vite.config.ts` 新增 `dracoDecoderAssets` 插件 —— dev 走中间件直出 `/assets/draco/draco_wasm_wrapper.js` 与 `draco_decoder.wasm`（取自 `three/examples/jsm/libs/draco/gltf/`），build 走 `emitFile` 落进 `dist/assets/draco/`。同时 `useModelLoader` 的 catch 从"只 console.warn"改为 `errorReporter.report` + `console.error`，资产解码失败不再只是静默回落。
+- [x] **Draco 解码器已落盘 + 缺件显式失败（BUG-007，2026-12-23）**：`vite.config.ts` 新增 `dracoDecoderAssets` 插件 —— dev 走中间件直出 `/assets/draco/draco_wasm_wrapper.js` 与 `draco_decoder.wasm`，build 走 `emitFile` 落进 `dist/assets/draco/`。本轮补两处兜底：① `configResolved` 阶段校验解码器文件，缺失或 `three` 未装时**构建直接失败**并列出尝试过的路径（不再硬依赖单一 `node_modules` 布局，先试工程内路径、再按 `require.resolve('three/package.json')` 定位）；② 该前缀下任何未知/缺失资源一律 **404 text/plain**，不再落进 SPA 兜底返回 200 `text/html`（实测：已知文件 200 且 MIME 正确，`not-exist.js` → 404）。`useModelLoader` 的 catch 同时改为 `errorReporter.report` + `console.error`。
 - [x] **「怪物图鉴」UI 不存在 = 显式占位收口**：按验收标准 §六.4 的「显式占位规则」结案，不新建入口。覆盖由两侧保证：`ModelRegistry.test.ts` 断言 `MOBS + BOSSES` 全量 id 有登记或显式回退；将来若做图鉴，直接复用 `resolveEnemyModel(templateId).entry` + `ModelViewer`，不需新的渲染层代码。
-- [x] **二次穿戴重盖 `equippedAt` 已修（2026-12-23）**：`useEquipmentState.initialize` 在同槽位仍是同一件装备时沿用内存里的时间戳（DB 只存 itemId，无法还原真实时间；`equippedAt` 当前无读取方）。
-- [x] **副手槽误导文案已修（2026-12-23）**：`InventoryPopup.equipItem` 的 `usableSlots.length === 0` 分支改为按**实际被锁槽位**给话并点名装备，不再一律说"副手槽被双手武器占用"。
-- [ ] **已知项（本轮新增观察，未修）**：控制台 `cmd.revealAll()` 之后地图落库报 `DataCloneError: #<Object> could not be cloned`（`[map] 保存地图状态失败`）。**仅调试命令可触发**，正常点击探索路径不复现（同脚本不调 `revealAll` 时 0 报错），故不阻塞交付；修它要查 revealAll 往 map 状态里塞了什么非结构化值。
-- [ ] **已知项（本轮新增观察，未修）**：`test/e2e/helpers.ts` 已与现界面脱节 —— 写的是「标题出现后直接点 `.add-character`」，而当前入口是 `.menu-btn-start` → `CharacterSelectPopup`（本轮基准图脚本按新流程才跑通）。5 条 e2e 用例因此在现版本上会卡在第一步；本沙箱无浏览器也未执行，登记待修。
-- [ ] 附带观察（未处理）：`InventoryPopup.vue` 的「副手槽被双手武器占用」历史文案已按上条重写；若后续再出现"装备不可用"类提示，统一走同一分派逻辑，不要再写死槽位名。
+- [x] **二次穿戴重盖 `equippedAt` 已修（2026-12-23）**：`useEquipmentState.initialize` 在同槽位仍是同一件装备时沿用内存里的时间戳（DB 只存 itemId，无法还原真实时间；`equippedAt` 当前无读取方），并补回归用例。
+- [x] **副手槽误导文案已修（2026-12-23）**：`InventoryPopup.equipItem` 的 `usableSlots.length === 0` 分支改为按**实际被锁槽位**给话并点名装备；补组件用例断言"提示含副手槽 + 装备名 + 不发起装备"。
+- [x] **满级 HUD `0/Infinity` 已修（BUG-005）**：`GameMain` 对 `expToNext` 做有限性判断，非有限时传 `'MAX'`（`ResourceBar.max` 放宽为 `number | string`）。截图实测 Lv20 显示 `0/MAX`、Lv1 仍为 `0/100`。
+- [x] **`cmd.goto` 只改 mapStore 已修（BUG-003）**：`goto` 在 `enterZone` 成功后追加 `explorationStore.enterArea(locationId)`，失败时上报并返回失败（不再假装成功）。修复后重拍熔火平原基准图，主题为暗红棕 + 暖橙，与蓝晶岛基准图明确不同。
+- [ ] **BUG-008（部分修，需求澄清）**：核验单写的是"`lime` 漏配 `minionId`"，但**全仓不存在 `lime` 这个标识符**（`grep -rn lime` 仅命中 `game-icons:slime` 图标名），且 5 处 `summon_minions` 全部配了 `minionId`。真实存在的隐患是缺省值 `'slime'` 在 `config_mobs` 无模板 ⇒ `createEnemy` 返回 `null` ⇒ **召唤物不出现且无任何提示**。已把该失败路径显式化：`useBossMechanics` 在 `createMinion` 返回 null 时上报 `errorReporter`、写一条"召唤仪式没有生效……"战斗日志并停止空转（同 id 重试必然再失败），两条旧用例同步改写。
+- [ ] **已知项（未修）**：控制台 `cmd.revealAll()` 之后地图落库报 `DataCloneError: #<Object> could not be cloned`（`[map] 保存地图状态失败`）。**仅调试命令可触发**，正常点击探索路径不复现（同脚本不调 `revealAll` 时 0 报错）；本轮基准图仍用它，故日志里会出现这条。修它要查 revealAll 往 map 状态里塞了什么非结构化值。
+- [ ] **已知项（未修）**：`test/e2e/helpers.ts` 已与现界面脱节 —— 写的是「标题出现后直接点 `.add-character`」，而当前入口是 `.menu-btn-start` → `CharacterSelectPopup`。5 条 e2e 用例因此在现版本上会卡在第一步；本沙箱无浏览器也未执行，登记待修。
 
 
 ---
