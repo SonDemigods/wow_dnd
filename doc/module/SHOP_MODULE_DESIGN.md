@@ -224,7 +224,7 @@ export interface ShopSoldItemsStorage {
 1. 调用 `shopStore.init()`
 2. 调用 `loadShopConfigs()`：从 `config_shops` 加载配置，DB 为空时回退到 `SHOPS` 种子数据并写回
 3. **P3-116**：`currentShopId` 已由 `gameStore.initialize()` 在应用启动时从 DB 恢复（`App.vue` 调用，持久化于 `runtime_gameState` 表 `id='gameState'`）；此处仅校验其有效性——若保存在商店配置中不存在（数据损坏或版本变更），则通过 `gameStore.setCurrentShopId(null)` 清空
-4. **BIZ-16**：从 `runtime_shopSoldItems` 表恢复全部商店的回购列表到 `soldItems` Map（通过 `_replaceSoldItems` 触发响应式）
+4. **BIZ-16**：从 `runtime_shopSoldItems` 表恢复回购列表到 `soldItems` Map（P15-513 按当前角色过滤；**P19-008 改为整体替换**——每次 init 从空 Map 重建，只装本次查询命中的行，不再以旧 Map 为基底增量 set，避免跨角色残留）
 5. **BIZ-20**：从 `runtime_shopItems` 表恢复各商店的 `lastRefresh` 时间戳到 `lastRefresh` Map
 
 ### 打开商店流程

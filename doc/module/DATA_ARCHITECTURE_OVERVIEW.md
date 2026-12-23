@@ -296,14 +296,14 @@ src/modules/{moduleName}/
 | `modules/game/` | 全局游戏状态 | P3-116 新增：useGameStore 唯一持有 currentCharacterId/currentShopId/gameSettings/lastPlayedAt/initializedAt，经 gameStateHelper 持久化到 runtime_gameState 表（types.ts/store.ts/index.ts） |
 | `modules/audio/` | 音频 | 基于 Tone.js 的音频管理（P3-116 起音频设置收敛到 GameStore，不再直接读写 IndexedDB） |
 | `modules/animation/` | 动画 | 战斗效果动画 |
-| `modules/admin/` | 后台管理 | 配置管理后台（types/db/service/store/queryService/referenceGraph/defaultData），15 张配置表 CRUD + 分页/排序/导入/导出/重置/引用检查 |
+| `modules/admin/` | 后台管理 | 配置管理后台（types/db/service/store/queryService/referenceGraph/defaultData），14 张配置表 CRUD + 分页/排序/导入/导出/重置/引用检查 |
 
 ### 4.3 跨模块服务层（src/services/）
 
 | 文件 | 说明 |
 |------|------|
 | `services/ErrorHandler.ts` | 全局错误处理服务 |
-| `services/GameBootstrap.ts` | 游戏启动流程编排 |
+| `bootstrap/GameBootstrap.ts` | 游戏启动流程编排（P17-018 自 services/ 迁出：装配层独立，消除 services ↔ modules 互指环） |
 | `services/CharacterLifecycleService.ts` | 角色生命周期管理（创建/删除/切换） |
 | `services/CrossModuleQuery.ts` | 跨模块查询服务（物品模板查询统一走 unifiedItemTemplateCache，原 services/ItemTemplateCache 已删除） |
 

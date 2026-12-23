@@ -5,7 +5,7 @@
  */
 export type { FloatingType, ParticleConfig } from './types';
 
-export type { ParticleBurstController } from './service';
+export type { ParticleBurstController, AnimationHandle } from './service';
 
 export {
   animateShake,

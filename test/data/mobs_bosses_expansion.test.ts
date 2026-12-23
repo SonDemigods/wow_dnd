@@ -9,6 +9,7 @@
  * - dangerLevel 合法性
  * - 新增怪物技能 ID 无冲突
  * - validateLocationData 全部地点 enemies/bosses 引用有效
+ * - Boss baseLevel 声明完整性与「散布 Boss 豁免集」闸（P21-055）
  */
 import { describe, it, expect } from 'vitest';
 import { MOBS } from '@/data/config_mobs';
@@ -17,7 +18,7 @@ import { MONSTER_ABILITIES } from '@/data/config_skills';
 import { LOOT_ITEMS } from '@/data/config_items';
 import { EQUIPMENT_ITEMS } from '@/data/config_equipment_items';
 import { LOCATIONS } from '@/data/config_locations';
-import { validateLocationData, validateBossPhasesOrder } from '@/data/validate';
+import { validateLocationData, validateBossPhasesOrder, validateBossLevelRanges } from '@/data/validate';
 
 // P3-167 新增的怪物 ID
 const NEW_MOB_IDS = [
@@ -350,5 +351,64 @@ describe('P3-167 怪物/Boss 扩展 — 数量统计', () => {
     const lethalCount = BOSSES.filter(b => b.dangerLevel === '致命').length;
     expect(extremeCount, '极危险 Boss 至少 8 个').toBeGreaterThanOrEqual(8);
     expect(lethalCount, '致命 Boss 至少 4 个').toBeGreaterThanOrEqual(4);
+  });
+});
+
+// ============================================================================
+// P21-055 Boss 基准等级（baseLevel）的声明完整性与豁免集
+// ============================================================================
+
+/**
+ * 清单原述建议「补声明 + 断言声明数 = Boss 数」，经回读**不成立**：
+ *
+ * - 校验器要求「出现的**每个**区域 levelRange 必须覆盖 baseLevel」（`validate.ts:720`），
+ *   而五个未声明者是程序化散布 Boss：幼龙 22 区（Lv1~20）、亡灵骑士 7 区（Lv4~20）、
+ *   巨魔战王 8 区（Lv4~17）、恶魔领主 7 区（Lv10~20）、暗影刺客 4 区（Lv7~17）。
+ *   任何单一 baseLevel 都会让其余区域全部判越级 ⇒ 补声明等价于重排它们的分布，
+ *   正是 P20-003 修复④ 注释明确拒绝的做法（"避免为通过校验而大改分布数据"）。
+ * - `baseLevel` 在 `src` 无任何属性缩放读路径（只被 `validate.ts` 消费、`boss/db.ts`
+ *   存取往返；运行时敌人等级取 `levelRange[0]`）⇒ 补声明不改变任何战斗数值，
+ *   清单所述"越级硬校验漏覆盖"其实是**已文档化的缺省语义**（未声明者视为任意档可出现）。
+ *
+ * 真残余缺口是**豁免集无人守**：未声明者走"恒成立、跳过"分支，任何人新增 Boss 忘记
+ * 声明 baseLevel 都会静默落进豁免集，把 P20-003④ 当初要防的越级配置重新放进来。
+ * 下列三道闸补上这层。
+ */
+describe('P21-055 Boss baseLevel 声明完整性与豁免集', () => {
+  /** 已知豁免集（程序化散布跨多档）；新增 Boss 不在名单内又漏声明 ⇒ 本组失败 */
+  const SPREAD_BOSS_IDS = [
+    'boss_dragon_whelp', 'boss_undead_knight', 'boss_troll_warlord',
+    'boss_demon_lord', 'boss_shadow_assassin',
+  ];
+
+  /** 某 Boss 出现区域的 levelRange 列表 */
+  const rangesOf = (bossId: string) =>
+    LOCATIONS.filter(l => (l.bosses ?? []).includes(bossId)).map(l => l.levelRange);
+
+  it('未声明 baseLevel 的 Boss 恰为已知豁免集（新增 Boss 漏声明即失败，豁免集也不得私自扩大）', () => {
+    const undeclared = BOSSES.filter(b => b.baseLevel === undefined).map(b => b.id).sort();
+    expect(undeclared).toEqual([...SPREAD_BOSS_IDS].sort());
+  });
+
+  it.each(SPREAD_BOSS_IDS)('豁免 Boss %s 确实跨 ≥2 个等级档起点（收档后应补声明并退出豁免集）', id => {
+    const ranges = rangesOf(id);
+    expect(ranges.length, `${id} 应出现在多个区域`).toBeGreaterThan(1);
+    const lows = new Set(ranges.map(r => r[0]));
+    expect(
+      lows.size,
+      `${id} 的等级档已自洽（起点唯一），应显式声明 baseLevel 并移出豁免集`
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('声明者全部合规：validateBossLevelRanges 计数 == 声明 baseLevel 的「区域 × Boss」配对总数', () => {
+    // 校验器对越级配对只 push 错误、不计数，故两者相等 ⇔ 无一处越级
+    const declaredPairs = LOCATIONS.reduce(
+      (sum, loc) => sum + (loc.bosses ?? []).filter(
+        id => BOSSES.find(b => b.id === id)?.baseLevel !== undefined
+      ).length,
+      0
+    );
+    expect(declaredPairs).toBeGreaterThan(0);
+    expect(validateBossLevelRanges()).toBe(declaredPairs);
   });
 });

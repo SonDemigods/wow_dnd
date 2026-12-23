@@ -68,6 +68,8 @@ describe('AdminLayout 后台管理布局组件', () => {
   });
 
   describe('onMounted 加载统计', () => {
+    // P15-1051：加载职责下移到子组件 DashboardPanel（失败可渲染错误态并上报），
+    // 布局层挂载后仍应只触发一次统计加载，故此处调用次数断言保持为 1。
     it('挂载后调用 store.loadDashboardStats', () => {
       const store = useAdminStore(pinia);
       mount(AdminLayout, { global: { plugins: [pinia] } });

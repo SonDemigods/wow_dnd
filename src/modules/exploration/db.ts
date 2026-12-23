@@ -3,7 +3,7 @@
  * @description 封装探索数据的 IndexedDB 操作，提供数据持久化能力
  * @module exploration
  */
-import { db as gameDb, dbService } from '@/modules/data/core';
+import { db as gameDb, dbService } from '@/modules/data';
 import type { ExplorationStorage, ExplorationState } from './types';
 import { toRawData } from '../../utils';
 
@@ -12,8 +12,15 @@ export class ExplorationDbService {
    * 保存角色的探索数据到数据库
    * @param characterId - 角色ID
    * @param state - 探索状态对象
+   * @param assignedShopId - 分配的区域商店 ID
+   * @param itemPool - P15-615：区域物品奖励池快照（恢复时复用，避免重跑 buildItemPool 漂移）
    */
-  async saveExplorationData(characterId: string, state: ExplorationState, assignedShopId: string = ''): Promise<void> {
+  async saveExplorationData(
+    characterId: string,
+    state: ExplorationState,
+    assignedShopId: string = '',
+    itemPool?: string[]
+  ): Promise<void> {
     await dbService.withRetry(async () => {
       // toRawData 剥离 Vue/Proxy 响应式包装，避免 IndexedDB 序列化时抛出 DataCloneError
       const cleanData = toRawData({
@@ -26,6 +33,7 @@ export class ExplorationDbService {
         visitedCells: state.visitedCells,
         bossDefeated: state.bossDefeated,
         explorationComplete: state.explorationComplete,
+        itemPool,
         updatedAt: Date.now()
       });
       await gameDb.char_exploration.put(cleanData);

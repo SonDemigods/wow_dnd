@@ -11,7 +11,7 @@
  * @module enemy
  */
 
-import type { Stats } from '@/modules/character/types';
+import type { Stats } from '@/modules/character';
 
 // ============================================================================
 // 枚举类型
@@ -20,8 +20,15 @@ import type { Stats } from '@/modules/character/types';
 /**
  * 危险等级
  *
- * 决定敌人的基础强度与推荐挑战等级。
- * 影响经验值/金币的缩放系数以及 AI 行为倾向。
+ * 纯人工标注的难度标签，供后台列表展示/筛选与策划排期参考。
+ *
+ * P15-713 校正：原注释声称"影响经验值/金币的缩放系数以及 AI 行为倾向"，
+ * 经核查运行时并不消费该字段：
+ * - 奖励/属性缩放只按等级计算（`generateEnemyStats` 的
+ *   `levelScale = 1 + (level - 1) * ENEMY_LEVEL_SCALE_COEFFICIENT`），与危险等级无关
+ * - AI 行为由 `aiStrategy` + 当前血量/技能池决定，同样不读危险等级
+ * 实际消费方仅后台表格列与表单下拉（useConfigTableMeta / config-meta）以及
+ * Dexie 索引，改它不会改变任何战斗数值。
  *
  * - `普通`：基础强度，适合低等级玩家
  * - `困难`：略有挑战，需要基本装备
@@ -71,13 +78,15 @@ export type AiStrategyType = 'aggressive' | 'defensive' | 'balanced' | 'boss_pha
  * @property {[number, number]} damage - 伤害范围（[最小值, 最大值]，用于普攻随机伤害计算）
  * @property {number} xp - 经验值奖励（基础值，实际奖励会根据等级进行缩放）
  * @property {number} gold - 金币奖励（基础值，实际奖励会根据等级进行缩放）
- * @property {DangerLevel} dangerLevel - 危险等级（影响奖励缩放和 AI 行为）
+ * @property {DangerLevel} dangerLevel - 危险等级（人工难度标签，仅后台展示/筛选用；
+ *   P15-713 校正：运行时不参与奖励缩放与 AI 决策，缩放只看 level）
  * @property {boolean} [isBoss] - 是否为 Boss 敌人（简单标识，Boss 专属的 phases/intro 由 BossTemplate 独立持有）
  * @property {number} [physicalAttack] - 物理攻击力（未配置时使用默认推导值）
  * @property {number} [physicalDefense] - 物理防御力（未配置时使用默认推导值）
  * @property {number} [magicAttack] - 魔法攻击力（未配置时使用默认推导值）
  * @property {number} [magicDefense] - 魔法防御力（未配置时使用默认推导值）
- * @property {number} [critChance] - 暴击率（0-1，未配置时使用默认推导值）
+ * @property {number} [critChance] - 暴击率（0-100 整数百分比，与玩家侧 attrs.critChance 同口径；
+ *   配置数据实际值域 3~20，未配置视为 0。P15-701 修正：原注释 0-1 有误）
  * @property {number} [dodgeChance] - 闪避率（0-100 整数百分比，未配置时使用默认值 5。P7-018 修正：原注释 0-1 有误）
  * @property {string[]} [skillPool] - 可用技能模板 ID 列表（AI 从此列表中选取技能施放）
  * @property {AiStrategyType} [aiStrategy] - AI 策略类型（决定技能选择和行为模式）
@@ -116,7 +125,11 @@ export interface EnemyData {
  * 敌人掉落配置接口
  *
  * 定义单个物品的掉落规则，包含物品 ID、数量范围和掉落概率。
- * 每个敌人（通常为 Boss）可配置多个掉落项，战斗结束后统一结算。
+ *
+ * P15-712 判定：只有 Boss 的 drops 会参与结算 —— `useLootHandler.handleLoot`
+ * 在 `e.isBoss` 分支逐项概率判定；普通怪物一律走区域 `lootPool` roll，
+ * 其模板上的 drops 属于"可配置但不生效"的死字段（保留作为后台扩展位）。
+ * 因此给普通怪物配 drops 不会掉任何东西，需要掉落请配置所在区域的 lootPool。
  *
  * @property {string} itemId - 物品 ID（对应物品模板表中的条目）
  * @property {number} minAmount - 最小掉落数量（含）
@@ -137,6 +150,24 @@ export interface EnemyDrop {
 // ============================================================================
 
 /**
+ * 敌人的来源标记（P20-014）
+ *
+ * - `'native'`：区域遭遇/控制台等直接创建的敌人，是"探索内容"的本体
+ * - `'summon'`：Boss 机制 `summon_minions` / `summon_elite` 召唤出的小怪
+ * - `'split'`：Boss 机制 `split` 分裂出的复制体
+ *
+ * 存在的意义：召唤物与分裂体的 `dataId` 与区域野怪模板**同 id**（如
+ * `boss_undead_knight` 召的正是 `mob_skeleton`），任务与奖励侧仅凭 `dataId`
+ * 无从区分，导致"拖延打召唤物"可全额刷经验/金币/掉落并刷击杀类任务进度。
+ * 结算侧一律用 `isMechanicSummon()` 判定，不要在本字段上再加"缺省即原生"的推断
+ * （缺省会静默退回全额发奖，见 isMechanicSummon 的注释）。
+ *
+ * @see isMechanicSummon 结算侧的统一判定入口
+ * @see src/modules/combat/composables/useBossMechanics.ts spawnMinions 唯一写入 `'summon' | 'split'` 的位置
+ */
+export type EnemyOrigin = 'native' | 'summon' | 'split';
+
+/**
  * 敌人实例接口
  *
  * 运行时使用的敌人对象，继承 `EnemyData` 的所有静态配置属性，
@@ -154,7 +185,9 @@ export interface EnemyDrop {
  * @property {Stats} stats - 敌人六维属性（由战斗属性推导，受等级加成影响）
  * @property {number} expReward - 经验值奖励（含等级缩放后的实际值）
  * @property {number} goldReward - 金币奖励（含等级缩放后的实际值）
- * @property {EnemyDrop[]} [drops] - 掉落配置（模板配置的 drops 由 createEnemyInstance/createBossInstance 透传）
+ * @property {EnemyDrop[]} [drops] - 掉落配置（模板配置的 drops 由 createEnemyInstance/createBossInstance 透传；
+ *   P15-712 判定：仅 Boss 实例的 drops 参与结算，普通怪物的 drops 透传但不生效）
+ * @property {EnemyOrigin} origin - 来源标记（P20-014：机制召唤物与原生怪的奖励/任务口径分流依据）
  *
  * @see EnemyData 父接口，包含所有静态配置属性
  */
@@ -166,9 +199,17 @@ export interface EnemyInstance extends EnemyData {
   expReward: number;
   goldReward: number;
   drops?: EnemyDrop[];
+  /**
+   * 敌人来源（P20-014）
+   *
+   * 由创建方显式赋值：`createEnemyInstance` / `createBossInstance` 写 `'native'`，
+   * Boss 机制召唤与分裂写 `'summon'` / `'split'`。声明为必填是为了让新增的
+   * 敌人创建路径**必须做一次来源决策**，避免"漏标即悄悄全额发奖"。
+   */
+  origin: EnemyOrigin;
   // 阶段三 3.5：Boss 运行时字段（shield/invulnerable/reflectDamage/counterStance/
-  // canRevive/charging/aoeNextAttack/pendingSummons/pendingEliteSummons/
-  // debuffAura/healingZone/enraged）已移除，收口到 BossInstance.runtime。
+  // canRevive/charging/aoeNextAttack/pendingSummons/pendingEliteSummons/enraged）
+  // 已移除，收口到 BossInstance.runtime。
   // combat 模块通过 state.bossInstances.get(id).runtime 访问运行时状态。
 }
 

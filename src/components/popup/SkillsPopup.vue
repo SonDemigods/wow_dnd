@@ -7,7 +7,7 @@
           <div class="skill-bar" :key="barRenderKey">
             <div 
               v-for="(slot, index) in skillBarSlots" 
-              :key="index"
+              :key="slot.index"
               :class="['bar-slot', { empty: !slot.skill, selected: selectedSlotIndex === index }]"
               @click="selectBarSlot(index)"
             >
@@ -68,6 +68,14 @@
                 >
                   记忆
                 </button>
+                <!-- P18-029：目标槽已占用时提供移动/交换入口（此前无任何 UI 路径） -->
+                <button 
+                  v-if="moveTargetSlot !== null"
+                  class="action-btn move"
+                  @click="moveSelectedSkillToSlot(moveTargetSlot)"
+                >
+                  {{ moveTargetLabel }}
+                </button>
               </div>
             </div>
             <p class="detail-desc">{{ selectedSkill.description }}</p>
@@ -86,6 +94,19 @@
                   <span class="level-unlock-text">解锁等级 {{ selectedSkill.unlockLevel }}</span>
                 </template>
               </div>
+              <!-- P17-010：技能升级线（已学技能显示等级与升级入口） -->
+              <div v-if="isLearned(selectedSkill)" class="detail-rank">
+                <span class="rank-label">技能等级</span>
+                <span class="rank-value">{{ getRank(selectedSkill) }}/{{ SKILL_RANK_RULES.maxRank }}</span>
+                <span class="rank-points">剩余技能点 {{ availableSkillPoints }}</span>
+                <button
+                  class="action-btn upgrade"
+                  :disabled="!canUpgrade(selectedSkill)"
+                  @click="handleUpgrade(selectedSkill.id)"
+                >
+                  升级
+                </button>
+              </div>
             </div>
           </template>
           <EmptyState v-else icon="sword-clash" text="点击技能查看详情" />
@@ -103,7 +124,7 @@
 
 import { ref, computed, onMounted } from 'vue';
 import { RecycleScroller } from 'vue-virtual-scroller';
-import { useSkillStore } from '@/modules/skill';
+import { useSkillStore, SKILL_RANK_RULES } from '@/modules/skill';
 import { useCharacterStore } from '@/modules/character';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { useToast } from '@/composables/useToast';
@@ -153,7 +174,44 @@ const skillBarSlots = computed(() => {
 const { getSkillEffectText } = useSkillDisplay();
 
 function getEffectText(skill: Skill): string {
-  return getSkillEffectText(skill, characterStore.effectiveStats);
+  // P17-010：已学技能用运行时实例（携带 rank），展示值随技能等级缩放
+  const learned = skillsStore.skills.find(s => s.id === skill.id);
+  return getSkillEffectText(learned ?? skill, characterStore.effectiveStats);
+}
+
+// ==================== P17-010 技能升级线 ====================
+
+/** 剩余技能点 */
+const availableSkillPoints = computed(() => skillsStore.availableSkillPoints);
+
+/** 技能是否已学（已学才有等级与升级入口） */
+function isLearned(skill: Skill): boolean {
+  return skillsStore.skills.some(s => s.id === skill.id);
+}
+
+/** 已学技能的当前等级（模板缺省 1） */
+function getRank(skill: Skill): number {
+  return skillsStore.skills.find(s => s.id === skill.id)?.rank ?? 1;
+}
+
+/** 可升级判定：已学 + 未满级 + 剩余技能点足够 */
+function canUpgrade(skill: Skill): boolean {
+  return isLearned(skill)
+    && getRank(skill) < SKILL_RANK_RULES.maxRank
+    && availableSkillPoints.value >= SKILL_RANK_RULES.upgradeCost;
+}
+
+/** 升级技能并给出反馈 */
+async function handleUpgrade(skillId: string) {
+  eventBus.emit(GameEvents.UI_CLICK, { source: 'skill_upgrade' });
+  const success = await skillsStore.upgradeSkill(skillId);
+  const name = skillsStore.getSkill(skillId)?.name || '技能';
+  if (success) {
+    const newRank = skillsStore.skills.find(s => s.id === skillId)?.rank ?? 1;
+    toast.show({ message: `「${name}」提升到 ${newRank} 级`, type: 'success' });
+  } else {
+    toast.show({ message: '技能升级失败：技能点不足或已达等级上限', type: 'warning' });
+  }
 }
 
 function isSkillEquipped(skillId: string): boolean {
@@ -171,27 +229,111 @@ function selectSkill(skill: Skill) {
 }
 
 function selectBarSlot(index: number) {
-  selectedSlotIndex.value = index as SkillSlotIndex;
-  eventBus.emit(GameEvents.UI_CLICK, { source: 'skill_bar_slot' });
+  // P18-029：已选中「另一个」技能时，点槽位视为指定目标槽（配合「移动/交换」按钮），
+  // 不再劫持详情面板；再次点击同一槽位才查看该槽内技能
   const slot = skillBarSlots.value[index];
-  if (slot.skill) {
+  const isSameSlot = selectedSlotIndex.value === index;
+  selectedSlotIndex.value = index as SkillSlotIndex;
+  if (!slot.skill) return;
+  if (!selectedSkill.value || selectedSkill.value.id === slot.skill.id || isSameSlot) {
     selectedSkill.value = slot.skill;
+  }
+  eventBus.emit(GameEvents.UI_CLICK, { source: 'skill_bar_slot' });
+}
+
+/**
+ * P18-029：可「移动/交换」到的目标槽（仅目标槽已被占用时才有意义）
+ *
+ * 空槽由「记忆」按钮按 selectedSlotIndex 直接装备，无需额外入口；
+ * 已占用槽此前没有任何 UI 路径可以顶替或交换，只能逐个遗忘再重记，
+ * 顺序不可控，并会退化成 P18-010 的 0 号槽替换。此处补上入口，
+ * 让 `swapSkills` 不再是死 API。
+ */
+const moveTargetSlot = computed<SkillSlotIndex | null>(() => {
+  const slotIndex = selectedSlotIndex.value;
+  const skill = selectedSkill.value;
+  if (slotIndex === null || !skill) return null;
+  if (!canUnlock(skill)) return null;
+  if (!skillsStore.skillBar.slots[slotIndex]) return null;
+  const currentSlot = skillsStore.skillBar.slots.findIndex(id => id === skill.id);
+  if (currentSlot === slotIndex) return null;
+  return slotIndex;
+});
+
+/** 移动按钮文案：选中技能尚未装备 = 替换；已装备在别的槽 = 交换 */
+const moveTargetLabel = computed(() => {
+  const slotIndex = moveTargetSlot.value;
+  if (slotIndex === null) return '';
+  const skill = selectedSkill.value;
+  const equipped = skill ? skillsStore.skillBar.slots.some(id => id === skill.id) : false;
+  return equipped ? `与槽位 ${slotIndex + 1} 交换` : `替换槽位 ${slotIndex + 1}`;
+});
+
+/**
+ * P18-029：把选中技能放到已占用的指定槽位
+ *
+ * - 选中技能未装备 → `replaceSkillAtSlot` 原子替换（P18-010：先判定后变更，失败不留痕）
+ * - 选中技能已在另一槽 → `swapSkills` 交换两槽顺序
+ */
+async function moveSelectedSkillToSlot(slotIndex: SkillSlotIndex) {
+  const skill = selectedSkill.value;
+  if (!skill) return;
+  eventBus.emit(GameEvents.UI_CLICK, { source: 'skill_move' });
+  try {
+    const occupant = skillsStore.skillBar.slots[slotIndex];
+    const fromSlot = skillsStore.skillBar.slots.findIndex(id => id === skill.id);
+    const success = fromSlot === -1
+      ? await skillsStore.replaceSkillAtSlot(slotIndex, skill.id)
+      : await skillsStore.swapSkills(fromSlot as SkillSlotIndex, slotIndex);
+    if (!success) {
+      toast.show({ message: '技能槽调整失败，请重试', type: 'danger' });
+      return;
+    }
+    const occupantName = occupant ? skillsStore.getSkill(occupant)?.name || '原技能' : '空槽';
+    if (fromSlot === -1) {
+      toast.show({ message: `已用「${skill.name}」替换「${occupantName}」`, type: 'warning' });
+    } else {
+      toast.show({ message: `已交换「${skill.name}」与「${occupantName}」`, type: 'success' });
+    }
+    selectedSlotIndex.value = null;
+    barRenderKey.value++;
+  } catch (err) {
+    console.error('[SkillsPopup] moveSelectedSkillToSlot 失败:', err);
+    toast.show({ message: '技能槽调整失败，请重试', type: 'danger' });
   }
 }
 
-function activateSkill(skillId: string) {
+async function activateSkill(skillId: string) {
   eventBus.emit(GameEvents.UI_CLICK, { source: 'skill_memorize' });
   // P9-101 修复：包裹 try/catch，避免 equipSkill/unequipSkill 异常导致未处理错误 + toast 提示
+  // P15-984 修复：equipSkill/unequipSkill 均为 async，原实现未 await 导致
+  // try/catch 形同虚设、返回 false 静默、barRenderKey++ 早于状态更新；
+  // 现统一 await 并按返回值给出 toast 反馈，成功后才递增技能栏重渲染 key
   try {
     const targetSlot = selectedSlotIndex.value ?? findEmptySlot();
+    let success = false;
     if (targetSlot === null) {
-      const skillAtSlot0 = skillsStore.skillBar.slots[0];
-      if (skillAtSlot0) {
-        skillsStore.unequipSkill(skillAtSlot0);
+      // P18-010 修复：原实现先 unequipSkill(0 号槽) 落库、再无条件弹成功、最后才 equipSkill，
+      // store 一旦拒绝（等级/查重/配置口径不一致）玩家净损失一个技能位且无法回滚。
+      // 现改为 store 侧原子替换：先完成全部校验再写入，失败时槽位保持原技能不变。
+      const replacedId = skillsStore.skillBar.slots[0];
+      success = await skillsStore.replaceSkillAtSlot(0, skillId);
+      if (success && replacedId) {
+        // P14-903 修复：技能槽已满时明确提示被替换的技能；P18-010：仅在替换成功后提示
+        const replacedName = skillsStore.getSkill(replacedId)?.name || '原技能';
+        const newSkillName = skillsStore.getSkill(skillId)?.name || selectedSkill.value?.name || '新技能';
+        toast.show({
+          message: `技能槽已满，已记忆「${newSkillName}」并替换「${replacedName}」`,
+          type: 'warning'
+        });
       }
-      skillsStore.equipSkill(skillId, 0);
     } else {
-      skillsStore.equipSkill(skillId, targetSlot);
+      success = await skillsStore.equipSkill(skillId, targetSlot);
+    }
+    if (!success) {
+      // P15-984 修复：store 层拒绝（等级不足/查重命中等）不再静默，给出中文失败提示
+      toast.show({ message: '技能记忆失败，请重试', type: 'danger' });
+      return;
     }
     selectedSlotIndex.value = null;
     barRenderKey.value++;
@@ -201,13 +343,18 @@ function activateSkill(skillId: string) {
   }
 }
 
-function deactivateSkill(skillId: string) {
+async function deactivateSkill(skillId: string) {
   eventBus.emit(GameEvents.UI_CLICK, { source: 'skill_forget' });
   // P9-101 修复：包裹 try/catch，避免 unequipSkill 异常导致未处理错误 + toast 提示
+  // P15-984 修复：await unequipSkill 并按返回值反馈，成功后才清空选中与递增 barRenderKey
   try {
     const slotIndex = skillsStore.skillBar.slots.findIndex(id => id === skillId);
     if (slotIndex !== -1) {
-      skillsStore.unequipSkill(skillId);
+      const success = await skillsStore.unequipSkill(skillId);
+      if (!success) {
+        toast.show({ message: '技能遗忘失败，请重试', type: 'danger' });
+        return;
+      }
     }
     if (selectedSkill.value?.id === skillId) {
       selectedSkill.value = null;
@@ -513,6 +660,11 @@ onMounted(async () => {
   color: @popup-text-color;
 }
 
+.action-btn.move {
+  background: linear-gradient(135deg, @damage-magic, #7c3aed);
+  color: @popup-text-color;
+}
+
 .detail-desc {
   color: #aaa;
   font-size: @font-base;
@@ -621,6 +773,32 @@ onMounted(async () => {
 
   .skills-scroller {
     max-height: 130px;
+  }
+}
+// ==================== P17-010 技能升级 ====================
+.detail-rank {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  .rank-label {
+    opacity: 0.75;
+    font-size: 12px;
+  }
+
+  .rank-value {
+    font-weight: 600;
+  }
+
+  .rank-points {
+    opacity: 0.75;
+    font-size: 12px;
+    margin-left: auto;
+  }
+
+  .action-btn.upgrade:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 }
 </style>

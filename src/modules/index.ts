@@ -374,6 +374,72 @@ export type {
 } from './map';
 export { mapDbService, useMapStore } from './map';
 
+// ===== net =====
+export type {
+  NetChannel,
+  NetCharacterSnapshot,
+  NetCombatIntent,
+  NetCombatIntentKind,
+  NetCombatLogEntry,
+  NetCombatOutcome,
+  NetCombatSnapshot,
+  NetConnectCodePayload,
+  NetConnectionState,
+  NetEnemyState,
+  NetEnvelope,
+  NetErrorCode,
+  NetChatEntry,
+  NetErrorNotice,
+  NetInvite,
+  NetMember,
+  NetMemberWire,
+  NetMessageKind,
+  NetMessagePayloadMap,
+  NetMirrorStoreInstance,
+  NetPartyMemberState,
+  NetResult,
+  NetRoomMode,
+  NetRoomPhase,
+  NetRoomRules,
+  NetRoomStoreInstance,
+  NetSettlementPayload,
+  NetStats,
+  NetAttributes,
+  NetLoopbackOptions,
+  NetLoopbackPair,
+  NetPeerSession,
+  NetSessionOptions,
+  NetSessionFactory,
+  NetSignal,
+  NetTransport,
+  NetHostRuntime,
+  NetGuestRuntime
+} from './net';
+export {
+  NET_DEFAULT_RULES,
+  NET_ERROR_MESSAGES,
+  NET_MAX_MEMBERS,
+  NET_PROTOCOL_VERSION,
+  buildEnvelope,
+  createDeduper,
+  createLoopbackPair,
+  createLoopbackSessionFactory,
+  createPeerId,
+  createRoomId,
+  createSequencer,
+  createNetGuestRuntime,
+  createNetHostRuntime,
+  decodeConnectCode,
+  encodeConnectCode,
+  encodeEnvelope,
+  parseEnvelope,
+  toPartyUnit,
+  useNetMirrorStore,
+  useNetRoomStore,
+  validateHello,
+  validateIntent
+} from './net';
+
 // ===== quest =====
 export type {
   QuestStatus,

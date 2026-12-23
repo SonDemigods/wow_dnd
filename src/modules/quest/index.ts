@@ -35,6 +35,7 @@ export { QuestDbService, questDbService } from './db';
 
 export {
   checkQuestProgress,
+  normalizeQuestProgress,
   calculateQuestRewards,
   checkPrerequisiteQuests,
   canAcceptQuest,
@@ -44,4 +45,4 @@ export {
 
 export { getObjectiveText, getEnemyName, initEnemyNameMap } from './objective_utils';
 
-export { useQuestStore, setQuestExternalCallbacks, clearQuestExternalCallbacks } from './store';
+export { useQuestStore, setQuestExternalCallbacks, clearQuestExternalCallbacks, setQuestStoreToast } from './store';

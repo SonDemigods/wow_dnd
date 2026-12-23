@@ -15,8 +15,8 @@
  * - computeUseEffect 从 `effects[]` 提取首个非 stat 效果；新增 computeStatBonus 提取属性加成
  */
 import type { Item, InventoryItem, SortField, SortOrder, ItemFilters, ItemRarity, ItemEffect } from './types';
-import type { Stats } from '../character/types';
-import { getItemDisplayName } from '../item/typeRegistry';
+import type { Stats } from '@/modules/character';
+import { getItemDisplayName } from '@/modules/item';
 
 // ==================== 常量 ====================
 
@@ -61,7 +61,11 @@ export const RARITY_ORDER: Record<ItemRarity, number> = {
  * 三个条件必须同时满足：
  * 1. 物品模板允许堆叠（item.stackable）
  * 2. 槽位中是同种物品（item.id === existingItem.itemId）
- * 3. 槽位尚未达到堆叠上限（existingItem.count < MAX_STACK）
+ * 3. 槽位尚未达到堆叠上限（existingItem.count < item.maxStack ?? MAX_STACK）
+ *
+ * P15-311 口径说明：可堆叠性与上限只来源于物品实例（`item.stackable` /
+ * `item.maxStack`），未指定 maxStack 时统一按 MAX_STACK=10 兜底；
+ * typeRegistry 的 `stackable`/`maxStack` 元数据不参与本计算。
  *
  * @param item - 物品模板
  * @param existingItem - 背包中已有物品
@@ -79,6 +83,13 @@ export function canStackItem(item: Item, existingItem: InventoryItem): boolean {
  *
  * 示例：existing=8, addQuantity=5, maxStack=10 → quantity=10, overflow=3
  *
+ * P18-007 修复：对「存档槽位 count 已大于当前 maxStack」的脏数据（导入旧档、
+ * 后台下调 `config_items.maxStack`、恢复默认值后与新值不一致）做钳制。
+ * 原实现 `available = maxStack - existing` 为负 → 返回的 quantity 小于 existing
+ * → 消费方算出的 delta 为负（凭空把该槽改小），added 随之为负又让追加新槽的
+ * 循环按 `quantity - added > quantity` 多塞物品，一次入包同时发生删除与复制。
+ * 现按「已满槽」处理：不动原槽，全部入包数量计为溢出。
+ *
  * @param existing - 已有数量
  * @param addQuantity - 要添加的数量
  * @param maxStack - 最大堆叠数
@@ -89,11 +100,11 @@ export function computeStackResult(
   addQuantity: number,
   maxStack: number
 ): { quantity: number; overflow: number } {
-  const available = maxStack - existing;
+  const available = Math.max(0, maxStack - existing);
   if (addQuantity <= available) {
     return { quantity: existing + addQuantity, overflow: 0 };
   }
-  return { quantity: maxStack, overflow: addQuantity - available };
+  return { quantity: Math.max(existing, maxStack), overflow: addQuantity - available };
 }
 
 // ==================== 纯函数：查找 ====================
@@ -305,12 +316,22 @@ export function computeUseEffect(itemTemplate: Item): ItemEffect | null {
  *
  * 非消耗品或无 stat 效果时返回 null。
  *
+ * P14-406 修复：与 db 层 `extractLegacyEffectBonus` 的写入口径对齐——DB 侧用
+ * `Object.assign` 合并全部 stat 效果为单个 bonus 字段，运行时若只取第一个，
+ * 同一物品经历一次存读后加成会静默缩水（内存与 DB 行为不一致）。
+ *
  * @param itemTemplate - 物品模板
  * @returns 属性加成对象，无属性加成返回 null
  */
 export function computeStatBonus(itemTemplate: Item): Partial<Stats> | null {
   if (itemTemplate.kind !== 'consumable') return null;
-  const statEffect = itemTemplate.effects.find(e => e.type === 'stat');
-  if (!statEffect || typeof statEffect.value !== 'object') return null;
-  return statEffect.value as Partial<Stats>;
+  const merged: Partial<Stats> = {};
+  let hasStatEffect = false;
+  for (const e of itemTemplate.effects) {
+    if (e.type === 'stat' && typeof e.value === 'object' && e.value !== null) {
+      Object.assign(merged, e.value as Partial<Stats>);
+      hasStatEffect = true;
+    }
+  }
+  return hasStatEffect ? merged : null;
 }

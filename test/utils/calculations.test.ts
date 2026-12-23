@@ -25,6 +25,13 @@ import {
   calculateHealBonus,
   calculateAllAttributes,
   getExpForLevel,
+  // P20-008 / P20-017 新增的收口判据与消耗品恢复量公式
+  affectsHpMp,
+  HP_AFFECTING_STATS,
+  MP_AFFECTING_STATS,
+  HP_MP_AFFECTING_STATS,
+  computeItemHeal,
+  computeItemManaRestore,
 } from '@/utils/calculations';
 import type { Stats } from '@/modules/character/types';
 import { MAX_LEVEL, LEVEL_EXP_REQUIREMENTS } from '@/config/character';
@@ -127,9 +134,19 @@ describe('calculateDodgeChance 闪避率', () => {
 });
 
 describe('calculateHealBonus 生命恢复加成', () => {
-  it('公式：floor(wis*0.2 + cha*0.1)', () => {
+  it('公式：round(wis*0.2 + cha*0.1)', () => {
     const stats = makeStats({ wis: 10, cha: 10 });
-    expect(calculateHealBonus(stats)).toBe(Math.floor(2 + 1));
+    expect(calculateHealBonus(stats)).toBe(3);
+  });
+
+  // P20-035③：取整口径由 floor 改为 round，低点数投入不再被整段截断为 0
+  it('P20-035③：wis 3 点即进位（0.6 → 1），不再需要 5 点', () => {
+    expect(calculateHealBonus(makeStats({ wis: 3, cha: 0 }))).toBe(1);
+    expect(calculateHealBonus(makeStats({ wis: 13, cha: 0 }))).toBe(3);
+  });
+
+  it('P20-035③：量级不变——整数点位的结果与 floor 口径一致', () => {
+    expect(calculateHealBonus(makeStats({ wis: 30, cha: 30 }))).toBe(9);
   });
 });
 
@@ -187,5 +204,85 @@ describe('getExpForLevel 等级经验查询', () => {
 
   it('非整数等级（表中不存在）触发 || 0 回退返回 0', () => {
     expect(getExpForLevel(2.5)).toBe(0);
+  });
+});
+
+describe('HP/MP 重算门禁判据（P20-008）', () => {
+  it('影响 maxMana 的属性清单必须含 cha（公式含 cha × MP_CHA_COEFFICIENT）', () => {
+    // 原门禁写为 `con || int || wis` 并注释「cha 不影响」，与公式矛盾
+    expect(MP_AFFECTING_STATS).toEqual(expect.arrayContaining(['int', 'wis', 'cha']));
+    expect(HP_AFFECTING_STATS).toContain('con');
+  });
+
+  it('判据与公式同源：清单内属性提升一定抬高对应的 maxHp/maxMana', () => {
+    for (const key of MP_AFFECTING_STATS) {
+      expect(calculateMaxMana(makeStats({ [key]: 20 } as Partial<Stats>)))
+        .toBeGreaterThan(calculateMaxMana(makeStats()));
+    }
+    for (const key of HP_AFFECTING_STATS) {
+      expect(calculateMaxHp(makeStats({ [key]: 20 } as Partial<Stats>)))
+        .toBeGreaterThan(calculateMaxHp(makeStats()));
+    }
+  });
+
+  it('清单外属性（str/dex）不改变 maxHp/maxMana，也不触发重算', () => {
+    for (const key of ['str', 'dex'] as const) {
+      const delta = { [key]: 20 } as Partial<Stats>;
+      expect(calculateMaxHp(makeStats(delta))).toBe(calculateMaxHp(makeStats()));
+      expect(calculateMaxMana(makeStats(delta))).toBe(calculateMaxMana(makeStats()));
+      expect(affectsHpMp(delta)).toBe(false);
+    }
+  });
+
+  it('affectsHpMp：cha 增量（含负向）为 true，零变更与无关属性为 false', () => {
+    expect(affectsHpMp({ cha: 1 })).toBe(true);
+    // 卸装/洗天赋等负向变更同样需重算，不能用真值判断
+    expect(affectsHpMp({ cha: -1 })).toBe(true);
+    expect(affectsHpMp({ con: 0 })).toBe(false);
+    expect(affectsHpMp({ str: 3 })).toBe(false);
+    expect(affectsHpMp({})).toBe(false);
+  });
+
+  it('HP_MP_AFFECTING_STATS 为两者并集且无重复', () => {
+    expect(new Set(HP_MP_AFFECTING_STATS).size).toBe(HP_MP_AFFECTING_STATS.length);
+    for (const key of [...HP_AFFECTING_STATS, ...MP_AFFECTING_STATS]) {
+      expect(HP_MP_AFFECTING_STATS).toContain(key);
+    }
+  });
+});
+
+describe('computeItemHeal / computeItemManaRestore 消耗品恢复量（P20-017）', () => {
+  it('healBonus 作用于生命恢复，按 HEAL_BONUS_DIVISOR 换算', () => {
+    expect(computeItemHeal(20, undefined, 100, 0)).toBe(20);
+    expect(computeItemHeal(20, undefined, 100, 50)).toBe(30);
+  });
+
+  it('百分比部分与固定值同享 healBonus（原战斗侧事件量漏 percentValue）', () => {
+    // (20 + floor(100 × 15/100)) × 1.25 = 43.75 → 43
+    expect(computeItemHeal(20, 15, 100, 25)).toBe(43);
+  });
+
+  it('百分比部分向下取整后再参与倍率', () => {
+    // floor(133 × 15/100) = 19 → (20 + 19) × 1.25 = 48.75 → 48
+    expect(computeItemHeal(20, 15, 133, 25)).toBe(48);
+  });
+
+  it('法力恢复不吃任何治疗加成（healBonus 只作用于生命）', () => {
+    expect(computeItemManaRestore(30, 20, 200)).toBe(70);
+    expect(computeItemManaRestore(30, undefined, 200)).toBe(30);
+  });
+
+  it('缺省 / 0 / 负百分比等价于无百分比恢复', () => {
+    expect(computeItemHeal(20, 0, 100, 25)).toBe(computeItemHeal(20, undefined, 100, 25));
+    expect(computeItemHeal(20, -15, 100, 0)).toBe(20);
+    expect(computeItemManaRestore(30, -20, 200)).toBe(30);
+  });
+
+  it('恢复量随 healBonus 单调不减', () => {
+    const a = computeItemHeal(20, 15, 100, 0);
+    const b = computeItemHeal(20, 15, 100, 10);
+    const c = computeItemHeal(20, 15, 100, 25);
+    expect(a).toBeLessThanOrEqual(b);
+    expect(b).toBeLessThanOrEqual(c);
   });
 });

@@ -17,6 +17,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import ArchiveManagerPopup from '@/components/popup/ArchiveManagerPopup.vue';
 import { useCharacterStore } from '@/modules/character';
+import { useBaseStore } from '@/modules/base';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { migrationService } from '@/modules/data';
 import { createStubPinia } from '../../utils/setup';
@@ -142,6 +143,73 @@ describe('ArchiveManagerPopup 存档管理弹窗组件', () => {
     });
   });
 
+  // P14-904 修复：导入成功但刷新失败时不再误报"导入失败"
+  describe('导入存档', () => {
+    /** 通过文件 input 的 change 事件走完整验证 + 确认导入流程 */
+    async function selectAndConfirmImport(wrapper: ReturnType<typeof mountComp>) {
+      const file = new File(['{}'], 'backup.json', { type: 'application/json' });
+      const input = wrapper.find('input[type="file"]');
+      Object.defineProperty(input.element, 'files', { value: [file], configurable: true });
+      await input.trigger('change');
+      await flushPromises();
+      await wrapper.find('.confirm-btn-delete').trigger('click');
+      await flushPromises();
+    }
+
+    it('P14-904：导入成功但 refreshData 失败时提示刷新异常而非"导入失败"', async () => {
+      const characterStore = useCharacterStore(pinia);
+      const baseStore = useBaseStore(pinia);
+      vi.mocked(characterStore.validateImportBackup).mockResolvedValue({ success: true } as ValidationResult);
+      vi.mocked(characterStore.importBackup).mockResolvedValue({
+        success: true,
+        importedStores: ['t1', 't2'],
+        skippedStores: [],
+      } as ImportResult);
+      vi.mocked(baseStore.loadAllData).mockRejectedValue(new Error('刷新失败'));
+
+      const wrapper = mountComp({ visible: true });
+      await selectAndConfirmImport(wrapper);
+
+      // P18-014：DATA_IMPORTED 已收口到 ImportService.importData 内部（本用例 stub 了
+      // importBackup，故此处只验弹窗确实把导入委托给了 Store），
+      // 事件收口本身见 test/data/importer.p18.test.ts
+      expect(characterStore.importBackup).toHaveBeenCalledTimes(1);
+      const titles = wrapper.findAll('.confirm-modal h3');
+      const resultTitle = titles.map(h => h.text()).find(t => t.includes('导入'));
+      expect(resultTitle).toContain('导入成功');
+      expect(resultTitle).toContain('刷新异常');
+      expect(resultTitle).not.toContain('导入失败');
+    });
+
+    it('P14-904：导入与刷新均成功时提示"导入成功"', async () => {
+      const characterStore = useCharacterStore(pinia);
+      vi.mocked(characterStore.validateImportBackup).mockResolvedValue({ success: true } as ValidationResult);
+      vi.mocked(characterStore.importBackup).mockResolvedValue({
+        success: true,
+        importedStores: ['t1'],
+        skippedStores: [],
+      } as ImportResult);
+
+      const wrapper = mountComp({ visible: true });
+      await selectAndConfirmImport(wrapper);
+
+      const titles = wrapper.findAll('.confirm-modal h3');
+      expect(titles.some(h => h.text() === '导入成功')).toBe(true);
+    });
+
+    it('P14-904：importBackup 抛异常时才提示"导入失败"', async () => {
+      const characterStore = useCharacterStore(pinia);
+      vi.mocked(characterStore.validateImportBackup).mockResolvedValue({ success: true } as ValidationResult);
+      vi.mocked(characterStore.importBackup).mockRejectedValue(new Error('DB 写入失败'));
+
+      const wrapper = mountComp({ visible: true });
+      await selectAndConfirmImport(wrapper);
+
+      const titles = wrapper.findAll('.confirm-modal h3');
+      expect(titles.some(h => h.text() === '导入失败')).toBe(true);
+    });
+  });
+
   describe('数据迁移', () => {
     it('点击迁移按钮弹出确认弹窗', async () => {
       const wrapper = mountComp({ visible: true, versionMismatch: true });
@@ -211,6 +279,77 @@ describe('ArchiveManagerPopup 存档管理弹窗组件', () => {
       const wrapper = mountComp({ visible: true });
       await wrapper.find('.popup-overlay').trigger('click');
       expect(wrapper.emitted('close')).toHaveLength(1);
+    });
+  });
+
+  // P15-1003：导出/导入/修复/迁移共享单一 in-flight 互斥，避免并发全量写损坏存档
+  describe('P15-1003 存档操作并发互斥', () => {
+    /** 构造一个永不 resolve 的 Promise，用于把操作维持在 in-flight 状态 */
+    function never<T>(): Promise<T> {
+      return new Promise<T>(() => {});
+    }
+
+    it('导出在飞时其余操作按钮禁用且不被触发', async () => {
+      const characterStore = useCharacterStore(pinia);
+      type ExportRet = Awaited<ReturnType<typeof characterStore.exportBackup>>;
+      vi.mocked(characterStore.exportBackup).mockReturnValue(never<ExportRet>());
+
+      const wrapper = mountComp({ visible: true });
+      await wrapper.find('.action-btn-export').trigger('click');
+      await flushPromises();
+      expect(characterStore.exportBackup).toHaveBeenCalledTimes(1);
+
+      // 导出在飞 → 四个操作按钮全部禁用
+      expect(wrapper.find('.action-btn-export').attributes('disabled')).toBeDefined();
+      expect(wrapper.find('.action-btn-import').attributes('disabled')).toBeDefined();
+      expect(wrapper.find('.action-btn-repair').attributes('disabled')).toBeDefined();
+
+      // 在飞期间点击修复：triggerRepair 被 busy 拦截，确认弹窗不出现、repairBaseData 不被调用
+      await wrapper.find('.action-btn-repair').trigger('click');
+      expect(wrapper.find('.confirm-modal-overlay').exists()).toBe(false);
+      expect(characterStore.repairBaseData).not.toHaveBeenCalled();
+    });
+
+    it('迁移在飞时其余操作按钮禁用（迁移已纳入同一 in-flight 互斥）', async () => {
+      const characterStore = useCharacterStore(pinia);
+      type MigrationRet = Awaited<ReturnType<typeof migrationService.runStartupMigration>>;
+      vi.mocked(migrationService.runStartupMigration).mockReturnValue(never<MigrationRet>());
+
+      const wrapper = mountComp({ visible: true, versionMismatch: true });
+      await wrapper.find('.action-btn-migrate').trigger('click');
+      await wrapper.find('.confirm-btn-delete').trigger('click');
+      await flushPromises();
+      expect(migrationService.runStartupMigration).toHaveBeenCalledTimes(1);
+
+      // 迁移在飞 → 导出/导入/修复按钮禁用，杜绝与 importBackup/runStartupMigration 并发写
+      expect(wrapper.find('.action-btn-export').attributes('disabled')).toBeDefined();
+      expect(wrapper.find('.action-btn-import').attributes('disabled')).toBeDefined();
+      expect(wrapper.find('.action-btn-repair').attributes('disabled')).toBeDefined();
+      expect(characterStore.exportBackup).not.toHaveBeenCalled();
+    });
+
+    it('导入在飞时迁移入口不可再次进入', async () => {
+      const characterStore = useCharacterStore(pinia);
+      vi.mocked(characterStore.validateImportBackup).mockResolvedValue({ success: true } as ValidationResult);
+      type ImportRet = Awaited<ReturnType<typeof characterStore.importBackup>>;
+      vi.mocked(characterStore.importBackup).mockReturnValue(never<ImportRet>());
+
+      const wrapper = mountComp({ visible: true, versionMismatch: true });
+      const file = new File(['{}'], 'backup.json', { type: 'application/json' });
+      const input = wrapper.find('input[type="file"]');
+      Object.defineProperty(input.element, 'files', { value: [file], configurable: true });
+      await input.trigger('change');
+      await flushPromises();
+      // 确认导入 → importBackup 在飞
+      await wrapper.find('.confirm-btn-delete').trigger('click');
+      await flushPromises();
+      expect(characterStore.importBackup).toHaveBeenCalledTimes(1);
+
+      // 导入在飞 → 迁移按钮禁用，triggerMigration 再次调用被 busy 拦截
+      await wrapper.find('.action-btn-migrate').trigger('click');
+      expect(wrapper.find('.action-btn-migrate').attributes('disabled')).toBeDefined();
+      // 迁移确认弹窗未因这次点击出现（busy 拦截）
+      expect(wrapper.findAll('.confirm-modal h3').some(h => h.text() === '确认数据迁移')).toBe(false);
     });
   });
 });

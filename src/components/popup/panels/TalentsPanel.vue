@@ -1,4 +1,5 @@
 <template>
+  <div class="talents-panel-wrap">
   <div class="talent-content" v-if="talentStore.currentClassId">
     <!-- 头部：点数信息 + 重置按钮 -->
     <div class="talent-header">
@@ -10,13 +11,31 @@
         <span class="points-sep">/</span>
         <span class="points-total">{{ talentStore.totalPoints }}</span>
       </div>
-      <button
-        class="reset-btn"
-        :disabled="talentStore.spentPoints === 0"
-        @click="confirmReset"
-      >
-        重置天赋
-      </button>
+      <div class="header-actions">
+        <!-- T3-2b：保存当前构筑为方案 -->
+        <button
+          class="save-preset-btn"
+          :disabled="talentStore.spentPoints === 0 || applying"
+          @click="savePreset"
+        >
+          保存方案
+        </button>
+        <!-- T3-2：一键推荐加点 -->
+        <button
+          class="recommend-btn"
+          :disabled="talentStore.availablePoints === 0 || applying"
+          @click="applyRecommended"
+        >
+          推荐加点
+        </button>
+        <button
+          class="reset-btn"
+          :disabled="talentStore.spentPoints === 0 || applying"
+          @click="confirmReset"
+        >
+          重置天赋
+        </button>
+      </div>
     </div>
 
     <!-- 天赋树网格 -->
@@ -65,6 +84,15 @@
         <div class="detail-info">
           <h3>{{ selectedTalent.name }}</h3>
           <p class="detail-desc">{{ selectedTalent.description }}</p>
+          <!-- T3-1：效果收益（当前/下一级，数字与配置同源） -->
+          <ul class="detail-effects" v-if="selectedEffects.length > 0">
+            <li v-for="(eff, i) in selectedEffects" :key="i">
+              <span class="eff-label">{{ eff.label }}</span>
+              <span class="eff-current" v-if="eff.currentText">{{ eff.currentText }}</span>
+              <span class="eff-next" v-else-if="eff.nextText">学习后：{{ eff.nextText }}</span>
+              <span class="eff-next" v-if="eff.currentText && eff.nextText">→ {{ eff.nextText }}</span>
+            </li>
+          </ul>
         </div>
       </div>
       <div class="detail-actions">
@@ -82,10 +110,35 @@
         >
           取消
         </button>
+        <!-- T3-1：锁定原因提示 -->
+        <span class="learn-reason" v-if="learnReason">{{ learnReason }}</span>
       </div>
     </div>
     <div class="talent-detail empty" v-else>
       <span>点击天赋节点查看详情，左键学习，右键取消</span>
+    </div>
+
+    <!-- T3-2b：构筑预设（点击应用，右键删除） -->
+    <div class="preset-bar" v-if="talentStore.presets.length > 0">
+      <span class="preset-label">方案</span>
+      <span
+        v-for="(preset, i) in talentStore.presets"
+        :key="i"
+        :class="['preset-chip', { disabled: applying }]"
+        :title="applying ? '上一次洗点尚未完成' : '点击应用（消耗洗点费用），右键删除'"
+        @click="applyPreset(i)"
+        @contextmenu.prevent="removePreset(i)"
+      >
+        方案 {{ i + 1 }}（{{ presetPointCount(preset) }} 点）
+      </span>
+    </div>
+
+    <!-- T3-1：构筑效果总览 -->
+    <div class="build-summary" v-if="summaryItems.length > 0">
+      <div class="summary-title">当前构筑效果</div>
+      <div class="summary-list">
+        <span v-for="item in summaryItems" :key="item" class="summary-item">{{ item }}</span>
+      </div>
     </div>
 
     <!-- Toast 提示 -->
@@ -96,6 +149,7 @@
   <div v-else class="talent-empty">
     <span>请先选择角色</span>
   </div>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -105,7 +159,10 @@
  */
 import { ref, computed, watch, onUnmounted } from 'vue';
 import { useTalentStore } from '@/modules/character/talents';
+import { describeTalentEffects } from '@/modules/character/talents/service';
 import { useCharacterStore } from '@/modules/character';
+// P21-041：天赋 tooltip 的「已解锁技能 / XX伤害提升」需要技能中文名，取自技能模块
+import { useSkillStore } from '@/modules/skill';
 import type { Talent } from '@/modules/character/talents/types';
 import BaseIcon from '@/components/common/BaseIcon.vue';
 import { COMMON_ICONS } from '@/config/icons';
@@ -116,13 +173,69 @@ import {
 
 const talentStore = useTalentStore();
 const characterStore = useCharacterStore();
+const skillStore = useSkillStore();
 
 const selectedTalent = ref<Talent | null>(null);
 const toastMessage = ref('');
 // P12-026 修复：移除未使用的 containerRef 死绑定
 
+// ==================== T3-1：详情增强（效果收益/锁定原因/构筑总览） ====================
+
+/**
+ * P21-041：技能中文名解析（`getSkill` 同步查已学 / 职业模板 / 敌方模板三层缓存）。
+ * 技能模板尚未加载时返回 undefined，由服务层回落中文短语，不会吐裸 skillId。
+ */
+function resolveSkillName(skillId: string): string | undefined {
+  return skillStore.getSkill(skillId)?.name;
+}
+
+/** 选中天赋的效果收益（当前/下一级，与配置数值同源） */
+const selectedEffects = computed(() => {
+  if (!selectedTalent.value) return [];
+  return describeTalentEffects(
+    selectedTalent.value,
+    talentStore.getTalentRank(selectedTalent.value.id),
+    resolveSkillName
+  );
+});
+
+/** 选中天赋的锁定原因（可学习时为空字符串） */
+const learnReason = computed(() => {
+  if (!selectedTalent.value) return '';
+  if (talentStore.getTalentRank(selectedTalent.value.id) >= selectedTalent.value.maxRank) return '';
+  if (talentStore.canLearn(selectedTalent.value.id)) return '';
+  return talentStore.getLearnReason(selectedTalent.value.id);
+});
+
+/** 当前构筑效果总览（由 effectSummary 聚合生成关键条目） */
+const summaryItems = computed<string[]>(() => {
+  const s = talentStore.effectSummary;
+  const items: string[] = [];
+  const pct = (v: number) => `${Math.round(v * 100)}%`;
+  if (s.damageMultiplier > 0) items.push(`全伤害 +${pct(s.damageMultiplier)}`);
+  if (s.physicalDamageMultiplier > 0) items.push(`物理伤害 +${pct(s.physicalDamageMultiplier)}`);
+  if (s.magicalDamageMultiplier > 0) items.push(`魔法伤害 +${pct(s.magicalDamageMultiplier)}`);
+  if (s.damageReduction > 0) items.push(`减伤 ${pct(s.damageReduction)}`);
+  if (s.healingMultiplier > 0) items.push(`治疗 +${pct(s.healingMultiplier)}`);
+  if (s.cooldownReduction > 0) items.push(`冷却 -${pct(s.cooldownReduction)}`);
+  if (s.resourceCostReduction > 0) items.push(`消耗 -${pct(s.resourceCostReduction)}`);
+  for (const m of s.statModifiers) {
+    if (m.stat === 'crit_chance') items.push(`暴击率 +${pct(m.value)}`);
+    else if (m.stat === 'crit_damage_multiplier') items.push(`暴击伤害 +${pct(m.value)}`);
+  }
+  if (s.skillEnhancements.length > 0) items.push(`技能强化 ×${s.skillEnhancements.length}`);
+  if (s.procs.length > 0) items.push(`触发效果 ×${s.procs.length}`);
+  const statEntries = Object.entries(s.statBonuses).filter(([, v]) => v > 0);
+  if (statEntries.length > 0) {
+    const STAT_LABELS: Record<string, string> = { str: '力量', dex: '敏捷', con: '体质', int: '智力', wis: '感知', cha: '魅力' };
+    items.push(statEntries.map(([k, v]) => `${STAT_LABELS[k] ?? k} +${v}`).join('、'));
+  }
+  return items;
+});
+
+// P14-906 修复：无匹配时不回退到第一棵树（可能是其他职业），返回 undefined 避免跨职业分配
 const tree = computed(() =>
-  talentStore.talentTrees.find(t => t.classId === characterStore.classId) ?? talentStore.talentTrees[0]
+  talentStore.talentTrees.find(t => t.classId === characterStore.classId)
 );
 
 interface GridNode {
@@ -214,10 +327,10 @@ function showToast(msg: string): void {
   toastTimer = setTimeout(() => { toastMessage.value = ''; }, 2500);
 }
 
-function onNodeClick(node: GridNode): void {
+async function onNodeClick(node: GridNode): Promise<void> {
   selectedTalent.value = node.talent;
   if (talentStore.canLearn(node.talent.id)) {
-    if (!talentStore.learn(node.talent.id)) {
+    if (!(await talentStore.learn(node.talent.id))) {
       showToast('无法学习该天赋');
     }
   } else {
@@ -226,10 +339,10 @@ function onNodeClick(node: GridNode): void {
   }
 }
 
-function onNodeRightClick(node: GridNode): void {
+async function onNodeRightClick(node: GridNode): Promise<void> {
   selectedTalent.value = node.talent;
   if (talentStore.canUnlearn(node.talent.id)) {
-    if (!talentStore.unlearn(node.talent.id)) {
+    if (!(await talentStore.unlearn(node.talent.id))) {
       showToast('无法取消该天赋');
     }
   } else {
@@ -246,33 +359,130 @@ function canLearnReason(talentId: string): string | null {
   return null;
 }
 
-function learnSelected(): void {
+async function learnSelected(): Promise<void> {
   if (!selectedTalent.value) return;
-  if (!talentStore.learn(selectedTalent.value.id)) {
+  if (!(await talentStore.learn(selectedTalent.value.id))) {
     showToast('无法学习该天赋');
   }
 }
 
-function unlearnSelected(): void {
+async function unlearnSelected(): Promise<void> {
   if (!selectedTalent.value) return;
-  if (!talentStore.unlearn(selectedTalent.value.id)) {
+  if (!(await talentStore.unlearn(selectedTalent.value.id))) {
     showToast('无法取消该天赋');
   }
 }
 
 const showResetConfirm = ref(false);
 
-function confirmReset(): void {
+/**
+ * P19-010 修复：洗点类操作（重置 / 应用方案 / 推荐加点）的统一在途互斥标志。
+ * 这三条链路都要 `await` 落库，且在途窗口内界面没有任何同步可见变化，
+ * 下一次点击必然再次进入执行分支，导致重复扣洗点费与 learn 循环交错。
+ */
+const applying = ref(false);
+
+/** T3-2：一键应用职业推荐加点 */
+async function applyRecommended(): Promise<void> {
+  if (applying.value) return;
+  applying.value = true;
+  try {
+    const applied = await talentStore.applyRecommendedBuild();
+    showToast(applied > 0 ? `已按推荐方案投入 ${applied} 点` : '没有可投入的点数');
+  } catch (e) {
+    console.error('[TalentsPanel] applyRecommended 推荐加点失败:', e);
+    showToast('推荐加点失败，请重试');
+  } finally {
+    applying.value = false;
+  }
+}
+
+// ==================== T3-2b：构筑预设 ====================
+
+/** 预设点数合计 */
+function presetPointCount(preset: Record<string, number>): number {
+  return Object.values(preset).reduce((s, v) => s + v, 0);
+}
+
+/** 保存当前构筑为方案 */
+async function savePreset(): Promise<void> {
+  // P19-030 修复：与同文件其他入口对齐补 try/catch，持久化失败不再变成未处理 rejection
+  try {
+    const count = await talentStore.savePreset();
+    if (count < 0) {
+      showToast(talentStore.spentPoints <= 0 ? '当前没有已分配的点数' : '方案数量已达上限（5 个）');
+      return;
+    }
+    showToast(`已保存方案（共 ${count} 个）`);
+  } catch (e) {
+    console.error('[TalentsPanel] savePreset 保存方案失败:', e);
+    showToast('保存方案失败，请重试');
+  }
+}
+
+/** 应用方案（洗点重排，消耗洗点费用） */
+async function applyPreset(index: number): Promise<void> {
+  if (applying.value) return;
+  applying.value = true;
+  try {
+    // P18-021：applyPreset 改为「扣费前校验」并返回落地情况，未落地的点数必须让玩家看到
+    const result = await talentStore.applyPreset(index);
+    if (result.droppedPoints > 0) {
+      showToast(
+        `已按可学部分应用方案 ${index + 1}（${result.appliedPoints}/${result.wantedPoints} 点），剩余 ${result.droppedPoints} 点无法投入`
+      );
+      return;
+    }
+    showToast(`已应用方案 ${index + 1}`);
+  } catch (e) {
+    console.error('[TalentsPanel] applyPreset 应用方案失败:', e);
+    showToast(e instanceof Error ? e.message : '应用方案失败，请重试');
+  } finally {
+    applying.value = false;
+  }
+}
+
+/** 删除方案（右键） */
+async function removePreset(index: number): Promise<void> {
+  // P19-030 修复：补 try/catch，持久化失败时给出中文提示（内存预设未被改写）
+  try {
+    await talentStore.removePreset(index);
+    showToast(`已删除方案 ${index + 1}`);
+  } catch (e) {
+    console.error('[TalentsPanel] removePreset 删除方案失败:', e);
+    showToast('删除方案失败，请重试');
+  }
+}
+
+async function confirmReset(): Promise<void> {
+  if (applying.value) return;
   if (!showResetConfirm.value) {
     showResetConfirm.value = true;
-    showToast('再次点击「重置天赋」以确认重置');
+    // T3-3：确认提示带洗点成本
+    const cost = talentStore.getResetCost();
+    showToast(cost > 0 ? `再次点击「重置天赋」以确认（消耗 ${cost} 金币）` : '再次点击「重置天赋」以确认重置');
     if (resetConfirmTimer) clearTimeout(resetConfirmTimer);
     resetConfirmTimer = setTimeout(() => { showResetConfirm.value = false; }, 3000);
     return;
   }
-  talentStore.resetAllAllocations();
+  // P19-010 修复：确认态与互斥标志在 `await` 之前同步落定。
+  // 原实现在 `await` 之后才关闭确认态，在途窗口内第三次点击会重新走完
+  // 「确认 → 执行」整条链路，洗点费（等级 × 10 金）被重复扣除。
   showResetConfirm.value = false;
-  showToast('已重置所有天赋分配');
+  if (resetConfirmTimer) { clearTimeout(resetConfirmTimer); resetConfirmTimer = null; }
+  applying.value = true;
+  // P15-985 修复：resetAllAllocations 为 async，失败需给中文提示，
+  // 避免假成功 + unhandled rejection（原修复仅落在 TalentPopup，随其删除迁回本组件）
+  try {
+    await talentStore.resetAllAllocations();
+    showToast('已重置所有天赋分配');
+  } catch (e) {
+    console.error('[TalentsPanel] confirmReset 重置天赋失败:', e);
+    // T3-3：金币不足等失败原因直接可感知
+    showToast(e instanceof Error ? e.message : '重置天赋失败，请重试');
+  } finally {
+    applying.value = false;
+  }
 }
 
 onUnmounted(() => {
@@ -554,5 +764,152 @@ watch(() => talentStore.allocations, () => {
   color: #888;
   font-size: 14px;
   min-height: 200px;
+}
+
+/* T3-1：效果收益/锁定原因/构筑总览 */
+.detail-effects {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.detail-effects li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.eff-label {
+  padding: 0 6px;
+  border-radius: 3px;
+  background: rgba(74, 158, 255, 0.2);
+  color: #4a9eff;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.eff-current {
+  color: #ccc;
+}
+
+.eff-next {
+  color: #ffd700;
+  opacity: 0.85;
+}
+
+.learn-reason {
+  font-size: 12px;
+  color: #ff6b6b;
+  align-self: center;
+}
+
+.build-summary {
+  padding: 8px 12px;
+  background: rgba(0, 0, 0, 0.3);
+  border-radius: 6px;
+}
+
+.summary-title {
+  font-size: 12px;
+  color: #888;
+  margin-bottom: 6px;
+}
+
+.summary-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.summary-item {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(255, 215, 0, 0.12);
+  border: 1px solid rgba(255, 215, 0, 0.35);
+  color: #ffd700;
+  font-size: 11px;
+}
+
+/* T3-2：头部按钮组 */
+.header-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.recommend-btn {
+  padding: 4px 12px;
+  background: rgba(74, 158, 255, 0.2);
+  color: #4a9eff;
+  border: 1px solid #4a9eff;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.recommend-btn:hover:not(:disabled) {
+  background: rgba(74, 158, 255, 0.35);
+}
+
+.recommend-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* T3-2b：构筑预设 */
+.save-preset-btn {
+  padding: 4px 12px;
+  background: rgba(100, 200, 120, 0.18);
+  color: #7ddea0;
+  border: 1px solid #7ddea0;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.save-preset-btn:hover:not(:disabled) {
+  background: rgba(100, 200, 120, 0.32);
+}
+
+.save-preset-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.preset-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 12px;
+  background: rgba(0, 0, 0, 0.3);
+  border-radius: 6px;
+}
+
+.preset-label {
+  font-size: 12px;
+  color: #888;
+}
+
+.preset-chip {
+  padding: 2px 10px;
+  border-radius: 10px;
+  background: rgba(125, 222, 160, 0.12);
+  border: 1px solid rgba(125, 222, 160, 0.4);
+  color: #7ddea0;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.preset-chip:hover {
+  background: rgba(125, 222, 160, 0.28);
+}
+
+.preset-chip.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 </style>

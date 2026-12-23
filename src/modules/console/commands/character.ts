@@ -14,13 +14,119 @@
  * @module console/commands/character
  */
 import { useCharacterStore } from '@/modules/character';
-import { MAX_LEVEL } from '@/config/character';
+import type { Character, Stats } from '@/modules/character';
+import { useTalentStore } from '@/modules/character/talents';
+import { eventBus, GameEvents } from '@/modules/bus';
+import { MAX_LEVEL, POINTS_PER_LEVEL } from '@/config/character';
 import { getExpForLevel } from '@/utils/calculations';
 import {
   registerCommand,
   requireCharacter,
   logTag
 } from '../framework';
+
+// ============================================================
+// 等级变更辅助
+// ============================================================
+
+/** 六维属性键（统计升级层已分配点数用） */
+const STAT_KEYS: (keyof Stats)[] = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
+
+/** 统计升级层（allocatedStats）已消耗的点数总和 */
+function sumAllocatedStats(allocated: Stats): number {
+  return STAT_KEYS.reduce((sum, key) => sum + (allocated[key] || 0), 0);
+}
+
+/**
+ * 降级：把等级、经验、升级点池与天赋点预算全部按新等级重算
+ *
+ * P15-950 修复：原实现只改 level/exp 后 persist，导致
+ * - 升级点池 unallocatedPoints 仍保留高等级额度，可越预算继续分配属性；
+ * - talentStore.currentLevel 未同步，totalPoints 仍按旧高等级计算，超预算天赋随存档固化；
+ * - 未发 CHARACTER_LEVEL_UP，技能等级解锁检查不触发。
+ *
+ * 处理顺序：等级/经验/升级点 → HP/MP 重算 → 持久化 → 天赋点上限重算与溢出回收。
+ * CHARACTER_LEVEL_UP 由调用方在本函数返回后发送，确保订阅方看到一致状态。
+ *
+ * @param store - 角色 Store
+ * @param toLevel - 目标等级（低于当前等级）
+ * @returns 需要提示给用户的回收说明（用于拼装命令消息）
+ */
+async function applyLevelDown(
+  store: ReturnType<typeof useCharacterStore>,
+  toLevel: number,
+): Promise<string[]> {
+  const notes: string[] = [];
+  const char = store.character;
+  if (!char) return notes;
+
+  // 升级点预算按新等级重算：升到 N 级累计 (N-1) * POINTS_PER_LEVEL 点，已分配部分照旧占用
+  const budget = (toLevel - 1) * POINTS_PER_LEVEL;
+  const allocatedTotal = sumAllocatedStats(char.allocatedStats);
+  // 已分配属性点超出新等级预算：按既有"免费洗点"语义整体回收，不静默保留超预算属性
+  const resetAllocated = allocatedTotal > budget;
+  if (resetAllocated) {
+    notes.push(`已分配属性点 ${allocatedTotal} 超出预算，已洗点回收为 ${budget} 点`);
+  }
+
+  const { computeEffectiveStats, recalculateHpMp } = await import('@/modules/character/service');
+  const pending: Character = {
+    ...char,
+    level: toLevel,
+    exp: 0,
+    expToNextLevel: getExpForLevel(toLevel + 1),
+    allocatedStats: resetAllocated
+      ? { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 }
+      : char.allocatedStats,
+    unallocatedPoints: resetAllocated ? budget : budget - allocatedTotal,
+  };
+  // P14-715：降级后 maxHp/maxMana 需与新等级属性一致（recalculateHpMp 同时截断当前值）
+  const effStats = computeEffectiveStats(
+    pending.stats,
+    pending.potionStats,
+    pending.allocatedStats,
+    store.bonusStats
+  );
+  store.character = recalculateHpMp(pending, effStats);
+  await store.persistCharacter();
+
+  // 天赋点上限按新等级重算（talentStore.totalPoints 派生自 currentLevel）
+  const talentStore = useTalentStore();
+  talentStore.updateLevel(toLevel);
+  if (!talentStore.currentClassId) {
+    if (Object.keys(char.talentAllocations ?? {}).length > 0) {
+      console.warn('[level] 天赋系统未初始化，已分配天赋未按新等级预算回收，请打开天赋面板检查');
+      notes.push('天赋未初始化，未回收超预算天赋点');
+    }
+    return notes;
+  }
+
+  const overflow = talentStore.spentPoints - talentStore.totalPoints;
+  if (overflow <= 0) return notes;
+
+  // 天赋投入超出新等级预算：按 unlearn 语义从高层向低层逐点回收，保留低层前置依赖链
+  const tierById = new Map<string, number>();
+  for (const tree of talentStore.talentTrees) {
+    for (const talent of tree.talents) tierById.set(talent.id, talent.tier);
+  }
+  let remaining = overflow;
+  let reclaimed = 0;
+  while (remaining > 0) {
+    const candidates = Object.entries(talentStore.allocations)
+      .filter(([, rank]) => rank > 0)
+      .sort((a, b) => (tierById.get(b[0]) ?? 0) - (tierById.get(a[0]) ?? 0));
+    const target = candidates.find(([talentId]) => talentStore.canUnlearn(talentId));
+    if (!target || !(await talentStore.unlearn(target[0]))) break;
+    reclaimed++;
+    remaining--;
+  }
+  if (reclaimed > 0) notes.push(`回收超预算天赋点 ${reclaimed}`);
+  if (remaining > 0) {
+    console.warn(`[level] 仍有 ${remaining} 点天赋超出新等级预算但受前置依赖限制无法回收，请手动调整天赋`);
+    notes.push(`天赋仍超预算 ${remaining} 点`);
+  }
+  return notes;
+}
 
 // ============================================================
 // 属性查看与修改
@@ -97,6 +203,9 @@ registerCommand({
   description: '添加经验值（自动处理升级）',
   usage: 'exp <数量>',
   async handler(args) {
+    // P14-711 修复：添加 requireCharacter 前置检查
+    const req = requireCharacter();
+    if (!req.ok) return req.result;
     const amount = parseInt(args[0], 10);
     if (isNaN(amount) || amount <= 0) {
       return { success: false, message: '请输入有效的正整数' };
@@ -190,10 +299,12 @@ registerCommand({
  * 设置等级
  *
  * 将角色等级调整为指定值（1 至 MAX_LEVEL）。
- * 降低等级时仅调整等级和经验值（不调用 reset()）；升高等级时直接累加差额经验。
+ * 降低等级时按新等级重算经验值、升级点池与天赋点预算（不调用 reset()）；
+ * 升高等级时直接累加差额经验。
  *
  * @param {string[]} args - args[0] 为目标等级（1-MAX_LEVEL）
  *
+ * @see applyLevelDown
  * @see useCharacterStore().reset
  * @see getExpForLevel
  */
@@ -203,6 +314,9 @@ registerCommand({
   description: `设置角色等级（1-${MAX_LEVEL}）`,
   usage: 'level <等级>',
   async handler(args) {
+    // P14-713 修复：添加 requireCharacter 前置检查
+    const req = requireCharacter();
+    if (!req.ok) return req.result;
     const targetLevel = parseInt(args[0], 10);
     if (isNaN(targetLevel) || targetLevel < 1 || targetLevel > MAX_LEVEL) {
       return { success: false, message: `等级必须在 1-${MAX_LEVEL} 之间` };
@@ -213,16 +327,15 @@ registerCommand({
       return { success: true, message: `当前已经是 ${targetLevel} 级` };
     }
 
+    let message = `等级已从 ${currentLevel} 变为 ${targetLevel}`;
     if (targetLevel < currentLevel) {
       // P11-503 修复：降级时仅调整等级和经验值，不调用 reset() 清空装备/技能/进度
-      const store = useCharacterStore();
-      const char = store.character;
-      if (char) {
-        char.level = targetLevel;
-        char.exp = 0;
-        char.expToNextLevel = getExpForLevel(targetLevel + 1);
-        await store.persistCharacter();
-      }
+      // P15-950 修复：改走 applyLevelDown，按新等级重算升级点与天赋点预算
+      const notes = await applyLevelDown(useCharacterStore(), targetLevel);
+      // P15-950 修复：广播等级变更，与升级共用同一条重算链路
+      // （useGameActions.onLevelUp → talentStore.updateLevel + skillStore.checkLevelUnlocks）
+      eventBus.emit(GameEvents.CHARACTER_LEVEL_UP, { oldLevel: currentLevel, newLevel: targetLevel });
+      if (notes.length > 0) message += `（${notes.join('；')}）`;
     } else {
       let totalExp = 0;
       for (let i = currentLevel + 1; i <= targetLevel; i++) {
@@ -231,7 +344,7 @@ registerCommand({
       await useCharacterStore().gainExp(totalExp);
     }
 
-    return { success: true, message: `等级已从 ${currentLevel} 变为 ${targetLevel}` };
+    return { success: true, message };
   }
 });
 
@@ -273,6 +386,9 @@ registerCommand({
   description: '应用临时属性加成',
   usage: 'buff <属性名> <数值>  (属性: str/dex/con/int/wis/cha)',
   async handler(args) {
+    // P14-712 修复：添加 requireCharacter 前置检查
+    const req = requireCharacter();
+    if (!req.ok) return req.result;
     if (args.length < 2) {
       return { success: false, message: '用法: buff <属性名> <数值>，如 buff str 10' };
     }

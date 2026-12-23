@@ -38,6 +38,10 @@ export function parseJSON(text: string): ImportResult {
  *
  * 第一行为表头（列 key），后续行为数据。
  *
+ * P15-951 修复：表头区（表头行之前 + 表头行之后、首行数据之前）允许 `#` 注释行，
+ * exportCSV 在表头下写一行中文标签注释供人工阅读，解析时须跳过，
+ * 既不能当成表头也不能当成数据行。数据区不做注释判断，避免误伤以 `#` 开头的值。
+ *
  * @param text - CSV 文本内容
  * @returns 解析结果
  */
@@ -50,12 +54,25 @@ export function parseCSV(text: string): ImportResult {
       return { data: [], error: 'CSV 至少需要表头行和一行数据' };
     }
 
-    const headers = parseCSVRow(lines[0]);
+    // 跳过表头之前的注释行
+    let cursor = 0;
+    while (cursor < lines.length && isCommentLine(lines[cursor])) cursor++;
+    if (cursor >= lines.length) {
+      return { data: [], error: 'CSV 至少需要表头行和一行数据' };
+    }
+    const headers = parseCSVRow(lines[cursor]);
+    cursor++;
+    // 跳过表头之后、数据之前的注释行（exportCSV 写出的中文标签行）
+    while (cursor < lines.length && isCommentLine(lines[cursor])) cursor++;
+    if (cursor >= lines.length) {
+      return { data: [], error: 'CSV 至少需要表头行和一行数据' };
+    }
+
     const records: Record<string, unknown>[] = [];
 
-    for (let i = 1; i < lines.length; i++) {
-      if (lines[i].trim() === '') continue;
-      const values = parseCSVRow(lines[i]);
+    for (; cursor < lines.length; cursor++) {
+      if (lines[cursor].trim() === '') continue;
+      const values = parseCSVRow(lines[cursor]);
       const record: Record<string, unknown> = {};
       headers.forEach((header, idx) => {
         const value = values[idx] ?? '';
@@ -69,7 +86,10 @@ export function parseCSV(text: string): ImportResult {
           }
         }
         // 尝试解析数字
-        if (value !== '' && !isNaN(Number(value))) {
+        // P14-803 修复：仅当数字规范化后与原字符串完全一致时才转换为 number，
+        // 避免 "007"（前导零 ID）、"1e5"（科学计数法）、" 42 "（含空格）等
+        // 被 Number() 强转后丢失原始文本形态；含 NaN/Infinity 字面量亦保持字符串
+        if (value !== '' && Number.isFinite(Number(value)) && value === String(Number(value))) {
           record[header] = Number(value);
           return;
         }
@@ -91,6 +111,11 @@ export function parseCSV(text: string): ImportResult {
   } catch (e) {
     return { data: [], error: `CSV 解析失败: ${e instanceof Error ? e.message : String(e)}` };
   }
+}
+
+/** 判断整行是否为 `#` 注释行（仅在表头区使用） */
+function isCommentLine(line: string): boolean {
+  return line.trim().startsWith('#');
 }
 
 /**

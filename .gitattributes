@@ -1,0 +1,20 @@
+# 统一换行符口径：入库一律 LF，落地工作区也一律 LF。
+# 本机 Git 的 core.autocrlf 来自系统级配置（C:/Program Files/Git/etc/gitconfig = true），
+# 而编辑器与命令行工具写文件用的是 LF，两者不一致会让 git 把「只是行尾形态不同」的文件
+# 报成已修改（内容其实与 HEAD 逐字节等价）。属性文件的优先级高于 core.autocrlf，
+# 在此固化口径后即可消除这类假改动。
+* text=auto eol=lf
+
+# 二进制资源不参与任何换行与文本差异处理
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.psd binary
+*.mp3 binary
+*.ogg binary
+*.wav binary
+*.woff binary
+*.woff2 binary

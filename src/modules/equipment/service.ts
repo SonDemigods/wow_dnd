@@ -18,13 +18,15 @@
  * |------|---------|---------|------|
  * | 槽位定义 | `ALL_EQUIPMENT_SLOTS`, `createEmptySlotMap` | - | 所有模块公用的槽位基础设施 |
  * | 槽位校验 | `validateSlot` | `getSlotType` | 检查装备类型是否匹配槽位 |
- * | 槽位占用 | - | `isSlotOccupied` | 检查槽位是否已有装备 |
  * | 属性加成 | `computeEquipBonus` | - | 计算装备的属性提升 |
- * | 可装备性 | `canEquipItem` | - | 综合判断物品是否可装备 |
+ * | 槽位锁定 | `isSlotLockedByTwoHanded` | - | 双手武器占用副手的锁定查询 |
  * | 槽位查询 | `getEquipmentBySlot` | - | 按槽位查询已装备物品 |
+ *
+ * P20-032①：原「槽位占用 / 可装备性」两类（`isSlotOccupied` / `canEquipItem`）已删除，
+ * 可装备性判断的唯一权威是 `equipment/store.ts` 的 `equipItem`。
  */
 import type { EquipmentItem, EquipmentSlot, EquippedItem } from './types';
-import type { Stats } from '../character/types';
+import type { Stats } from '@/modules/character';
 import { validateSubtypeSlot } from './slotRegistry';
 
 // ==================== 槽位基础设施（P3.1：从 slotRegistry re-export） ====================
@@ -68,83 +70,54 @@ export function validateSlot(itemTemplate: EquipmentItem, slot: EquipmentSlot): 
   return validateSubtypeSlot(itemTemplate.subtype, slot);
 }
 
-// ==================== 槽位占用检查 ====================
+// ==================== 属性加成计算 ====================
 
 /**
- * 检查指定槽位是否已被占用
+ * 六维核心属性白名单（P15-216）
  *
- * 仅判断槽位值是否为 null，不做其他校验。
- * 此函数为模块内部使用，不对外导出。
- *
- * @param equipment - 当前装备状态
- * @param slot - 目标槽位
- * @returns 是否已被占用（非 null 即为占用）
+ * 装备 bonus 来自后台 `config_equipment_items` 的 json 字段，可被写入任意键。
+ * 本常量是"哪些键允许进出 char_data.bonusStats"的单一来源，
+ * 与 useEquipmentState.totalStats 的展示口径保持一致。
  */
-function isSlotOccupied(
-  equipment: Record<EquipmentSlot, EquippedItem | null>,
-  slot: EquipmentSlot
-): boolean {
-  return equipment[slot] !== null;
-}
+export const EQUIPMENT_BONUS_STAT_KEYS: readonly (keyof Stats)[] = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
 
-// ==================== 属性加成计算 ====================
+/** 白名单查询集合（避免逐次构造 Set） */
+const EQUIPMENT_BONUS_STAT_KEY_SET: ReadonlySet<string> = new Set<string>(EQUIPMENT_BONUS_STAT_KEYS);
 
 /**
  * 计算装备提供的属性加成
  *
- * 对 bonus 字段做浅拷贝后返回，避免外部修改影响装备模板原始数据。
+ * 返回按六维白名单裁剪后的新对象，避免外部修改影响装备模板原始数据。
  * 若装备无 bonus 字段，返回空对象 `{}`。
+ *
+ * P15-216 修复：原实现浅拷贝整个 bonus，后台多写的非法键会被 `applyBonus` 原样累加进
+ * `char_data.bonusStats`（totalStats 只按六维展示，两侧口径不一致且非法键被固化）。
+ * 本函数是装备属性进出 bonusStats 的唯一入口，在入口处裁剪即可同时保护应用与移除两条路径。
  *
  * @param itemTemplate - 装备模板
  * @returns 属性加成（空对象表示无加成）
  */
 export function computeEquipBonus(itemTemplate: EquipmentItem): Partial<Stats> {
   if (!itemTemplate.bonus) return {};
-  return { ...itemTemplate.bonus };
+  const bonus: Partial<Stats> = {};
+  for (const key of Object.keys(itemTemplate.bonus)) {
+    if (!EQUIPMENT_BONUS_STAT_KEY_SET.has(key)) continue;
+    const statKey = key as keyof Stats;
+    bonus[statKey] = itemTemplate.bonus[statKey] ?? 0;
+  }
+  return bonus;
 }
 
-// ==================== 可装备性检查 ====================
-
-/**
- * 检查物品是否可以装备到当前装备状态中
- *
- * 综合判断逻辑：
- * 1. 筛选装备的兼容槽位（通过 validateSlot 校验）
- * 2. 双手武器联动过滤：若 weapon1 已装备双手武器，weapon2 被锁定，从候选中排除
- * 3. 双手武器额外校验：双手武器需要 weapon2 也空闲（占用主+副两槽）
- * 4. 若无兼容槽位 → 不可装备
- * 5. 若所有兼容槽位都已被占用 → 不可装备
- * 6. 否则可装备（至少有一个空闲的兼容槽位）
- *
- * @param itemTemplate - 装备模板
- * @param equipment - 当前装备状态
- * @returns 校验结果对象，含 canEquip 标志和不可装备原因
- */
-export function canEquipItem(
-  itemTemplate: EquipmentItem,
-  equipment: Record<EquipmentSlot, EquippedItem | null>
-): { canEquip: boolean; reason: string } {
-  // P11-104 修复：移除双手武器+weapon2 存在时的硬拒绝逻辑。
-  // 双手武器在有 weapon2 时应返回 canEquip=true，由 equipItem 自动卸下 weapon2（P8-015）。
-  const compatibleSlots = itemTemplate.slots.filter(slot => {
-    if (!validateSlot(itemTemplate, slot)) return false;
-    // 双手武器联动：weapon1 装备双手武器时，weapon2 被锁定，不可作为候选槽位
-    if (slot === 'weapon2' && equipment.weapon1?.item.grip === 'two_handed') {
-      return false;
-    }
-    return true;
-  });
-  if (compatibleSlots.length === 0) {
-    return { canEquip: false, reason: '该装备没有可用的槽位' };
-  }
-
-  const allOccupied = compatibleSlots.every(slot => isSlotOccupied(equipment, slot));
-  if (allOccupied) {
-    return { canEquip: false, reason: '所有可用槽位已被占用' };
-  }
-
-  return { canEquip: true, reason: '' };
-}
+// ==================== 可装备性检查（P20-032① 已删除） ====================
+//
+// 本文件曾有 `canEquipItem(itemTemplate, equipment)`（连同只被它使用的内部
+// `isSlotOccupied`），与 `slotRegistry.canEquip` / `useEquipmentOps.canEquip` 构成
+// 「三套互相矛盾的装备校验」：三者对同一场景（如「所有兼容槽位已满」）给出相反答案——
+// 而替换装备本就是 `equipItem` 的既有语义（旧装备自动回背包），该处返回 false 是错的。
+// 三者的调用方均为零：真实链路是 `InventoryPopup` 自查 `template.slots` + `isSlotLocked`
+// 后调用 `equipItem`，由 `equipItem` 逐条做职业 / 等级 / 双手 / 单手占位 / 背包装备栏门禁。
+// 保留死校验只会掩盖真实门禁，故一并删除；可装备性判断的唯一权威是 equipment/store.ts
+// 的 `equipItem` 校验链。
 
 // ==================== 双手武器槽位锁定查询 ====================
 
@@ -201,11 +174,63 @@ export function getEquipmentBySlot(
  * @param classId - 角色 职业 ID
  * @returns 是否允许该职业装备
  */
-export function checkClassRestriction(item: EquipmentItem, classId: string): boolean {
+export function checkClassRestriction(
+  item: { classRestriction?: readonly string[] },
+  classId: string
+): boolean {
   if (!item.classRestriction || item.classRestriction.length === 0) {
     return true;
   }
   return item.classRestriction.includes(classId);
+}
+
+// ==================== 可穿戴门禁（P21-013 / 015 / 036 单源） ====================
+
+/**
+ * 可穿戴判定的玩家侧语境
+ *
+ * 两个维度都是可选的，**缺省即"该维度不参与判定"**（调用方不知道玩家等级/职业时的口径），
+ * 而非"判定不通过"。因此调用方应把自己确知的维度都传全，否则等于放弃该维度门禁。
+ */
+export interface WearableContext {
+  /** 角色等级；undefined = 语境未知，不做等级判定 */
+  level?: number;
+  /** 职业 ID；undefined = 语境未知，不做职业判定 */
+  classId?: string;
+}
+
+/** 可穿戴门禁的失败原因（机器可读，中文文案由调用方组装，避免本层依赖 Store） */
+export type WearableRejection =
+  | { reason: 'level'; requiredLevel: number }
+  | { reason: 'class' };
+
+/**
+ * 穿戴门禁的**唯一权威判定**：等级 + 职业两条（P21-013 / 015 / 036）
+ *
+ * 三个消费侧必须共用本函数，不得再各写一份判据，否则又是一处口径分叉：
+ * - `equipment/store.equipItem`：穿戴时逐条拒绝并回传中文原因；
+ * - `exploration/service.buildItemPool / buildLootPool`：取池时排除玩家用不上的装备；
+ * - `combat/composables/useLootHandler`：Boss inline `drops` 与怪物 roll 的入袋前门禁。
+ *
+ * 只读 `levelRequirement` / `classRestriction` 两个字段，故入参用结构子集，
+ * 使 `Item` 判别联合（非装备成员无这两个字段）也能直接传入而不必先按 kind 收窄。
+ *
+ * @param item - 物品/装备模板（只需携带门禁相关的两个字段）
+ * @param ctx - 玩家侧语境（等级 / 职业）
+ * @returns null = 可穿戴；否则返回首个不通过的原因
+ */
+export function checkEquipWearable(
+  item: { levelRequirement?: number | null; classRestriction?: readonly string[] },
+  ctx: WearableContext
+): WearableRejection | null {
+  const required = item.levelRequirement;
+  if (ctx.level !== undefined && typeof required === 'number' && required > 0 && ctx.level < required) {
+    return { reason: 'level', requiredLevel: required };
+  }
+  if (ctx.classId !== undefined && !checkClassRestriction(item, ctx.classId)) {
+    return { reason: 'class' };
+  }
+  return null;
 }
 
 // ==================== 套装效果计算（Phase 5.3 新增） ====================

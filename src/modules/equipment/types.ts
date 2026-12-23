@@ -25,9 +25,10 @@ export type {
   EquipmentItem,
   EquippedItem,
   EquipmentState
-} from '../item/types';
+} from '@/modules/item';
 
-import type { Capability } from '../item/capabilityTypes';
+import type { Capability, ItemEffect } from '@/modules/item';
+import type { Stats } from '@/modules/character/types';
 
 // ============================================================================
 // 配置草稿类型
@@ -118,7 +119,7 @@ export interface EquipmentDataStorage {
  * @property {number | null} levelRequirement - 最低装备等级（null = 无限制）
  * @property {boolean} stackable - 是否可堆叠（装备恒为 false）
  * @property {string} template - 模板标识
- * @property {object} [effect] - 装备使用效果（仅部分装备包含）
+ * @property {object[]} [effects] - 装备主动/被动效果列表（法杖等可用品携带，P18-001 补上落库列）
  * @property {boolean} [consumable] - 是否为消耗品（装备恒为 false）
  * @property {string} [subtype] - 装备子类型（可空，旧数据无此列，P3.1 新增）
  * @property {string} [grip] - 武器握持方式（可空，旧数据无此列，P3.1 新增）
@@ -141,7 +142,18 @@ export interface EquipmentTemplateStorage {
   levelRequirement: number | null;
   stackable: boolean;
   template: string;
-  effect?: { type: string; value: number | Partial<Record<string, number>> } | null;
+  /**
+   * 装备携带的效果列表（法杖「持杖施法」等可用品的主动技能，P18-001 补齐落库列）
+   *
+   * 原接口只有旧幽灵字段 `effect?`（单效果，全仓零读写方），导致
+   * `saveEquipmentTemplate` 落库清单与 `mapTemplateToEquipmentItem` 读库清单
+   * 双侧都不含 `effects`，法杖技能在运行时恒为 undefined。
+   *
+   * 声明为可选以兼容既有 DB 行（老存档行无该列），读侧保持 undefined 语义
+   * 交由 P18-015 字段补齐回填，不在此处一律兜底为空数组——装备绝大多数无效果，
+   * 空数组与"未声明"对消费方（`item.effects ?? []`）等价，无兜底必要。
+   */
+  effects?: ItemEffect[];
   consumable?: boolean;
   /** 装备子类型（可空，旧数据无此列，P3.1 新增） */
   subtype?: string;
@@ -153,13 +165,57 @@ export interface EquipmentTemplateStorage {
   classRestriction?: string[];
   /** 所属套装 ID（可空，P3.1 新增） */
   setId?: string;
-  /** 能力标签集合（plan.md §3.4，配置层显式声明，mapTemplateToEquipmentItem 透传） */
-  capabilities: Capability[];
+  /**
+   * 能力标签集合（plan.md §3.4，配置层显式声明，mapTemplateToEquipmentItem 透传）
+   *
+   * 声明为可选以如实反映 DB 现实：源码常量由配置层注入该字段，而后台新建的
+   * config_equipment_items 行可能不带（P16-005）。读库侧统一 `?? []` 兜底，
+   * 避免 hasCapability/getCapability 读 undefined.includes 抛 TypeError。
+   */
+  capabilities?: Capability[];
 }
+
+// ============================================================================
+// 穿戴操作结果（P21-036）
+// ============================================================================
+
+/**
+ * `equipItem` 的返回值
+ *
+ * 修复前返回裸 `boolean`：槽位子类型 / 双手锁定 / 等级 / 职业四条门禁一律 `false`，
+ * 组件层只能拼一句猜测式文案（「可能等级不足或槽位不匹配」），玩家按错误提示去升等级
+ * 或换槽位，定位不到真实原因。
+ *
+ * 现口径：失败时 `reason` 携带**可直接展示给玩家的中文原因**，UI 直显不再猜测。
+ * 门禁判据本身仍由 `service.checkEquipWearable` 单源提供，本类型只承载其结论文案。
+ */
+export type EquipResult = { success: true } | { success: false; reason: string };
 
 // ============================================================================
 // 导入/导出接口
 // ============================================================================
+
+/**
+ * 已施加进 `char_data.bonusStats` 的套装 stat 加成条目
+ *
+ * 同时作为运行时 diff 基线（`appliedSetBonuses`）与落库快照的类型，
+ * 三处（状态层 / useSetBonus / DB）共用一份，避免字段清单分叉。
+ *
+ * `setId + stat + value + requiredPieces + tierIndex` 五元组唯一标识一个加成条目：
+ * `value` 参与标识，配置档位数值被后台改写后旧条目才会被 diff 判为「需移除」（P19-016）。
+ */
+export interface AppliedSetBonus {
+  /** 套装 ID */
+  setId: string;
+  /** 加成属性键（六维） */
+  stat: keyof Stats;
+  /** 加成数值 */
+  value: number;
+  /** 触发该档位所需件数 */
+  requiredPieces: number;
+  /** 档位在当前激活档位列表中的索引（避免不同档位同值碰撞） */
+  tierIndex: number;
+}
 
 /**
  * 装备数据导出/导入格式
@@ -172,6 +228,8 @@ export interface EquipmentTemplateStorage {
  * @property {string} characterId - 角色 ID
  * @property {Record<import('../item/types').EquipmentSlot, string | null>} equipment - 装备 ID 映射。导入时若缺少某些槽位的键，Store 层会使用 getDefaultEquipment() 补齐
  * @property {number} [updatedAt] - 更新时间戳（可选，导入时不强制要求）
+ * @property {AppliedSetBonus[]} [appliedSetBonuses] - 上次实际施加进 bonusStats 的套装加成快照
+ *   （P19-016，可选；旧存档缺失时读档无法重算历史值，只能按当前配置对齐基线）
  *
  * @see data/service.ts 导入/导出功能使用此接口进行 JSON 序列化
  */
@@ -179,4 +237,5 @@ export interface EquipmentStorage {
   characterId: string;
   equipment: Record<import('../item/types').EquipmentSlot, string | null>;
   updatedAt?: number;
+  appliedSetBonuses?: AppliedSetBonus[];
 }

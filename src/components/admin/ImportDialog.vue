@@ -24,6 +24,11 @@
           <div class="preview-summary">
             将导入 <strong>{{ parsedData.length }}</strong> 条记录
           </div>
+          <!-- P15-1040 修复：预览阶段展示预检警告（未知列/缺主键行号），
+               仅作参考提示，不阻断"确认导入" -->
+          <div v-if="precheckWarnings.length" class="preview-warning">
+            <p v-for="(warning, wi) in precheckWarnings" :key="wi">{{ warning }}</p>
+          </div>
           <div class="preview-table-wrapper">
             <table class="preview-table">
               <thead>
@@ -61,16 +66,20 @@
  *
  * 用户选择文件后解析并预览前 5 条记录，确认后触发 import 事件。
  */
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { readFileAsText, parseJSON, parseCSV } from '@/utils/importData';
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   visible: boolean;
   tableName: string;
-}>();
-
-// tableName 通过模板使用，无需在 script 中显式引用 props
-void props;
+  /** P15-1040 修复：当前表合法字段 key 列表，用于未知列预检；不传则跳过该预检 */
+  expectedFields?: string[];
+  /** P15-1040 修复：当前表主键字段名（缺主键行预检用），默认与 bulkAdd 口径一致为 id */
+  primaryKey?: string;
+}>(), {
+  expectedFields: undefined,
+  primaryKey: 'id',
+});
 
 const emit = defineEmits<{
   import: [data: Record<string, unknown>[]];
@@ -79,12 +88,60 @@ const emit = defineEmits<{
 
 const parsedData = ref<Record<string, unknown>[] | null>(null);
 const parseError = ref('');
+/** P14-927 修复：文件输入框引用，关闭时用于清空 value 以便重选同一文件 */
+const fileInput = ref<HTMLInputElement | null>(null);
+
+// P14-927 修复：关闭时重置状态，重开不显示旧预览；清空 file input value 以便重选同文件
+watch(() => props.visible, (v) => {
+  if (!v) {
+    parsedData.value = null;
+    parseError.value = '';
+    if (fileInput.value) fileInput.value.value = '';
+  }
+});
 
 /** 预览表头（取前 5 列） */
 const previewKeys = computed(() => {
   if (!parsedData.value || parsedData.value.length === 0) return [];
   const keys = Object.keys(parsedData.value[0]);
   return keys.slice(0, 5);
+});
+
+/** P15-1040 修复：文件中出现但当前表字段定义里不存在的列（以首行 key 为准） */
+const unknownColumns = computed(() => {
+  if (!parsedData.value || !props.expectedFields) return [];
+  const expected = new Set(props.expectedFields);
+  return Object.keys(parsedData.value[0]).filter((key) => !expected.has(key));
+});
+
+/** P15-1040 修复：缺少主键的行号列表（1-based，与 bulkAdd 校验错误的 row 编号口径一致） */
+const missingKeyRows = computed(() => {
+  if (!parsedData.value) return [];
+  const pk = props.primaryKey;
+  const rows: number[] = [];
+  parsedData.value.forEach((row, index) => {
+    const value = row[pk];
+    if (value === undefined || value === null || value === '') {
+      rows.push(index + 1);
+    }
+  });
+  return rows;
+});
+
+/** P15-1040 修复：预检警告文案，仅提示不阻断导入；行号过多时展示前 5 条 + 总数 */
+const precheckWarnings = computed(() => {
+  const warnings: string[] = [];
+  if (unknownColumns.value.length > 0) {
+    warnings.push(`未知列（当前表字段定义中不存在）：${unknownColumns.value.join('、')}`);
+  }
+  const rows = missingKeyRows.value;
+  if (rows.length > 0) {
+    const shown = rows.slice(0, 5).join('、');
+    // ≤5 行时后缀为"行"；>5 行时截断为前 5 条并附总数
+    const suffix = rows.length > 5 ? ` 等 ${rows.length} 行` : ' 行';
+    warnings.push(`缺少主键「${props.primaryKey}」：第 ${shown}${suffix}（这些行导入时将校验失败）`);
+  }
+  return warnings;
 });
 
 async function onFileChange(e: Event): Promise<void> {
@@ -203,6 +260,21 @@ function formatValue(value: unknown): string {
   color: @text-primary;
   font-size: @font-md;
   margin-bottom: @spacing-lg;
+}
+
+/* P15-1040 修复：预检警告区样式，警示色弱化呈现 */
+.preview-warning {
+  background: fade(@warning-color, 12%);
+  border: 1px solid fade(@warning-color, 40%);
+  border-radius: @radius-md;
+  padding: @spacing-md @spacing-xl;
+  margin-bottom: @spacing-lg;
+
+  p {
+    color: @warning-color;
+    font-size: @font-sm;
+    margin: @spacing-xs 0;
+  }
 }
 
 .preview-table-wrapper {

@@ -30,7 +30,8 @@ import { downloadBlob } from '@/utils/fileDownload';
 import type {
   BackupFile,
   BackupData,
-  IBackupService
+  IBackupService,
+  PreMigrationBackupResult
 } from './types';
 
 /**
@@ -92,6 +93,32 @@ export { TABLES_TO_BACKUP };
 export type { ArrayBackupField };
 
 /**
+ * 手动导出备份的文件名前缀
+ *
+ * 最终文件名为 `wow_dnd_backup_${ ISO 时间戳 }.json`（时间戳中的 `:` 与 `.` 替换为 `-`）。
+ */
+export const BACKUP_FILE_PREFIX = 'wow_dnd_backup';
+
+/**
+ * 全量迁移预备份的文件名前缀（P15-920）
+ *
+ * 迁移会整体改写 IndexedDB 数据，一旦迁移链或写回出错，存档即不可回退。
+ * 因此 `MigrationService.runStartupMigration` 在改写前先用该前缀导出一份
+ * 改写前的全量存档，文件名即可与用户手动导出区分，成为唯一回滚依据。
+ */
+export const PRE_MIGRATION_BACKUP_FILE_PREFIX = 'wow_dnd_preMigration_backup';
+
+/**
+ * 迁移预备份的 localStorage 暂存键（P17-031）
+ *
+ * 无下载能力的嵌入环境无法产出文件副本，原实现（仅 downloadBlob 一条通道）
+ * 会因此永久中止迁移。该键承载"能力无关"的预备份 JSON 暂存：
+ * 写入成功即可放行迁移，迁移出问题后可从 localStorage 取出回灌。
+ * 同键覆盖，仅保留最近一次迁移前的副本。
+ */
+export const PRE_MIGRATION_BACKUP_STORAGE_KEY = 'wow_dnd_preMigration_backup';
+
+/**
  * 计算数据的校验和（SHA-256）
  *
  * 用于验证备份文件的完整性。采用 Web Crypto API 的 SHA-256 算法，
@@ -129,6 +156,36 @@ export async function calculateChecksum(data: unknown): Promise<string> {
 }
 
 /**
+ * 备份文件闸门字段（参与校验和计算的信封字段）
+ *
+ * P15-911：version / gameVersion / timestamp 是导入侧的兼容与迁移闸门输入，
+ * 必须与 data 一起被校验和覆盖，否则可被任意改写而不被发现。
+ */
+export type BackupEnvelope = Pick<BackupFile, 'version' | 'gameVersion' | 'timestamp' | 'data'>;
+
+/**
+ * 计算备份文件的校验和（新口径，P15-911 修复）
+ *
+ * 原实现只对 `data` 求摘要，version / gameVersion / timestamp 三个闸门字段游离在
+ * 校验范围之外：改写字段即可让旧代际备份冒充新代际、或伪造 gameVersion。
+ * 现按固定键序 `{ version, gameVersion, timestamp, data }` 组对象后求摘要。
+ *
+ * 说明：校验和是完整性校验而非签名——攻击者可自行重算，因此它只防"意外损坏/
+ * 局部篡改"，真正的越权防线是导入侧的归属校验（P15-903）与版本闸门（P15-904）。
+ *
+ * @param envelope - 备份信封（version / gameVersion / timestamp / data）
+ * @returns 64 字符的 SHA-256 十六进制字符串
+ */
+export async function calculateBackupChecksum(envelope: BackupEnvelope): Promise<string> {
+  return calculateChecksum({
+    version: envelope.version,
+    gameVersion: envelope.gameVersion,
+    timestamp: envelope.timestamp,
+    data: envelope.data
+  });
+}
+
+/**
  * 备份服务类
  *
  * 提供游戏数据的备份功能，包括：
@@ -152,7 +209,13 @@ export class BackupService implements IBackupService {
     const timestamp = Date.now();
     const data = await this.collectAllData();
     // P3-113：calculateChecksum 改为异步（SHA-256 via Web Crypto API），需 await
-    const checksum = await calculateChecksum(data);
+    // P15-911：校验和范围扩展为闸门字段 + data（导入侧保留旧口径回退以兼容存量备份）
+    const checksum = await calculateBackupChecksum({
+      version: this.BACKUP_VERSION,
+      gameVersion: APP_VERSION,
+      timestamp,
+      data
+    });
 
     return {
       version: this.BACKUP_VERSION,
@@ -168,14 +231,73 @@ export class BackupService implements IBackupService {
    * 导出备份文件
    *
    * 将备份数据导出为 JSON 文件供用户下载
+   *
+   * P15-920：文件名前缀参数化，供全量迁移在改写数据前产出"预备份"
+   * （前缀 `wow_dnd_preMigration_backup`），与用户手动导出的存档区分，
+   * 便于迁移出问题后识别并回灌改写前的原始数据。
+   *
+   * @param filePrefix - 下载文件名前缀，默认 `wow_dnd_backup`（手动导出语义）
    */
-  async exportBackup(): Promise<void> {
+  async exportBackup(filePrefix: string = BACKUP_FILE_PREFIX): Promise<void> {
     const backup = await this.createBackup();
-    const blob = new Blob([JSON.stringify(backup, null, 2)], {
+    this.downloadBackupJson(JSON.stringify(backup, null, 2), filePrefix);
+  }
+
+  /**
+   * 导出迁移预备份（P17-031 双通道）
+   *
+   * 全量迁移会整体改写存档，改写前必须至少留住一份改写前副本（P15-920）。
+   * 原实现仅有下载导出一条通道，无下载能力的嵌入环境（downloadBlob 抛错）
+   * 会因此永久中止迁移。现改为双通道、各自容错：
+   *
+   * - 通道一（能力无关保底）：预备份 JSON 写入 localStorage
+   *   （键 `PRE_MIGRATION_BACKUP_STORAGE_KEY`，同键覆盖仅留最近一次），
+   *   不依赖 DOM/下载能力，迁移出问题后可程序化回灌；
+   * - 通道二（用户可感知副本）：触发浏览器下载，文件名带预备份前缀。
+   *
+   * 调用方据返回值放行迁移：两路至少一路成功即可继续，全部失败才中止。
+   *
+   * @returns 双通道各自的写入结果
+   */
+  async exportPreMigrationBackup(): Promise<PreMigrationBackupResult> {
+    const backup = await this.createBackup();
+    const json = JSON.stringify(backup, null, 2);
+
+    // 通道一：localStorage 暂存（配额满/存储不可用时留给下载通道兜底）
+    let localStored = false;
+    try {
+      localStorage.setItem(PRE_MIGRATION_BACKUP_STORAGE_KEY, json);
+      localStored = true;
+    } catch (error) {
+      console.error('[BackupService] 迁移预备份 localStorage 暂存失败:', error);
+    }
+
+    // 通道二：下载导出（无下载能力环境由 localStorage 通道兜底）
+    // 注意：downloadBlob 静默失败（如 webview 吞掉下载）不可探测，
+    // 此处的 true 仅表示"未抛错"，兜底保证由通道一承担
+    let downloadStored = false;
+    try {
+      this.downloadBackupJson(json, PRE_MIGRATION_BACKUP_FILE_PREFIX);
+      downloadStored = true;
+    } catch (error) {
+      console.error('[BackupService] 迁移预备份下载导出失败:', error);
+    }
+
+    return { localStored, downloadStored };
+  }
+
+  /**
+   * 触发备份 JSON 的浏览器下载（exportBackup / exportPreMigrationBackup 共用）
+   *
+   * @param json - 已序列化的 BackupFile JSON
+   * @param filePrefix - 下载文件名前缀
+   */
+  private downloadBackupJson(json: string, filePrefix: string): void {
+    const blob = new Blob([json], {
       type: 'application/json'
     });
     const dateStr = new Date().toISOString().replace(/[:.]/g, '-');
-    downloadBlob(blob, `wow_dnd_backup_${dateStr}.json`);
+    downloadBlob(blob, `${filePrefix}_${dateStr}.json`);
   }
 
   /**
@@ -221,9 +343,9 @@ export class BackupService implements IBackupService {
       db.runtime_adventureLogs.toArray(),
       db.runtime_gameState.toArray(),
       db.runtime_mapState.toArray(),
-      db.runtime_shopItems.toArray(),
-      // P7-001 修复：补齐 runtime_shopSoldItems 读取
-      db.runtime_shopSoldItems.toArray(),
+      db.runtime_shopItemsByChar.toArray(),
+      // P7-001 修复：补齐回购表读取（P16-001 起为按角色分行的复合主键表）
+      db.runtime_shopSoldItemsByChar.toArray(),
       // 配置表（数组形状）：通过 getTable<具体类型> 收敛 Table 类型断言（CODE-5）
       // 表清单与 TABLES_TO_BACKUP 配置保持一致
       getTable<LocationData>(db, 'config_locations').toArray(),
@@ -270,12 +392,17 @@ export class BackupService implements IBackupService {
     const mapState: Record<string, MapStateStorage> = {};
     mapStateRecords.forEach((item) => { mapState[item.id] = item; });
 
-    const shopItems: Record<string, ShopItemsStorage> = {};
-    shopItemsRecords.forEach((item) => { shopItems[item.shopId] = item; });
+    // P16-001：商店运行时行按 `[characterId+shopId]` 分行，备份键必须同为复合键，
+    // 否则同一商店的多角色行会在 Record 折叠时互相覆盖（与 DB 侧原缺陷同构）。
+    const shopItemsKey = (row: { characterId?: string; shopId: string }): string =>
+      `${row.characterId ?? ''}::${row.shopId}`;
 
-    // P7-001 修复：补齐 runtime_shopSoldItems 备份
+    const shopItems: Record<string, ShopItemsStorage> = {};
+    shopItemsRecords.forEach((item) => { shopItems[shopItemsKey(item)] = item; });
+
+    // P7-001 修复：补齐回购表备份
     const shopSoldItems: Record<string, ShopSoldItemsStorage> = {};
-    shopSoldItemsRecords.forEach((item) => { shopSoldItems[item.shopId] = item; });
+    shopSoldItemsRecords.forEach((item) => { shopSoldItems[shopItemsKey(item)] = item; });
 
     return {
       characters,

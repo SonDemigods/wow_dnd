@@ -11,7 +11,9 @@ import { ref } from 'vue';
  * @property {string} message - 提示消息文本
  * @property {'info' | 'success' | 'warning' | 'danger'} [type] - 提示类型，默认为 info
  * @property {string} [icon] - 自定义图标类名
- * @property {number} [duration] - 显示时长（毫秒），默认为 2500
+ * @property {number} [duration] - 显示时长（毫秒），默认为 2500；
+ *   传 ≤0 表示常驻提示（不自动消失，需 close() 或被新 Toast 覆盖），
+ *   P15-1010：致命错误场景（App.vue 初始化失败）依赖该语义保持可见
  */
 export interface ToastOptions {
   message: string;
@@ -70,10 +72,16 @@ export function useToast() {
     visible.value = true;
 
     const duration = typeof options === 'object' ? options.duration ?? 2500 : 2500;
-    timer = setTimeout(() => {
-      visible.value = false;
-      timer = null;
-    }, duration);
+    // P15-1010 修复：duration ≤ 0 语义为"常驻不自动消失"（致命提示场景，
+    // 如 App.vue 初始化失败传 duration:0）。原实现对 0 照常 setTimeout(…, 0)，
+    // 致命错误在下一 tick 立即隐藏，用户完全无感知。
+    // 正值维持默认自动关闭行为；常驻提示由 close() 或后续新 Toast 覆盖收回。
+    if (duration > 0) {
+      timer = setTimeout(() => {
+        visible.value = false;
+        timer = null;
+      }, duration);
+    }
   }
 
   function close() {

@@ -8,8 +8,8 @@
  * combat state 通过 wrapAsBossInstance 包装回组合式 BossInstance（保持 base 同引用）。
  */
 import type { BossInstance, BossTemplate, BossRuntimeState, BossEnemyInstance } from './types';
-import type { EnemyInstance, EnemyDrop } from '@/modules/enemy/types';
-import { generateEnemyStats, BOSS_DROP_TABLE } from '@/modules/enemy/service';
+import type { EnemyInstance, EnemyDrop } from '@/modules/enemy';
+import { generateEnemyStats, BOSS_DROP_TABLE } from '@/modules/enemy';
 import { generateId } from '@/utils/db-helpers';
 import { defaultRng, type Rng } from '@/utils/rng';
 
@@ -59,6 +59,9 @@ export function createBossInstance(template: BossTemplate, level: number, rng: R
     magicDefense: derived.magicDefense,
     damage: derived.damage,
     drops,
+    // P20-014：Boss 本体是遭遇的内容本体，来源固定为 native
+    // （其机制召唤物另标 summon / split，见 useBossMechanics.spawnMinions）
+    origin: 'native',
   };
 
   // 组合式 runtime：初始为空对象，由 engine 执行器在战斗中注入
@@ -68,9 +71,10 @@ export function createBossInstance(template: BossTemplate, level: number, rng: R
     base,
     isBoss: true,
     // P9-031 修复：深拷贝 phases 及 mechanics，防止 engine 修改 lastTriggerTurn 污染模板
+    // P15-022 修复：mechanics 缺失/非数组时补空数组容错，避免旧数据/手改数据 phase.mechanics.map 抛错
     phases: template.phases?.map(phase => ({
       ...phase,
-      mechanics: phase.mechanics.map(m => ({ ...m })),
+      mechanics: (Array.isArray(phase.mechanics) ? phase.mechanics : []).map(m => ({ ...m })),
     })) ?? [],
     intro: template.intro,
     runtime,

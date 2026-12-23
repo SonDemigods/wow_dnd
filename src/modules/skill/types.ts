@@ -6,8 +6,8 @@
  */
 
 // P3-164：从独立文件导入 EffectType，消除 skill ↔ combat 模块间类型循环依赖
-import type { EffectType } from '@/modules/combat/effects/effect-type';
-import type { ResourceType } from '@/modules/combat/resources/types';
+import type { EffectType } from '@/modules/combat';
+import type { ResourceType } from '@/modules/combat';
 
 /**
  * 主属性键类型
@@ -104,6 +104,21 @@ export interface SkillBuffEffect {
 }
 
 /**
+ * 技能驱散配置（P17-006）
+ *
+ * 施放技能时对目标效果容器执行驱散，与宠物技能的 `PetSkill.dispel` 同口径：
+ * - `kind: 'debuff'` — 净化目标的负面效果（牧师"驱散"语义）
+ * - `kind: 'buff'`   — 驱散目标的增益效果（进攻型驱散）
+ *
+ * @property {'buff' | 'debuff'} kind - 驱散的效果类别
+ * @property {number} count - 最多驱散的个数
+ */
+export interface SkillDispel {
+  kind: 'buff' | 'debuff';
+  count: number;
+}
+
+/**
  * 技能数据接口
  *
  * 完整的技能运行时对象，包含静态配置属性和动态运行时状态。
@@ -123,10 +138,12 @@ export interface SkillBuffEffect {
  * @property {SkillType} type - 技能类型（决定伤害计算公式和 UI 展示）
  * @property {SkillEffect} effect - 技能直接效果（伤害/恢复）
  * @property {number} unlockLevel - 解锁所需等级（角色等级 >= 此值才可使用）
- * @property {number} [cooldown] - 冷却回合数（0 = 无冷却，每回合结束时 tickCooldowns 减 1）
+ * @property {number} [cooldown] - 冷却回合数（0 = 无冷却；N = 施法后完整封锁 N 个自身回合，
+ *   运行时冷却表内部存储 N+1，玩家/敌人自身回合边界各 tick 减 1，归零解冻）
  * @property {'player'|'enemy'|'both'} [usableBy] - 可用角色类型限制（默认仅玩家）
  * @property {'single'|'all_enemies'|'self'|'ally'} [targetType] - 目标选择策略
  * @property {SkillBuffEffect[]} [buffs] - Buff/Debuff 效果列表（仅 buff/debuff 类型技能有意义）
+ * @property {SkillDispel} [dispel] - 驱散配置（P17-006：施放时净化目标的增益/减益效果）
  * @property {string} [resourceType] - 资源系统类型（BIZ-11：'rage'/'energy'/'combo_point' 等，扩展 mpCost 之外的消耗）
  * @property {number} [resourceCost] - 资源消耗量（与 resourceType 配合使用）
  * @property {boolean} [requiresActivePet] - P3-156：是否需要激活宠物才能施放（如 hunter_kill_command）
@@ -151,6 +168,7 @@ export interface Skill {
   usableBy?: 'player' | 'enemy' | 'both';
   targetType?: 'single' | 'all_enemies' | 'self' | 'ally';
   buffs?: SkillBuffEffect[];
+  dispel?: SkillDispel;
   resourceType?: string;
   resourceCost?: number;
   requiresActivePet?: boolean;
@@ -158,6 +176,8 @@ export interface Skill {
   scalingResource?: ResourceType;
   scalingMultiplier?: number;
   generatesResource?: { type: ResourceType; amount: number };
+  /** P17-010：技能等级（1~SKILL_RANK_RULES.maxRank）。模板/敌方技能无此字段视为 1 */
+  rank?: number;
 }
 
 // ============================================================================
@@ -223,6 +243,7 @@ export interface SkillUseResult {
  * @see equipSkill 装备技能到指定槽位
  * @see unequipSkill 卸下指定技能（按 ID 查找槽位）
  * @see swapSkills 交换两个槽位的技能
+ * @see replaceSkillAtSlot 原子替换指定槽位（先校验后写入，P18-010）
  */
 export interface SkillBar {
   slots: [string | null, string | null, string | null, string | null];
@@ -259,7 +280,77 @@ export interface SkillsData {
   skillBar: SkillBar;
   currentClass: string | null;
   updatedAt: number;
+  /** P17-010：技能等级表（skillId → rank，缺省视为 1，旧存档无此字段自动兼容） */
+  skillRanks?: Record<string, number>;
 }
+
+// ============================================================================
+// 技能等级规则（P17-010 技能升级线）
+// ============================================================================
+
+/**
+ * 技能等级规则常量（对齐 TALENT_POINT_RULES 的"点数=等级派生、消耗=分配"模型）
+ *
+ * - 技能点来源：角色每升 1 级获得 `pointsPerLevel` 点（总数 = 等级 × 每级点数）
+ * - 升级消耗：每技能提升 1 级消耗 `upgradeCost` 点，等级上限 `maxRank`
+ * - 效果缩放：技能等级每高 1 级，伤害/恢复/增益数值 × (1 + scalingPerRank)
+ */
+export const SKILL_RANK_RULES = {
+  /** 技能等级上限 */
+  maxRank: 5,
+  /** 每技能等级的效果缩放增量（rank 1 = 1.0，rank 5 = 1.4） */
+  scalingPerRank: 0.1,
+  /** 每次升级消耗的技能点 */
+  upgradeCost: 1,
+  /** 每角色等级提供的技能点 */
+  pointsPerLevel: 1,
+} as const;
+
+/**
+ * 技能等级效果倍率（P17-010）
+ * @param rank - 技能等级（非法值按 1 处理）
+ * @returns 效果倍率（rank 1 = 1.0）
+ */
+export function skillRankMultiplier(rank: number): number {
+  const normalized = Number.isFinite(rank) ? Math.min(SKILL_RANK_RULES.maxRank, Math.max(1, Math.floor(rank))) : 1;
+  return 1 + (normalized - 1) * SKILL_RANK_RULES.scalingPerRank;
+}
+
+/**
+ * 角色等级对应的技能点总数（P17-010）
+ * @param level - 角色等级
+ * @returns 可分配技能点总数（与已消耗点数之差为剩余点数）
+ */
+export function calculateTotalSkillPoints(level: number): number {
+  return Math.max(0, Math.floor(level)) * SKILL_RANK_RULES.pointsPerLevel;
+}
+
+/**
+ * 已消耗技能点（P17-010）：每个技能已投入 (rank - 1) × upgradeCost 点
+ * @param skills - 已学技能列表（读取各自 rank 字段，缺省视为 1）
+ * @returns 已消耗技能点总数
+ */
+export function calculateSpentSkillPoints(skills: Array<{ rank?: number }>): number {
+  return skills.reduce((sum, s) => {
+    const raw = s.rank;
+    const rank = typeof raw === 'number' && Number.isFinite(raw)
+      ? Math.min(SKILL_RANK_RULES.maxRank, Math.max(1, Math.floor(raw)))
+      : 1;
+    return sum + (rank - 1) * SKILL_RANK_RULES.upgradeCost;
+  }, 0);
+}
+
+/**
+ * 技能专属资源可用性判定回调（P15-411）
+ *
+ * `canCastSkill` 的 `resourceCost` / `scalingResource` 校验依赖调用方提供资源现状，
+ * 由战斗侧在施放前注入（见 `setSkillResourceChecker`）。
+ *
+ * @param resourceType - 资源类型（如 `rage`、`energy`）
+ * @param cost - 需要的资源数量
+ * @returns 资源是否充足
+ */
+export type SkillResourceChecker = (resourceType: string, cost: number) => boolean;
 
 /**
  * 技能模板存储接口
@@ -308,6 +399,7 @@ export interface SkillTemplateStorage {
   usableBy?: 'player' | 'enemy' | 'both';
   cooldown?: number;
   buffs?: SkillBuffEffect[];
+  dispel?: SkillDispel;
   resourceType?: string;
   resourceCost?: number;
   requiresActivePet?: boolean;

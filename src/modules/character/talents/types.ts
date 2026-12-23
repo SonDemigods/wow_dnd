@@ -6,8 +6,10 @@
  */
 import type { ClassType } from '../../character/types';
 import type { Stats } from '../../character/types';
-import type { ResourceType } from '@/modules/combat/resources/types';
-import type { PetType } from '@/modules/combat/pets/types';
+import type { ResourceType } from '@/modules/combat';
+import type { PetType } from '@/modules/combat';
+import type { DamageType } from '@/modules/combat';
+import type { EffectType } from '@/modules/combat';
 
 // ============================================================================
 // 天赋效果类型
@@ -26,28 +28,41 @@ export type ResourceStatKey = `${ResourceType}_max`;
  * 天赋效果类型枚举
  *
  * - `stat_bonus`：属性加成（力量/敏捷/智力等基础属性，stat 限定为 keyof Stats）
- * - `damage_multiplier`：伤害倍率（物理/魔法伤害百分比提升）
+ * - `damage_multiplier`：伤害倍率（可选 damageType 限定物理/魔法，缺省为全类型，T1-1 细分）
  * - `damage_reduction`：伤害减免（受到伤害百分比降低）
- * - `crit_bonus`：暴击加成（暴击率/暴击伤害提升）
+ * - `stat_modifier`：战斗属性修正（暴击率/暴击伤害等，与被动 stat_modifier 同口径，T1-2 新增）
  * - `resource_bonus`：资源加成（怒气/能量上限提升等，stat 限定为 ResourceStatKey）
  * - `skill_enhance`：技能增强（特定技能效果提升）
  * - `healing_multiplier`：治疗倍率（治疗效果百分比提升，P2-75 新增，替代 special 的"治疗效果提升"语义）
  * - `unlock_pet`：解锁宠物（P3-156 新增，学习该天赋后解锁指定宠物，由天赋系统在加点时调用 petStore.unlockPet）
- * - `special`：特殊效果（需自定义处理逻辑，目前无消费方，仅为兼容保留）
+ * - `cooldown_reduction`：技能冷却缩减（T1-3 新增）
+ * - `resource_cost_reduction`：资源消耗减免（T1-3 新增，覆盖 MP/怒气/能量等）
+ * - `proc`：触发效果（T1-3 新增，命中/暴击/受击时按概率施加 combat/effects 效果）
+ * - `active_unlock`：解锁主动技能（T1-3 新增，技能进入可用列表）
  *
  * P9-083 修复：移除 `hp_multiplier` 天赋效果类型——该类型在 validate.ts 中已被禁用，
  * 实际天赋配置已全部转为 stat_bonus(con)，属于死代码。
+ * T0-2 清理：移除 `special` 天赋效果类型——配置 0 处使用且聚合后无任何消费方（死代码）。
+ *
+ * P19-032：改为运行时单源常量 `TALENT_EFFECT_TYPES` 派生类型（后台 JSON 校验按它做
+ * 枚举门禁），新增 / 删除类型时编译期类型与运行时清单自动一致，不再有第二份清单。
  */
-export type TalentEffectType =
-  | 'stat_bonus'
-  | 'damage_multiplier'
-  | 'damage_reduction'
-  | 'crit_bonus'
-  | 'resource_bonus'
-  | 'skill_enhance'
-  | 'healing_multiplier'
-  | 'unlock_pet'
-  | 'special';
+export const TALENT_EFFECT_TYPES = [
+  'stat_bonus',
+  'damage_multiplier',
+  'damage_reduction',
+  'stat_modifier',
+  'resource_bonus',
+  'skill_enhance',
+  'healing_multiplier',
+  'unlock_pet',
+  'cooldown_reduction',
+  'resource_cost_reduction',
+  'proc',
+  'active_unlock',
+] as const;
+
+export type TalentEffectType = typeof TALENT_EFFECT_TYPES[number];
 
 /**
  * 基础属性加成效果（stat_bonus）
@@ -89,19 +104,6 @@ export interface SkillEnhanceEffect {
 }
 
 /**
- * 特殊效果（special）
- *
- * 需自定义处理逻辑，目前无消费方，仅为兼容保留。
- */
-export interface SpecialEffect {
-  type: 'special';
-  /** 每级天赋提供的数值，含义视 description 而定 */
-  valuePerRank: number;
-  /** 效果描述（可选，缺省时 service 使用 '特殊效果' 兜底） */
-  description?: string;
-}
-
-/**
  * 解锁宠物效果（unlock_pet，P3-156 新增）
  *
  * 学习该天赋后解锁指定宠物。此效果为"一次性解锁"语义，不参与数值累加，
@@ -118,14 +120,109 @@ export interface UnlockPetEffect {
 }
 
 /**
+ * 冷却缩减效果（cooldown_reduction，T1-3 新增）
+ *
+ * 全技能冷却缩减，消费方按聚合值折减冷却回合数（至少保留 1 回合）。
+ */
+export interface CooldownReductionEffect {
+  type: 'cooldown_reduction';
+  /** 每级缩减比例（0~1 小数，如 0.05 = 每级 -5% 冷却） */
+  valuePerRank: number;
+  /** 效果描述（可选，仅用于配置文档化） */
+  description?: string;
+}
+
+/**
+ * 资源消耗减免效果（resource_cost_reduction，T1-3 新增）
+ *
+ * 覆盖 MP 与专属资源（怒气/能量/集中值等），消费方按聚合值折减消耗。
+ */
+export interface ResourceCostReductionEffect {
+  type: 'resource_cost_reduction';
+  /** 每级减免比例（0~1 小数，如 0.05 = 每级 -5% 消耗） */
+  valuePerRank: number;
+  /** 效果描述（可选，仅用于配置文档化） */
+  description?: string;
+}
+
+/**
+ * 触发效果（proc，T1-3 新增）
+ *
+ * 命中/暴击/受击时按 chance 概率对 target 施加一个 combat/effects 效果。
+ * 触发参数不随天赋等级线性叠加，配置应将 maxRank 设为 1（聚合按一次性收集）。
+ */
+export interface ProcEffect {
+  type: 'proc';
+  /** 触发时机：命中 / 暴击 / 受击 */
+  trigger: 'on_hit' | 'on_crit' | 'on_damaged';
+  /** 触发概率（0~1 小数，如 0.15 = 15%） */
+  chance: number;
+  /** 施加的效果类型（combat/effects 的 EffectType，如 'stun' / 'burn'） */
+  effectType: EffectType;
+  /** 效果数值（语义随 effectType，如 burn 每回合伤害） */
+  value: number;
+  /** 持续回合数 */
+  turns: number;
+  /** 施加目标：敌人或自身 */
+  target: 'enemy' | 'self';
+}
+
+/**
+ * 解锁主动技能效果（active_unlock，T1-3 新增）
+ *
+ * 学习该天赋后，指定技能进入玩家可用技能列表（一次性解锁语义，不参与数值累加）。
+ */
+export interface ActiveUnlockEffect {
+  type: 'active_unlock';
+  /** 要解锁的技能 ID（config_skills 中的技能） */
+  skillId: string;
+}
+
+/**
+ * 伤害倍率效果（damage_multiplier，T1-1 按伤害类型细分）
+ *
+ * damageType 缺省时对全部伤害类型生效（兼容旧配置，"全类型池"）；
+ * 指定 physical/magical 时仅对该类型伤害生效（"分型池"）。
+ * 战斗结算时取 全类型池 + 该伤害类型的分型池。
+ */
+export interface DamageMultiplierEffect {
+  type: 'damage_multiplier';
+  /** 受影响的伤害类型，缺省为全类型 */
+  damageType?: DamageType;
+  /** 每级天赋提供的数值（百分比小数，如 0.05 = 5%） */
+  valuePerRank: number;
+  /** 效果描述（可选，仅用于配置文档化） */
+  description?: string;
+}
+
+/**
+ * 战斗属性修正效果（stat_modifier，T1-2 新增）
+ *
+ * 与被动技能的 stat_modifier 同名同构（StatModifierEntry），聚合后并入
+ * 伤害管线与暴击判定（rollPlayerCrit）的 statModifiers 通道。
+ * 值语义与被动一致：crit_chance / crit_damage_multiplier 均为 0~1 小数
+ * （如 0.02 = 每级 +2% 暴击率）。
+ */
+export interface StatModifierEffect {
+  type: 'stat_modifier';
+  /** 修正属性键（当前支持暴击相关，与 critCalc/pipeline 消费口径一致） */
+  stat: 'crit_chance' | 'crit_damage_multiplier';
+  /** 每级天赋提供的值（0~1 小数语义） */
+  valuePerRank: number;
+  /** 效果描述（可选，仅用于配置文档化） */
+  description?: string;
+}
+
+/**
  * 无 stat 字段的数值累加效果
  *
- * 涵盖 damage_multiplier / damage_reduction / crit_bonus / healing_multiplier，
- * 这些类型仅需 valuePerRank 字段进行累加。
+ * 涵盖 damage_reduction / healing_multiplier，这些类型仅需 valuePerRank 字段进行累加。
  */
 export interface SimpleMultiplierEffect {
   // P9-083 修复：移除 'hp_multiplier'（死代码，validate.ts 已禁用，配置已转为 stat_bonus）
-  type: 'damage_multiplier' | 'damage_reduction' | 'crit_bonus' | 'healing_multiplier';
+  // T0-2 清理：移除 'special'（死代码）；T1-2：'crit_bonus' 退役，由 stat_modifier 承载暴击语义
+  // T1-1：'damage_multiplier' 拆出为 DamageMultiplierEffect（支持 damageType 细分）
+  type: 'damage_reduction' | 'healing_multiplier';
   /** 每级天赋提供的数值（百分比小数，如 0.05 = 5%） */
   valuePerRank: number;
   /** 效果描述（可选，仅用于配置文档化） */
@@ -142,10 +239,15 @@ export interface SimpleMultiplierEffect {
  */
 export type TalentEffect =
   | StatBonusEffect
+  | DamageMultiplierEffect
+  | StatModifierEffect
   | ResourceBonusEffect
   | SkillEnhanceEffect
-  | SpecialEffect
   | UnlockPetEffect
+  | CooldownReductionEffect
+  | ResourceCostReductionEffect
+  | ProcEffect
+  | ActiveUnlockEffect
   | SimpleMultiplierEffect;
 
 // ============================================================================
@@ -237,6 +339,14 @@ export interface TalentState {
  *
  * 角色每升 X 级获得 1 点天赋点数。
  *
+ * 解锁规则口径（两套并用，T2-3 文档化）：
+ * 1. **层级解锁（全树累计）**：tier N 需全树累计投入 rowUnlockRequirements[N-1] 点；
+ * 2. **前置链（requires）**：同列上一行节点已学（行 4-5 允许跨列依赖 1 个上一行节点）。
+ *
+ * 点数预算：10 级起每级 2 点，20 级满级 22 点；单列点满需 11 点
+ * （行 1-5 各 maxRank 2 + 行 6 终极 maxRank 1），T6 层需全树累计 15 点——
+ * 即单列点满后仍需涉足第二列 4 点才能点终极天赋，引导"主列深耕 + 副列点缀"的构筑分布。
+ *
  * P3-156 扩展：新增 tier4/5/6 解锁阈值，用于猎人"野兽掌握"天赋树的宠物解锁节点。
  * 阈值递增设计：T1-T3 满级（9 点）解锁 T4，之后每投入 1 点解锁下一层，
  * 确保玩家在 level 18（9 点天赋）解锁猎豹，level 20 解锁野猪，level 22 解锁魔暴龙。
@@ -253,6 +363,28 @@ export const TALENT_POINT_RULES = {
 } as const;
 
 /**
+ * 职业推荐加点列（T3-2）
+ *
+ * 每职业推荐"主列 + 副列"两列点满（单列 11 点 × 2 = 22 点，恰好满级点数预算），
+ * 供 applyRecommendedBuild 一键应用。值为列号（1/2/3，对应各树 col 字段）。
+ */
+export const RECOMMENDED_COLUMNS: Record<ClassType, readonly [number, number]> = {
+  warrior: [1, 2],       // 武器 + 狂怒
+  paladin: [1, 3],       // 神圣 + 惩戒
+  hunter: [2, 1],        // 射击 + 野兽掌握
+  rogue: [1, 3],         // 刺杀 + 敏锐
+  priest: [1, 2],        // 神圣 + 暗影
+  shaman: [1, 2],        // 元素 + 增强
+  mage: [2, 1],          // 火焰 + 奥术
+  warlock: [1, 3],       // 痛苦 + 毁灭
+  monk: [1, 2],          // 酒仙 + 风行
+  druid: [1, 2],         // 平衡 + 野性
+  death_knight: [1, 2],  // 鲜血 + 冰霜
+  demon_hunter: [1, 2],  // 复仇 + 浩劫
+  evoker: [1, 3],        // 湮灭 + 增辉
+};
+
+/**
  * 计算角色在指定等级时应拥有的总天赋点数
  *
  * 10 级起每级 2 点，20 级满级共 22 点。
@@ -263,3 +395,12 @@ export function calculateTotalTalentPoints(level: number): number {
   if (level < TALENT_POINT_RULES.pointsStartLevel) return 0;
   return (level - TALENT_POINT_RULES.pointsStartLevel + 1) * TALENT_POINT_RULES.pointsPerLevelFrom;
 }
+
+/**
+ * 天赋 ID 迁移映射（T4-1：配置版本化迁移）
+ *
+ * key 为历史天赋 ID，value 为当前 ID。存档恢复时自动将旧 ID 等级迁移到新 ID；
+ * 已删除且不在映射表中的天赋会被过滤（点数自动退还到可用点数）。
+ * 天赋改名/重构时在此登记映射，替代静默回收，避免玩家点数凭空消失。
+ */
+export const TALENT_ID_MIGRATIONS: Readonly<Record<string, string>> = {};

@@ -11,15 +11,18 @@
     "test:coverage": "vitest run --coverage",
     "test:ui": "vitest --ui --coverage",
     "bench": "vitest run --config vitest.bench.config.ts",
+    "net-relay": "node scripts/net-relay/server.mjs",
     "lint": "eslint src test --ext .ts,.vue",
     "lint:fix": "eslint src test --ext .ts,.vue --fix"
   },
   "dependencies": {
     "@iconify/vue": "^5.0.1",
+    "@tresjs/core": "5.12.0",
     "@vueuse/motion": "^3.0.3",
     "animejs": "^4.4.1",
     "dexie": "^4.4.2",
     "pinia": "^2.1.7",
+    "three": "0.187.0",
     "tone": "^15.1.22",
     "vue": "^3.4.0",
     "vue-virtual-scroller": "^2.0.0-beta.8"
@@ -31,6 +34,7 @@
     "@types/animejs": "^3.1.13",
     "@types/dexie": "^1.3.32",
     "@types/jsdom": "^28.0.3",
+    "@types/three": "0.187.0",
     "@typescript-eslint/eslint-plugin": "^8.0.0",
     "@typescript-eslint/parser": "^8.0.0",
     "@vitejs/plugin-vue": "^6.0.0",

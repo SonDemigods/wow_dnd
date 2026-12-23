@@ -42,6 +42,14 @@ class UnifiedItemTemplateCacheService {
   private loadingPromise: Promise<Item[]> | null = null;
 
   /**
+   * 缓存代际号（P15-303 修复）
+   *
+   * invalidate 时递增，用于识别"发起于失效之前"的在途加载：
+   * 这类加载读的是失效前的旧数据，完成后不得回填缓存。
+   */
+  private generation = 0;
+
+  /**
    * 从 DB 加载并合并物品模板
    *
    * 采用 Promise 去重（in-flight dedup）策略：并发调用时复用同一个 loadingPromise，
@@ -63,8 +71,9 @@ class UnifiedItemTemplateCacheService {
       return this.loadingPromise;
     }
 
-    // 发起加载
-    this.loadingPromise = this.doLoad();
+    // 发起加载（记录发起时的代际，供 doLoad 回填前校验）
+    const generation = this.generation;
+    this.loadingPromise = this.doLoad(generation);
     return this.loadingPromise;
   }
 
@@ -73,20 +82,31 @@ class UnifiedItemTemplateCacheService {
    *
    * 并行查询普通物品与装备模板，通过 mergeItemTemplates 合并为统一 Map。
    * 无论成功或失败，finally 都会重置 loadingPromise 以允许后续重试。
+   *
+   * P15-303 修复：加载期间若发生 invalidate（代际已变），本次读取属于失效前的旧数据，
+   * 只返回给当次调用方，不回填缓存、不置 loaded，也不得清除 invalidate 后新发起的在途 Promise。
+   *
+   * @param generation - 本次加载发起时的缓存代际号
    */
-  private async doLoad(): Promise<Item[]> {
+  private async doLoad(generation: number): Promise<Item[]> {
     try {
       const [items, equipment] = await Promise.all([
         itemTemplateDbService.getAllItemTemplates(),
         itemTemplateDbService.getAllEquipmentTemplates()
       ]);
       const map = mergeItemTemplates(items, equipment);
+      const merged = Array.from(map.values());
+      if (generation !== this.generation) {
+        return merged;
+      }
       this.templateMap = map;
-      this.mergedTemplates = Array.from(map.values());
+      this.mergedTemplates = merged;
       this.loaded = true;
       return this.mergedTemplates;
     } finally {
-      this.loadingPromise = null;
+      if (generation === this.generation) {
+        this.loadingPromise = null;
+      }
     }
   }
 
@@ -134,11 +154,17 @@ class UnifiedItemTemplateCacheService {
    * 使缓存失效
    *
    * 当物品模板或装备模板发生变更时调用，下次查询将重新从 DB 加载并合并。
+   *
+   * P15-303 修复：同时递增代际号并丢弃在途 loadingPromise。
+   * 原实现只清缓存字段，写库前发起的加载完成后仍会把旧数据回填并置 loaded=true，
+   * 使刚写入的新模板被脏缓存长期覆盖。
    */
   invalidate(): void {
+    this.generation++;
     this.mergedTemplates = null;
     this.templateMap.clear();
     this.loaded = false;
+    this.loadingPromise = null;
   }
 }
 

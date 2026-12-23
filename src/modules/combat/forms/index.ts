@@ -17,7 +17,9 @@ export {
   DEFAULT_FORM,
   getFormByType,
   getAllForms,
-  getSwitchableForms
+  getSwitchableForms,
+  // P20-002：形态技能池防悬空校验（DEV 自动执行，亦可由单测直接断言）
+  validateDruidFormSkillRefs
 } from './druidForms';
 
 export {
@@ -34,7 +36,11 @@ export {
   switchForm,
   tickCooldown,
   getCurrentForm,
-  calculateFormStatDifference
+  calculateFormStatDifference,
+  // P20-002：switchTo / reset 共用的正负差值分流
+  splitFormStatDelta
 } from './service';
+
+export type { FormStatDeltaSplit } from './service';
 
 export { useFormStore } from './store';

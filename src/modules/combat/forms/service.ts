@@ -7,7 +7,7 @@
 import type { DruidForm, DruidFormType, FormStatModifiers, FormState } from './types';
 import { FORM_SWITCH_CONFIG } from './types';
 import { DEFAULT_FORM, getFormByType } from './druidForms';
-import type { Stats } from '@/modules/character/types';
+import type { Stats } from '@/modules/character';
 
 // ============================================================
 // 形态切换校验
@@ -208,6 +208,39 @@ export function getCurrentForm(state: FormState): DruidForm {
 // ============================================================
 // 属性差异计算（用于形态切换时增减属性）
 // ============================================================
+
+/**
+ * 形态属性差值的正负分流结果
+ *
+ * `positive` 传给 `applyBonus`，`negative` 传给 `removeBonus`（removeBonus 约定接收正值）。
+ */
+export interface FormStatDeltaSplit {
+  positive: Partial<Stats>;
+  negative: Partial<Stats>;
+}
+
+/**
+ * 把属性差值拆成「需新增」与「需移除」两组（P20-002 修复）
+ *
+ * 缺陷：原 `switchTo` 内联做了正负双向分流，而 `reset`（store.ts:216-220）只收集
+ * `delta > 0` 并整体交给 `removeBonus`，两处算式不对称。接线后战斗结束会同时出现
+ * 「熊形态的 str/con 未被移除」与「dex/int/wis 被二次扣除」的双向属性漂移。
+ * 收敛为单一纯函数后，`switchTo` 与 `reset` 共用同一分流口径，闭环可验证。
+ *
+ * @param statModifiers - 形态间属性差值（新形态 - 旧形态）
+ * @returns 正值集合与（取负后的）待移除集合
+ */
+export function splitFormStatDelta(statModifiers: Partial<Stats>): FormStatDeltaSplit {
+  const positive: Partial<Stats> = {};
+  const negative: Partial<Stats> = {};
+  for (const key of Object.keys(statModifiers) as Array<keyof Stats>) {
+    const delta = statModifiers[key] || 0;
+    if (delta > 0) positive[key] = delta;
+    else if (delta < 0) negative[key] = -delta;
+  }
+  return { positive, negative };
+}
+
 
 /**
  * 计算从旧形态切换到新形态时的属性差异

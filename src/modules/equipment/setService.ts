@@ -14,7 +14,7 @@
  *
  * @module equipment
  */
-import type { EquipmentState } from '../item/types';
+import type { EquipmentSlot, EquipmentState } from '@/modules/item';
 import type {
   ItemSet,
   SetPartSpec,
@@ -22,6 +22,7 @@ import type {
   SetBonusEffect,
   SetCategory
 } from './setTypes';
+import { errorReporter } from '@/utils/errorReport';
 
 // ============================================================================
 // 进度类型
@@ -32,7 +33,8 @@ import type {
  *
  * @property spec - 部件规格（来自 ItemSet.parts）
  * @property equipped - 该部件当前是否已穿戴且匹配（槽位有装备 + 子类型/ID 约束满足）
- * @property itemId - 实际穿戴的装备 ID（未穿戴为 null）
+ * @property itemId - **本套装该部件**实际穿戴的装备 ID；未穿戴或该槽位穿的不是本套装
+ *                    部件时为 null（P21-037：见 `isPartEquipped` 内的说明）
  */
 export interface SetPartStatus {
   spec: SetPartSpec;
@@ -74,6 +76,12 @@ export interface SetProgress {
  * 1. 该槽位必须有装备
  * 2. 若 spec.subtype 指定，装备子类型必须一致
  * 3. 若 spec.itemId 指定，装备 ID 必须一致
+ *
+ * P21-037：`itemId` 只在**匹配**时回传。原实现只要槽位有装备就回传 `equipped.item.id`
+ * （哪怕 subtype/itemId 都不满足），于是「本套装的 helm 部件」会带上同槽位那件
+ * **别家套装**装备的 id；`item/descriptors.describeSetProgress` 正是拿这个 id 去解析
+ * 装备名，接入面板后玩家会在本套装的部件行上看到不属于本套装的装备名，
+ * 误以为「就差这件没集齐」。不匹配一律回 null，部件行据此只展示槽位名。
  */
 function isPartEquipped(spec: SetPartSpec, equipment: EquipmentState): { equipped: boolean; itemId: string | null } {
   const equipped = equipment[spec.slot];
@@ -82,10 +90,10 @@ function isPartEquipped(spec: SetPartSpec, equipment: EquipmentState): { equippe
   }
   const subtypeMatch = !spec.subtype || equipped.item.subtype === spec.subtype;
   const itemIdMatch = !spec.itemId || equipped.item.id === spec.itemId;
-  return {
-    equipped: subtypeMatch && itemIdMatch,
-    itemId: equipped.item.id
-  };
+  if (!subtypeMatch || !itemIdMatch) {
+    return { equipped: false, itemId: null };
+  }
+  return { equipped: true, itemId: equipped.item.id };
 }
 
 /**
@@ -101,7 +109,14 @@ export function getSetProgress(set: ItemSet, equipment: EquipmentState): SetProg
     return { spec, equipped, itemId };
   });
 
-  const equippedPieces = partsStatus.filter(p => p.equipped).length;
+  // P15-219 修复：件数按"槽位去重"统计。parts 若误配同一槽位两条（如重复声明 helm），
+  // 逐条匹配会把一件装备计成两件，导致 2 件套奖励在只穿一件时提前激活。
+  // 件数的物理上限是穿戴的装备件数，同一槽位最多贡献一件。
+  const equippedSlots = new Set<EquipmentSlot>();
+  for (const status of partsStatus) {
+    if (status.equipped) equippedSlots.add(status.spec.slot);
+  }
+  const equippedPieces = equippedSlots.size;
 
   // 按 requiredPieces 升序计算，确保 nextTier 取"最近一档"
   const sortedTiers = [...set.bonusTiers].sort(
@@ -192,4 +207,35 @@ export function getActiveTriggers(progress: SetProgress): string[] {
  */
 export function hasActiveBonus(progress: SetProgress): boolean {
   return progress.activeTiers.length > 0;
+}
+
+// ============================================================================
+// 无归属效果类型上报（P15-213）
+// ============================================================================
+
+/** 已上报过的"无归属方效果类型"（键为 `setId:kind`），保证同一配置缺陷只上报一次 */
+const reportedUnownedKinds = new Set<string>();
+
+/**
+ * 上报"无归属方"的套装奖励类型（P15-213 修复）
+ *
+ * `SetBonusEffect` 的 `percent_stat`（百分比属性）与 `resource`（每回合资源）两档
+ * 当前没有归属方实现：equipment 侧只把 `kind:'stat'` 计入 bonusStats，
+ * combat 侧只执行 `kind:'trigger'` 执行器。配置里一旦出现这两类，效果会静默失效。
+ *
+ * 本函数按 `setId + kind` 去重上报一次，使配置错误可观测；
+ * 不新建百分比/资源效果引擎（超出 P3 修复范围）。
+ *
+ * @param setId - 套装 ID
+ * @param kind - 未识别的效果类型（percent_stat / resource）
+ */
+export function reportUnownedSetBonusKind(setId: string, kind: 'percent_stat' | 'resource'): void {
+  const key = `${setId}:${kind}`;
+  if (reportedUnownedKinds.has(key)) return;
+  reportedUnownedKinds.add(key);
+  errorReporter.report(
+    new Error(`套装 ${setId} 配置了 ${kind} 类型奖励，当前无归属方实现，该奖励不会生效`),
+    'manual',
+    { context: '套装奖励类型无归属方（已忽略并上报）', setId, effectKind: kind },
+  );
 }

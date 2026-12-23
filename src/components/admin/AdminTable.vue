@@ -61,10 +61,14 @@
           <template v-for="(row, index) in data" :key="getRowKey(row, index)">
             <tr :class="{ 'row-selected': isRowSelected(row) }">
               <!-- 批量选择 checkbox -->
+              <!-- P15-1041 修复：无主键的行不参与选择（禁用复选框）。
+                   此前用 row-${index} 回退键入选，翻页/排序后同一 index
+                   指向另一条记录，选择集漂移且 row-N 可能被误当 id 批量删除 -->
               <td v-if="selectable" class="checkbox-col">
                 <input
                   type="checkbox"
                   :checked="isRowSelected(row)"
+                  :disabled="getRowSelectKey(row) === null"
                   @change="toggleSelectRow(row)"
                 />
               </td>
@@ -83,19 +87,9 @@
                 </div>
               </td>
             </tr>
-            <!-- 行详情展开 -->
-            <tr v-if="expandedRows.has(getRowKey(row, index))" class="row-detail">
-              <td :colspan="visibleColumns.length + (selectable ? 2 : 1)">
-                <slot name="row-detail" :row="row">
-                  <div class="detail-grid">
-                    <div v-for="col in columns" :key="col.key" class="detail-item">
-                      <span class="detail-label">{{ col.label }}:</span>
-                      <span class="detail-value">{{ formatDetailValue(row[col.key]) }}</span>
-                    </div>
-                  </div>
-                </slot>
-              </td>
-            </tr>
+            <!-- P15-1052 修复：删除"行详情展开"行。展开状态只能由已暴露但
+                 全仓库零调用的 toggleRowDetail 写入（无按钮、无点击入口），
+                 该 tr 与其 #row-detail 插槽在生产渲染中永不出现，属死代码 -->
           </template>
         </tbody>
       </table>
@@ -127,10 +121,10 @@
 /**
  * 通用数据表格组件
  *
- * 提供搜索、排序、分页、批量选择、行详情展开的通用表格，
+ * 提供搜索、排序、分页、批量选择的通用表格，
  * 通过插槽支持自定义单元格渲染。
  */
-import { ref, computed } from 'vue';
+import { ref, computed, watch, onUnmounted } from 'vue';
 
 /** 单元格值类型 */
 export type CellValue = string | number | boolean | null | unknown[];
@@ -204,43 +198,82 @@ const visibleColumns = computed(() => {
 
 const selectedIds = ref<Set<string>>(new Set());
 
-/** 获取行的唯一 key */
+/**
+ * 获取行的唯一 key
+ *
+ * P14-924 修复：无 id/characterId/__pk 的行回退为 `row-${index}`，
+ * key 的来源必须包含行索引以保证唯一；所有调用方一律传入真实行索引，
+ * 禁止再传固定 0（否则多行 key 全部坍缩为 row-0，选择与行渲染互相错行）。
+ */
 function getRowKey(row: T, index: number): string {
   return (row.id ?? row.characterId ?? row.__pk ?? `row-${index}`) as string;
 }
 
-/** 全选状态 */
-const isAllSelected = computed(() => {
-  if (props.data.length === 0) return false;
-  return props.data.every(row => selectedIds.value.has(getRowKey(row, 0)));
-});
-
-/** 半选状态（部分选中） */
-const isIndeterminate = computed(() => {
-  if (props.data.length === 0) return false;
-  const selectedCount = props.data.filter(row => selectedIds.value.has(getRowKey(row, 0))).length;
-  return selectedCount > 0 && selectedCount < props.data.length;
-});
-
-/** 判断行是否选中 */
-function isRowSelected(row: T): boolean {
-  return selectedIds.value.has(getRowKey(row, 0));
+/**
+ * P15-1041 修复：仅返回行的真实主键（id/characterId/__pk），无主键行返回 null。
+ * 选择集只存真实主键；getRowKey 的 `row-${index}` 回退键仅供 v-for :key 的稳定标识使用
+ * （P15-1052 删除行详情展开后已无其他消费方），不作为选择标识
+ * （否则翻页/排序后 index 漂移，选择集会指向另一条记录）。
+ */
+function getRowSelectKey(row: T): string | null {
+  const key = row.id ?? row.characterId ?? row.__pk;
+  return key === undefined || key === null ? null : String(key);
 }
 
-/** 切换全选 */
+/** 当前页所有可选择行的主键集合（无主键行被排除，P15-1041） */
+const selectableKeys = computed(() => {
+  const keys: string[] = [];
+  for (const row of props.data) {
+    const key = getRowSelectKey(row);
+    if (key !== null) {
+      keys.push(key);
+    }
+  }
+  return keys;
+});
+
+/** 全选状态（仅统计有主键的行，P15-1041） */
+const isAllSelected = computed(() => {
+  const keys = selectableKeys.value;
+  if (keys.length === 0) return false;
+  return keys.every((key) => selectedIds.value.has(key));
+});
+
+/** 半选状态（部分选中；同样仅统计有主键的行，P15-1041） */
+const isIndeterminate = computed(() => {
+  const keys = selectableKeys.value;
+  const selectedCount = keys.filter((key) => selectedIds.value.has(key)).length;
+  return selectedCount > 0 && selectedCount < keys.length;
+});
+
+/** 判断行是否选中（无主键行恒为未选中） */
+function isRowSelected(row: T): boolean {
+  const key = getRowSelectKey(row);
+  return key !== null && selectedIds.value.has(key);
+}
+
+/** 切换全选（仅作用于有主键的行） */
 function toggleSelectAll(e: Event): void {
   const target = e.target as HTMLInputElement;
   if (target.checked) {
-    props.data.forEach(row => selectedIds.value.add(getRowKey(row, 0)));
+    selectableKeys.value.forEach((key) => selectedIds.value.add(key));
   } else {
-    props.data.forEach(row => selectedIds.value.delete(getRowKey(row, 0)));
+    selectableKeys.value.forEach((key) => selectedIds.value.delete(key));
   }
   emitSelectionChange();
+  // P15-1041 修复：无可选行（全部无主键）时选中集保持为空，但原生点击已把
+  // 表头 checkbox 的 checked 置为 true；由于选中集未发生变化，Vue 不会重新
+  // patch :checked，导致表头呈现"已勾选却什么都没选"的假勾选态，与"无主键行
+  // 不参与选择"语义相悖。这里把 DOM 的 checked 强制回落到计算属性 isAllSelected。
+  target.checked = isAllSelected.value;
 }
 
-/** 切换单行选择 */
+/** 切换单行选择（无主键行无可选键，直接忽略，P15-1041） */
 function toggleSelectRow(row: T): void {
-  const key = getRowKey(row, 0);
+  const key = getRowSelectKey(row);
+  if (key === null) {
+    return;
+  }
   if (selectedIds.value.has(key)) {
     selectedIds.value.delete(key);
   } else {
@@ -259,9 +292,21 @@ function emitSelectionChange(): void {
   emit('selection-change', [...selectedIds.value]);
 }
 
-// ==================== 行详情展开 ====================
+/**
+ * P15-1041 修复：数据源变化统一收口清空选择集。
+ * 翻页 / 排序 / 搜索 / 改每页条数在 store 侧都会整体替换 data 数组
+ * （loadTableData 赋新引用），此处监听 data 引用变化即覆盖全部场景，
+ * 避免上一页的选中主键在新数据集中"隐形残留"，导致批量误操作未勾选项。
+ */
+watch(() => props.data, () => {
+  if (selectedIds.value.size > 0) {
+    clearSelection();
+  }
+});
 
-const expandedRows = ref<Set<string>>(new Set());
+// P15-1052 修复：删除 expandedRows（行详情展开状态）——
+// 原展开状态仅由 defineExpose 的 toggleRowDetail 写入，而该方法全仓库零调用，
+// 模板中也无任何展开入口，状态与依赖它的行详情行一起构成死代码
 
 // ==================== 分页 ====================
 
@@ -281,6 +326,14 @@ function onSearchInput(): void {
   }, 300);
 }
 
+// P14-925 修复：卸载时清除防抖定时器
+onUnmounted(() => {
+  if (searchTimer) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+});
+
 function onPageSizeChange(e: Event): void {
   const target = e.target as HTMLSelectElement;
   emit('page-size-change', Number(target.value));
@@ -297,25 +350,16 @@ function formatCellValue(value: unknown, col: TableColumn<T>, row: T): string {
   return String(value);
 }
 
-/** 行详情的值格式化（JSON 美化） */
-function formatDetailValue(value: unknown): string {
-  if (value === null || value === undefined) return '-';
-  if (typeof value === 'boolean') return value ? '是' : '否';
-  if (typeof value === 'object') return JSON.stringify(value, null, 2);
-  return String(value);
-}
+/**
+ * P15-1052 修复：删除 formatDetailValue（行详情 JSON 美化）——仅被已删除的
+ * 行详情行使用，无其他调用方
+ */
 
 // 暴露方法供父组件调用
+// P15-1052 修复：删除 toggleRowDetail —— 全仓库（含 test）零调用方，
+// 且组件内没有任何触发展开的交互入口，删除后行详情死代码一并清除
 defineExpose({
   clearSelection,
-  toggleRowDetail: (row: T) => {
-    const key = getRowKey(row, 0);
-    if (expandedRows.value.has(key)) {
-      expandedRows.value.delete(key);
-    } else {
-      expandedRows.value.add(key);
-    }
-  },
 });
 </script>
 
@@ -506,37 +550,10 @@ defineExpose({
     color: @text-secondary;
     padding: 40px;
   }
-
-  .row-detail td {
-    background: @secondary-bg;
-    padding: @spacing-3xl @spacing-4xl;
-  }
 }
 
-// ==================== 行详情 ====================
-.detail-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: @spacing-lg @spacing-4xl;
-}
-
-.detail-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.detail-label {
-  color: @text-secondary;
-  font-size: @font-sm;
-}
-
-.detail-value {
-  color: @text-primary;
-  font-size: @font-base;
-  word-break: break-all;
-  white-space: pre-wrap;
-}
+// P15-1052 修复：删除行详情相关样式（.row-detail / .detail-grid / .detail-item /
+// .detail-label / .detail-value）——其宿主标记随行详情展开一起移除
 
 // ==================== 分页栏 ====================
 .table-footer {

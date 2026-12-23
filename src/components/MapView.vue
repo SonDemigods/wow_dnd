@@ -109,6 +109,7 @@ import { useCharacterStore } from '@/modules/character';
 import { eventBus, GameEvents } from '@/modules/bus';
 import type { MapZone, ZoneStatus } from '@/modules/map';
 import ConfirmPopup from './common/ConfirmPopup.vue';
+import { useToast } from '@/composables/useToast';
 import worldBgImg from '@/images/worldBg.jpg';
 // P7-031 修复：魔法数字提取到 config/map.ts
 import { MAP_ASPECT_RATIO, MAP_ZOOM_STEP, MAP_ZOOM_MIN, MAP_ZOOM_MAX, PAN_BOUND_MARGIN } from '@/config/map';
@@ -312,10 +313,21 @@ function onConfirmEnter() {
   if (success) {
     showConfirm.value = false;
     emit('enter-zone');
+  } else {
+    // P14-912 修复：等级不足时关闭弹窗并提示
+    showConfirm.value = false;
+    useToast().show({ message: '等级不足，无法进入该区域', type: 'warning', duration: 2500 });
   }
 }
 
 onMounted(() => {
+  // P21-054：地图侧写库失败此前只进 errorReporter，玩家看到「已通关 / 已解锁」而重载后
+  // 静默回退，无从判断原因。择小方案（同 P15-1022 探索侧口径）：进地图页提示一次并清除
+  // 标记，避免同一失败在每次切回地图时重复提示。
+  if (mapStore.persistFailed) {
+    useToast().show({ message: '地图进度可能未完全保存，重试一次相关操作即可', type: 'warning', duration: 3000 });
+    mapStore.clearPersistError();
+  }
 
   if (mapContainerRef.value) {
     // 使用 ResizeObserver 监听容器尺寸变化，自动重新计算地图尺寸

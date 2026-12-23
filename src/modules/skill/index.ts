@@ -28,14 +28,27 @@ export type {
   SkillUseResult,
   SkillBar,
   SkillsData,
+  SkillResourceChecker,
   SkillTemplateStorage
+} from './types';
+
+// P17-010：技能等级规则与点数计算（对齐 TALENT_POINT_RULES 导出口径）
+export {
+  SKILL_RANK_RULES,
+  skillRankMultiplier,
+  calculateTotalSkillPoints,
+  calculateSpentSkillPoints
 } from './types';
 
 export { skillsDbService } from './db';
 
+// P15-411：资源判定注入入口（战斗侧在施放前注入、施放后清除）
+export { setSkillResourceChecker } from './composables/useSkillCasting';
+
 export {
   calculateSkillDamage,
   getSkillCoefficient,
+  getSkillCooldown,
   calculateBuffValue,
   canLearnSkill,
   validateSkillBarSlot,

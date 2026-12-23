@@ -1,5 +1,9 @@
 <template>
-  <div class="form-group">
+  <!-- P15-1052 修复：根节点用 @blur.capture 真实 emit blur。
+       blur 事件不冒泡，普通 @blur 只在自身失焦时触发，挂在根 div 上收不到子输入框失焦；
+       捕获阶段能收到任意后代（textarea / 键值对 input）的 blur，
+       两种编辑模式下的失焦都会冒泡式地转成组件 blur，使 AdminForm 单字段失焦校验生效 -->
+  <div class="form-group" @blur.capture="$emit('blur')">
     <div class="json-editor">
       <div class="json-toolbar">
         <span class="json-label">{{ field.label }}<span v-if="field.required" class="required-mark">*</span></span>
@@ -42,6 +46,9 @@
         <button type="button" class="btn-kv-add" @click="addJsonEntry">+ 添加属性</button>
       </div>
 
+      <!-- 嵌套值不支持键值对模式的提示 -->
+      <p v-if="kvNestedError" class="json-error">键值对模式仅支持数字/布尔/字符串等简单值，检测到对象或数组，请改用文本模式编辑</p>
+
       <!-- JSON 解析错误提示（文本/键值对模式通用） -->
       <p v-if="parseError || submitError" class="json-error">JSON 解析失败，请检查格式</p>
     </div>
@@ -69,6 +76,9 @@ const props = defineProps<{
   submitError?: boolean;
 }>();
 
+// P15-1052 修复：blur 原先只声明不 emit，AdminForm 的单字段失焦校验对 json 字段永不生效；
+// 现由根节点 @blur.capture 真实触发（见模板注释）。
+// 口径对齐 fields/MultiselectField.vue（P14-928 已删除其从不 emit 的 blur 声明）。
 const emit = defineEmits<{
   'update:modelValue': [value: string];
   blur: [];
@@ -78,8 +88,20 @@ const emit = defineEmits<{
 const jsonMode = ref(false);
 /** JSON 解析错误标记（切换模式时解析失败） */
 const parseError = ref(false);
+/** 键值对模式不支持嵌套值的标记（检测到对象/数组时置真并保持文本模式） */
+const kvNestedError = ref(false);
+
+/** 键值对支持的原始 JSON 值类型（P15-1033：类型保真，杜绝 [object Object]/数字变字符串） */
+type KvValueType = 'string' | 'number' | 'boolean' | 'null';
+/** 键值对条目：记录原始类型以便写回时还原 */
+interface KvEntry {
+  key: string;
+  value: string;
+  type: KvValueType;
+}
+
 /** JSON 键值对缓存 */
-const jsonEntries = ref<Array<{ key: string; value: string }>>([]);
+const jsonEntries = ref<KvEntry[]>([]);
 
 /** 从输入事件中安全提取文本值 */
 function getTextValue(e: Event): string {
@@ -88,14 +110,51 @@ function getTextValue(e: Event): string {
   return '';
 }
 
+/** 推断原始 JSON 值的类型标签 */
+function inferType(v: unknown): KvValueType {
+  if (v === null) return 'null';
+  if (typeof v === 'number') return 'number';
+  if (typeof v === 'boolean') return 'boolean';
+  return 'string';
+}
+
+/** 判断值是否为对象/数组（键值对模式不支持） */
+function isNested(v: unknown): boolean {
+  return typeof v === 'object' && v !== null;
+}
+
+/** 按记录的类型将文本值还原为原始 JSON 类型 */
+function restoreValue(entry: KvEntry): unknown {
+  switch (entry.type) {
+    case 'number': {
+      const n = Number(entry.value);
+      // 用户输入非数字时回退为字符串，避免写入 NaN
+      return Number.isNaN(n) ? entry.value : n;
+    }
+    case 'boolean':
+      return entry.value === 'true';
+    case 'null':
+      return null;
+    default:
+      return entry.value;
+  }
+}
+
+/** 由键值对条目构建对象（保留各值的原始类型） */
+function buildObjectFromEntries(): Record<string, unknown> {
+  const obj: Record<string, unknown> = {};
+  jsonEntries.value.forEach(e => {
+    if (e.key) obj[e.key] = restoreValue(e);
+  });
+  return obj;
+}
+
 /** 切换 JSON 编辑模式 */
 function toggleJsonMode(): void {
   if (jsonMode.value) {
-    // 键值对 → 文本
+    // 键值对 → 文本：按原始类型序列化，数字/布尔不会被 String 化
     jsonMode.value = false;
-    const obj: Record<string, string> = {};
-    jsonEntries.value.forEach(e => { if (e.key) obj[e.key] = e.value; });
-    emit('update:modelValue', JSON.stringify(obj, null, 2));
+    emit('update:modelValue', JSON.stringify(buildObjectFromEntries(), null, 2));
   } else {
     // 文本 → 键值对
     try {
@@ -103,7 +162,14 @@ function toggleJsonMode(): void {
       if (raw && typeof raw === 'string' && raw.trim()) {
         const obj = JSON.parse(raw);
         if (typeof obj === 'object' && !Array.isArray(obj)) {
-          jsonEntries.value = Object.entries(obj).map(([k, v]) => ({ key: k, value: String(v) }));
+          // P15-1033：存在对象/数组值时拒绝进入键值对模式，避免 [object Object]/"1,2"
+          const entries = Object.entries(obj as Record<string, unknown>);
+          if (entries.some(([, v]) => isNested(v))) {
+            kvNestedError.value = true;
+            return;
+          }
+          kvNestedError.value = false;
+          jsonEntries.value = entries.map(([k, v]) => ({ key: k, value: String(v), type: inferType(v) }));
           parseError.value = false;
           jsonMode.value = true;
           return;
@@ -118,16 +184,18 @@ function toggleJsonMode(): void {
 }
 
 /** 同步键值对到 modelValue */
+// P14-922 修复：标记内部更新，防止 watch modelValue 时重置 KV 编辑器状态
+let internalUpdate = false;
 function syncJsonKv(): void {
-  const obj: Record<string, string> = {};
-  jsonEntries.value.forEach(e => { if (e.key) obj[e.key] = e.value; });
-  emit('update:modelValue', JSON.stringify(obj, null, 2));
+  internalUpdate = true;
+  // 保留原始类型序列化，杜绝数值/布尔被写成字符串
+  emit('update:modelValue', JSON.stringify(buildObjectFromEntries(), null, 2));
   parseError.value = false;
 }
 
 /** 添加键值对条目 */
 function addJsonEntry(): void {
-  jsonEntries.value.push({ key: '', value: '' });
+  jsonEntries.value.push({ key: '', value: '', type: 'string' });
 }
 
 /** 删除键值对条目 */
@@ -137,11 +205,17 @@ function removeJsonEntry(index: number): void {
 }
 
 // 当 modelValue 变化（切换记录时），重置内部状态
+// P14-922 修复：内部 emit 引起的 modelValue 变化不重置 KV 编辑器状态
 watch(
   () => props.modelValue,
   () => {
+    if (internalUpdate) {
+      internalUpdate = false;
+      return;
+    }
     jsonMode.value = false;
     parseError.value = false;
+    kvNestedError.value = false;
     jsonEntries.value = [];
   }
 );

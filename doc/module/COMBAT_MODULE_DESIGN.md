@@ -144,12 +144,13 @@ src/modules/combat/
   │   ├── druidForms.ts     # 4 种形态数据定义
   │   ├── service.ts        # 形态切换纯函数（校验/属性计算/技能过滤）
   │   └── store.ts          # useFormStore（形态状态管理）
-  ├── pets/                 # 术士召唤子系统（Phase 6.4）
-  │   ├── index.ts          # 召唤子模块导出
-  │   ├── types.ts          # 召唤类型定义（WarlockPetType、WarlockPet、PetInstance）
-  │   ├── warlockPets.ts    # 5 种召唤物数据定义
-  │   ├── service.ts        # 召唤纯函数（属性计算/召唤校验/AI 行动）
-  │   └── store.ts          # usePetStore（召唤状态管理）
+  ├── pets/                 # 宠物子系统（猎人野兽/术士召唤物，P0-P3 升级）
+  │   ├── index.ts          # 宠物子模块导出
+  │   ├── types.ts          # 宠物类型定义（PetOwner、PetType、PetSkill、PetInstance、PetGrowth、PET_SUMMON_CONFIG）
+  │   ├── warlockPets.ts    # 术士 5 种恶魔数据定义（消耗灵魂碎片）
+  │   ├── hunterPets.ts     # 猎人 5 种野兽数据定义（消耗集中值）
+  │   ├── service.ts        # 宠物纯函数（属性计算/召唤校验/AI 行动/养成计算）
+  │   └── store.ts          # usePetStore（召唤/养成/指令状态管理）
   └── resources/            # 战斗资源子系统
       ├── index.ts          # 资源子模块导出
       ├── types.ts          # 资源类型定义（ResourceType 13 种、ResourceSystem 接口）
@@ -286,7 +287,10 @@ export interface CombatActionResult {
   success: boolean;
   type: CombatActionType;
   damage?: number;
+  /** 实际恢复量（P14-902 物品路径 / P19-002 技能路径：一律为入血/入魔的实际值，非配置裸值） */
   heal?: number;
+  /** 恢复资源类型（P14-902 引入，P19-002 起技能路径同样返回，UI 不再按 skillType 反推） */
+  healType?: 'health' | 'mana';
   isCrit?: boolean;
   isDodge?: boolean;
   /** 是否因眩晕/冰冻/沉默等控制效果导致回合被跳过 */
@@ -441,8 +445,8 @@ export function isBossCombat(enemy: EnemyInstance): boolean;
 
 | 事件名称 | 触发时机 | 事件数据 |
 |----------|----------|----------|
-| `COMBAT_START` | 战斗开始时 | `{ enemy: EnemyInstance }` |
-| `COMBAT_END` | 战斗结束时 | `{ result: string; enemy: EnemyInstance \| null; enemyCount: number; enemyNames: string[]; expGained: number; goldGained: number }` |
+| `COMBAT_START` | 战斗开始时 | `{ enemyId, enemyName }`（P17-029 最小信号，首敌标识与展示名称） |
+| `COMBAT_END` | 战斗结束时 | `{ result: string }`（P15-034：按实际代码与 EventBus 最小信号规范回写，仅携带战斗结果，胜负摘要由订阅方从自身状态获取） |
 | `COMBAT_PLAYER_TURN` | 玩家回合开始时 | `null` |
 | `COMBAT_ENEMY_TURN` | 敌人回合开始时 | `null` |
 | `COMBAT_DEAL_DAMAGE` | 造成伤害时 | `{ amount: number; damageType: 'physical' \| 'magic'; targetName: string; actorType?: 'player' \| 'enemy' }` |
@@ -453,7 +457,7 @@ export function isBossCombat(enemy: EnemyInstance): boolean;
 | `COMBAT_BOSS_INTRO` | Boss 出场演出时（延迟 `BOSS_INTRO_DELAY`=300ms） | `{ enemyId: string; enemyName: string; icon: string; effect: string; lines: string[]; duration: number }` |
 | `COMBAT_BOSS_PHASE` | Boss 阶段转换时 | `{ enemyId: string; enemyName: string; phaseName: string; effect: string }` |
 
-> 说明：`COMBAT_END` 载荷在保留首敌引用 `enemy`（向后兼容）的基础上，补充了 `enemyCount`/`enemyNames` 敌人摘要字段。
+> 说明（P15-034 回写）：`COMBAT_END` 实际载荷仅含最小信号 `result`（`'victory' | 'defeat' | 'fled'`），遵循 EventBus 载荷最小化规范；经验/金币等结算数据由战斗 Store 状态（`expGained`/`goldGained`/`combatResult`）供 UI 直接读取，不经事件广播。
 
 ---
 
@@ -594,7 +598,7 @@ export function isBossCombat(enemy: EnemyInstance): boolean;
    - **defeat**：记录战斗日志和冒险日志 → 调用 `handleDeath`（不 await，与状态清理无竞态，见 P3 BIZ-13 审计决策）
    - **fled**：记录战斗日志和冒险日志
 4. 持久化战斗日志（`await log.saveLogs()`，防重入 savingPromise）
-5. 触发 `COMBAT_END` 事件（载荷含 enemy/enemyCount/enemyNames/expGained/goldGained）
+5. 触发 `COMBAT_END` 事件（P15-034：实际载荷仅含最小信号 `{ result }`，胜负详情由订阅方读取 Store 状态）
 6. 调用 `state.cleanup()` 清理战斗状态（含删除已死亡敌人数据、清理定时器）
 7. 重设 `combatResult/expGained/goldGained` 供 UI 结果弹窗展示
 
@@ -613,6 +617,9 @@ export function isBossCombat(enemy: EnemyInstance): boolean;
 ```typescript
 export class CombatDbService {
   async saveCombatLog(log: CombatLog): Promise<void>;
+  // P20-018：批量写入入口（单事务 bulkPut + 每批一次 pruneCombatLogs）；
+  // saveCombatLog 等价于批量大小为 1 的调用
+  async saveCombatLogs(logs: readonly CombatLog[]): Promise<void>;
   async getCombatLogs(combatId: string): Promise<CombatLog[]>;
   async getAllCombatLogs(): Promise<CombatLog[]>;
   async deleteCombatLog(battleLogId: string): Promise<void>;
@@ -665,7 +672,7 @@ export type AiDecision =
 |--------|------|----------|
 | `aggressive` | AggressiveStrategy | 激进型：`AGGRESSIVE_SKILL_CHANCE`=50% 概率使用攻击技能，HP 低时不治疗 |
 | `defensive` | DefensiveStrategy | 防御型：HP 低于 `DEFENSIVE_HEAL_HP_THRESHOLD`=40% 时优先治疗，`DEFENSIVE_SKILL_CHANCE`=20% 概率使用攻击技能 |
-| `balanced` | BalancedStrategy | 均衡型：HP 低于 `BALANCED_HEAL_HP_THRESHOLD`=50% 时 `BALANCED_HEAL_CHANCE`=60% 概率治疗，`BALANCED_SKILL_CHANCE`=30% 概率使用攻击技能 |
+| `balanced` | BalancedStrategy | 均衡型：HP 低于 `BALANCED_HEAL_HP_THRESHOLD`=50% 且存在治疗技能时**必定治疗**（P14-018 起不受概率门控，P19-026 已删除无效的 `BALANCED_HEAL_CHANCE` 常量），`BALANCED_SKILL_CHANCE`=30% 概率使用攻击技能 |
 | `boss_phase` | BossPhaseStrategy | Boss 阶段型：HP 低于 `BOSS_ENRAGE_HP_THRESHOLD`=20% 狂暴（必定用技能），HP 低于 `BOSS_HALF_HP_THRESHOLD`=50% 时 `BOSS_HALF_SKILL_CHANCE`=60% 概率用技能、`BOSS_HALF_HEAL_CHANCE`=20% 概率治疗 |
 
 ### 目标选择器（ai/targetSelection.ts）
@@ -1044,7 +1051,7 @@ export class ResourceSystemFactory {
 | `rogue` | `[new EnergySystem(50), new ComboPointSystem(0)]` | 替代 MP |
 | `warlock` | `[new SoulShardSystem(1)]` | 保留 MP（碎片为辅助资源） |
 | `monk` | `[new EnergySystem(50), new ChiSystem(1)]` | 替代 MP（能量双资源） |
-| `hunter` | `[new FocusSystem(100)]` | 替代 MP |
+| `hunter` | `[new FocusSystem(FOCUS_INITIAL_VALUE=70)]` | 替代 MP（P21-050：起手留 30 缺口给「集中值掌控」被动） |
 | `paladin` | `[new HolyPowerSystem(0)]` | 保留 MP（P3-148 双资源结构） |
 | `death_knight` | `[new RunicPowerSystem(0), new RuneSystem(6)]` | 替代 MP |
 | `demon_hunter` | `[new FurySystem(0), new SoulSystem(0)]` | 替代 MP |
@@ -1188,203 +1195,176 @@ export function calculateFormStatDifference(
 
 ---
 
-## 术士召唤子系统
+## 宠物子系统（猎人野兽 / 术士召唤物）
 
-### 概述
+> 依据 2026-11-03 宠物系统升级（P0-P3）后源码重写。宠物系统为**猎人/术士专属**：
+> 非宠物职业不初始化、不渲染任何宠物状态；宠物的属性、伤害类型、技能数值与主人职业强关联
+> （猎人→物理/敏捷，术士→魔法/智力）。
 
-术士召唤子系统（`modules/combat/pets/`，Phase 6.4）管理术士的 5 种恶魔召唤，召唤消耗灵魂碎片，召唤物有独立 AI 和行动逻辑。
+### 分层架构
+
+```
+types.ts        类型与常量（PetOwner/PetStance/PetType/PetSkill/PetInstance/PetSystemState/PetGrowth/PET_SUMMON_CONFIG）
+warlockPets.ts  术士 5 恶魔静态数据（imp/voidwalker/succubus/felhunter/doomguard，消耗灵魂碎片）
+hunterPets.ts   猎人 5 野兽静态数据（wolf/bear/cat/boar/devilsaur，消耗集中值）
+service.ts      纯函数（属性计算/召唤校验/AI 选择/养成计算），不持有状态、不接触 store
+store.ts        Pinia 状态（召唤/受伤/养成/指令/持久化导入导出）
+usePetAction.ts 战斗桥接（技能效果落地/伤害管线/目标选择/召唤资源闭环），战斗与宠物 Store 的唯一桥接点
+```
 
 ### 类型定义（pets/types.ts）
 
-```typescript
-/** 术士召唤物类型 */
-export type WarlockPetType = 'imp' | 'voidwalker' | 'succubus' | 'felhunter' | 'doomguard';
+| 类型 | 说明 |
+|------|------|
+| `PetOwner` | `'warlock' \| 'hunter'`，宠物系统第一等概念，决定数据集/消耗资源/伤害类型/属性继承 |
+| `PetStance` | 姿态（P3-1）：`active` 按 AI 策略行动 / `defensive` 护卫主人 / `passive` 仅指令驱动 |
+| `PetType` | `WarlockPetType \| HunterPetType` 全部 10 种宠物 ID |
+| `PetAIBehavior` | `aggressive/defensive/caster/controller/support`，映射 `PET_AI_TARGET_PRIORITY` 目标策略 |
+| `PetSkillEffect` | 技能附带效果（P0-2）：`{ type: EffectType; value; turns; target: 'enemy'\|'self'\|'owner' }` |
+| `PetSkillDispel` | 技能驱散（P0-2）：按 `kind: 'buff'\|'debuff'` 移除目标容器中效果 |
+| `PetSkill` | 技能（含 `effects`/`dispel` 可选字段），`damageMultiplier` 为宠物伤害倍率 |
+| `PetInstance` | 运行时实例：等级/HP/伤害/防御/速度/技能冷却/`effects`（P0-1 独立效果容器）/`owner` |
+| `PetSystemState` | `{ activePet, unlockedPets, resummonCooldown }`（P1-3 重召冷却） |
+| `PetGrowth` | 养成数据（P2-1）：`{ exp, bonusLevel, affinity }`；`PetGrowthMap = Record<string, PetGrowth>` |
 
-/** 召唤物 AI 行为类型 */
-export type PetAIBehavior = 'aggressive' | 'defensive' | 'caster' | 'controller' | 'support';
+常量：`PET_SUMMON_CONFIG`（成长/继承/暴击/冷却/养成系数，见"养成数值"）、`PET_AI_TARGET_PRIORITY`。
 
-/** 召唤物基础属性接口 */
-export interface PetBaseAttributes {
-  baseStats: Stats;
-  baseHp: number;
-  baseDamage: number;
-  baseDefense: number;
-  baseSpeed: number;
-}
+> P19-015：驱散分类用的增益效果集合已从 pets 层迁出，收口为 effects 层的
+> `BUFF_EFFECT_TYPES` / `DEBUFF_EFFECT_TYPES`（`combat/effects/effect-type.ts`），
+> 由驱散、战斗弹窗效果条、宠物状态条三处共用，pets 层不再自带清单。
 
-/** 召唤物技能接口 */
-export interface PetSkill {
-  id: string;
-  name: string;
-  description: string;
-  category: 'attack' | 'debuff' | 'buff' | 'control' | 'heal';
-  damageMultiplier: number;
-  cooldown: number;
-  priority: number;
-}
+### 宠物定义（warlockPets.ts / hunterPets.ts）
 
-/** 术士召唤物定义接口 */
-export interface WarlockPet {
-  id: WarlockPetType;
-  name: string;
-  icon: string;
-  description: string;
-  aiBehavior: PetAIBehavior;
-  attributes: PetBaseAttributes;
-  skills: PetSkill[];
-  soulShardCost: number;
-  duration: number;
-}
-
-/** 召唤物运行时实例接口 */
-export interface PetInstance {
-  instanceId: string;
-  petId: WarlockPetType;
-  name: string;
-  level: number;
-  hp: number;
-  maxHp: number;
-  damage: number;
-  defense: number;
-  speed: number;
-  stats: Stats;
-  skills: PetSkill[];
-  aiBehavior: PetAIBehavior;
-  durationRemaining: number;
-  skillCooldowns: Map<string, number>;
-}
-
-/** 召唤系统状态接口 */
-export interface PetSystemState {
-  activePet: PetInstance | null;
-  unlockedPets: WarlockPetType[];
-}
-
-/** 召唤配置常量 */
-export const PET_SUMMON_CONFIG = {
-  hpGrowthPerLevel: 0.05,
-  damageGrowthPerLevel: 0.03,
-  defenseGrowthPerLevel: 0.03,
-  statGrowthPerLevel: 1,
-  actionPointCost: 1,
-  instanceIdPrefix: 'pet_',
-} as const;
-
-/** AI 行为对应的目标选择优先级 */
-export const PET_AI_TARGET_PRIORITY: Record<PetAIBehavior, string>;
-```
-
-### PET_AI_TARGET_PRIORITY 映射
-
-| PetAIBehavior | 目标选择优先级 |
-|---------------|---------------|
-| `aggressive` | `lowest_hp` |
-| `defensive` | `attacking_master` |
-| `caster` | `highest_hp` |
-| `controller` | `caster_enemy` |
-| `support` | `caster_enemy` |
-
-### 召唤物定义（pets/warlockPets.ts）
-
-| 召唤物 | 定位 | AI 行为 | 灵魂碎片消耗 | 持续时间 |
-|--------|------|---------|-------------|----------|
-| `imp` | 远程法术输出 | caster | 1 | 永久（0） |
-| `voidwalker` | 坦克 | defensive | 1 | 永久（0） |
-| `succubus` | 近战控制 | controller | 2 | 永久（0） |
-| `felhunter` | 反制型 | support | 2 | 永久（0） |
-| `doomguard` | 终极输出 | aggressive | 3 | 10 回合 |
-
-### 数据层函数（pets/warlockPets.ts）
-
-```typescript
-export const WARLOCK_PETS: Record<WarlockPetType, WarlockPet>;
-export const DEFAULT_UNLOCKED_PETS: WarlockPetType[];  // ['imp', 'voidwalker']
-export function getPetByType(petType: WarlockPetType): WarlockPet;
-export function getAllPets(): WarlockPet[];
-export function getSummonablePets(soulShards: number): WarlockPet[];
-```
+- R-1 后统一为 `PetDefinition`（`Pet` 等价别名，`WarlockPet`/`HunterPet` 保留为兼容别名）：
+  消耗合并为单一 `cost` 字段，数量语义由 `resourceType`（`soul_shard`/`focus`）决定，
+  消除双消耗字段分支与 P15-091 运行时一致性校验。
+- `DEFAULT_UNLOCKED_PETS = ['imp', 'voidwalker']`，`DEFAULT_UNLOCKED_HUNTER_PETS = ['wolf', 'bear']`；
+  其余宠物经天赋 `unlock_pet` 解锁（hunter_beast T4-T6 解锁猎豹/野猪/魔暴龙）。
+- 每种宠物含 `aiBehavior` 与技能表；坦克宠（voidwalker/bear）嘲讽技能（torment/growl）挂 `taunt` 效果。
 
 ### 服务层纯函数（pets/service.ts）
 
-```typescript
-// 召唤物实例创建与属性计算
-export function generatePetInstanceId(): string;
-export function calculatePetAttributes(petType: WarlockPetType, level: number): {
-  maxHp: number;
-  damage: number;
-  defense: number;
-  speed: number;
-  stats: Stats;
-};
-export function createPetInstance(petType: WarlockPetType, level: number): PetInstance;
+**定义查询**：`getPetDefinition` / `getPetResourceCost`（R-1 起为 `pet.cost` 的兼容访问器）/
+`getDefaultUnlockedPets` / `getAllPetDefinitions(owner)` / `getSummonablePetDefinitions(owner, amount)`
+（R-1：合并原术士/猎人分叉查询）。
 
-// 召唤校验
-export function canSummonPet(petType: WarlockPetType, state: PetSystemState, soulShards: number): { canSummon: boolean; reason: string };
-export function canDismissPet(state: PetSystemState): { canDismiss: boolean; reason: string };
+**属性计算**：
+- `calculatePetAttributes(petType, level, growth?)` = 基础值 ×(1 + 成长系数×(level-1)) × 亲密度系数；
+  生命 +6%/级（P1-4 对齐敌人伤害成长）、伤害 +3%/级、防御 +3%/级、速度不成长；亲密度系数仅作用于生命/伤害/防御。
+- `createPetInstance(petType, level, growth?)`。
 
-// 召唤与解散（纯函数，返回新状态）
-export function summonPet(state: PetSystemState, petType: WarlockPetType, level: number): PetSystemState;
-export function dismissPet(state: PetSystemState): PetSystemState;
+**职业强关联（P1-1）**：
+- `getPetDamageType(owner)`：猎人 `'physical'` / 术士 `'magical'`（替换原硬编码 physical）。
+- `calculatePetOwnerAttackBonus(owner, attributes)`：宠物攻击力继承主人攻强 ×20%
+  （猎人→物理攻击/敏捷向，术士→魔法攻击/智力向）。
+- `calculatePetCritChance(owner, ownerStats)`：暴击率 = 主人职业主属性 ×0.5（猎人敏捷/术士智力），上限 50%。
 
-// 召唤物战斗逻辑
-export function calculatePetSkillDamage(pet: PetInstance, skill: PetSkill): number;
-export function damagePet(pet: PetInstance, damage: number): PetInstance;
-export function healPet(pet: PetInstance, heal: number): PetInstance;
-export function isPetDead(pet: PetInstance): boolean;
+**战斗**：
+- `calculatePetSkillDamage(pet, skill, attackBonus?)` = (pet.damage + attackBonus) × damageMultiplier。
+- `summonPet` / `dismissPet` / `petDied`（P1-3：清空并进入 `resummonCooldownTurns=3` 回合重召冷却）/
+  `tickPetTurn`（无激活宠物时推进冷却、死亡进冷却、限时到期正常离场不进冷却）。
+- 技能冷却：`isSkillReady` / `getReadySkills` / `setSkillCooldown` / `tickSkillCooldowns`。
+- AI 行动：`selectPetAction`（P15-030：优先特色技能，普攻兜底）。
 
-// 技能冷却管理
-export function isSkillReady(pet: PetInstance, skillId: string): boolean;
-export function getReadySkills(pet: PetInstance): PetSkill[];
-export function setSkillCooldown(pet: PetInstance, skillId: string): PetInstance;
-export function tickSkillCooldowns(pet: PetInstance): PetInstance;
-
-// 召唤物 AI 行动逻辑
-export function selectPetAction(pet: PetInstance): PetSkill;
-
-// 状态管理
-export function createInitialPetState(): PetSystemState;
-export function unlockPet(state: PetSystemState, petType: WarlockPetType): PetSystemState;
-export function tickPetTurn(state: PetSystemState): PetSystemState;
-export function getActivePetDefinition(state: PetSystemState): WarlockPet | null;
-export function getActivePetSoulShardCost(state: PetSystemState): number;
-```
-
-### 召唤物属性计算公式
-
-- 生命值：`floor(baseHp × (1 + 0.05 × (level - 1)))`
-- 伤害值：`floor(baseDamage × (1 + 0.03 × (level - 1)))`
-- 防御值：`floor(baseDefense × (1 + 0.03 × (level - 1)))`
-- 速度值：不随等级变化（保持 `baseSpeed`）
-- 六维属性：`baseStat + 1 × (level - 1)`
+**养成（P2-1）**：`getGrowth` / `petExpToNextLevel`（=30×宠物等级）/ `gainPetExp`（自动升级并结转，
+额外等级上限 +5）/ `changePetAffinity`（clamp 0-100）/ `getAffinityMultiplier`（=1+亲密度×0.002）/
+`getPetLevel`（= 主人等级 + bonusLevel）。
 
 ### 召唤 Store（pets/store.ts）
 
-`usePetStore`（`defineStore('warlock-pets')`）管理召唤物状态，通过 `logCallback` 接收战斗日志回调。
+状态：`state` / `currentLevel` / `currentOwner` / `growth`（长线数据，reset 不清，P2-2 持久化）/
+`stance` / `commandTarget` / `commandSkill` / `lastParticipated`。
 
-| 分类 | 成员 | 类型 | 说明 |
-|------|------|------|------|
-| 状态 | `state` | ref\<PetSystemState\> | 召唤系统完整状态 |
-| 状态 | `currentLevel` | ref\<number\> | 当前术士等级 |
-| 计算 | `activePet` | computed\<PetInstance\|null\> | 当前激活的召唤物实例 |
-| 计算 | `hasActivePet` | computed\<boolean\> | 当前召唤物是否存活 |
-| 计算 | `unlockedPets` | computed\<WarlockPet[]\> | 已解锁的召唤物列表 |
-| 计算 | `allPets` | computed\<WarlockPet[]\> | 全部召唤物定义 |
-| 计算 | `activePetDefinition` | computed\<WarlockPet\|null\> | 当前激活召唤物定义 |
-| 计算 | `activePetSoulShardCost` | computed\<number\> | 当前激活召唤物灵魂碎片消耗 |
-| Actions | `initialize(level, logFn?)` | function | 初始化召唤系统 |
-| Actions | `reset()` | function | 重置（战斗结束） |
-| Actions | `setLogCallback(logFn)` | function | 设置战斗日志回调 |
-| Actions | `updateLevel(level)` | function | 更新术士等级 |
-| Actions | `unlockPet(petType)` | function | 解锁新召唤物 |
-| Actions | `canSummon(petType, soulShards)` | function | 检查可召唤性 |
-| Actions | `summon(petType, soulShards)` | function | 召唤恶魔（不消耗碎片，由调用方扣除） |
-| Actions | `dismiss()` | function | 解散当前召唤物 |
-| Actions | `takeDamage(damage)` | function | 召唤物受到伤害 |
-| Actions | `petTakeAction()` | function | 召唤物行动（返回选择的技能） |
-| Actions | `tickTurn()` | function | 回合结束推进状态 |
-| Actions | `getSummonable(soulShards)` | function | 获取可召唤的召唤物列表 |
+关键 actions：
 
----
+| Action | 说明 |
+|--------|------|
+| `initialize(level, logFn, owner)` | 每场战斗开始调用；保留已解锁列表与养成数据，重置姿态/指令 |
+| `clear()` | P1-2 非宠物职业门禁：清空全部状态且不生成默认解锁 |
+| `summon(petType, resourceAmount)` | 等级 = 主人等级 + bonusLevel，属性含亲密度系数；记录参战 |
+| `takeDamage(damage)` | 阵亡 → 重召冷却 + 亲密度 -5（P1-3/P2-1 死亡惩罚） |
+| `onCombatEnd(battleExp, won)` | P2-1：胜利参战宠 +经验(战斗经验×0.5)/亲密度+1；未参战已解锁宠亲密度 -1 |
+| `petTakeAction()` | P3-1：指令技能就绪立即使用并清除指令；冷却中保持指令按 AI 行动 |
+| `setStance` / `setCommandTarget` / `setCommandSkill` | P3-1 指令面板 |
+| `exportPetData()` / `importPetData(data)` | P2-2 随角色存档读写（unlockedPets/growth/lastPetType）；P19-007：入参为空即视为「该角色尚无宠物数据」，养成数据一并重置（原实现 `if (!data) return` 会让新角色继承上一角色的养成） |
+
+#### 重置的两级口径（P19-007）
+
+| 方法 | 调用时机 | 养成数据（growth / lastParticipated） |
+|------|----------|--------------------------------------|
+| `reset()` | 一场战斗结束（`combatStore.endCombat` / `onBattleResult` 提前返回分支） | **保留**——若清空，战斗结束到下一次 `importPetData` 之间的任何 `persistCharacter` 都会把空养成写回存档 |
+| `resetForCharacter()` | 角色切换 / 装配层 `combatStore.dispose()` | **清空**——角色切换等于换了一整套养成，否则单例把上一角色的亲密度/经验/`bonusLevel` 带给新角色并经 provider 固化进新角色存档行 |
+
+### 战斗桥接（composables/usePetAction.ts）
+
+`petTakeTurn` 流程：
+
+1. 被动姿态且无任何指令 → 待命（P3-1）；
+2. 目标选择：指令目标优先（存活期间持续集火）→ 防御姿态强制护卫策略 → 按 `aiBehavior` 的
+   `PET_AI_TARGET_PRIORITY` 策略（P0-4）→ 回退玩家当前目标；
+3. 闪避判定（仅面向敌方的技能参与）；
+4. 技能效果落地（P0-2 `applyPetSkillEffects`）：`enemy→enemyEffects` / `self→pet.effects` /
+   `owner→playerEffects`，驱散按 buff/debuff 分类；
+5. 伤害结算（P1-1）：
+   `baseDamage = (pet.damage + 主人攻强×20%) × 技能倍率` → `processDamagePipeline`
+   （伤害类型按职业分流，攻击方容器为宠物自身效果容器）→ ×(1+宠物分支天赋倍率)×形态倍率 → 取整
+   → 暴击判定（P19-015/013：率来自主人主属性，倍率走 `critCalc.resolveCritMultiplier`
+   共享通道，与玩家侧同算式，吃 `crit_damage_multiplier` 词条并受 4 倍上限钳制）；
+6. Boss 防御/反击机制接入（P3-182，反击伤害施加给宠物）；暴击广播 `COMBAT_CRITICAL_HIT`（actorType='pet'）。
+
+其他：`petTakeDamage`（包装 store.takeDamage）、`petTickTurn`（P0-1 宠物效果容器 tick：DOT/regen
+作用于宠物自身）、`summon`/`dismiss`（灵魂碎片/集中值资源闭环，P15-091 配置异常防御校验）。
+
+天赋联动（P1-1）：宠物伤害倍率取 `ctx.talent.petDamageMultiplier`——仅宠物专属分支
+（`hunter_beast_*`/`warlock_demon_*`）的 `damage_multiplier` 聚合，其他分支只强化主人自身。
+
+### 敌人攻击宠物（useEnemyAction 目标选择，P0-3）
+
+- 敌人带 `taunt` 效果（宠物嘲讽技能施加）且宠物存活 → 强制攻击宠物；否则 30% 概率转火宠物。
+- 对宠物伤害走 `processDamagePipeline`（宠物为 defender，含防御/护盾），再 `petTakeDamage`；
+  宠物死亡嘲讽自然失效并写日志。
+- `CombatLog.targetType` 支持 `'pet'`，日志按 actorType='pet' 着色。
+
+### 持久化（P2-2）
+
+- `CharacterDataStorage.petData?: CharacterPetData`（`unlockedPets`/`growth`/`lastPetType`），
+  旧存档缺失时 `fromStorageFormat` 迁移为空养成/无解锁。
+- GameBootstrap 桥接（沿用 setPetCallbacks 约定，避免 character→combat 反向依赖）：
+  读档 `importPetData` 恢复 + `setPetDataProvider(() => petStore.exportPetData())` 供
+  `persistCharacter` 写档；dispose 时传 null 清理。
+- 解除对天赋重建的单依赖：解锁列表与养成随存档读写，天赋 `unlock_pet` 仅在战斗开始时补充同步。
+
+### 养成数值（P2-1）与成长校准（P1-4）
+
+- **经验**：战斗胜利获得战斗经验 × `expGainRatio(0.5)`；升级阈值 = `expPerLevelBase(30) × 宠物等级`；
+  宠物等级 = 主人等级 + `bonusLevel`（上限 `bonusLevelCap(5)`）——打破"宠物等级恒等于主人等级"。
+- **亲密度**：参战胜利 +1 / 阵亡 -5 / 不参战 -1（clamp 0-100）；属性系数 = 1 + 亲密度 × 0.002（满 100 = +20%）。
+- **校准结论**：`hpGrowthPerLevel=0.06` 对齐敌人伤害成长（承伤回合数不随等级劣化）；
+  `damageGrowthPerLevel=0.03` 保持不变（伤害已由主人攻强继承锚定职业成长线，避免双重叠加超模）；
+  曲线对齐由测试守护（输出/承伤比值 L20 ≥ L1×0.95）。
+
+### UI
+
+- `PetHpBar.vue`（P3-2）：HP 条 + 等级 + 亲密度（悬停显示属性加成）+ 持续时间 +
+  身上效果 chips（按增益/减益着色）+ 技能冷却 chips。
+- `CombatPopup.vue` 宠物指令面板（P3-1）：姿态切换（主动/防御/被动）、锁敌（集火当前选中敌人）、
+  指令技能下拉（自动/指定技能）。
+- `PetSummonPopup.vue`：召唤列表（解锁与资源过滤），内嵌图鉴入口。
+- `PetCodexPopup.vue`（P2-3 宠物图鉴）：按职业分组展示全部宠物的属性、技能、AI 行为与收集状态，
+  非本职业宠物标记角标。
+- 演出反馈（P3-3）：`PET_SUMMONED`/`PET_DIED`/`PET_RESUMMON_READY` 事件驱动
+  召唤弹出动效、阵亡红闪警示、可重召绿色脉冲与 toast 提示。
+
+### 关键设计决策
+
+1. 宠物效果容器独立（`PetInstance.effects`，`EffectContext.ownerType='pet'`），完全复用
+   combat/effects 效果系统，不平行造轮子；效果 tick 挂 `petTickTurn`（usePetAction 侧）。
+2. 宠物分支天赋倍率单独聚合（`TalentEffectSummary.petDamageMultiplier`），职业强关联。
+3. 重召冷却（3 回合）禁止"死亡即免费满血重召"；持续时间到期属正常离场不进冷却。
+4. 非宠物职业 `combat/store.startCombat` 不初始化宠物系统（P1-2），仅 `clear()` 防残留进入先攻顺序。
+5. 单宠物约束保留（`instanceId` 机制），召唤/解散资源闭环在 usePetAction 统一收口。
+
+
 
 ## 被动技能系统（composables/usePassiveSkills.ts）
 
@@ -1448,7 +1428,7 @@ function onAttack(damage: number, targetEnemyId?: string): void;  // P3-146：�
 
 ### 概述
 
-Boss 机制 Composable 负责 Boss 专属机制的初始化、效果值缩放和机制效果应用。通过 `IBossContext` 接口注入外部依赖（玩家名称、创建小怪、重建先攻、对玩家造成伤害），消除对 combat Store 的直接依赖。
+Boss 机制 Composable 负责 Boss 专属机制的初始化、效果值缩放和机制效果应用。通过 `IBossContext` 接口注入外部依赖（玩家名称、创建小怪、重建先攻、对玩家造成伤害、治疗敌人），消除对 combat Store 的直接依赖。
 
 Boss 运行时状态统一收口到 `bossInstances` Map（`useCombatState` 中定义，按敌人 ID 索引的 `Map<string, BossInstance>`），替代原先散落在 EnemyInstance 顶层的运行时字段。BossInstance 为组合式结构：`base`（静态定义）+ `runtime`（12 个运行时字段，含 shield/invulnerable/reflectDamage/counterStance/canRevive/aoeNextAttack 等）。
 
@@ -1484,7 +1464,7 @@ function checkBossRevive(boss: BossInstance): boolean;
 | `debuff_aura` | 创建减益效果施加到玩家（按 Boss 等级缩放 value），记录日志 |
 | `aoe_attack` | 仅记录日志（实际标记由 engine 设置，在 enemyAction 中通过 `bossInstance.runtime.aoeNextAttack` 读取） |
 | `summon_minions` | 异步批量创建小怪（dataId='slime'），`runtime.pendingSummons` 记录待召唤数量，分配前后排位置，推入 enemyIds，重建先攻顺序，失败优雅降级，记录日志 |
-| `healing_zone` | Boss 恢复生命（`hp = min(maxHp, hp + healPerTurn)`，默认 5），记录日志 |
+| `healing_zone` | Boss 恢复生命：经 `bossCtx.healEnemy`（即 `enemy.receiveHeal`）回血，默认 5，按**实际增量**记日志（P19-014：满血不回血也不播报） |
 | 其他（enrage/damage_shield/reflect_damage 等） | 已在 boss engine 中处理，此处不重复 |
 
 ---
@@ -1533,7 +1513,11 @@ function endPlayerTurn(): void;
 **buildInitiativeOrder 速度计算**：
 - 玩家速度：`(effectiveStats.dex ?? 0) + reduceSum('getSpeedMod')`
 - 敌人速度：`(stats?.dex ?? 5) + reduceSum('getSpeedMod')`
-- 按速度降序排列，找到玩家位置设为 currentInitiativeIndex
+- 首次构建：全员按速度降序排列，找到玩家位置设为 currentInitiativeIndex
+- 战斗中重建（P19-001）：遵守「已行动前缀不动」不变量——以 currentInitiativeIndex 切出
+  已行动前缀原样保留，仅「新增单位（召唤物/宠物）+ 待行动后缀」按速度排序后拼接
+  （与 `resortPendingInitiative` 同一语义），索引按当前行动单位重新定位。
+  否则本轮已行动过的先手敌人会被重排到待行动区，同一回合再行动一次
 
 **advanceToNextUnit 流程**：
 1. 空先攻数组防御（返回空 unitId，防止无限递归）
@@ -1541,14 +1525,17 @@ function endPlayerTurn(): void;
 3. 玩家回合：触发 `onTurnStart` 钩子（资源系统+被动技能）+ `COMBAT_PLAYER_TURN` 事件
 4. 敌人回合：延迟 `500 / combatSpeed` ms 执行 `singleEnemyTurn`
 
-**singleEnemyTurn 流程**：
+**singleEnemyTurn 流程**（P19-003：控制判定前置到本回合所有副作用之前）：
 1. 检查敌人是否死亡，死亡则从先攻序列移除并修正索引
-2. 处理 Boss 阶段转换（applyPhaseStats + 更新 aiStrategy + COMBAT_BOSS_PHASE 事件 + 阶段对话）
-3. 处理 Boss 机制触发（processBossPhaseMechanics + applyMechanicEffect）
-4. 推进该敌人技能冷却
-5. 执行敌人行动（enemyAction）
-6. 检查玩家死亡
-7. 推进到下一个行动者
+2. 控制判定（`getDisabledActions`）+ 推进该敌人技能冷却：被眩晕/冰冻（`skipTurn`）时
+   写「被控制，无法行动」日志、跳过本回合**全部**副作用（含 Boss 阶段机制与行动）后推进；
+   冷却照常推进（被控只失去行动，回合照样过去，与玩家被控口径对称）
+3. 处理 Boss 阶段转换（applyPhaseStats + 更新 aiStrategy + COMBAT_BOSS_PHASE 事件 + 阶段对话）
+4. 处理 Boss 机制触发（processBossPhaseMechanics + applyMechanicEffect）
+5. 沉默门控（types 含 'skill' 时置空可用技能，AI 回退普攻/防御）
+6. 执行敌人行动（enemyAction）
+7. 检查玩家死亡
+8. 推进到下一个行动者
 
 **tickAllEffects**：统一 tick 玩家+所有敌人效果 → 应用 DOT/恢复 → 清理死亡敌人容器 → 检查死亡
 
@@ -1636,7 +1623,7 @@ async function playerSkill(skillId: string): Promise<CombatActionResult>;
 **playerSkill 流程**：
 1. 检查专属资源是否足够（`resourceSys.hasEnough`）
 2. 调用 `ctx.skill.castSkill(skillId, true)`（skipAdventureLog=true）
-3. 消耗专属资源（`consumeSkillResource`）
+3. 消耗专属资源（`consumeSkillResourceBySystems`，与检查同按天赋减免后的折后消耗量）
 4. 根据技能 targetType 分支：
    - `all_enemies`：AOE 伤害（`Math.round(result.damage × PLAYER_AOE_DAMAGE_PENALTY)`=0.7，每敌独立走管线+独立暴击判定+Boss 机制+荆棘）
    - `self`：伤害技能不可对自身使用
@@ -1745,8 +1732,7 @@ export function computeThornsDamage(thorns: number, multiplier: number): number;
 | **Action** | `advanceTurn()` | function | 推进到下一个行动者 |
 | **Action** | `toggleCombatSpeed()` | function | 切换战斗速度 |
 | **Action** | `addEffectToPlayer(effect)` | function | 为玩家添加效果 |
-| **Action** | `canCastSkill(skill)` | function | 检查技能资源是否足够（仅检查专属资源，MP 由 skillsStore.castSkill 内部检查） |
-| **Action** | `consumeSkillResource(skill)` | function | 消耗技能专属资源（MP 由 skillsStore 内部处理） |
+| **Action** | `canCastSkill(skill, costReduction?)` | function | 检查技能资源是否足够（仅检查专属资源，MP 由 skillsStore.castSkill 内部检查；须与施放侧同口径传入天赋减免比例） |
 | **Action** | `dispose()` | function | 释放 Store 资源（角色切换时调用，内部执行 cleanup） |
 
 ---

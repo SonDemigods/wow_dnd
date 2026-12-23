@@ -53,6 +53,7 @@
 **角色模块**的跨模块通信遵循"直接 Store Action 调用"模式：
 
 - **其他模块 → 角色模块**：其他模块直接调用 `useCharacterStore()` 的 Action（如 `takeDamage`、`receiveHeal`、`changeMp`、`gainExp`、`gainGold`、`applyBonus`、`removeBonus` 等）
+- **基础数据变更 → 角色模块（P19-019）**：characterStore 在 `initialize()` 注册应用级 `GAME_DATA_UPDATED` 订阅（`eventBus.on`），由 `refreshBaseSnapshots()` 与 initialize 共用，重派生 `factionsData` / `racesData` / `classesData` 三份快照并按当前角色重取 `raceBonus` / `classBonus`，后台改阵营/种族/职业后无需重登。过滤口径与 baseStore 自身监听器一致（命中 faction/race/class 三类实体或任一全量广播），并排除 `type === 'base'` 的就绪信号避免自激；本通道**不主动重算 `maxHp` / `maxMana`**（血量上限属「stat 变更后由业务路径重算」的既有口径，纯配置广播不静默改写角色血量，也不在监听里 `persistCharacter`）
 - **角色模块 → 其他模块**：
   - 通过 `eventBus.emit()` 发布角色生命周期事件（`CHARACTER_LEVEL_UP`、`CHARACTER_DEATH`、`CHARACTER_RESURRECTED`、`CHARACTER_CREATED`、`CHARACTER_DELETED`、`CHARACTER_LOGOUT`）供 UI 组件监听动画/音效
   - 创建/删除角色时，跨模块持久化逻辑通过 `CharacterLifecycleService`（`@/services/CharacterLifecycleService`）收口，Store 层不直接依赖其他模块 DbService
@@ -90,9 +91,9 @@
 | FR-CHAR-022 | 每个角色数据完全独立，包括属性、进度、物品、任务等                      | 多角色系统   |
 | FR-CHAR-023 | 支持退出当前角色返回角色选择界面                               | 多角色系统   |
 | FR-CHAR-024 | 支持 characterList 缓存所有角色概要信息                    | 多角色系统   |
-| FR-CHAR-025 | 天赋点数分配（每 2 级获得 1 点）                           | 天赋系统    |
-| FR-CHAR-026 | 天赋树层级解锁（tier2 需 3 点、tier3 需 6 点）              | 天赋系统    |
-| FR-CHAR-027 | 天赋效果聚合计算（属性加成/伤害倍率/减伤/暴击/资源/技能增强）             | 天赋系统    |
+| FR-CHAR-025 | 天赋点数分配（10 级起每级 2 点，洗点消耗金币）                    | 天赋系统    |
+| FR-CHAR-026 | 天赋树层级解锁（全树累计阈值 + 前置链双规则）                      | 天赋系统    |
+| FR-CHAR-027 | 天赋效果聚合计算（属性/伤害分型/减伤/战斗修正/资源/技能增强/触发/冷却/消耗） | 天赋系统    |
 | FR-CHAR-028 | 导出/导入存档、修复基础数据（委托 data 模块）                    | 存档系统    |
 
 ### 非功能需求
@@ -502,21 +503,40 @@ export type ResourceStatKey = `${ResourceType}_max`;
 
 /** 天赋效果类型枚举 */
 export type TalentEffectType =
-  | 'stat_bonus'
-  | 'damage_multiplier'
-  | 'damage_reduction'
-  | 'crit_bonus'
-  | 'resource_bonus'
-  | 'skill_enhance'
-  | 'healing_multiplier'
-  | 'hp_multiplier'
-  | 'special';
+  | 'stat_bonus'               // 属性加成（stat 限定 keyof Stats）
+  | 'damage_multiplier'        // 伤害倍率（可选 damageType 限定物理/魔法，缺省为全类型）
+  | 'damage_reduction'         // 伤害减免
+  | 'stat_modifier'            // 战斗属性修正（crit_chance/crit_damage_multiplier，与被动同口径）
+  | 'resource_bonus'           // 资源上限加成
+  | 'skill_enhance'            // 技能增强
+  | 'healing_multiplier'       // 治疗倍率
+  | 'unlock_pet'               // 解锁宠物（一次性）
+  | 'cooldown_reduction'       // 技能冷却缩减
+  | 'resource_cost_reduction'  // 资源消耗减免
+  | 'proc'                     // 触发效果（一次性配置）
+  | 'active_unlock';           // 解锁主动技能（一次性）
 
 /** 基础属性加成效果（stat_bonus，stat 限定为 keyof Stats） */
 export interface StatBonusEffect {
   type: 'stat_bonus';
   stat: keyof Stats;
   valuePerRank: number;
+}
+
+/** 伤害倍率效果（damage_multiplier，damageType 缺省为全类型池，指定则进分型池） */
+export interface DamageMultiplierEffect {
+  type: 'damage_multiplier';
+  damageType?: DamageType;
+  valuePerRank: number;
+  description?: string;
+}
+
+/** 战斗属性修正效果（stat_modifier，与被动 stat_modifier 同名同构） */
+export interface StatModifierEffect {
+  type: 'stat_modifier';
+  stat: 'crit_chance' | 'crit_damage_multiplier';
+  valuePerRank: number;
+  description?: string;
 }
 
 /** 资源上限加成效果（resource_bonus，stat 限定为 ResourceStatKey） */
@@ -533,16 +553,46 @@ export interface SkillEnhanceEffect {
   valuePerRank: number;
 }
 
-/** 特殊效果（special，目前无消费方，仅为兼容保留） */
-export interface SpecialEffect {
-  type: 'special';
+/** 解锁宠物效果（unlock_pet，一次性解锁，不参与数值累加） */
+export interface UnlockPetEffect {
+  type: 'unlock_pet';
+  petType: PetType;
+}
+
+/** 冷却缩减效果（cooldown_reduction） */
+export interface CooldownReductionEffect {
+  type: 'cooldown_reduction';
   valuePerRank: number;
   description?: string;
 }
 
-/** 无 stat 字段的数值累加效果（damage_multiplier/damage_reduction/crit_bonus/healing_multiplier/hp_multiplier） */
+/** 资源消耗减免效果（resource_cost_reduction） */
+export interface ResourceCostReductionEffect {
+  type: 'resource_cost_reduction';
+  valuePerRank: number;
+  description?: string;
+}
+
+/** 触发效果（proc：命中/暴击/受击时按概率施加 combat/effects 效果，配置 maxRank 应为 1） */
+export interface ProcEffect {
+  type: 'proc';
+  trigger: 'on_hit' | 'on_crit' | 'on_damaged';
+  chance: number;
+  effectType: EffectType;
+  value: number;
+  turns: number;
+  target: 'enemy' | 'self';
+}
+
+/** 解锁主动技能效果（active_unlock，一次性解锁语义） */
+export interface ActiveUnlockEffect {
+  type: 'active_unlock';
+  skillId: string;
+}
+
+/** 无 stat 字段的数值累加效果 */
 export interface SimpleMultiplierEffect {
-  type: 'damage_multiplier' | 'damage_reduction' | 'crit_bonus' | 'healing_multiplier' | 'hp_multiplier';
+  type: 'damage_reduction' | 'healing_multiplier';
   valuePerRank: number;
   description?: string;
 }
@@ -550,9 +600,15 @@ export interface SimpleMultiplierEffect {
 /** 天赋效果可辨识联合类型（P3-139 修复：stat 字段编译期收窄，消除 'hp_max' 等非法属性键） */
 export type TalentEffect =
   | StatBonusEffect
+  | DamageMultiplierEffect
+  | StatModifierEffect
   | ResourceBonusEffect
   | SkillEnhanceEffect
-  | SpecialEffect
+  | UnlockPetEffect
+  | CooldownReductionEffect
+  | ResourceCostReductionEffect
+  | ProcEffect
+  | ActiveUnlockEffect
   | SimpleMultiplierEffect;
 
 /** 天赋节点接口 */
@@ -561,7 +617,8 @@ export interface Talent {
   name: string;
   description: string;
   icon: string;
-  tier: 1 | 2 | 3;
+  tier: 1 | 2 | 3 | 4 | 5 | 6;
+  col?: 1 | 2 | 3;
   maxRank: number;
   requires?: string[];
   effects: TalentEffect[];
@@ -587,14 +644,19 @@ export interface TalentState {
   availablePoints: number;
 }
 
-/** 天赋点数获取规则配置 */
+/** 天赋点数获取规则配置（10 级起每级 2 点，20 级满级 22 点） */
 export const TALENT_POINT_RULES = {
-  pointsPerLevel: 2,       // 每 2 级获得 1 点天赋点
-  basePoints: 0,           // 等级 1 时初始点数
-  maxPointsPerTalent: 5,   // 单个天赋最大可分配点数
-  tier2Requirement: 3,     // 解锁第 2 层天赋所需该系投入点数
-  tier3Requirement: 6,     // 解锁第 3 层天赋所需该系投入点数
+  pointsStartLevel: 10,       // 天赋点数起始等级
+  pointsPerLevelFrom: 2,      // 起始等级后每级获得的天赋点数
+  rowUnlockRequirements: [0, 3, 6, 9, 12, 15] as const, // 行解锁（全树累计投入阈值）
+  maxPointsPerTalent: 2,      // 单个天赋最大可分配点数
 } as const;
+
+/** 职业推荐加点列（主列 + 副列点满 = 22 点） */
+export const RECOMMENDED_COLUMNS: Record<ClassType, readonly [number, number]>;
+
+/** 天赋 ID 迁移映射（配置版本化迁移：存档恢复时旧 ID 自动转换为新 ID） */
+export const TALENT_ID_MIGRATIONS: Readonly<Record<string, string>>;
 
 /** 计算角色在指定等级时应拥有的总天赋点数 */
 export function calculateTotalTalentPoints(level: number): number;
@@ -605,25 +667,37 @@ export function calculateTotalTalentPoints(level: number): number;
 ```typescript
 /** 天赋效果聚合结果（按效果类型分组累加，供战斗系统查询） */
 export interface TalentEffectSummary {
-  /** 属性加成（stat_bonus），key 为属性键，value 为总加成值 */
-  statBonuses: Record<string, number>;
-  /** 伤害倍率总和（damage_multiplier） */
-  damageMultiplier: number;
-  /** 伤害减免总和（damage_reduction） */
-  damageReduction: number;
-  /** 暴击率加成总和（crit_bonus） */
-  critBonus: number;
-  /** 资源加成（resource_bonus），key 为资源键，value 为总加成值 */
-  resourceBonuses: Record<string, number>;
-  /** 治疗倍率总和（healing_multiplier，P2-75 新增），如 0.24 表示治疗量提升 24% */
-  healingMultiplier: number;
-  /** 生命上限倍率总和（hp_multiplier，P3-139 新增），如 0.15 表示生命上限提升 15% */
-  hpMultiplier: number;
-  /** 特殊效果列表（special） */
-  specialEffects: Array<{ description: string; value: number }>;
-  /** 技能增强列表（skill_enhance） */
-  skillEnhancements: Array<{ skillId: string; value: number }>;
+  statBonuses: Record<string, number>;             // stat_bonus 属性加成
+  damageMultiplier: number;                        // 全类型伤害倍率池（damage_multiplier 未限定 damageType）
+  physicalDamageMultiplier: number;                // 物理伤害分型池（T1-1）
+  magicalDamageMultiplier: number;                 // 魔法伤害分型池（T1-1）
+  petDamageMultiplier: number;                     // 宠物分支伤害倍率（P1-1）
+  damageReduction: number;                         // 伤害减免
+  statModifiers: Array<{ stat: string; value: number }>; // 战斗属性修正（T1-2，与被动同构）
+  resourceBonuses: Record<string, number>;         // 资源上限加成
+  healingMultiplier: number;                       // 治疗倍率
+  skillEnhancements: Array<{ skillId: string; value: number }>; // 技能增强
+  unlockedPets: string[];                          // 解锁宠物列表
+  cooldownReduction: number;                       // 技能冷却缩减（T1-3）
+  resourceCostReduction: number;                   // 资源消耗减免（T1-3）
+  procs: ProcEffect[];                             // 触发效果列表（T1-3）
+  unlockedSkills: string[];                        // 解锁主动技能列表（T1-3）
 }
+
+/** 按伤害类型取天赋倍率（全类型池 + 该类型分型池，T1-1） */
+export function getDamageMultiplierByType(
+  summary: TalentEffectSummary, damageType: DamageType
+): number;
+
+/** 天赋效果展示条目（T1-4：文本与配置数值同源） */
+export interface TalentEffectDisplay {
+  label: string;       // 效果类型标签
+  currentText: string; // 当前等级数值描述（rank=0 为空）
+  nextText: string;    // 下一级数值描述（满级为空）
+}
+
+/** 生成天赋节点的效果展示列表（T1-4） */
+export function describeTalentEffects(talent: Talent, rank: number): TalentEffectDisplay[];
 ```
 
 ### 天赋系统 Store 接口（useTalentStore）
@@ -634,6 +708,7 @@ export const useTalentStore = defineStore('talent', () => {
   const allocations: Ref<TalentAllocation>;
   const currentClassId: Ref<string>;
   const currentLevel: Ref<number>;
+  const presets: Ref<TalentAllocation[]>;   // 构筑预设（随存档持久化）
 
   // 计算属性
   const spentPoints: ComputedRef<number>;
@@ -644,18 +719,27 @@ export const useTalentStore = defineStore('talent', () => {
   const statBonuses: ComputedRef<Partial<Stats>>;
 
   // 生命周期
-  function initialize(classId: string, level: number, savedAllocations?: TalentAllocation): void;
-  function reset(): void;
+  function initialize(classId: string, level: number, savedAllocations?: TalentAllocation): Promise<void>;
+  function reset(): Promise<void>;
   function updateLevel(level: number): void;
 
   // 操作
-  function learn(talentId: string): boolean;
-  function resetAllAllocations(): void;
+  function learn(talentId: string): Promise<boolean>;
+  function unlearn(talentId: string): Promise<boolean>;
+  function resetAllAllocations(): Promise<void>;     // 洗点（消耗金币，等级×10，不足抛错）
+  function getResetCost(): number;                   // 洗点成本查询
+  function applyRecommendedBuild(): Promise<number>; // 一键推荐加点，返回投入点数
+  function savePreset(): Promise<number>;            // 保存当前构筑为预设（上限 5 个）
+  function applyPreset(index: number): Promise<void>; // 应用预设（洗点重排）
+  function removePreset(index: number): Promise<void>; // 删除预设
 
   // 查询
   function canLearn(talentId: string): boolean;
+  function getLearnReason(talentId: string): string; // 不可学习的具体原因
+  function canUnlearn(talentId: string): boolean;
   function getTalentRank(talentId: string): number;
   function getTreeSpentPoints(treeId: string): number;
+  function getColPoints(col: number): number;
 });
 ```
 
@@ -872,6 +956,8 @@ export const useTalentStore = defineStore('talent', () => {
 5. `statBonuses` 计算属性自动更新（通过 `getTalentStatBonuses` 提取 stat_bonus 类型），可通过 `characterStore.applyBonus` 应用到角色
 6. 注意：天赋 Store 不直接持久化，由调用方统一持久化
 
+> **存档归一化口径**（`normalizeAllocations`，与 `applyPreset` 共用同一实现）：返回 `{ migrated, allocations, migratedKeys, clamped, dropped, droppedStats }`。`clamped` 记录 maxRank 越界钳制的 `id(旧→新)`，`dropped` 记录当前职业树已不存在的失效 ID `id(rank)`——**存在性过滤与越界钳制同为一等差额来源**，`initialize` 的校正闸门为 `clamped.length > 0 || dropped.length > 0`，失效 ID **一律上报**（`console.warn` + `errorReporter`），即使属性差额为 0。`droppedStats` 按 `configCache.getTalentById` 全局索引（跨职业树）× 存档 rank 还原该条目的 `stat_bonus` 聚合，与 `getTalentStatBonuses(migrated)` 合并为存档侧聚合后走 `computeStatExcess` 回退差额；配置条目被后台**彻底删除**时全局索引也查不到、历史属性无从重算，此时**不凭空扣减**（会误伤其它来源），只保留失效 ID 上报（P19-009）。
+
 ***
 
 ## 数据模型与存储设计
@@ -929,8 +1015,9 @@ baseStats: {
    - 选择角色时，通过 `characterDbService.getCharacterListItem()` 和 `getCharacterData()` 加载数据，再经 `gameStore.setCurrentCharacterId()` 持久化 `currentCharacterId`（P3-116）
    - Store 中通过 `fromStorageFormat()` 将存储格式转为 `Character` 接口
    - 切换角色时先发送 `CHARACTER_LOGOUT` 事件（`emitEvent=true` 时），再更新 Store 状态；`initialize` 中直接调用时传 `false` 避免无意义 UI 重绘
+   - **单飞保护**（P19-033）：`selectCharacter` 内含两次 DB 读 + `lastPlayedTime` 落库 + `setCurrentCharacterId` 落库，构成重入窗口。现用 `selectInFlight` 复用在途 Promise（与 shopStore `initPromise`、audio P14-607/P14-702 同口径），重复调用只执行一次；应用入口 `App.vue` 另有 `selectingCharacter` 标志丢弃重复点击
    - 登出（`logout`）与删除当前角色（`deleteCharacter`）时通过 `gameStore.setCurrentCharacterId(null)` 清空并触发持久化
-   - 删除角色时，级联删除通过 `characterLifecycleService.cascadeDeleteCharacter()` 收口，使用 `Promise.allSettled`（P2-69：原 `Promise.all` 会在任一 reject 时立即返回，导致部分删除状态）并行删除 6 个模块数据：技能（`char_skills`）、背包（`char_inventory`）、装备（`char_equipment`）、探索（`char_exploration`）、冒险日志（`runtime_adventureLogs`）、任务（`char_quests`）
+   - 删除角色时，级联删除通过 `characterLifecycleService.cascadeDeleteCharacter()` 收口，使用 `Promise.allSettled`（P2-69：原 `Promise.all` 会在任一 reject 时立即返回，导致部分删除状态）并行删除 9 个模块数据：技能（`char_skills`）、背包（`char_inventory`）、装备（`char_equipment`）、探索（`char_exploration`）、冒险日志（`runtime_adventureLogs`）、任务（`char_quests`）、地图（`runtime_mapState`）、战斗日志（`runtime_combatLogs`）、商店（`runtime_shopItemsByChar` + `runtime_shopSoldItemsByChar`，P19-023 补充；只删本角色行，无归属公共行不动）
 4. **角色数据隔离**：每个角色拥有独立的属性、背包、任务进度、装备配置、技能状态、探索进度等数据，完全隔离。
 
 ### 同步机制
@@ -1011,6 +1098,7 @@ baseStats: {
 | 探索模块 | 直接 Action 调用 | 玩家死亡时调用 `handleDeath()`                           |
 | 天赋系统 | 模块内子模块 | 天赋 `statBonuses` 通过 `applyBonus` 应用到角色            |
 | 游戏状态模块 | Store 状态代理 | currentCharacterId 经 `gameStore.setCurrentCharacterId()` 读写（P3-116） |
+| 后台管理模块 | EventBus 订阅 | 订阅 `GAME_DATA_UPDATED`（admin 写基础三表后广播），`refreshBaseSnapshots()` 重派生三份基础数据快照与 `raceBonus`/`classBonus`（P19-019） |
 
 ### 事件发布清单
 
@@ -1054,7 +1142,7 @@ baseStats: {
 | 计算属性缓存 | 使用 `computed` 缓存 `effectiveStats`、`attributes`、`effectSummary` | 避免重复计算 |
 | 批量存储   | 仅在数据变更时异步持久化                            | 减少IO操作 |
 | 懒加载    | Store 初始化时才加载基础数据和角色数据                   | 加快启动速度 |
-| 并行级联删除 | `cascadeDeleteCharacter` 使用 `Promise.allSettled` 并行删除 6 个模块数据（任一失败仍等待全部完成并汇总） | 提升删除性能 |
+| 并行级联删除 | `cascadeDeleteCharacter` 使用 `Promise.allSettled` 并行删除 9 个模块数据（任一失败仍等待全部完成并汇总） | 提升删除性能 |
 
 ### 数据安全
 

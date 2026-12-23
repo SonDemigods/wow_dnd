@@ -5,7 +5,8 @@
  * 1. visible 控制 BasePopup 渲染与标题"开始游戏"
  * 2. characterStore.characterList 驱动角色卡片渲染
  * 3. 列表加载后自动选中第一个角色
- * 4. 选择角色 + 进入游戏：点击卡片选中、点击"进入游戏"触发 selectCharacter 与 emit select
+ * 4. 选择角色 + 进入游戏：点击卡片选中、点击"进入游戏"仅 emit select（P9-037 起
+ *    不再由弹窗调用 selectCharacter，统一交由 App.vue 处理）
  * 5. 删除角色：点击删除 → 确认弹窗 → deleteCharacter
  * 6. 创建角色按钮 emit create
  * 7. 角色数量达上限(10)时不渲染"创建角色"按钮
@@ -150,7 +151,7 @@ describe('CharacterSelectPopup 角色选择弹窗组件', () => {
       expect(secondCard.classes()).toContain('selected');
     });
 
-    it('选中角色后点击"进入游戏"触发 selectCharacter 与 emit select', async () => {
+    it('选中角色后点击"进入游戏"仅 emit select，不直接调用 store.selectCharacter', async () => {
       const characterStore = useCharacterStore(pinia);
       characterStore.characterList = characterList;
       const wrapper = mountComp({ visible: true });
@@ -160,7 +161,8 @@ describe('CharacterSelectPopup 角色选择弹窗组件', () => {
       await wrapper.find('.action-btn-primary').trigger('click');
       await flushPromises();
 
-      expect(characterStore.selectCharacter).toHaveBeenCalledWith('c1');
+      // P9-037 修复：弹窗只负责 emit，角色选择由 App.vue 统一处理，避免双重初始化
+      expect(characterStore.selectCharacter).not.toHaveBeenCalled();
       expect(wrapper.emitted('select')).toEqual([['c1']]);
     });
   });
@@ -220,6 +222,43 @@ describe('CharacterSelectPopup 角色选择弹窗组件', () => {
       await wrapper.vm.$nextTick();
 
       expect(wrapper.find('.action-btn-primary').attributes('disabled')).toBeUndefined();
+    });
+
+    // P15-1000：门禁未放行时禁用创建/删除/选择，防止改写未迁移数据
+    it('versionMismatch=true 时"创建角色"按钮禁用', () => {
+      const wrapper = mountComp({ visible: true, versionMismatch: true });
+      expect(wrapper.find('.add-character').attributes('disabled')).toBeDefined();
+    });
+
+    it('versionMismatch=true 时点击删除图标不弹出确认弹窗', async () => {
+      const characterStore = useCharacterStore(pinia);
+      characterStore.characterList = characterList;
+      const wrapper = mountComp({ visible: true, versionMismatch: true });
+      await wrapper.vm.$nextTick();
+
+      const deleteBtn = wrapper.find('.char-delete');
+      expect(deleteBtn.classes()).toContain('char-delete-disabled');
+      await deleteBtn.trigger('click');
+      await flushPromises();
+
+      expect(wrapper.find('.confirm-modal-overlay').exists()).toBe(false);
+      expect(characterStore.deleteCharacter).not.toHaveBeenCalled();
+    });
+
+    it('versionMismatch=true 时点击角色卡片不改变选中项', async () => {
+      const characterStore = useCharacterStore(pinia);
+      characterStore.characterList = characterList;
+      const wrapper = mountComp({ visible: true, versionMismatch: true });
+      await wrapper.vm.$nextTick();
+
+      const cards = wrapper.findAll('.character-card');
+      // watcher 仍会默认选中第一项
+      expect(cards[0].classes()).toContain('selected');
+      // 门禁期内点击第二项不应切换选中
+      await cards[1].trigger('click');
+      await wrapper.vm.$nextTick();
+      expect(cards[1].classes()).not.toContain('selected');
+      expect(wrapper.findAll('.character-card')[0].classes()).toContain('selected');
     });
   });
 });

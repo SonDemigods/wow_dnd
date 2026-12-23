@@ -9,15 +9,21 @@ export type {
   WarlockPetType,
   HunterPetType,
   PetOwner,
+  PetStance,
   PetType,
   PetAIBehavior,
   PetBaseAttributes,
   PetSkill,
+  PetSkillEffect,
+  PetSkillDispel,
+  PetDefinition,
   WarlockPet,
   HunterPet,
   Pet,
   PetInstance,
   PetSystemState,
+  PetGrowth,
+  PetGrowthMap,
 } from './types';
 
 // 常量
@@ -36,6 +42,7 @@ export {
 export {
   HUNTER_PETS,
   DEFAULT_UNLOCKED_HUNTER_PETS,
+  TAMEABLE_ENEMY_PETS,
   getHunterPetByType,
   getAllHunterPets,
   getSummonableHunterPets,
@@ -59,6 +66,7 @@ export {
   setSkillCooldown,
   tickSkillCooldowns,
   selectPetAction,
+  rollTamePet,
   createInitialPetState,
   unlockPet,
   tickPetTurn,
@@ -68,6 +76,27 @@ export {
   getPetDefinition,
   getPetResourceCost,
   getDefaultUnlockedPets,
+  // P20-009：解锁列表按 owner 过滤（角色级数据跨职业复用的收口点）
+  getPetOwnerOf,
+  filterPetIdsByOwner,
+  // P21-008：角色职业 → 宠物所有者职业的唯一映射（无宠物职业返回 null）
+  getPetOwnerByClassId,
+  // R-1：统一宠物查询（合并原术士/猎人分叉查询）
+  getAllPetDefinitions,
+  getSummonablePetDefinitions,
+  // P1-1：宠物属性与职业强关联
+  getPetDamageType,
+  calculatePetOwnerAttackBonus,
+  calculatePetCritChance,
+  // P1-3：死亡惩罚（重召冷却）
+  petDied,
+  // P2-1：养成纯函数
+  getGrowth,
+  petExpToNextLevel,
+  gainPetExp,
+  changePetAffinity,
+  getAffinityMultiplier,
+  getPetLevel,
 } from './service';
 
 // Store

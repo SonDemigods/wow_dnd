@@ -1,6 +1,6 @@
 /**
  * @fileoverview 各配置表的列定义
- * @description 定义 15 张配置表在 AdminTable 中展示的列。
+ * @description 定义 14 张配置表在 AdminTable 中展示的列。
  * @module admin/config-meta
  */
 import type { ConfigTableName } from '@/modules/admin';
@@ -94,15 +94,8 @@ export const tableColumns: Record<ConfigTableName, TableColumn[]> = {
     { key: 'refreshInterval', label: '刷新间隔' },
   ],
   // -------- DATA-4 职业扩展系统 --------
-  classEquipment: [
-    { key: 'id', label: 'ID', width: '180px' },
-    { key: 'name', label: '名称' },
-    { key: 'type', label: '类型' },
-    { key: 'rarity', label: '稀有度' },
-    { key: 'value', label: '价值' },
-    { key: 'classRestriction', label: '职业限制' },
-    { key: 'setId', label: '所属套装' },
-  ],
+  // P18-013：classEquipment 列定义随该表退出 admin 可编辑列表一并移除
+  // （config_class_equipment 无运行时读路径，详见 modules/admin/types.ts 说明）
   classPassives: [
     { key: 'id', label: 'ID', width: '180px' },
     { key: 'name', label: '名称' },

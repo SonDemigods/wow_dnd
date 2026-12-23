@@ -95,15 +95,31 @@ export interface MountTierMeta {
   directionType: 'single' | 'dual';
   /** 该档点数包总值 */
   bonusTotal: number;
+  /** P17-014：购买价格（金币）。档位达到解锁等级后还需购买才能选用，对齐装备/天赋的获取成本 */
+  price: number;
 }
 
 export const MOUNT_TIERS: readonly MountTierMeta[] = [
-  { tier: 'common',    index: 0, unlockLevel: 1,  label: '普通', directionType: 'single', bonusTotal: 2 },
-  { tier: 'uncommon',  index: 1, unlockLevel: 5,  label: '优秀', directionType: 'single', bonusTotal: 4 },
-  { tier: 'rare',      index: 2, unlockLevel: 10, label: '稀有', directionType: 'single', bonusTotal: 6 },
-  { tier: 'epic',      index: 3, unlockLevel: 15, label: '史诗', directionType: 'dual',   bonusTotal: 12 },
-  { tier: 'legendary', index: 4, unlockLevel: 20, label: '传说', directionType: 'dual',   bonusTotal: 16 },
+  { tier: 'common',    index: 0, unlockLevel: 1,  label: '普通', directionType: 'single', bonusTotal: 2, price: 50 },
+  { tier: 'uncommon',  index: 1, unlockLevel: 5,  label: '优秀', directionType: 'single', bonusTotal: 4, price: 200 },
+  { tier: 'rare',      index: 2, unlockLevel: 10, label: '稀有', directionType: 'single', bonusTotal: 6, price: 600 },
+  { tier: 'epic',      index: 3, unlockLevel: 15, label: '史诗', directionType: 'dual',   bonusTotal: 12, price: 1500 },
+  { tier: 'legendary', index: 4, unlockLevel: 20, label: '传说', directionType: 'dual',   bonusTotal: 16, price: 4000 },
 ] as const;
+
+/**
+ * 骑乘移动加成（P17-014：坐骑从纯属性包升级为移动玩法载体）
+ *
+ * 任一档位已选中方向即视为「骑乘中」，获得：
+ * - 探索视野 +visionBonus（移动视野更远，探索推进更快）
+ * - 陷阱伤害 × trapDamageMultiplier（移动更敏捷，触发陷阱伤害减免）
+ */
+export const MOUNT_MOBILITY = {
+  /** 骑乘时探索视野半径加成 */
+  visionBonus: 1,
+  /** 骑乘时陷阱伤害倍率（0.75 = 减免 25%） */
+  trapDamageMultiplier: 0.75,
+} as const;
 
 /** 单属性方向列表（前 3 档可用） */
 export const SINGLE_DIRECTIONS: readonly MountDirection[] = [

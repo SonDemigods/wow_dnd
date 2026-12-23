@@ -32,6 +32,15 @@ import { useQuestStore } from '@/modules/quest';
 import { useLogStore, type LogEntry } from '@/modules/log';
 import { useInventoryStore, type Item } from '@/modules/inventory';
 import { useFormStore } from '@/modules/combat/forms';
+// P20-002：形态接线（切换/冷却/技能池门禁）需要的形态类型
+import type { DruidFormType } from '@/modules/combat/forms';
+import type { DruidForm } from '@/modules/combat/forms';
+// P14-307：套装触发效果接入（读取 activeSetBonuses，SetProgress[]）
+import { useEquipmentStore } from '@/modules/equipment';
+import type { SetProgress } from '@/modules/equipment/setService';
+import type { DamageType } from '@/modules/combat/effects/types';
+import { TALENT_DAMAGE_MULTIPLIER_MAX } from '@/config/combat';
+import type { ProcEffect } from '@/modules/character/talents/types';
 
 /**
  * 战斗只读查询接口（A2 拆分）
@@ -58,6 +67,16 @@ export interface ICombatQuery {
     readonly maxMana: number;
     readonly attributes: Attributes;
     readonly effectiveStats: Stats;
+    /**
+     * P15-114 新增：当前角色 ID（战斗日志归属用）。
+     * 可选属性，既有 mock 上下文无需同步补齐。
+     */
+    readonly characterId?: string | null;
+    /**
+     * P17-025：职业普攻伤害类型（来自职业配置 attackType 明示）。
+     * 可选属性，既有 mock 上下文无需同步补齐（消费侧按 ?? 'physical' 兜底）。
+     */
+    readonly attackType?: DamageType;
   };
 
   /** 技能域（只读）：来自 useSkillStore 的查询方法 */
@@ -79,19 +98,85 @@ export interface ICombatQuery {
 
   /** 天赋域（只读）：来自 useTalentStore 的效果聚合 */
   talent: {
+    /** 全类型伤害倍率（damage_multiplier 未限定 damageType 的全类型池） */
     readonly damageMultiplier: number;
+    /**
+     * T1-1：物理伤害分型池（damage_multiplier 限定 damageType: 'physical'）。
+     * 可选属性，既有 mock 上下文无需同步补齐（消费侧按 ?? 0 兜底）。
+     */
+    readonly physicalDamageMultiplier?: number;
+    /**
+     * T1-1：魔法伤害分型池（damage_multiplier 限定 damageType: 'magical'）。
+     * 可选属性，既有 mock 上下文无需同步补齐（消费侧按 ?? 0 兜底）。
+     */
+    readonly magicalDamageMultiplier?: number;
+    /**
+     * P1-1：宠物分支伤害倍率（hunter_beast/warlock_demon 分支的 damage_multiplier 之和）。
+     * 可选属性，既有 mock 上下文无需同步补齐（宠物侧按 ?? 0 兜底）。
+     */
+    readonly petDamageMultiplier?: number;
     readonly damageReduction: number;
+    /**
+     * T1-2：天赋战斗属性修正（stat_modifier 聚合，与被动 getStatModifiers 同构）。
+     * 可选属性，既有 mock 上下文无需同步补齐（消费侧按 ?? [] 兜底）。
+     */
+    readonly statModifiers?: ReadonlyArray<{ stat: string; value: number }>;
+    /**
+     * T1-3：技能冷却缩减（cooldown_reduction 聚合，0~1 小数）。
+     * 可选属性，既有 mock 上下文无需同步补齐（消费侧按 ?? 0 兜底）。
+     */
+    readonly cooldownReduction?: number;
+    /**
+     * T1-3：资源消耗减免（resource_cost_reduction 聚合，0~1 小数）。
+     * 可选属性，既有 mock 上下文无需同步补齐（消费侧按 ?? 0 兜底）。
+     */
+    readonly resourceCostReduction?: number;
+    /**
+     * T1-3：天赋触发效果列表（proc），命中/暴击/受击时按概率施加。
+     * 可选属性，既有 mock 上下文无需同步补齐（消费侧按 ?? [] 兜底）。
+     */
+    readonly procs?: ReadonlyArray<ProcEffect>;
     readonly resourceBonuses: Record<string, number>;
     readonly skillEnhancements: Array<{ skillId: string; value: number }>;
     /** P3-172：已解锁宠物列表（替代 store.ts 直接 import useTalentStore） */
     readonly unlockedPets: string[];
   };
 
-  /** 形态域（只读）：来自 useFormStore 的倍率（P12-006 修复） */
+  /**
+   * 形态域：来自 useFormStore 的倍率（P12-006 修复）与形态生命周期/查询入口（P20-002 接线）
+   *
+   * 新增成员一律声明为**可选**（与 T1-3 的 `cooldownReduction?` 同一手法）：
+   * 既有测试与 mock 上下文只需提供三个倍率，消费侧统一用 `?.` 兜底，
+   * 避免接线动作废全部战斗测试的 mock。
+   */
   form: {
     readonly damageMultiplier: number;
     readonly defenseMultiplier: number;
     readonly speedMultiplier: number;
+    /** 当前形态（非德鲁伊恒为 humanoid） */
+    readonly currentForm?: DruidFormType;
+    /** 可切换形态列表（不含当前形态） */
+    readonly switchableForms?: DruidForm[];
+    /** 形态切换冷却剩余回合数 */
+    readonly cooldownRemaining?: number;
+    /** 进入战斗时初始化形态系统（默认复位为 humanoid，冷却清零） */
+    initialize?(): void;
+    /** 退出战斗时复位形态系统并回退形态属性加成 */
+    reset?(): Promise<void>;
+    /** 玩家回合推进形态切换冷却 */
+    tickCooldown?(): void;
+    /** 切换到目标形态（成功时回传形态名称，供战斗日志/提示消费） */
+    switchTo?(targetForm: DruidFormType): Promise<{ success: boolean; reason?: string; formName?: string }>;
+    /** 查询是否可切换到目标形态（含冷却/解锁门禁） */
+    canSwitch?(targetForm: DruidFormType): boolean;
+    /** 查询技能是否在当前形态的技能池内 */
+    isSkillAvailable?(skillId: string): boolean;
+  };
+
+  /** 装备域（只读）：P14-307 套装触发效果接入，激活套装进度列表 */
+  equipment: {
+    /** 当前激活的套装进度（含 activeTiers 触发效果） */
+    readonly activeSetBonuses: SetProgress[];
   };
 }
 
@@ -113,8 +198,9 @@ export interface ICombatCommand {
   /** 角色域（写入）：来自 useCharacterStore 的状态变更方法 */
   character: {
     takeDamage(amount: number): Promise<void>;
-    gainExp(amount: number): Promise<void>;
-    gainGold(amount: number): Promise<void>;
+    /** P21-028：回传"是否已确认落库"（战斗胜利结算目前未消费，见 store.ts 的胜利发奖段） */
+    gainExp(amount: number): Promise<boolean>;
+    gainGold(amount: number): Promise<boolean>;
     handleDeath(): Promise<void>;
     receiveHeal(amount: number): Promise<void>;
     changeMp(amount: number): Promise<void>;
@@ -158,9 +244,15 @@ export interface ICombatCommand {
 
   /** 背包域（写入）：来自 useInventoryStore 的状态变更方法 */
   inventory: {
-    useItem(itemId: string): Promise<boolean>;
-    /** P10-029 修复：按索引使用指定物品组 */
-    useItemByIndex(index: number): Promise<boolean>;
+    /**
+     * 使用物品（按 itemId）。
+     * P16-004：战斗侧由本上下文结算伤害型效果，故固定以 `settleDamage: true` 调用背包侧。
+     * P20-017：`extraHealBonus` 下发战斗侧的套装治疗加成（百分点），
+     * 使背包侧入血量与战斗侧事件飘字/返回值同口径。
+     */
+    useItem(itemId: string, extraHealBonus?: number): Promise<boolean>;
+    /** P10-029 修复：按索引使用指定物品组（P20-017：同样携带套装治疗加成） */
+    useItemByIndex(index: number, extraHealBonus?: number): Promise<boolean>;
     addItem(itemId: string, quantity: number): number;
   };
 }
@@ -198,6 +290,9 @@ export function createCombatContext(): ICombatContext {
   const talentStore = useTalentStore();
   // P12-006 修复：获取 formStore 读取形态倍率
   const formStore = useFormStore();
+  // P14-307：惰性获取 equipmentStore——首次访问 activeSetBonuses 时才创建，
+  // 避免测试环境（未注册装备 store 的 mock 场景）在 createCombatContext 时即崩溃
+  let equipmentStoreRef: ReturnType<typeof useEquipmentStore> | null = null;
 
   return {
     character: {
@@ -210,6 +305,10 @@ export function createCombatContext(): ICombatContext {
       get maxMana() { return characterStore.maxMana; },
       get attributes() { return characterStore.attributes; },
       get effectiveStats() { return characterStore.effectiveStats; },
+      // P15-114 新增：暴露当前角色 ID，供 useCombatLog 标记日志归属（删除角色时按此清理）
+      get characterId() { return characterStore.currentCharacterId; },
+      // P17-025：职业普攻伤害类型（法系走魔法攻击 vs 魔法防御），未配置默认物理
+      get attackType() { return characterStore.classAttackType; },
       takeDamage: (amount) => {
         // P4-016 文档说明：三层减伤设计（非双重计算）
         // 层级1 — 管线 defenderMod：处理 EffectContainer 中的 buff/debuff（如 defense_up/vulnerable）
@@ -225,7 +324,9 @@ export function createCombatContext(): ICombatContext {
       gainExp: (amount) => characterStore.gainExp(amount),
       gainGold: (amount) => characterStore.gainGold(amount),
       handleDeath: () => characterStore.handleDeath(),
-      receiveHeal: (amount) => characterStore.receiveHeal(amount),
+      // P21-040：character store 的 receiveHeal 改为回传「实际治疗增量」，
+      // 本接口的签名仍是 Promise<void>（战斗侧无消费方），在此收口丢弃返回值
+      receiveHeal: async (amount) => { await characterStore.receiveHeal(amount); },
       changeMp: (amount) => characterStore.changeMp(amount),
     },
     skill: {
@@ -253,15 +354,34 @@ export function createCombatContext(): ICombatContext {
       addLogEntry: (entry) => logStore.addLogEntry(entry),
     },
     inventory: {
-      useItem: (itemId) => inventoryStore.useItem(itemId),
-      useItemByIndex: (index) => inventoryStore.useItemByIndex(index),
+      // P16-004 修复：战斗侧会自行结算 physical_damage / magic_damage（usePlayerItem），
+      // 必须显式声明 settleDamage，背包侧才允许消耗伤害型物品；
+      // 背包 UI 等非战斗入口不带该声明，攻击卷轴不再被白耗。
+      // P20-017 修复：转发战斗侧套装治疗加成（百分点），否则背包侧入血量不含 `heal_bonus_*`，
+      // 与战斗侧事件飘字形成两套口径且套装治疗加成对药水永久失效。
+      useItem: (itemId, extraHealBonus) =>
+        inventoryStore.useItem(itemId, { settleDamage: true, extraHealBonus }),
+      useItemByIndex: (index, extraHealBonus) =>
+        inventoryStore.useItemByIndex(index, { settleDamage: true, extraHealBonus }),
       getItemInfo: (itemId) => inventoryStore.getItemInfo(itemId),
       addItem: (itemId, quantity) => inventoryStore.addItem(itemId, quantity),
     },
     talent: {
       // P8-006 修复：所有 getter 复用顶部已创建的 talentStore，避免重复调用 useTalentStore()
       get damageMultiplier() { return talentStore.effectSummary.damageMultiplier; },
+      // T1-1：伤害倍率分型池（physical/magical）
+      get physicalDamageMultiplier() { return talentStore.effectSummary.physicalDamageMultiplier; },
+      get magicalDamageMultiplier() { return talentStore.effectSummary.magicalDamageMultiplier; },
+      // P1-1：宠物分支伤害倍率（hunter_beast/warlock_demon）
+      get petDamageMultiplier() { return talentStore.effectSummary.petDamageMultiplier; },
       get damageReduction() { return talentStore.effectSummary.damageReduction; },
+      // T1-2：天赋战斗属性修正（并入伤害管线/暴击判定的 statModifiers 通道）
+      get statModifiers() { return talentStore.effectSummary.statModifiers; },
+      // T1-3：冷却缩减与资源消耗减免
+      get cooldownReduction() { return talentStore.effectSummary.cooldownReduction; },
+      get resourceCostReduction() { return talentStore.effectSummary.resourceCostReduction; },
+      // T1-3：天赋触发效果（proc）
+      get procs() { return talentStore.effectSummary.procs; },
       get resourceBonuses() { return talentStore.effectSummary.resourceBonuses; },
       get skillEnhancements() { return talentStore.effectSummary.skillEnhancements; },
       get unlockedPets() { return talentStore.effectSummary.unlockedPets; },
@@ -270,6 +390,69 @@ export function createCombatContext(): ICombatContext {
       get damageMultiplier() { return formStore.damageMultiplier; },
       get defenseMultiplier() { return formStore.defenseMultiplier; },
       get speedMultiplier() { return formStore.speedMultiplier; },
+      // P20-002 修复：形态系统首次接入战斗生命周期，暴露初始化/冷却/复位/切换/查询入口
+      get currentForm() { return formStore.currentForm; },
+      get switchableForms() { return formStore.switchableForms; },
+      get cooldownRemaining() { return formStore.formState.cooldownRemaining; },
+      initialize: () => formStore.initialize(),
+      reset: () => formStore.reset(),
+      tickCooldown: () => formStore.tickCooldownEnd(),
+      switchTo: (targetForm) => formStore.switchTo(targetForm),
+      canSwitch: (targetForm) => formStore.canSwitch(targetForm),
+      isSkillAvailable: (skillId) => formStore.isSkillAvailable(skillId),
+    },
+    equipment: {
+      // P14-307：暴露激活套装进度（SetProgress[] 含 activeTiers）。
+      // 防御式降级：store 未就绪/套装定义未加载时返回空数组，战斗主流程不受影响
+      get activeSetBonuses() {
+        try {
+          equipmentStoreRef ??= useEquipmentStore();
+          return equipmentStoreRef.activeSetBonuses;
+        } catch (err) {
+          console.warn('[CombatContext] equipment store 不可用，套装触发效果降级为空:', err);
+          return [];
+        }
+      },
     },
   };
+}
+
+/**
+ * 形态技能池门禁（P20-002）
+ *
+ * 德鲁伊只能施放当前形态 `availableSkills` 内的技能；**其他职业不受形态限制**——
+ * 非德鲁伊形态恒为 humanoid，而 humanoid 技能池只含德鲁伊技能，若不按职业收口
+ * 会把全职业的技能全部过滤掉（这正是接线最容易踩的坑）。
+ * 施放链（usePlayerSkill）、`combatStore.isSkillAllowedInForm`（技能面板）共用本函数，
+ * 保证「看得见」与「打得出去」口径一致。
+ *
+ * @param ctx - 战斗上下文
+ * @param skillId - 技能 ID
+ * @returns 当前形态下是否可施放该技能
+ */
+export function isSkillAllowedByForm(ctx: ICombatContext, skillId: string): boolean {
+  if (ctx.character.classId !== 'druid') return true;
+  return ctx.form.isSkillAvailable?.(skillId) ?? true;
+}
+
+/**
+ * 计算天赋对指定伤害类型的总伤害倍率（T1-1）
+ *
+ * 语义：全类型池（damageMultiplier）+ 该伤害类型分型池。
+ * mock 上下文未提供分型池时按 0 兜底，行为与细分前一致。
+ *
+ * P17-008：合计值钳制在 TALENT_DAMAGE_MULTIPLIER_MAX 内，防止加性叠加导致伤害乘区膨胀。
+ *
+ * @param talent - 天赋域（ICombatQuery['talent'] 或等价 mock）
+ * @param damageType - 伤害类型
+ * @returns 总伤害倍率加成（如 0.12 = +12%）
+ */
+export function talentDamageMultiplier(
+  talent: Pick<ICombatQuery['talent'], 'damageMultiplier' | 'physicalDamageMultiplier' | 'magicalDamageMultiplier'>,
+  damageType: DamageType
+): number {
+  const typed = damageType === 'physical'
+    ? (talent.physicalDamageMultiplier ?? 0)
+    : (talent.magicalDamageMultiplier ?? 0);
+  return Math.min(talent.damageMultiplier + typed, TALENT_DAMAGE_MULTIPLIER_MAX);
 }

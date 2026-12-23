@@ -32,6 +32,8 @@ export const useSkillStore = defineStore('skills', () => {
     currentCharacterId: state.currentCharacterId,
     isLoading: state.isLoading,
     cooldowns: state.cooldowns,
+    // P15-401：模板缺失的已学技能 ID（待解析），persist 时原样保留不丢
+    pendingSkillIds: state.pendingSkillIds,
 
     // 计算属性
     unlockedSkills: state.unlockedSkills,
@@ -39,6 +41,8 @@ export const useSkillStore = defineStore('skills', () => {
     equippedSkills: state.equippedSkills,
     skillBarSlots: state.skillBarSlots,
     skillCountByType: state.skillCountByType,
+    // P17-010：剩余技能点
+    availableSkillPoints: state.availableSkillPoints,
 
     // 初始化 & 重置
     initialize,
@@ -47,6 +51,8 @@ export const useSkillStore = defineStore('skills', () => {
     // 学习
     learnSkill: learning.learnSkill,
     checkLevelUnlocks: learning.checkLevelUnlocks,
+    // P17-010：技能升级
+    upgradeSkill: learning.upgradeSkill,
 
     // 施放
     castSkill: casting.castSkill,
@@ -54,6 +60,8 @@ export const useSkillStore = defineStore('skills', () => {
 
     // 技能栏
     equipSkill: bar.equipSkill,
+    // P18-010：槽位原子替换（先判定后变更，失败不留痕）
+    replaceSkillAtSlot: bar.replaceSkillAtSlot,
     unequipSkill: bar.unequipSkill,
     swapSkills: bar.swapSkills,
 

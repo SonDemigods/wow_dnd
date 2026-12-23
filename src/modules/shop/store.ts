@@ -29,17 +29,35 @@ import { ref, computed } from 'vue';
 import type { ShopConfig, ShopItem, SoldItemEntry } from './types';
 import { shopDbService } from './db';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { useLogStore } from '@/modules/log/store';
-import { generateLogId } from '@/modules/log/service';
-import { useCharacterStore } from '@/modules/character/store';
-import { useInventoryStore } from '@/modules/inventory/store';
-import { generateShopItems, canAffordItem, computeSellPrice } from './service';
-import { useToast } from '@/composables/useToast';
+import { useLogStore } from '@/modules/log';
+import { generateLogId } from '@/modules/log';
+import { useCharacterStore } from '@/modules/character';
+import { useInventoryStore } from '@/modules/inventory';
+import { generateShopItems, canAffordItem, computeSellPrice, shopBuysCategory } from './service';
+import { defaultRng } from '@/utils/rng';
+// P17-018 修复：Store 层不再静态引用 composables/useToast（会与 composables → shop
+// 方向构成目录级值导入互指环），改用类型导入 + 回调注入（ARCH-2 模式，
+// 由 GameBootstrap 装配层注入，未注入时静默跳过，不影响业务流程）
+import type { ToastOptions } from '@/composables/useToast';
 import { SHOPS } from '@/data/config_shops';
-import { errorHandler } from '@/services/ErrorHandler';
+import { SHOP_SOLD_ITEMS_MAX_ENTRIES, SHOP_SOLD_ITEM_MAX_QUANTITY } from '@/config/inventory';
+import { errorHandler } from '@/services';
 import { errorReporter } from '@/utils/errorReport';
 import { useGameStore } from '@/modules/game';
-import { hasCapability } from '@/modules/item/capabilityRegistry';
+import { hasCapability } from '@/modules/item';
+
+/** Store 层 toast 回调（P17-018：由 GameBootstrap 装配层注入） */
+let storeToast: ((options: ToastOptions) => void) | null = null;
+
+/** 注入 Store 层 toast 回调（GameBootstrap 初始化时调用，传 null 清除） */
+export function setShopStoreToast(show: ((options: ToastOptions) => void) | null): void {
+  storeToast = show;
+}
+
+/** Store 内统一的提示出口（未注入回调时静默跳过） */
+function showToast(options: ToastOptions): void {
+  storeToast?.(options);
+}
 
 /**
  * 商店 Pinia Store
@@ -63,8 +81,18 @@ export const useShopStore = defineStore('shop', () => {
   /** 当前商店的商品列表（生成商品 + 回购物品合并后） */
   const currentItems = ref<ShopItem[]>([]);
 
-  /** 初始化加载标志，防止重复 init */
+  /** 初始化加载标志，防止重复 init（供 UI 展示加载态） */
   const isLoading = ref(false);
+
+  /**
+   * P14-607 修复：init 的 in-flight Promise
+   *
+   * 原实现仅用 isLoading 标志守卫，第二个并发调用者会立即返回，
+   * 此时商店配置尚未加载完成（拿到空 shops）。改为缓存进行中的 Promise，
+   * 后续调用者直接等待首个加载完成（与 audio/service.ts P14-702 的
+   * ensureReverbReady in-flight 去重写法一致）。
+   */
+  let initPromise: Promise<void> | null = null;
 
   // ==================== 内部状态（仅 ref 层面响应式） ====================
 
@@ -95,13 +123,21 @@ export const useShopStore = defineStore('shop', () => {
    * Vue 3 的 `ref<Map>` 对 Map 的 `.set()` / `.delete()` 不触发深层响应式，
    * 因此修改前先深拷贝二级 Map，在副本上执行修改，再整体赋值给 `soldItems.value`。
    *
+   * P15-523：条目对象同样逐条浅拷贝（`{ ...entry }`）。原实现只重建两层 Map，
+   * `SoldItemEntry` 对象仍被新旧快照共享，购买/回滚靠"同一对象二次加减自抵消"
+   * 侥幸成立，一旦有人改成非对偶更新就会污染上一个快照。
+   *
    * @param mutator - 在副本上执行的修改函数
    */
   function _replaceSoldItems(mutator: (map: Map<string, Map<string, SoldItemEntry>>) => void): void {
-    // 深拷贝二级 Map，避免修改原引用
+    // 深拷贝二级 Map 及条目对象，避免修改原引用（含跨快照共享的条目）
     const newMap = new Map<string, Map<string, SoldItemEntry>>();
     for (const [shopId, innerMap] of soldItems.value) {
-      newMap.set(shopId, new Map(innerMap));
+      const innerCopy = new Map<string, SoldItemEntry>();
+      for (const [itemId, entry] of innerMap) {
+        innerCopy.set(itemId, { ...entry });
+      }
+      newMap.set(shopId, innerCopy);
     }
     mutator(newMap);
     soldItems.value = newMap;
@@ -130,6 +166,17 @@ export const useShopStore = defineStore('shop', () => {
   });
 
   // ==================== 内部工具函数 ====================
+
+  /**
+   * 当前角色 ID（P15-513：运行时表多角色读写隔离）
+   *
+   * runtime_shopItems / runtime_shopSoldItems 的读写均携带该归属角色，
+   * 避免多角色串用库存扣减、限购计数与回购列表。
+   * 未选择角色（启动早期等场景）返回 undefined，此时读写不做角色过滤。
+   */
+  function _currentCharacterId(): string | undefined {
+    return useCharacterStore().getCharacterId() || undefined;
+  }
 
   /**
    * 合并生成商品与回购物品为统一展示列表
@@ -191,22 +238,29 @@ export const useShopStore = defineStore('shop', () => {
    * BIZ-20：从 DB 加载商品时同步恢复 `lastRefresh` 时间戳，避免页面刷新后
    * 刷新检查被跳过（玩家通过刷新页面重置商店刷新计时器的漏洞）。
    *
+   * P18-005 修复：区分「DB 无记录」与「记录存在但 items 已被买空」。
+   * 原实现以 `items.length > 0` 作为复用条件，玩家买空整店后存下空数组，
+   * 下次进店即被判为「无记录」而直接全量重生成 —— 既绕过 BIZ-20 刷新周期，
+   * 又把 `purchasedCount` 归零绕过 BIZ-21 限购。现改为：只要记录存在就复用
+   * （即便为空），刷新与限购计数统一由 `loadItemsByRefreshCycle` 按周期收口。
+   *
    * @param shopId - 商店ID
    * @returns 商品列表
    */
   async function loadOrGenerateItems(shopId: string): Promise<ShopItem[]> {
     // 读取完整 storage（包含 lastRefresh 元数据）
-    const storage = await shopDbService.getShopItemsStorage(shopId);
-    if (storage && storage.items && storage.items.length > 0) {
+    const storage = await shopDbService.getShopItemsStorage(shopId, _currentCharacterId());
+    if (storage) {
       // BIZ-20: 恢复 lastRefresh 到内存 Map（与 init 中的恢复幂等，确保最新）
       // P11-308 修复：通过 _replaceLastRefresh 触发 Vue 响应式
       if (typeof storage.lastRefresh === 'number') {
         _replaceLastRefresh(newMap => newMap.set(shopId, storage.lastRefresh));
       }
-      return storage.items;
+      // P18-005：记录存在即复用，空数组代表「已被买空」而非「从未生成」
+      return storage.items ?? [];
     }
 
-    // 重新生成
+    // 仅当 DB 确无该商店记录时才首次生成
     return await regenerateItems(shopId);
   }
 
@@ -226,14 +280,43 @@ export const useShopStore = defineStore('shop', () => {
 
     const inventoryStore = useInventoryStore();
     const allTemplates = inventoryStore.getAllItems();
-    const items = generateShopItems(config, allTemplates);
+    // P18-019 修复：把角色等级传给商品生成，装备商品按可穿戴等级过滤，
+    // 避免把玩家当前等级穿不上（且永远买回来用不了）的高级装备摆上货架
+    const characterLevel = useCharacterStore().level;
+    const items = generateShopItems(config, allTemplates, defaultRng, characterLevel);
 
     // BIZ-20: 统一内存与 DB 中的 lastRefresh 时间戳
     // P11-308 修复：通过 _replaceLastRefresh 触发 Vue 响应式
     const now = Date.now();
     _replaceLastRefresh(newMap => newMap.set(shopId, now));
-    await shopDbService.saveShopItems(shopId, items, now);
+    // P15-513：写入归属角色，使商品记录（含库存/限购计数）按角色隔离
+    await shopDbService.saveShopItems(shopId, items, now, _currentCharacterId());
 
+    return items;
+  }
+
+  /**
+   * P15-502：按刷新周期加载商品（进入商店/手动刷新的统一入口）
+   *
+   * 未到刷新周期时**只从 DB 读取现有商品**，不重新生成 —— 原实现在每次进店都
+   * `regenerateItems`，把 `purchasedCount` 归零（绕过 BIZ-21 限购）并重置
+   * `lastRefresh`（商品全换、刷新计时器被无限重置）。
+   * 仅当距 `lastRefresh` 超过 `ShopConfig.refreshInterval` 才重新生成。
+   *
+   * @param shopId - 商店ID
+   * @returns 商品列表（未超周期为 DB 中的现有商品）
+   */
+  async function loadItemsByRefreshCycle(shopId: string): Promise<ShopItem[]> {
+    const items = await loadOrGenerateItems(shopId);
+
+    const config = shops.value.find(s => s.id === shopId);
+    const lastTime = lastRefresh.value.get(shopId);
+    if (!config || config.refreshInterval <= 0 || typeof lastTime !== 'number') {
+      return items;
+    }
+    if (Date.now() - lastTime >= config.refreshInterval) {
+      return await regenerateItems(shopId);
+    }
     return items;
   }
 
@@ -250,7 +333,16 @@ export const useShopStore = defineStore('shop', () => {
    * BIZ-20：从 IndexedDB 恢复各商店 lastRefresh 时间戳，避免刷新检查被跳过。
    */
   async function init(): Promise<void> {
-    if (isLoading.value) return;
+    // P14-607 修复：复用进行中的加载 Promise —— 并发 init 的第二个调用者
+    // 等待首个加载完成后才 resolve，而非旧实现"isLoading 为 true 时立即返回"
+    // 导致拿到尚未加载完成的空 shops（与 audio/service.ts P14-702 去重口径一致）
+    if (initPromise) return initPromise;
+    initPromise = doInit();
+    return initPromise;
+  }
+
+  /** init 的实际加载逻辑（由 init 通过 in-flight Promise 去重调用） */
+  async function doInit(): Promise<void> {
     isLoading.value = true;
 
     try {
@@ -264,33 +356,43 @@ export const useShopStore = defineStore('shop', () => {
         await gameStore.setCurrentShopId(null);
       }
 
-      // BIZ-16: 恢复回购列表（持久化数据 → 内存 Map，通过 _replaceSoldItems 触发响应式）
-      const allSoldItems = await shopDbService.getAllSoldItems();
-      _replaceSoldItems(newMap => {
-        for (const record of allSoldItems) {
-          const innerMap = new Map<string, SoldItemEntry>();
-          for (const entry of record.soldItems) {
-            innerMap.set(entry.itemId, { ...entry });
-          }
-          newMap.set(record.shopId, innerMap);
+      // BIZ-16: 恢复回购列表（持久化数据 → 内存 Map）
+      // P15-513：按当前角色过滤，不加载其他角色的私有数据（旧公共数据仍可见）
+      // P19-008 修复：由「以旧 Map 为基底增量 set」改为**整体替换**。原实现从不删除他角色键，
+      // 而 shopStore 不在装配层的 initialize / dispose 清单内（init 由 ShopPopup 挂载时触发），
+      // 角色 B 打开与 A 相同的 shopId 时会看到 A 出售的物品并按 A 的卖价买回（跨角色复制物品）。
+      // 现每次 init 从空 Map 重建，只装本次查询命中的行（未选角色时查询不做角色过滤，行为同旧）。
+      const allSoldItems = await shopDbService.getAllSoldItems(_currentCharacterId());
+      const nextSoldItems = new Map<string, Map<string, SoldItemEntry>>();
+      for (const record of allSoldItems) {
+        const innerMap = new Map<string, SoldItemEntry>();
+        for (const entry of record.soldItems) {
+          innerMap.set(entry.itemId, { ...entry });
         }
-      });
+        nextSoldItems.set(record.shopId, innerMap);
+      }
+      soldItems.value = nextSoldItems;
 
       // BIZ-20: 恢复各商店上次刷新时间戳，避免页面刷新后刷新检查被跳过
-      // P11-308 修复：通过 _replaceLastRefresh 触发 Vue 响应式
-      const allStorages = await shopDbService.getAllShopItemsStorage();
-      _replaceLastRefresh(newMap => {
-        for (const storage of allStorages) {
-          if (typeof storage.lastRefresh === 'number') {
-            newMap.set(storage.shopId, storage.lastRefresh);
-          }
+      // P11-308 修复：赋新 Map 实例触发 Vue 响应式
+      // P15-513：按当前角色过滤，不恢复其他角色的刷新计时器
+      // P19-008 修复：同上新增，改整体替换；否则 B 继承 A 的刷新计时，
+      // 下一次 saveSoldItems 会把污染固化进 B 的行
+      const allStorages = await shopDbService.getAllShopItemsStorage(_currentCharacterId());
+      const nextLastRefresh = new Map<string, number>();
+      for (const storage of allStorages) {
+        if (typeof storage.lastRefresh === 'number') {
+          nextLastRefresh.set(storage.shopId, storage.lastRefresh);
         }
-      });
+      }
+      lastRefresh.value = nextLastRefresh;
     } catch (err) {
       console.error('[ShopStore] 初始化失败:', err);
       errorHandler.report(err, '加载商店失败');
     } finally {
       isLoading.value = false;
+      // P14-607 修复：加载结束后清除 in-flight Promise，允许后续 init 重新加载
+      initPromise = null;
     }
   }
 
@@ -333,16 +435,8 @@ export const useShopStore = defineStore('shop', () => {
         return;
       }
 
-      // 加载或生成商品
-      let generatedItems = await loadOrGenerateItems(shopId);
-
-      // 检查是否需要刷新
-      const lastTime = lastRefresh.value.get(shopId);
-      if (lastTime && config.refreshInterval > 0) {
-        if (Date.now() - lastTime >= config.refreshInterval) {
-          generatedItems = await regenerateItems(shopId);
-        }
-      }
+      // P15-502：进店只加载商品，未到刷新周期不重新生成（保留库存扣减与限购计数）
+      const generatedItems = await loadItemsByRefreshCycle(shopId);
 
       // P3-116 修复：通过 GameStore 设置并持久化 currentShopId（只读 computed 自动反映）
       await gameStore.setCurrentShopId(shopId);
@@ -390,7 +484,10 @@ export const useShopStore = defineStore('shop', () => {
 
     // 查找商品（可能在回购列表或生成商品中）
     const shopItem = currentItems.value.find(item => item.itemId === itemId);
-    if (!shopItem || shopItem.quantity < quantity) return false;
+    if (!shopItem) return false;
+
+    // P14-601 修复：库存校验移到限购校验之后，允许限购部分购买
+    // 先执行限购校验（可能调低 quantity），再校验库存是否足够
 
     // 判断是否为回购物品（回购物品不限制购买次数，其可购买次数由 quantity 自然限制）
     const soldMap = soldItems.value.get(shopId);
@@ -401,17 +498,16 @@ export const useShopStore = defineStore('shop', () => {
       const currentPurchased = shopItem.purchasedCount ?? 0;
       if (currentPurchased + quantity > shopItem.maxPurchaseCount) {
         const remaining = Math.max(0, shopItem.maxPurchaseCount - currentPurchased);
-        const toast = useToast();
         if (remaining > 0) {
           // P6-055 修复：有剩余额度时按剩余数量部分购买
-          toast.show({
+          showToast({
             message: `该商品限购 ${shopItem.maxPurchaseCount} 次，本次仅可购买 ${remaining} 件`,
             type: 'warning',
             duration: 2500
           });
           quantity = remaining;
         } else {
-          toast.show({
+          showToast({
             message: `该商品已达购买上限（${shopItem.maxPurchaseCount} 次）`,
             type: 'warning',
             duration: 2500
@@ -420,6 +516,9 @@ export const useShopStore = defineStore('shop', () => {
         }
       }
     }
+
+    // P14-601 修复：限购校验后再校验库存
+    if (shopItem.quantity < quantity) return false;
 
     // P9-049 修复：校验商品价格为正数，价格为 0 或负数时拒绝购买
     if (shopItem.price <= 0) return false;
@@ -448,7 +547,7 @@ export const useShopStore = defineStore('shop', () => {
         return false;
       }
       // 部分成功：继续后续流程，商店库存/日志按实际购买量 added 处理
-      useToast().show({
+      showToast({
         message: `背包空间不足，仅成功购买 ${added} 件`,
         type: 'warning',
         duration: 2500
@@ -478,16 +577,36 @@ export const useShopStore = defineStore('shop', () => {
           }
         });
 
-        // BIZ-16: 持久化回购列表到 IndexedDB（整体替换后读取最新状态）
+        // BIZ-16: 持久化回购列表到 IndexedDB（整体替换后读取最新状态，P15-513：归属当前角色）
         const updatedSoldMap = soldItems.value.get(shopId);
-        await shopDbService.saveSoldItems(shopId, updatedSoldMap ? Array.from(updatedSoldMap.values()) : []);
+        await shopDbService.saveSoldItems(shopId, updatedSoldMap ? Array.from(updatedSoldMap.values()) : [], _currentCharacterId());
       } else {
-        // 从生成商品中扣减（读取完整 storage 以保留原 lastRefresh，避免重置刷新计时器）
-        const storage = await shopDbService.getShopItemsStorage(shopId);
+        // 从生成商品中扣减（读取完整 storage 以保留原 lastRefresh，避免重置刷新计时器；P15-513：按角色过滤）
+        const storage = await shopDbService.getShopItemsStorage(shopId, _currentCharacterId());
         generated = storage?.items ?? null;
-        if (generated) {
+        // P14-610 修复：storage 为 null（DB 记录被清除）时库存扣减为 best-effort，不回滚购买
+        // 购买流程已扣金币加背包成功，若回滚会导致玩家已付款但无物品
+        // P15-512 修复：与 idx === -1 分支同口径，统一由 errorReporter 上报（原仅 console.warn）
+        if (!generated) {
+          errorReporter.report(new Error('buyItem: 商店 storage 为 null，无法持久化库存扣减'), 'manual', {
+            context: '商店购买库存扣减跳过：storage 为 null（DB 记录可能被清除）',
+            shopId,
+            itemId,
+            quantity,
+          });
+        } else {
           const idx = generated.findIndex(i => i.itemId === itemId);
-          if (idx !== -1) {
+          if (idx === -1) {
+            // P15-512 修复：storage 存在但缺该 itemId（常见于并发 refreshShop 重新生成库存）。
+            // 与 storage 为 null 同口径：购买已完成（金币已扣、物品已入背包），回滚会导致玩家已付款却无物品，
+            // 故库存扣减保持 best-effort 不回滚（与 refreshShop 重置库存的收口一致），仅上报以便监测库存不一致。
+            errorReporter.report(new Error('buyItem: 生成商品库存缺失该 itemId，无法持久化库存扣减'), 'manual', {
+              context: '商店购买库存扣减跳过：storage 存在但缺该 itemId（可能并发 refreshShop）',
+              shopId,
+              itemId,
+              quantity,
+            });
+          } else {
             generated[idx].quantity -= quantity;
             // BIZ-21: 累计已购买次数（仅当商品携带 maxPurchaseCount 时）
             if (generated[idx].maxPurchaseCount !== undefined) {
@@ -497,7 +616,8 @@ export const useShopStore = defineStore('shop', () => {
               generated.splice(idx, 1);
             }
             // BIZ-20: 保留原 lastRefresh，避免购买操作重置刷新计时器
-            await shopDbService.saveShopItems(shopId, generated, storage?.lastRefresh);
+            // P15-513：回写时维持归属角色，避免扣减后的库存被其他角色读到
+            await shopDbService.saveShopItems(shopId, generated, storage?.lastRefresh, _currentCharacterId());
           }
         }
       }
@@ -555,7 +675,7 @@ export const useShopStore = defineStore('shop', () => {
           }
         });
       }
-      useToast().show({
+      showToast({
         message: '商店库存更新失败，已退还金币和物品',
         type: 'danger',
         duration: 3000
@@ -563,9 +683,17 @@ export const useShopStore = defineStore('shop', () => {
       return false;
     }
 
-    // 4. 刷新当前商品列表（回购路径需重新读取 DB，生成路径复用已读取的数据）
-    const currentGenerated = isBuyback ? await shopDbService.getShopItems(shopId) : generated;
-    currentItems.value = mergeItems(currentGenerated || []);
+    // 4. 刷新当前商品列表（回购路径需重新读取 DB，生成路径复用已读取的数据；P15-513：按角色过滤）
+    // P18-020 修复：best-effort 扣减分支（storage 为 null / storage 缺该 itemId）下 generated 仍是
+    // null，原实现把 null 走成 mergeItems([]) → 购买成功后商店面板瞬间被搬空，重新打开商店商品
+    // 又全部出现（DB 未变），玩家易误判为「没买到」而重复购买同一物品。
+    // 改为：取不到权威列表（null）时保留当前展示不动，空数组仍如实清空（商品确实售罄）。
+    const currentGenerated = isBuyback
+      ? await shopDbService.getShopItems(shopId, _currentCharacterId())
+      : generated;
+    if (currentGenerated) {
+      currentItems.value = mergeItems(currentGenerated);
+    }
 
     // 5. 通知 UI（音效等）
     eventBus.emit(GameEvents.SHOP_TRANSACTION, { shopId, itemId, quantity, totalPrice });
@@ -625,6 +753,40 @@ export const useShopStore = defineStore('shop', () => {
     const unitPrice = computeSellPrice(itemTemplate);
     if (unitPrice <= 0) return false;
 
+    // P15-511 修复：商店收购类别校验（单一事实来源 SHOP_CATEGORIES）。
+    // 收购范围过滤此前仅在 UI 层，直接调用 store 可越类出售；此处按商店类型二次校验。
+    // 商店配置未加载（shops 为空）时无法判定类别，保持既有行为放行（真实流程 openShop 已加载配置）。
+    const sellShopConfig = getShopConfig(shopId);
+    if (sellShopConfig && !shopBuysCategory(sellShopConfig, itemTemplate)) {
+      showToast({
+        message: `${sellShopConfig.name} 不收购该物品`,
+        type: 'warning',
+        duration: 3000,
+      });
+      return false;
+    }
+
+    // P15-511 修复：回购列表容量校验，防止 soldItems 无界增长。
+    // 在改动任何状态（背包/金币/回购列表）之前拦截，无需回滚。
+    const currentSoldMap = soldItems.value.get(shopId);
+    const existingSoldEntry = currentSoldMap?.get(itemId);
+    if (!existingSoldEntry && (currentSoldMap?.size ?? 0) >= SHOP_SOLD_ITEMS_MAX_ENTRIES) {
+      showToast({
+        message: '商店回购栏已满，暂时无法收购更多种类的物品',
+        type: 'warning',
+        duration: 3000,
+      });
+      return false;
+    }
+    if ((existingSoldEntry?.quantity ?? 0) + quantity > SHOP_SOLD_ITEM_MAX_QUANTITY) {
+      showToast({
+        message: `该物品回购数量已达上限（${SHOP_SOLD_ITEM_MAX_QUANTITY}）`,
+        type: 'warning',
+        duration: 3000,
+      });
+      return false;
+    }
+
     // 3. 从背包移除物品
     const removed = inventoryStore.removeItem(itemId, quantity);
     if (removed <= 0) return false;
@@ -655,7 +817,7 @@ export const useShopStore = defineStore('shop', () => {
           shopId, itemId, quantity: actualQuantity,
         });
       }
-      useToast().show({
+      showToast({
         message: '出售失败，已恢复物品',
         type: 'danger',
         duration: 3000
@@ -680,12 +842,12 @@ export const useShopStore = defineStore('shop', () => {
     });
 
     try {
-      // BIZ-16: 持久化回购列表到 IndexedDB（整体替换后读取最新状态）
+      // BIZ-16: 持久化回购列表到 IndexedDB（整体替换后读取最新状态，P15-513：归属当前角色）
       const currentSoldMap = soldItems.value.get(shopId);
-      await shopDbService.saveSoldItems(shopId, currentSoldMap ? Array.from(currentSoldMap.values()) : []);
+      await shopDbService.saveSoldItems(shopId, currentSoldMap ? Array.from(currentSoldMap.values()) : [], _currentCharacterId());
 
-      // 6. 刷新当前商品列表（合并回购物品）
-      const currentGenerated = await shopDbService.getShopItems(shopId);
+      // 6. 刷新当前商品列表（合并回购物品，P15-513：按角色过滤）
+      const currentGenerated = await shopDbService.getShopItems(shopId, _currentCharacterId());
       currentItems.value = mergeItems(currentGenerated || []);
     } catch (err) {
       // P5-010 修复：持久化失败，回滚背包和金币
@@ -731,7 +893,7 @@ export const useShopStore = defineStore('shop', () => {
           shopId, sellPrice: actualSellPrice,
         });
       }
-      useToast().show({
+      showToast({
         message: '出售失败，已恢复物品和金币',
         type: 'danger',
         duration: 3000
@@ -782,7 +944,8 @@ export const useShopStore = defineStore('shop', () => {
   /**
    * 手动刷新当前商店商品
    *
-   * 调用 regenerateItems 重新生成并更新 currentItems。
+   * P15-502：刷新同样受 `ShopConfig.refreshInterval` 约束 —— 未到刷新周期时只从 DB
+   * 重新加载现有商品（保留 purchasedCount 与库存扣减），超过周期才 regenerateItems。
    * 刷新后回购列表不变，通过 mergeItems 自动合并。
    */
   async function refreshShop(): Promise<void> {
@@ -790,7 +953,7 @@ export const useShopStore = defineStore('shop', () => {
 
     const shopId = currentShopId.value;
     try {
-      const generatedItems = await regenerateItems(shopId);
+      const generatedItems = await loadItemsByRefreshCycle(shopId);
       currentItems.value = mergeItems(generatedItems);
     } catch (err) {
       console.error('[ShopStore] 刷新商店失败:', err);
@@ -881,7 +1044,7 @@ export const useShopStore = defineStore('shop', () => {
     buyItem,        // 购买物品 → 扣金币 → 加背包 → 减库存，emit SHOP_TRANSACTION
     sellItem,       // 出售物品 → 减背包 → 加金币 → 进回购，emit SHOP_TRANSACTION
     closeShop,      // 关闭商店 → 清空状态，emit SHOP_CLOSED
-    refreshShop,    // 刷新商品 → 重新生成，合并回购
+    refreshShop,    // 刷新商品 → 按刷新周期加载/重新生成，合并回购
 
     // 查询辅助
     getShopConfig,

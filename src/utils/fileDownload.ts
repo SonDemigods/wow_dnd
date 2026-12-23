@@ -19,11 +19,14 @@ export function downloadBlob(blob: Blob, filename: string): void {
   a.href = url;
   a.download = filename;
   // P4-011 修复：用 try/finally 确保 revokeObjectURL 在异常路径也能执行
+  // P13-021 修复：revoke 不能与 click() 同处一个任务。Firefox / 旧版 Safari 在
+  // 下载尚未由 blob URL 取走数据时同步 revoke，会导致下载被静默取消（备份导出失效）。
+  // 延后到下一个宏任务释放；blob URL 随页面卸载由浏览器回收，短暂延迟不构成泄漏。
   try {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
   } finally {
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }

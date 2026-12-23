@@ -307,13 +307,17 @@ export function calculateSkillDamage(skill: Skill, stats: Stats): number;
 /**
  * 按解锁等级获取技能属性加成系数（分层缩放算法）
  *
- * 分层规则：
+ * 分层规则（P15-425：以代码为准回写，6 档覆盖 1-20 级的递增型曲线）：
  * | 等级区间 | Tier | damage 系数 | heal 系数 |
  * |----------|------|-------------|-----------|
  * | 1-2      | 0    | 0.50        | 0.30      |
- * | 3-5      | 1    | 0.54        | 0.335     |
- * | 6-8      | 2    | 0.58        | 0.37      |
- * | 9-10     | 3    | 0.62        | 0.405     |
+ * | 3-5      | 1    | 0.55        | 0.34      |
+ * | 6-8      | 2    | 0.62        | 0.38      |
+ * | 9-12     | 3    | 0.72        | 0.43      |
+ * | 13-16    | 4    | 0.84        | 0.49      |
+ * | 17-20    | 5    | 0.98        | 0.56      |
+ *
+ * 递增型曲线：高等级技能系数接近 1.0，保证 Lv20 大招伤害与主属性成长同步。
  *
  * @param type - 'damage'（伤害/法力恢复）| 'heal'（生命恢复）| 'buff'（固定返回 0）
  * @remarks 模块内部辅助函数，外部应通过 calculateSkillDamage 间接使用
@@ -397,7 +401,7 @@ export const skillsDbService: SkillsDbService;
 | 事件名称 | 触发时机 | 事件数据 |
 |----------|----------|----------|
 | `SKILL_CAST` | 技能施放成功时 | `{ skill: Skill; success: true }` |
-| `SKILL_LEARNED` | 学习新技能时（手动学习或等级解锁） | `{ skill: Skill }` |
+| `SKILL_LEARNED` | 学习新技能时（手动学习或等级解锁） | `{ skillId, skillName }`（P17-029 最小信号） |
 
 > 注意：技能栏装备/卸下/交换、冷却推进等操作不再作为独立的 EventBus 事件发出，而是由 Store 的 computed 属性（如 `equippedSkills`、`unlockedSkills`、`skillBarSlots`）通过 Vue 响应式系统驱动 UI 更新。
 

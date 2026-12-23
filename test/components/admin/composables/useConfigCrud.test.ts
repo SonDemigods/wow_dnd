@@ -93,7 +93,8 @@ describe('useConfigCrud 配置表 CRUD composable', () => {
       await confirmDelete();
 
       expect(store.deleteRecord).toHaveBeenCalledTimes(1);
-      expect(store.deleteRecord).toHaveBeenCalledWith('config_factions', 'del1');
+      // P15-934：UI 确认弹窗已先行告警并经用户确认，composable 传 force=true 保持既有交互
+      expect(store.deleteRecord).toHaveBeenCalledWith('config_factions', 'del1', { force: true });
     });
 
     it('pendingDeleteRecord 为空时直接返回不调用 deleteRecord', async () => {
@@ -130,7 +131,8 @@ describe('useConfigCrud 配置表 CRUD composable', () => {
 
       await confirmDelete();
 
-      expect(store.deleteRecord).toHaveBeenCalledWith('char_data', 'char_99');
+      // P15-934：UI 删除确认后统一携带 force=true（引用告警已在弹窗环节展示并经确认）
+      expect(store.deleteRecord).toHaveBeenCalledWith('char_data', 'char_99', { force: true });
     });
   });
 
@@ -158,6 +160,47 @@ describe('useConfigCrud 配置表 CRUD composable', () => {
       store.selectedConfigTable = 'quests';
       await handleFormSubmit({ id: 'quest_1' });
       expect(store.saveRecord).toHaveBeenCalledWith('config_quests', { id: 'quest_1' });
+    });
+
+    // P18-027：双击保存 / 连按 Ctrl+S 会并发进入两次 saveRecord，新建模式下第二次
+    // 命中主键冲突被 catch 成「保存失败」，而第一次其实已成功 —— 玩家无从判断是否存进去。
+    it('保存途中再次提交被丢弃，saveRecord 只调用一次', async () => {
+      // 1. Arrange：saveRecord 挂起，等待手动放行
+      const store = useAdminStore();
+      let release: () => void = () => {};
+      const pending = new Promise<boolean>(resolve => {
+        release = () => resolve(true);
+      });
+      vi.mocked(store.saveRecord).mockReturnValueOnce(pending);
+      const { handleFormSubmit, saving } = useConfigCrud({ currentDbTable: computed(() => 'config_skills') });
+
+      // 2. Act：连发两次提交（模拟双击保存）
+      const first = handleFormSubmit({ id: 'sk1' });
+      expect(saving.value).toBe(true);
+      await handleFormSubmit({ id: 'sk1' });
+
+      // 3. Assert：第二次被守卫丢弃；首次写完后标志复位，可再次提交
+      expect(store.saveRecord).toHaveBeenCalledTimes(1);
+      release();
+      await first;
+      expect(saving.value).toBe(false);
+    });
+
+    it('saveRecord 抛错后 saving 复位，表单不会被永久锁死', async () => {
+      // 1. Arrange：首次写入抛错
+      const store = useAdminStore();
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.mocked(store.saveRecord).mockRejectedValueOnce(new Error('写入失败'));
+      const { handleFormSubmit, saving } = useConfigCrud({ currentDbTable: computed(() => 'config_skills') });
+
+      // 2. Act & Assert：finally 复位
+      await handleFormSubmit({ id: 'sk1' });
+      expect(saving.value).toBe(false);
+
+      // 复位后仍可再次提交
+      await handleFormSubmit({ id: 'sk1' });
+      expect(store.saveRecord).toHaveBeenCalledTimes(2);
+      errSpy.mockRestore();
     });
   });
 });

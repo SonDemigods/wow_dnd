@@ -436,6 +436,9 @@ export interface InventoryStorage {
 | 自动同步 | Action 完成后 | fire-and-forget 异步持久化 |
 | 事务性同步 | `useItem` 完成后 | `await` 持久化（确保效果与消耗同步） |
 | 显式等待 | equipment 回滚 / 商店等外部场景 | `flushPersist()` 等待进行中的持久化 Promise（DB-1/DB-2 修复） |
+| 模板缓存失效 | `addItemTemplate` / `removeItemTemplate` | `unifiedItemTemplateCache.invalidate()` 置于 `await` 写库**之后**的 `finally`，成功与失败分支都失效（P19-020） |
+
+> **模板写库的失效时机（P19-020）**：统一模板缓存的代际号只丢弃「失效之前发起」的在途读。若先 `invalidate()` 再 `await` 写库，则「失效之后、DB 提交之前」发起的读会把不含新条目的旧快照回填并置 loaded，此后不再有失效点 → 新物品在下次失效前不掉落 / 不生效且无上报。故失效点必须在写库完成后：成功分支让后续读看到新条目，失败分支同样失效（统一缓存不该保留可能已变更的旧快照），写库异常仍按 P8-206 口径记录上报、不向外抛出。
 
 ### Service 层纯函数与常量
 

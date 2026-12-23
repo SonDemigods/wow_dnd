@@ -5,10 +5,10 @@
 | 项目 | 内容 |
 |------|------|
 | 标题 | UI界面设计文档 - 主界面 |
-| 版本 | v1.6 |
+| 版本 | v1.7 |
 | 生成日期 | 2026年8月13日 |
 | 适用平台 | PC端、移动端 |
-| 更新说明 | 第7章后台管理全面更新：AdminLayout 侧边栏一级/二级菜单重构 + DashboardPanel 提取 + AdminTable 增加分页/排序/列显隐/批量选择/行详情/行克隆 + AdminForm 拆分 7 个字段子组件 + useFormValidation 校验引擎 + ImportDialog 导入预览 + ConfigManager 增加导出/导入/重置/批量删除 + admin 模块新增 queryService/referenceGraph/defaultData 三文件 + CONFIG_TABLES 从 11 张扩展到 15 张 |
+| 更新说明 | P18-013：后台侧边栏/二级菜单与 7.11 配置表清单移除「职业装备」，CONFIG_TABLES 15→14 张（该表无运行时读路径，改为备份镜像只读） |
 
 ***
 
@@ -23,6 +23,7 @@
 | v1.4 | 2026-08-03 | 补全角色创建步骤3（职业）/步骤4（角色名）章节并修正次级属性文案；新增游戏主界面（GameMain）、地图视图（MapView）、探索视图（ExplorationView）、后台管理（admin 模块）与 useResponsiveGrid 共 5 个章节 | System |
 | v1.5 | 2026-08-03 | 补全第6章探索视图（格子类型与图标、格子状态样式、拖拽点击交互、探索进度、初始化与生命周期）；新增第7章后台管理（AdminLayout/AdminTable/AdminForm/ConfigManager/useConfigTableMeta/useConfigCrud/admin 模块五层结构与 11 张配置表）及第8章 useResponsiveGrid 章节 | System |
 | v1.6 | 2026-08-13 | 第7章后台管理全面更新：DashboardPanel 提取、AdminLayout 侧边栏重构、AdminTable 分页/排序/列显隐/批量选择/行详情/行克隆、AdminForm 拆分 7 个字段子组件 + 校验引擎、ImportDialog 导入预览、ConfigManager 导出/导入/重置/批量删除、admin 模块新增 queryService/referenceGraph/defaultData、CONFIG_TABLES 11→15 张 | System |
+| v1.7 | 2026-11-06 | P18-013：第7章「职业装备」配置表退出后台可编辑清单（侧边栏二级菜单、统计卡片、7.11 清单同步移除），CONFIG_TABLES 15→14 张 | System |
 
 ***
 
@@ -143,7 +144,7 @@ flowchart TB
 
 | 交互 | 触发方式 | 响应 |
 |------|----------|------|
-| 选择角色进入游戏 | CharacterSelect emit select | transitionName='view-forward'，调用 characterStore.selectCharacter（失败时 Toast 提示"角色加载失败，请重试"并停留在角色选择界面），成功后 gameState='game' |
+| 选择角色进入游戏 | CharacterSelect emit select | transitionName='view-forward'，调用 characterStore.selectCharacter（失败时 Toast 提示"角色加载失败，请重试"并停留在角色选择界面），成功后 gameState='game'；P19-033：`selectingCharacter` 标志使窗口期内的重复点击直接丢弃（store 侧另有单飞锁） |
 | 打开创建弹窗 | CharacterSelect emit create | showCreateModal=true |
 | 角色创建完成 | CharacterCreate emit created | 关闭弹窗，调用 characterSelectRef.refreshData() 刷新列表 |
 | 退出游戏 | GameMain emit exit | showExitConfirm=true |
@@ -859,7 +860,7 @@ App.vue 中 `gameState === 'admin'` 时渲染 AdminLayout（懒加载），支�
 ```
 
 - 侧边栏（260px，@secondary-bg）：头部固定（sidebar-header "后台管理"），底部固定（sidebar-footer "返回游戏"按钮），中间导航区域可滚动（sidebar-nav overflow-y: auto）。
-- 导航采用一级/二级菜单结构：仪表盘与配置管理为一级菜单项（.nav-item），配置管理下方展开 15 张配置表为二级菜单项（.nav-item.nav-sub-item，显示 label）。二级菜单仅在 currentView === 'config' 时可见（v-show）。
+- 导航采用一级/二级菜单结构：仪表盘与配置管理为一级菜单项（.nav-item），配置管理下方展开 14 张配置表为二级菜单项（.nav-item.nav-sub-item，显示 label）。二级菜单仅在 currentView === 'config' 时可见（v-show）。
 - 二级菜单项左侧有圆点指示器（::before 伪元素，6px 圆点），active 时圆点变金色。
 - active 状态：背景 @gold-bg + 文字 @accent-color + 右侧 3px 金色边框（border-right: 3px solid @accent-color）。
 - 点击一级"配置管理"→ `navigateToConfigManager()`（保持当前选中表，切换到 config 视图）；点击二级配置表 → `navigateToConfig(key)`（switchView + selectConfigTable）；底部"返回游戏"按钮 emit exit。
@@ -869,13 +870,13 @@ App.vue 中 `gameState === 'admin'` 时渲染 AdminLayout（懒加载），支�
 
 从 AdminLayout 中提取的独立组件，展示数据概览与快捷操作：
 
-**统计卡片网格**（stats-grid: repeat(auto-fill, minmax(180px, 1fr)), gap: 16px）：为 15 张配置表各渲染一张统计卡（.stat-card.stat-card-small），点击跳转到对应配置表。每张卡显示记录数（stat-value，@font-4xl 金色）和表中文名（stat-label）。
+**统计卡片网格**（stats-grid: repeat(auto-fill, minmax(180px, 1fr)), gap: 16px）：为 14 张配置表各渲染一张统计卡（.stat-card.stat-card-small），点击跳转到对应配置表。每张卡显示记录数（stat-value，@font-4xl 金色）和表中文名（stat-label）。
 
 **数据概览**（overview-grid: repeat(auto-fill, minmax(220px, 1fr)), gap: 16px）：
 
 | 卡片 | 内容 |
 |------|------|
-| 总记录数 | 15 张表记录数之和 |
+| 总记录数 | 14 张表记录数之和 |
 | 最活跃的表 | 记录数 Top 3（label + count） |
 | 空表 | 记录数为 0 的表列表（有空表时卡片边框变红色警告） |
 | 版本信息 | 游戏版本（APP_VERSION）+ 数据库版本（BACKUP_CONFIG.backupVersion） |
@@ -886,7 +887,7 @@ App.vue 中 `gameState === 'admin'` 时渲染 AdminLayout（懒加载），支�
 |------|------|
 | 全局备份 | 调用 `backupService.exportBackup()` 下载全量备份 JSON |
 | 全局恢复 | 选择 JSON 文件 → `importService.importBackup(file)` 恢复数据 |
-| 重置全部配置 | 确认弹窗 → 遍历 15 张表调用 `store.resetTable()`，Toast 报告成功/失败数 |
+| 重置全部配置 | 确认弹窗 → 遍历 14 张表调用 `store.resetTable()`，Toast 报告成功/失败数 |
 
 ### 7.4 通用表格（AdminTable.vue）
 
@@ -981,7 +982,7 @@ App.vue 中 `gameState === 'admin'` 时渲染 AdminLayout（懒加载），支�
 |------|------|
 | types.ts | 类型定义与 CONFIG_TABLES 常量（AdminView / ConfigTableName / ConfigTableMeta / AdminOperationResult / ReferenceOption / AdminRecord / FormMode / FormConfig） |
 | db.ts | AdminDbService：对任意 Dexie 表（tableName 受 keyof GameDatabaseSchema 约束）提供 getAll / getById / add / update / delete / count / clear / search / bulkPut / getPaged；复用 gameDb 与 dbService.withRetry；写入前经 toRawData JSON 序列化去除 Proxy 包装；update 在事务内 get+put 避免并发不一致；search 采用"name/id 索引 startsWithIgnoreCase + distinct"优先策略，索引缺失时回退全字段过滤；getPaged 支持排序（索引优先→内存回退）+ 搜索过滤 + 分页切片 |
-| service.ts | AdminService：CRUD 业务封装（错误经 errorHandler 上报，返回 AdminOperationResult）；WRITABLE_TABLES 白名单（P4-002：仅 config_* 表可写，拒绝 char_*/runtime_* 写入）；getPagedData 分页查询代理；getDashboardStats（Promise.all 并发统计 15 张表记录数）；resetToDefaults（从 DEFAULT_DATA_MAP 获取源码默认值，清空+bulkPut 重置）；单机场景不做权限校验（DISC-1） |
+| service.ts | AdminService：CRUD 业务封装（错误经 errorHandler 上报，返回 AdminOperationResult）；WRITABLE_TABLES 白名单（P4-002：仅 config_* 表可写，拒绝 char_*/runtime_* 写入）；getPagedData 分页查询代理；getDashboardStats（Promise.all 并发统计 14 张表记录数）；resetToDefaults（从 DEFAULT_DATA_MAP 获取源码默认值，清空+bulkPut 重置）；单机场景不做权限校验（DISC-1） |
 | store.ts | useAdminStore（Pinia）：currentView / selectedConfigTable（默认 'mobs'）/ tableData / isLoading / dashboardStats / formConfig / editingRecord / searchKeyword / currentPage / pageSize / totalCount / sortBy / sortOrder / 5 组参考数据；方法 switchView / selectConfigTable（重置分页排序）/ loadDashboardStats / loadTableData（分页+排序+搜索）/ doSearch / toggleSort / changePageSize / changePage / openCreateForm / openEditForm / closeForm / saveRecord（含 ConfigCache 精准失效）/ deleteRecord（含 ConfigCache 精准失效）/ importRecords / resetTable / loadReferenceData |
 | queryService.ts | AdminQueryService：收口控制台命令模块对 enemy/boss/inventory/equipment DbService 的查询依赖（CHR-5），提供 queryAllItemTemplates / queryItemTemplate / queryAllEnemyTemplates；查询失败不抛出，记录错误并返回空列表 |
 | referenceGraph.ts | 配置表间引用关系图（REFERENCE_GRAPH）与关联检查（checkReferences / formatReferenceWarning）；删除前检查记录是否被其他表引用，支持 string 和 string[] 字段值匹配 |
@@ -1041,7 +1042,7 @@ AdminForm 的字段渲染委托给 `fields/` 目录下 7 个独立子组件，�
 
 ### 7.11 配置表清单（CONFIG_TABLES）
 
-共 15 张配置表（B1 定义型 4 张 + B2 调参型 11 张，其中 DATA-4 职业扩展系统 4 张于 2026-08-06 补入）：
+共 14 张配置表（B1 定义型 4 张 + B2 调参型 10 张，其中 DATA-4 职业扩展系统 3 张于 2026-08-06 补入）：
 
 | key | 中文名 | 说明 | Dexie 表名 | 分层 |
 |-----|--------|------|------------|------|
@@ -1056,10 +1057,13 @@ AdminForm 的字段渲染委托给 `fields/` 目录下 7 个独立子组件，�
 | quests | 任务 | 任务模板 | config_quests | B2 调参型 |
 | skills | 技能 | 职业技能模板 | config_skills | B2 调参型 |
 | shops | 商店 | 商店配置 | config_shops | B2 调参型 |
-| classEquipment | 职业装备 | 职业装备模板 | config_class_equipment | DATA-4 |
 | classPassives | 职业被动 | 职业被动技能配置 | config_class_passives | DATA-4 |
 | classTalents | 职业天赋 | 职业天赋树配置 | config_class_talents | DATA-4 |
 | setDefinitions | 职业套装 | 套装规则配置 | config_set_definitions | DATA-4 |
+
+> **P18-013**：`classEquipment`（职业装备）已从后台侧边栏与二级菜单中移除——该表无运行时读路径，
+> 后台编辑后不生效。表本身仍由 initializer 下种并随备份导出（镜像数据），后台服务层拒绝其写操作。
+> 详见 `doc/module/ADMIN_MODULE_DESIGN.md` 的「配置表清单」。
 
 ***
 

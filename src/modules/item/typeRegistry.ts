@@ -52,8 +52,12 @@ export const CATEGORY_NAMES: Record<ItemCategory, string> = {
  * @property subtype - 子类型（可选，消耗品/装备/货币有，材料/任务/杂项无）
  * @property displayName - 中文名
  * @property category - UI 分组
- * @property stackable - 是否可堆叠
- * @property maxStack - 最大堆叠数
+ * @property stackable - 是否可堆叠。当前未接入堆叠计算，实际由物品实例自身的
+ *   `stackable` 字面量决定（P15-311）
+ * @property maxStack - 最大堆叠数。当前未接入堆叠计算，实际统一 MAX_STACK=10（P15-311）：
+ *   运行时取 `item.maxStack ?? MAX_STACK`（inventory/service.ts 的 canStackItem），
+ *   本字段仅作类型层面的展示/文档用途，故注册表内的声明值必须与 10 保持一致，
+ *   避免误导维护者以为某类物品可堆叠到更大上限
  * @property icon - 默认图标（可选）
  */
 export interface ItemTypeMeta {
@@ -71,6 +75,9 @@ export interface ItemTypeMeta {
  *
  * 新增类型/子类型只需在此追加一行。
  * `lookupTypeMeta` 先按 (kind, subtype) 精确匹配，未命中再按 kind 兜底。
+ *
+ * 注意：`stackable`/`maxStack` 两列当前无消费方，可堆叠物品的实际堆叠上限
+ * 统一为 MAX_STACK=10（P15-311），故可堆叠条目的 maxStack 一律声明 10。
  */
 export const TYPE_REGISTRY: ItemTypeMeta[] = [
   // 消耗品
@@ -78,7 +85,8 @@ export const TYPE_REGISTRY: ItemTypeMeta[] = [
   { kind: 'consumable', subtype: 'food', displayName: '食物', category: 'consumable', stackable: true, maxStack: 10 },
   { kind: 'consumable', subtype: 'scroll', displayName: '卷轴', category: 'consumable', stackable: true, maxStack: 10 },
   // 材料
-  { kind: 'material', displayName: '材料', category: 'material', stackable: true, maxStack: 99 },
+  // P15-311：原声明 99 与实际口径（统一 MAX_STACK=10）不符，属误导元数据，改齐 10
+  { kind: 'material', displayName: '材料', category: 'material', stackable: true, maxStack: 10 },
   // 装备 - 单手武器
   { kind: 'equipment', subtype: 'sword', displayName: '剑', category: 'equipment', stackable: false, maxStack: 1 },
   { kind: 'equipment', subtype: 'axe', displayName: '斧', category: 'equipment', stackable: false, maxStack: 1 },

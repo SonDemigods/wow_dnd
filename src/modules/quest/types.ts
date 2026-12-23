@@ -26,7 +26,7 @@
  * @module quest
  */
 
-import type { InventoryItem } from '@/modules/inventory/types';
+import type { InventoryItem } from '@/modules/inventory';
 
 // ============================================================================
 // 枚举类型
@@ -122,6 +122,7 @@ export interface QuestObjectiveProgress {
  * @property {number} xpReward - 经验奖励（通过 characterStore.gainExp 发放）
  * @property {number} goldReward - 金币奖励（通过 characterStore.gainGold 发放）
  * @property {InventoryItem[]} [itemRewards] - 物品奖励列表（可选，通过 inventoryStore.addItem 发放）
+ * @property {string[]} [petUnlocks] - P17-016：宠物解锁奖励（完成任务后解锁对应宠物，如 ['bear']）
  * @property {string} boardId - 所属任务板，决定在哪个区域的任务面板中展示
  * @property {string[]} [prerequisiteQuests] - 前置任务 ID 列表（BIZ-19：玩家须完成所有前置任务才能接取）
  *
@@ -139,6 +140,7 @@ export interface QuestDefinition {
   xpReward: number;
   goldReward: number;
   itemRewards?: InventoryItem[];
+  petUnlocks?: string[];
   boardId: string;
   prerequisiteQuests?: string[];
 }
@@ -221,6 +223,7 @@ export interface QuestInstanceStorage {
  * @property {number} xpReward - 经验奖励
  * @property {number} goldReward - 金币奖励
  * @property {object[]} [itemRewards] - 物品奖励（内联定义 { itemId, count }）
+ * @property {string[]} [petUnlocks] - P17-016：宠物解锁奖励
  * @property {string} boardId - 任务板ID
  * @property {string[]} [prerequisiteQuests] - 前置任务 ID 列表（BIZ-19）
  *
@@ -243,6 +246,7 @@ export interface QuestDefinitionStorage {
   xpReward: number;
   goldReward: number;
   itemRewards?: { itemId: string; count: number }[];
+  petUnlocks?: string[];
   boardId: string;
   prerequisiteQuests?: string[];
 }

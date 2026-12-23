@@ -21,8 +21,8 @@
  *
  * @module item
  */
-import type { Stats } from '../character/types';
-import type { SkillType } from '../skill/types';
+import type { Stats } from '@/modules/character';
+import type { SkillType } from '@/modules/skill';
 import type { Capability } from './capabilityTypes';
 
 // ============================================================================
@@ -179,7 +179,7 @@ export interface ConsumableItem extends ItemBase {
  * @property stackable - 恒为 true
  * @property consumable - 恒为 false
  * @property effects - 恒为空数组（材料无使用效果）
- * @property maxStack - 最大堆叠数（可选，默认由 typeRegistry 决定，通常 99）
+ * @property maxStack - 最大堆叠数（可选，未指定时统一按 MAX_STACK=10 兜底，P15-311）
  */
 export interface MaterialItem extends ItemBase {
   kind: 'material';

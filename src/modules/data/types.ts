@@ -99,11 +99,12 @@ export interface PaginatedResult<T> {
  * 数据流转：
  * 1. BackupService.createBackup() 收集全量数据并构建 BackupFile 对象
  * 2. BackupService.exportBackup() 将 BackupFile 序列化为 JSON 文件供用户下载
- * 3. ImportService.validateBackup() 校验版本和校验和后交 ImportService.importBackup() 写入数据库
+ * 3. ImportService.validateBackup() 先验校验和、后采信版本闸门，再交 importBackup() 写库
+ *    （P15-911：顺序颠倒会让未过校验的 version/gameVersion 参与判定）
  *
- * @property {string} version - 备份格式版本（用于兼容性检查）
+ * @property {string} version - 备份格式版本（结构代际标识，用于兼容性闸门）
  * @property {number} timestamp - 备份创建时间戳（毫秒），用作备份唯一标识
- * @property {string} checksum - 数据校验和（简单哈希），用于完整性验证
+ * @property {string} checksum - 完整性校验和（P15-911 起覆盖 version/gameVersion/timestamp + data）
  * @property {string} gameVersion - 游戏版本号
  * @property {BackupData} data - 备份的数据内容
  *
@@ -245,16 +246,21 @@ export interface ImportResult {
  * 逻辑上在 ValidationResult 之前调用，但作为独立接口提供，
  * 允许在不读取完整文件的情况下快速判断兼容性。
  *
- * @property {boolean} compatible - 是否兼容当前版本
+ * P15-910 修复：删除 requiresMigration 字段。原语义"备份格式版本 < 最新版本 → 需迁移"
+ * 全仓零消费方，且与真实迁移判定重复：数据迁移只由备份内 gameState.dataVersion
+ * 与 CURRENT_DATA_VERSION 的比较决定（extractBackupDataVersion + importData 内的
+ * fromVersion 比较触发 runMigrations，见 P14-704 / P15-904）。backupVersion 只是
+ * 备份文件的结构代际标识，两者不可互相替代，保留该字段反而会诱导误用。
+ *
+ * @property {boolean} compatible - 是否兼容当前版本（结构代际是否受支持）
  * @property {string} message - 兼容性描述信息
- * @property {boolean} requiresMigration - 是否需要数据迁移（备份版本 < 当前版本）
  *
  * @see ImportService.checkVersionCompatibility 兼容性检查实现
+ * @see ImportService.importBackup 数据迁移判定（以 dataVersion 为准）
  */
 export interface CompatibilityResult {
   compatible: boolean;
   message: string;
-  requiresMigration: boolean;
 }
 
 // ============================================================================
@@ -299,8 +305,8 @@ export interface DBServiceConfig {
  *
  * 版本基线重构后移除了 autoBackupKey / maxAutoBackups（自动备份 localStorage 功能删除）。
  *
- * @property {string} backupVersion - 当前备份格式版本号（写入 BackupFile.version）
- * @property {string[]} supportedVersions - 支持的备份版本列表（用于兼容性检查）
+ * @property {string} backupVersion - 当前备份格式版本号（写入 BackupFile.version，标识结构代际）
+ * @property {string[]} supportedVersions - 支持的备份代际白名单（闸门只拒绝显式声明且不在表内的版本）
  *
  * @see BackupService 使用此配置管理备份生命周期
  * @see ImportService.checkVersionCompatibility 使用 supportedVersions 判断兼容性
@@ -376,7 +382,28 @@ export interface InitData {
  */
 export interface IBackupService {
   createBackup(): Promise<BackupFile>;
-  exportBackup(): Promise<void>;
+  /**
+   * 导出备份文件
+   * @param filePrefix - 文件名前缀，缺省为手动导出前缀；
+   *   全量迁移传入预备份前缀（P15-920）
+   */
+  exportBackup(filePrefix?: string): Promise<void>;
+  /**
+   * 导出迁移预备份（P17-031 双通道：localStorage 暂存 + 下载导出）
+   * @returns 双通道各自的写入结果，供迁移侧决定是否放行
+   */
+  exportPreMigrationBackup(): Promise<PreMigrationBackupResult>;
+}
+
+/**
+ * 迁移预备份双通道写入结果（P17-031）
+ *
+ * @property {boolean} localStored - localStorage 暂存是否成功（能力无关保底通道）
+ * @property {boolean} downloadStored - 下载导出是否成功（仅表示 downloadBlob 未抛错）
+ */
+export interface PreMigrationBackupResult {
+  localStored: boolean;
+  downloadStored: boolean;
 }
 
 /**

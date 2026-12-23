@@ -12,7 +12,7 @@
  * 8. clearErrors 清空错误
  */
 import { describe, it, expect, beforeEach } from 'vitest';
-import { reactive } from 'vue';
+import { reactive, ref } from 'vue';
 import { useFormValidation } from '@/components/admin/composables/useFormValidation';
 import type { FormField } from '@/components/admin/fields/types';
 
@@ -255,6 +255,132 @@ describe('useFormValidation 表单校验引擎', () => {
 
       clearErrors();
       expect(Object.keys(errors)).toHaveLength(0);
+    });
+  });
+
+  // P15-1030 修复：validate/validateField 必须读取实时字段集，
+  // 切表时 AdminForm 不重建，静态数组会被一次性捕获停留在首挂载表。
+  describe('实时字段集（getter 来源，P15-1030）', () => {
+    it('validate 使用切换后的实时字段集，而非首挂载时捕获的旧字段', () => {
+      const tableA: FormField[] = [
+        { key: 'name', label: '名称', type: 'text', required: true },
+      ];
+      const tableB: FormField[] = [
+        { key: 'title', label: '标题', type: 'text', required: true },
+      ];
+      const fieldsRef = ref(tableA);
+      // tableA 必填字段 name 为空
+      formData.name = '';
+      const { validate, errors, clearErrors } = useFormValidation(() => fieldsRef.value, formData);
+
+      // 初始：用 tableA 校验，name 必填失败
+      expect(validate()).toBe(false);
+      expect(errors.name).toBe('此字段为必填');
+
+      // 模拟切表：AdminForm 不重建，仅字段来源变为 tableB；
+      // tableB 的必填字段是 title（此时为空），tableA 的 name 已不属于新表。
+      // 切表时 AdminForm 会先清空旧错误（watch 中 clearErrors）。
+      fieldsRef.value = tableB;
+      formData.title = '';
+      clearErrors();
+      const ok = validate();
+
+      // 用新表字段校验：title 必填失败；新字段集不含 name，不再产生该错误
+      expect(ok).toBe(false);
+      expect(errors.title).toBe('此字段为必填');
+      expect(errors.name).toBeUndefined();
+    });
+
+    it('validateField 读取实时字段集：切换后按新表字段校验', () => {
+      const tableA: FormField[] = [
+        { key: 'name', label: '名称', type: 'text', required: true },
+      ];
+      const tableB: FormField[] = [
+        { key: 'title', label: '标题', type: 'text', required: true },
+      ];
+      const fieldsRef = ref(tableA);
+      formData.title = '';
+      const { validateField, errors } = useFormValidation(() => fieldsRef.value, formData);
+
+      // 初始字段集里没有 title，validateField('title') 应静默跳过（不误报）
+      validateField('title');
+      expect(errors.title).toBeUndefined();
+
+      // 切到 tableB 后，title 属于新表，validateField('title') 生效
+      fieldsRef.value = tableB;
+      validateField('title');
+      expect(errors.title).toBe('此字段为必填');
+    });
+
+    it('向后兼容：传入静态数组仍按该数组校验', () => {
+      const staticFields: FormField[] = [
+        { key: 'code', label: '代码', type: 'text', required: true },
+      ];
+      formData.code = '';
+      const { validate } = useFormValidation(staticFields, formData);
+      expect(validate()).toBe(false);
+    });
+  });
+
+  // P19-032：json 字段原先只校验「可 parse」，效果类型写错也能保存 → 运行时静默丢效果
+  describe('json 取值门禁（P19-032）', () => {
+    const talentField: FormField = {
+      key: 'talents',
+      label: '天赋节点列表',
+      type: 'json',
+      jsonEnums: { 'talents[].effects[].type': ['stat_bonus', 'proc'] },
+      jsonPatterns: { 'talents[].effects[].stat': '^(str|dex|con|int|wis|cha|[A-Za-z]+_max)$' },
+    };
+
+    it('取值合法时通过', () => {
+      formData.talents = JSON.stringify([
+        { id: 't1', effects: [{ type: 'stat_bonus', stat: 'str', valuePerRank: 3 }] },
+      ]);
+      const { validate } = useFormValidation([talentField], formData);
+      expect(validate()).toBe(true);
+    });
+
+    it('效果类型拼错（damage_mulitplier）时拒绝保存并指认位置', () => {
+      formData.talents = JSON.stringify([
+        { id: 't1', effects: [{ type: 'damage_mulitplier', valuePerRank: 0.1 }] },
+      ]);
+      const { validate, errors } = useFormValidation([talentField], formData);
+      expect(validate()).toBe(false);
+      expect(errors.talents).toContain('talents[0].effects[0].type');
+      expect(errors.talents).toContain('damage_mulitplier');
+    });
+
+    it('stat 非法（strg）时拒绝保存', () => {
+      formData.talents = JSON.stringify([
+        { id: 't1', effects: [{ type: 'stat_bonus', stat: 'strg', valuePerRank: 3 }] },
+      ]);
+      const { validate, errors } = useFormValidation([talentField], formData);
+      expect(validate()).toBe(false);
+      expect(errors.talents).toContain('strg');
+    });
+
+    it('对象模式（结构化编辑）同样受取值门禁约束', () => {
+      formData.talents = [{ id: 't1', effects: [{ type: 'not_a_type' }] }];
+      const { validate } = useFormValidation([talentField], formData);
+      expect(validate()).toBe(false);
+    });
+
+    it('未声明门禁的 json 字段行为不变（仅校验可 parse）', () => {
+      const plainField: FormField = { key: 'bonus', label: '属性加成', type: 'json' };
+      formData.bonus = '{"str": 2}';
+      const { validate } = useFormValidation([plainField], formData);
+      expect(validate()).toBe(true);
+
+      formData.bonus = '{"str": 2';
+      const { validate: validate2, errors } = useFormValidation([plainField], formData);
+      expect(validate2()).toBe(false);
+      expect(errors.bonus).toBe('JSON 格式不正确');
+    });
+
+    it('非必填且为空字符串时跳过门禁', () => {
+      formData.talents = '';
+      const { validate } = useFormValidation([talentField], formData);
+      expect(validate()).toBe(true);
     });
   });
 });

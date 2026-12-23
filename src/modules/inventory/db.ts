@@ -19,10 +19,45 @@
  * - 写入：saveItemTemplate 从 `kind`+`subtype` 反推旧 `type`，`effects[]` 拆为 `effect`+`bonus`
  */
 import { db as gameDb, dbService } from '@/modules/data';
-import type { Item, InventoryItem, ItemEffect, InventoryDataStorage, ItemDataStorage } from './types';
-import type { Stats } from '../character/types';
+import type { Item, InventoryItem, ItemEffect, InventoryDataStorage, ItemDataStorage, ItemRarity, EquipmentSubtype } from './types';
+import type { Stats } from '@/modules/character';
 import { toRawData } from '../../utils';
-import { isWeaponSubtype } from '../equipment/slotRegistry';
+// P17-028 口径：db 叶子层的值导入保持叶路径（走 equipment 根入口会把 Store 层
+// 拉入 modules/db 依赖闭包，重建 P17-018 已消除的互指环）；类型导入走聚合入口
+import { isWeaponSubtype, deriveSlots, deriveGrip, SUBTYPE_OCCUPIES } from '../equipment/slotRegistry';
+
+/**
+ * P14-405 修复：DB 可被管理后台编辑，`rarity`/`subtype` 是自由字符串列，
+ * 原先直接 `as ItemRarity` 断言会把非法值（如拼错的 "raee"）带入运行时，
+ * 导致稀有度配色/排序/筛选静默失效。读取时按联合类型白名单校验并回退。
+ */
+const VALID_RARITIES: readonly unknown[] = ['common', 'uncommon', 'rare', 'epic', 'legendary'];
+const VALID_CONSUMABLE_SUBTYPES: readonly unknown[] = ['potion', 'food', 'scroll'];
+/** P15-312：装备子类型白名单（与 item/types 的 EquipmentSubtype 联合一致） */
+const VALID_EQUIPMENT_SUBTYPES: readonly unknown[] = [
+  'sword', 'axe', 'hammer', 'dagger', 'staff', 'shield', 'greatsword', 'greataxe', 'greatbow', 'polearm',
+  'helm', 'chest', 'gloves', 'legs', 'boots'
+];
+
+/** 校验 DB 稀有度值，非法时回退为 common */
+function toRarity(raw: unknown): ItemRarity {
+  return typeof raw === 'string' && VALID_RARITIES.includes(raw) ? raw as ItemRarity : 'common';
+}
+
+/** 校验 DB 消耗品子类值，非法时回退为 potion */
+function toConsumableSubtype(raw: unknown): 'potion' | 'food' | 'scroll' {
+  return typeof raw === 'string' && VALID_CONSUMABLE_SUBTYPES.includes(raw) ? raw as 'potion' | 'food' | 'scroll' : 'potion';
+}
+
+/**
+ * 校验 DB 装备子类值（P15-312）
+ *
+ * 与消耗品不同，装备子类无法安全地"回退为某个默认子类"——子类决定 slots/grip/occupies，
+ * 随便回退会把脏行伪装成一件可装备的装备。故非法值返回 null，由调用方退回 material 兜底。
+ */
+function toEquipmentSubtype(raw: unknown): EquipmentSubtype | null {
+  return typeof raw === 'string' && VALID_EQUIPMENT_SUBTYPES.includes(raw) ? raw as EquipmentSubtype : null;
+}
 
 /**
  * 背包数据层服务
@@ -119,6 +154,9 @@ export class InventoryDbService {
    * `bonus` 字段为属性加成（Partial<Stats>）。
    * 新模型将两者统一为 `effects: ItemEffect[]`，其中 `type:'stat'` 表达属性加成（plan.md T5/T6）。
    *
+   * P15-312：装备的 `bonus` 是运行时属性加成的专有字段（不在 effects 里），
+   * 直接透传落库；否则装备模板被写入 config_items 后读回会静默丢属性。
+   *
    * @param item - 新 Item 实例
    * @returns 旧 DB 兼容的 effect 与 bonus
    */
@@ -126,6 +164,11 @@ export class InventoryDbService {
     effect: ItemEffect | null;
     bonus: Partial<Stats>;
   } {
+    // P15-312：装备 bonus 直传（装备无使用效果，effect 恒为 null）
+    if (item.kind === 'equipment') {
+      return { effect: null, bonus: { ...item.bonus } };
+    }
+
     // 仅消耗品有 effects 数组；其他类型无使用效果
     if (item.kind !== 'consumable') {
       return { effect: null, bonus: {} };
@@ -206,7 +249,9 @@ export class InventoryDbService {
    * - `type` → `kind`+`subtype`（potion/scroll/food → consumable+subtype；material → material；...）
    * - `effect`+`bonus` → `effects[]`（旧单 effect 包装为数组首元素，旧 bonus 转为 stat 效果）
    * - `consumable`/`stackable`：由 kind/type 推导为字面量
-   * - 装备（weapon/armor）不应出现在 config_items 表（在 config_equipment_items），兜底为 material
+   * - 装备：modern 格式（kind='equipment'）还原 bonus 并按 subtype 派生 slots/grip/occupies
+   *   （P15-312）；旧扁平格式（type='weapon'/'armor'）仍兜底 material，
+   *   装备模板的权威来源是 config_equipment_items 表
    *
    * @param data - DB 读取的原始数据
    * @returns 转换后的 Item 实例（判别联合）
@@ -216,7 +261,7 @@ export class InventoryDbService {
     const base = {
       id: data.id,
       name: data.name,
-      rarity: data.rarity as Item['rarity'],
+      rarity: toRarity(data.rarity),
       level: data.level,
       icon: data.icon,
       description: data.description,
@@ -232,13 +277,18 @@ export class InventoryDbService {
     // 直接按 kind 读取，无需从旧 type/effect/bonus 反推。
     // 兼容性：旧存档（P3.3 前的 saveItemTemplate 写入的 type/effect/bonus）走下方 switch。
     // P11-302 修复：kind/subtype/effects 已在 ItemDataStorage 接口中声明，无需 cast
+    //
+    // P15-315 判定：下面各分支的 stackable/consumable/useMode 一律由 kind 决定（判别联合的
+    // 字面量字段），DB 的 stackable/consumable 列仅随存档一起展示、供旧扁平格式读取，
+    // 后台直接改这些列不会影响运行时行为（useMode 与 kind 强绑定：消耗品恒 instant，
+    // 其余大类无此字段），故此处不读取列值，保持"kind 决定行为"的单一口径。
     if (data.kind) {
       switch (data.kind) {
         case 'consumable':
           return {
             ...base,
             kind: 'consumable',
-            subtype: (data.subtype as 'potion' | 'food' | 'scroll') ?? 'potion',
+            subtype: toConsumableSubtype(data.subtype),
             stackable: true as const,
             consumable: true as const,
             effects: data.effects ?? [],
@@ -268,11 +318,42 @@ export class InventoryDbService {
           return {
             ...base,
             kind: 'currency',
-            subtype: (data.subtype as 'gold') ?? 'gold',
+            // P14-405 修复：CurrencySubtype 目前仅 'gold'，DB 脏值不再原样透传
+            subtype: 'gold',
             stackable: false as const,
             consumable: false as const,
           };
-        // equipment 不应在 config_items 表（在 config_equipment_items），兜底 material
+        case 'equipment': {
+          // P15-312 修复：saveItemTemplate 允许写入 kind='equipment'，此前没有对应分支，
+          // 装备行会掉进 default 被兜底成 material，bonus/slots/grip 三项装备专有字段全丢。
+          const subtype = toEquipmentSubtype(data.subtype);
+          // 子类非法（脏 DB / 后台改坏）时无法派生槽位，维持原 material 兜底，
+          // 避免伪造出一件"看起来可装备"的装备条目
+          if (!subtype) {
+            return {
+              ...base,
+              kind: 'material',
+              stackable: true as const,
+              consumable: false as const,
+              effects: [] as [],
+            };
+          }
+          // slots/grip/occupies 由 subtype 经 slotRegistry 派生（plan.md §3.8：不手填、单一来源），
+          // 与 equipment/db.ts 的读取口径一致；config_items 非装备权威表，未持久化这三列
+          const slots = deriveSlots(subtype);
+          return {
+            ...base,
+            kind: 'equipment',
+            subtype,
+            grip: deriveGrip(subtype),
+            stackable: false as const,
+            consumable: false as const,
+            bonus: (data.bonus ?? {}) as Partial<Stats>,
+            slots,
+            occupies: [...(SUBTYPE_OCCUPIES[subtype] ?? slots)],
+          };
+        }
+        // 未注册的 kind 兜底 material（装备行已有上面的 equipment 分支处理，P15-312）
         default:
           return {
             ...base,

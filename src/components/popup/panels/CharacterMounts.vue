@@ -38,6 +38,17 @@
             需 {{ tier.meta.unlockLevel }} 级解锁
           </template>
         </span>
+        <!-- P17-014：坐骑购买入口（未购买不可选用方向） -->
+        <button
+          v-if="tier.unlocked && !tier.purchased"
+          class="tier-buy-btn"
+          :disabled="buyingTier !== null"
+          @click="onMountBuy(tier.meta.index)"
+          :title="`花费 ${tier.meta.price} 金币购买该档坐骑`"
+        >
+          {{ buyingTier === tier.meta.index ? '购买中…' : `购买（${tier.meta.price} 金币）` }}
+        </button>
+        <span v-else-if="tier.purchased" class="tier-owned">已购买</span>
       </div>
       <div class="tier-options">
         <button
@@ -45,7 +56,7 @@
           :key="opt.id"
           class="mount-option"
           :class="['rarity-' + tier.meta.tier, { selected: tier.selectedId === opt.id }]"
-          :disabled="!tier.unlocked"
+          :disabled="!tier.unlocked || !tier.purchased"
           @click="onMountSelect(tier.meta.index, opt.id)"
           :title="opt.description"
         >
@@ -54,7 +65,9 @@
             <span class="option-name">{{ opt.name }}</span>
           </span>
           <span class="option-bonus">
-            <span v-for="(line, i) in mountBonusLines(opt.bonus)" :key="i" class="option-bonus-line">
+            <!-- P21-034：加成行的身份就是那条属性名（`STAT_SHORT` 对六维一一对应，
+                 且行由 bonus 对象的 key 派生，天然不重复），不再掺数组下标 -->
+            <span v-for="line in mountBonusLines(opt.bonus)" :key="line.short" class="option-bonus-line">
               +{{ line.value }} {{ line.short }}
             </span>
           </span>
@@ -74,7 +87,15 @@ import type { Stats } from '@/modules/character';
 import { getStatName } from '@/modules/item/descriptors';
 import BaseIcon from '@/components/common/BaseIcon.vue';
 
-const { tiers: mountTiers, currentBonus: mountBonus, hasAnyChoice: hasMountChoice, setChoice: onMountSelect, resetAll: onMountReset } = useCharacterMounts();
+const {
+  tiers: mountTiers,
+  currentBonus: mountBonus,
+  hasAnyChoice: hasMountChoice,
+  buyingTier,
+  setChoice: onMountSelect,
+  buyTier: onMountBuy,
+  resetAll: onMountReset,
+} = useCharacterMounts();
 
 const STAT_SHORT: Record<keyof Stats, string> = {
   str: '力量',
@@ -216,4 +237,21 @@ function mountBonusLines(bonus: Partial<Stats>): { value: number; short: string 
 .option-bonus { display: flex; flex-direction: column; }
 .option-bonus-line { color: @text-secondary; font-variant-numeric: tabular-nums; line-height: 1.4; }
 .mount-option.selected .option-bonus-line { color: @heal-hp; }
+// ==================== P17-014 坐骑购买 ====================
+.tier-buy-btn {
+  padding: 2px 8px;
+  font-size: @font-sm;
+  border: 1px solid @accent-color;
+  border-radius: 4px;
+  background: transparent;
+  color: @accent-color;
+  cursor: pointer;
+
+  &:hover { opacity: 0.8; }
+}
+
+.tier-owned {
+  font-size: @font-sm;
+  opacity: 0.75;
+}
 </style>

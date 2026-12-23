@@ -16,11 +16,12 @@ import { CONFIG_TABLES, type ConfigTableName } from '@/modules/admin';
 import type { AdminRecord } from '@/modules/admin';
 import type { FormField } from '@/components/admin/fields/types';
 import { tableColumns, type TableColumn } from '@/components/admin/config-meta/columns';
-import { formFieldsMap } from '@/components/admin/config-meta/formFields';
+import { formFieldsMap } from '@/modules/admin/formFields';
 import {
   FACTION_NAMES, STAT_NAMES, RARITY_NAMES,
   ITEM_TYPE_NAMES, EQUIP_TYPE_NAMES, LOCATION_TYPE_NAMES,
   QUEST_TYPE_NAMES, SKILL_TYPE_NAMES, SHOP_TYPE_NAMES,
+  SET_CATEGORY_NAMES,
   t, type CellValue,
 } from '@/components/admin/config-meta/dictionaries';
 
@@ -93,11 +94,33 @@ export function useConfigTableMeta(): UseConfigTableMetaReturn {
       if (col.key === 'damage') return { ...col, format: (v: CellValue) => Array.isArray(v) && v.length >= 2 ? `${v[0]} ~ ${v[1]}` : (Array.isArray(v) && v.length === 1 ? String(v[0]) : String(v ?? '-')) };
       if (col.key === 'levelRange') return { ...col, format: (v: CellValue) => Array.isArray(v) && v.length >= 2 ? `${v[0]} ~ ${v[1]}` : (Array.isArray(v) && v.length === 1 ? String(v[0]) : String(v ?? '-')) };
       if (col.key === 'classRestriction') {
+        // P14-929 修复：职业限制可能是多值（数组如 ['warrior','mage']，
+        // 或斜杠分隔字符串如 'warrior/mage'），原实现只按单值处理，
+        // 多职业时整体查不到映射而退化显示原始拼接串。
+        // 现统一拆分为条目，逐项翻译后用 / 完整连接，不静默丢任何限制项。
+        const toRestrictionItems = (v: CellValue): string[] => {
+          if (v === null || v === undefined || v === '') return [];
+          if (Array.isArray(v)) return v.map(item => String(item)).filter(s => s !== '');
+          if (typeof v === 'string') return v.split('/').map(s => s.trim()).filter(Boolean);
+          return [String(v)];
+        };
         if (classOptions.value.length > 0) {
           const map = Object.fromEntries(classOptions.value.map(o => [o.value, o.label]));
-          return { ...col, format: (v: CellValue) => v ? (map[String(v)] ?? String(v)) : '无限制' };
+          return {
+            ...col,
+            format: (v: CellValue) => {
+              const items = toRestrictionItems(v);
+              return items.length > 0 ? items.map(item => map[item] ?? item).join('/') : '无限制';
+            },
+          };
         }
-        return { ...col, format: (v: CellValue) => v ? String(v) : '无限制' };
+        return {
+          ...col,
+          format: (v: CellValue) => {
+            const items = toRestrictionItems(v);
+            return items.length > 0 ? items.join('/') : '无限制';
+          },
+        };
       }
       if (col.key === 'continent') {
         if (continentOptions.value.length > 0) {
@@ -110,10 +133,23 @@ export function useConfigTableMeta(): UseConfigTableMetaReturn {
       if (col.key === 'subtype') {
         return { ...col, format: (v: CellValue) => t(ITEM_TYPE_NAMES, v) };
       }
+      // P15-1050 修复：套装 category 列翻译为中文（仅 setDefinitions 表有该列）。
+      // 此前无字典直显英文 key（armor_set），与同列其他中文口径不一致。
+      if (col.key === 'category') {
+        return { ...col, format: (v: CellValue) => t(SET_CATEGORY_NAMES, v) };
+      }
       // type 字段按表名区分翻译
+      // P15-1050 口径说明：quests/shops 的 type 在表单为自由文本，管理员可直填中文标签
+      // 或字典未收录值。t() 查不到时原样返回（String(val)），既不吞值也让未收录项可见，
+      // 故此处无需额外回退分支。
       if (col.key === 'type') {
         const tn = currentTable.value;
-        if (tn === 'equipmentItems') return { ...col, format: (v: CellValue) => t(EQUIP_TYPE_NAMES, v) };
+        // P12-037 修复：装备表的 type 值域为 weapon/armor，需接字典避免直显英文 key。
+        // P18-013：classEquipment 已退出 admin 可编辑列表（见 modules/admin/types.ts），
+        // 原同值域分支随之收敛为仅 equipmentItems。
+        if (tn === 'equipmentItems') {
+          return { ...col, format: (v: CellValue) => t(EQUIP_TYPE_NAMES, v) };
+        }
         if (tn === 'locations') return { ...col, format: (v: CellValue) => t(LOCATION_TYPE_NAMES, v) };
         if (tn === 'quests') return { ...col, format: (v: CellValue) => t(QUEST_TYPE_NAMES, v) };
         if (tn === 'skills') return { ...col, format: (v: CellValue) => t(SKILL_TYPE_NAMES, v) };

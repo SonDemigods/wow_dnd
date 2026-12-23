@@ -22,10 +22,11 @@ import type {
   ExplorationCell,
   AreaConfig,
   RandomEventEffectType,
-  ExplorationUICallbacks
+  ExplorationUICallbacks,
+  MultiOptionEventResult
 } from './types';
-import type { useCharacterStore } from '@/modules/character/store';
-import type { useInventoryStore } from '@/modules/inventory/store';
+import type { useCharacterStore } from '@/modules/character';
+import type { useInventoryStore } from '@/modules/inventory';
 import {
   generateTrapDamage,
   generateRandomEvent,
@@ -34,8 +35,8 @@ import {
   generateItemForCell
 } from './service';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { useLogStore } from '@/modules/log/store';
-import { generateLogId } from '@/modules/log/service';
+import { useLogStore } from '@/modules/log';
+import { generateLogId } from '@/modules/log';
 import { defaultRng, type Rng } from '@/utils/rng';
 import {
   MULTI_OPTION_EVENT_PROBABILITY,
@@ -44,6 +45,7 @@ import {
   FALLBACK_EXP_MIN,
   FALLBACK_EXP_RANDOM_RANGE
 } from '@/config/exploration';
+import { MOUNT_MOBILITY } from '@/data/config_mounts';
 
 // ============================================================================
 // 处理器上下文与结果接口
@@ -95,6 +97,8 @@ export interface CellEventResult {
   campUsed?: boolean;
   /** 角色是否已死亡，需调用方触发 handleDeath */
   shouldHandleDeath?: boolean;
+  /** P15-611 修复：多选项事件数据，供 store 按格子坐标登记，在玩家做出选择前该格保持 pending */
+  pendingEvent?: MultiOptionEventResult;
 }
 
 // ============================================================================
@@ -204,18 +208,56 @@ export const cellEventHandlers: Partial<Record<CellType, CellEventHandler>> = {
    * 物品模板不存在时，发放金币和经验作为兜底奖励。
    */
   treasure: async (ctx) => {
-    const randomItemId = generateItemForCell(ctx.areaConfig.itemPool);
+    const rng = ctx.rng ?? defaultRng;
+    // P15-614 修复：透传 rng 以支持确定性回放/测试注入
+    const randomItemId = generateItemForCell(ctx.areaConfig.itemPool, rng);
     if (!randomItemId) {
       return { completed: true };
     }
 
+    // P15-614 修复：隐藏房间宝箱奖励更丰厚——物品数量翻倍
+    //（对齐 types.ts ExplorationCell.hidden "含更丰厚奖励"语义，最小参数化）
+    // P19-022 修复：改读 hiddenRoom。hidden 是"当前是否仍隐藏"的运行时视线状态，
+    // 玩家在踏入前已被 applyVision 清除，按它判定使翻倍永不生效；hiddenRoom 是生成期
+    // 固化的身份标记，不随视线清除，才是"隐藏房间"的判据。
+    const quantity = ctx.cell.hiddenRoom ? 2 : 1;
+
     const item = ctx.inventoryStore.getItemInfo(randomItemId);
     if (item) {
       // BIZ-10：先入包再记录日志/发射事件，避免背包满时"日志显示发现物品但实际丢失"
-      const actualAmount = ctx.inventoryStore.addItem(randomItemId, 1);
-      if (actualAmount === 0) {
-        // 背包已满，走兜底奖励（转换为金币 + 经验），避免宝箱物品静默丢失
-        await grantFallbackReward(ctx, randomItemId, 'inventory_full');
+      const actualAmount = ctx.inventoryStore.addItem(randomItemId, quantity);
+      // P20-031 修复：兜底触发条件从"完全未入包"改为"未全额入包"。
+      // 隐藏房间 quantity=2 而背包仅剩 1 格时，旧口径既不折现也不提示，双倍奖励静默缩水一半；
+      // 且探索侧原本不发 INVENTORY_FULL（该事件此前只有战斗掉落发），玩家连 toast 都收不到。
+      if (actualAmount < quantity) {
+        eventBus.emit(GameEvents.INVENTORY_FULL, {
+          itemName: item.name,
+          actualAmount,
+          expectedAmount: quantity,
+        });
+
+        // 已入包的部分照常记日志与事件，保住玩家实得收益的可见性
+        if (actualAmount > 0) {
+          useLogStore().addLogEntry({
+            id: generateLogId(),
+            timestamp: Date.now(),
+            type: 'item',
+            message: `发现物品: ${item.name}`,
+            icon: 'game-icons:chest'
+          });
+
+          eventBus.emit(GameEvents.EXPLORATION_ITEM_FOUND, {
+            characterId: ctx.characterId,
+            itemId: randomItemId,
+            count: actualAmount,
+            itemName: item.name
+          });
+
+          ctx.uiCallbacks?.onItemFound?.({ itemId: randomItemId, count: actualAmount, itemName: item.name });
+        }
+
+        // 差额按未入包数量折算为金币 + 经验，避免宝箱物品静默丢失
+        await grantFallbackReward(ctx, randomItemId, 'inventory_full', quantity - actualAmount);
         return { completed: true };
       }
 
@@ -237,8 +279,9 @@ export const cellEventHandlers: Partial<Record<CellType, CellEventHandler>> = {
 
       ctx.uiCallbacks?.onItemFound?.({ itemId: randomItemId, count: actualAmount, itemName: item.name });
     } else {
-      // 兜底路径：物品模板不存在，转换为金币 + 经验
-      await grantFallbackReward(ctx, randomItemId, 'template_missing');
+      // 兜底路径：物品模板不存在，按应有件数转换为金币 + 经验
+      // P20-031：隐藏房间应有 2 件，缺模板时同样按 2 件折算，避免双倍奖励静默减半
+      await grantFallbackReward(ctx, randomItemId, 'template_missing', quantity);
     }
     return { completed: true };
   },
@@ -249,7 +292,12 @@ export const cellEventHandlers: Partial<Record<CellType, CellEventHandler>> = {
    */
   trap: async (ctx) => {
     const rng = ctx.rng ?? defaultRng;
-    const damage = generateTrapDamage(ctx.areaConfig.level, rng);
+    let damage = generateTrapDamage(ctx.areaConfig.level, rng);
+    // P17-014：骑乘移动更敏捷——任一坐骑档位已选中时陷阱伤害减免
+    const mounted = (ctx.characterStore.character?.mountChoices ?? []).some(c => c !== null);
+    if (mounted) {
+      damage = Math.floor(damage * MOUNT_MOBILITY.trapDamageMultiplier);
+    }
     await ctx.characterStore.takeDamage(damage);
     const shouldHandleDeath = ctx.characterStore.hp <= 0;
 
@@ -292,7 +340,9 @@ export const cellEventHandlers: Partial<Record<CellType, CellEventHandler>> = {
         icon: multiEvent.icon
       });
       // P5-013 修复：多选项事件不立即标记 completed，待 applyEventChoice 应用效果后再标记
-      return { completed: false };
+      // P15-611 修复：随结果返回事件数据，store 按格子坐标登记，在玩家做出选择前该格保持 pending，
+      // 再次点击重投同一事件而非重摇新事件
+      return { completed: false, pendingEvent: multiEvent };
     }
 
     // 普通随机事件：生成效果 → 通过注册表分发应用
@@ -338,6 +388,17 @@ export const cellEventHandlers: Partial<Record<CellType, CellEventHandler>> = {
     // 但保留以防其他调用方（如控制台直接 dispatch）绕过上层保护
     if (ctx.campUsed) {
       return { completed: true };
+    }
+
+    // P15-610 修复：HP/MP 均已满时营地无休息价值，不结算也不消耗——
+    // 返回 completed:false 且不置 campUsed，格子保持未完成，玩家受伤后可回到本格再次触发
+    // （revealGrid 路径 3 允许 explored && !completed 的格子重新交互，movePlayer 驻留格分支同理会重新分发），
+    // 修复"踩上即静默烧掉每区域唯一营地（满血也消耗）"，对齐 FR-EXP-005"营地可恢复（每区域限一次）"语义
+    if (
+      ctx.characterStore.hp >= ctx.characterStore.maxHp &&
+      ctx.characterStore.mana >= ctx.characterStore.maxMana
+    ) {
+      return { completed: false };
     }
 
     const heal = generateCampHeal(ctx.areaConfig.level);
@@ -396,19 +457,23 @@ export async function dispatchCellEvent(
  * @param ctx - 处理器上下文
  * @param itemId - 物品 ID（用于日志和事件载荷）
  * @param reason - 触发兜底的原因（`template_missing` | `inventory_full`）
+ * @param count - 折算的物品件数（P20-031：隐藏房间双倍奖励按未入包件数等比折算，默认 1）
  */
 async function grantFallbackReward(
   ctx: ExplorationContext,
   itemId: string,
-  reason: 'template_missing' | 'inventory_full' = 'template_missing'
+  reason: 'template_missing' | 'inventory_full' = 'template_missing',
+  count = 1
 ): Promise<void> {
   if (reason === 'template_missing') {
     console.warn(`[探索] 物品模板 "${itemId}" 不存在，发放兜底奖励`);
   }
 
   const rng = ctx.rng ?? defaultRng;
-  const gold = Math.floor(rng.next() * FALLBACK_GOLD_RANDOM_RANGE) + FALLBACK_GOLD_MIN;
-  const exp = Math.floor(rng.next() * FALLBACK_EXP_RANDOM_RANGE) + FALLBACK_EXP_MIN;
+  // P20-031：按件数等比折算，随机项仍只 roll 一次（保持 RNG 消费序列不变，避免回放漂移）
+  const units = Math.max(1, Math.floor(count));
+  const gold = (Math.floor(rng.next() * FALLBACK_GOLD_RANDOM_RANGE) + FALLBACK_GOLD_MIN) * units;
+  const exp = (Math.floor(rng.next() * FALLBACK_EXP_RANDOM_RANGE) + FALLBACK_EXP_MIN) * units;
 
   await ctx.characterStore.gainGold(gold);
   await ctx.characterStore.gainExp(exp);

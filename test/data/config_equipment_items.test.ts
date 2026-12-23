@@ -224,4 +224,50 @@ describe('装备数值梯度一致性', () => {
       expect(hasPositive, `装备 ${item.id} 应至少含一个正属性`).toBe(true);
     });
   });
+
+  it('同级同品质同子类装备属性总值偏差不超过 25%（P17-013）', () => {
+    // Arrange：按（等级需求 × 品质 × 子类）分组，属性总值 = bonus 各项之和。
+    // 子类维度区分单手/双手/防具等占位差异（双手武器占主+副两槽，预算天然更高）
+    const groups = new Map<string, Array<{ id: string; total: number }>>();
+    for (const item of EQUIPMENT_ITEMS) {
+      const key = `${item.levelRequirement}|${item.rarity}|${item.subtype}`;
+      const total = Object.values(item.bonus).reduce((sum, v) => sum + (v ?? 0), 0);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push({ id: item.id, total });
+    }
+    // Act & Assert：组内至少 2 件时，最大/最小总值比 ≤ 1.25（防止同级装备价值失真）
+    const violations: string[] = [];
+    for (const [key, members] of groups) {
+      if (members.length < 2) continue;
+      const totals = members.map(m => m.total);
+      const max = Math.max(...totals);
+      const min = Math.min(...totals);
+      if (max / min > 1.25) {
+        violations.push(`组 ${key} 属性总值跳变：${members.map(m => `${m.id}=${m.total}`).join('、')}`);
+      }
+    }
+    expect(violations.join('\n'), '同级同品质同子类装备属性总值偏差应 ≤ 25%').toBe('');
+  });
+
+  it('同级同品质同子类装备价值偏差不超过 30%（P17-013）', () => {
+    // Arrange：属性调平后经济价值同步收敛，防止"同级装备价值失真"换维度复发
+    const groups = new Map<string, Array<{ id: string; value: number }>>();
+    for (const item of EQUIPMENT_ITEMS) {
+      const key = `${item.levelRequirement}|${item.rarity}|${item.subtype}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push({ id: item.id, value: item.value });
+    }
+    // Act & Assert
+    const violations: string[] = [];
+    for (const [key, members] of groups) {
+      if (members.length < 2) continue;
+      const values = members.map(m => m.value);
+      const max = Math.max(...values);
+      const min = Math.min(...values);
+      if (max / min > 1.3) {
+        violations.push(`组 ${key} 价值跳变：${members.map(m => `${m.id}=${m.value}`).join('、')}`);
+      }
+    }
+    expect(violations.join('\n'), '同级同品质同子类装备价值偏差应 ≤ 30%').toBe('');
+  });
 });

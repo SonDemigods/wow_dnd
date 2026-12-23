@@ -3,7 +3,13 @@
  *
  * 提供地点查询、解锁检查、区域状态判定、数据转换、工具函数等纯函数，不含状态和副作用
  */
-import type { LocationData, MapState, ZoneStatus, LocationStorage } from './types';
+import type { LocationData, MapState, ZoneStatus, LocationStorage, ZoneRewards } from './types';
+import {
+  ZONE_REWARD_EXP_BASE,
+  ZONE_REWARD_EXP_PER_LEVEL,
+  ZONE_REWARD_GOLD_BASE,
+  ZONE_REWARD_GOLD_PER_LEVEL
+} from '@/config/map';
 
 /**
  * 根据 ID 从地点集合中查找地点
@@ -24,11 +30,11 @@ export function isLocationAccessible(location: LocationData, characterLevel: num
 
 /**
  * 获取区域状态
- * 优先级：已完成 > 已手动解锁 > 等级满足自动解锁 > 锁定
+ * 优先级：已完成 > 已解锁（unlockedZones）> 等级满足自动解锁 > 锁定
  *
- * P4-020 说明：unlockedZones/completedZones 当前为预留字段（无 Action 写入），
- * 实际区域解锁完全由 isLocationAccessible（等级检查）决定。
- * 保留字段供未来实现"手动解锁/区域完成追踪"功能。
+ * P17-015 说明：unlockedZones 已由任务板清空 / 区域通关链路真实写入
+ * （map/store.ts unlockNextTierZones），完成状态 completedZones 由
+ * markZoneCompleted 写入（P15-612）。等级门槛之外的解锁即"提前开放"。
  */
 export function getZoneStatus(
   state: MapState,
@@ -40,6 +46,61 @@ export function getZoneStatus(
   if (state.unlockedZones?.includes(zoneId)) return 'unlocked';
   if (isLocationAccessible(location, characterLevel)) return 'unlocked';
   return 'locked';
+}
+
+/**
+ * 计算区域通关一次性奖励（P17-015：通关成就感）
+ *
+ * 按区域等级上限线性标定：
+ * exp  = ZONE_REWARD_EXP_BASE  + ZONE_REWARD_EXP_PER_LEVEL  * maxLevel
+ * gold = ZONE_REWARD_GOLD_BASE + ZONE_REWARD_GOLD_PER_LEVEL * maxLevel
+ *
+ * @param location - 已完成的区域
+ * @returns 通关奖励（经验 + 金币）
+ */
+export function computeZoneCompletionRewards(location: LocationData): ZoneRewards {
+  const maxLevel = Math.max(location.levelRange[0], location.levelRange[1]);
+  return {
+    exp: ZONE_REWARD_EXP_BASE + ZONE_REWARD_EXP_PER_LEVEL * maxLevel,
+    gold: ZONE_REWARD_GOLD_BASE + ZONE_REWARD_GOLD_PER_LEVEL * maxLevel
+  };
+}
+
+/**
+ * 计算完成某区域（通关或清空任务板）后应解锁的后续区域（P17-015：任务/通关 → 解锁新区域）
+ *
+ * 规则：同大陆内 levelRange[0] 严格大于当前区域 levelRange[0] 的最小等级段
+ * （即"下一等级段"）的全部区域。段内并列区域一并解锁。
+ *
+ * @param locations - 全部地点数据
+ * @param zoneId - 已推进的区域 ID（找不到时返回空数组）
+ * @returns 应解锁的区域 ID 列表
+ */
+export function getUnlockedZonesAfterCompletion(
+  locations: Map<string, LocationData>,
+  zoneId: string
+): string[] {
+  const source = locations.get(zoneId);
+  if (!source) return [];
+
+  const baseLevel = source.levelRange[0];
+  let nextTierLevel = Number.POSITIVE_INFINITY;
+  const result: string[] = [];
+
+  locations.forEach(loc => {
+    if (loc.continent !== source.continent) return;
+    const minLevel = loc.levelRange[0];
+    if (minLevel <= baseLevel) return;
+    if (minLevel < nextTierLevel) {
+      nextTierLevel = minLevel;
+      result.length = 0;
+      result.push(loc.id);
+    } else if (minLevel === nextTierLevel) {
+      result.push(loc.id);
+    }
+  });
+
+  return result;
 }
 
 /**

@@ -15,16 +15,18 @@
  *   （`ALL_EQUIPMENT_SLOTS` / `SLOT_CONFIG` / `createEmptySlotMap` / `validateSlot` / `canEquipItem`），
  *   并修复了"手套装头部"等 bug。equipment/service.ts 现复用本文件的映射表。
  *
+ *   P20-032①：本文件曾有 `canEquip` / `getAvailableSlots` / `getOccupiedSlots` 三件
+ *   与 `equipItem` 并存的可装备性校验，全仓零调用方且结论互相矛盾，已删除
+ *   （详见"槽位校验"小节的说明）。可装备性判断的唯一权威是 `service.equipItem`。
+ *
  * @module equipment
  */
 import type {
   EquipmentSlot,
   EquipmentSubtype,
   WeaponSubtype,
-  WeaponGrip,
-  EquipmentItem,
-  EquipmentState
-} from '../item/types';
+  WeaponGrip
+} from '@/modules/item';
 import { SLOT_ICONS } from '@/config/icons';
 
 // ============================================================================
@@ -226,27 +228,20 @@ export function isArmorSubtype(subtype: EquipmentSubtype): subtype is ArmorSubty
 // ArmorSubtype 局部别名（仅用于上方类型守卫的返回类型标注）
 type ArmorSubtype = 'helm' | 'chest' | 'gloves' | 'legs' | 'boots';
 
-/**
- * 获取某装备实际占用的槽位
- *
- * - 双手武器：占主+副两槽（`SUBTYPE_OCCUPIES`）
- * - 其余类型：占装备时选定的单个目标槽
- *
- * @param item - 装备模板
- * @param targetSlot - 装备时选定的目标槽
- * @returns 实际占用槽位数组
- */
-export function getOccupiedSlots(
-  item: EquipmentItem,
-  targetSlot: EquipmentSlot
-): EquipmentSlot[] {
-  const occupied = SUBTYPE_OCCUPIES[item.subtype];
-  return occupied ? [...occupied] : [targetSlot];
-}
-
 // ============================================================================
 // 槽位校验
 // ============================================================================
+//
+// P20-032① 删除的本文件三件死 API（全仓零调用方，含经 index 之外的直接引用）：
+// - `getOccupiedSlots(item, targetSlot)`：占用集合的另一份实现，占用语义已由
+//   `grip` 经 `isSlotLockedByTwoHanded` 单源表达；
+// - `canEquip(item, equipment, targetSlot)`：门禁口径与 `service.canEquipItem`
+//   对同一场景给出相反答案（P15-217 已承认二者矛盾），且无人调用；
+// - `getAvailableSlots(item, equipment)`：同一语义的集合版，UI 未使用（`InventoryPopup`
+//   自查 `template.slots` + `isSlotLocked`）。
+// 生效的穿戴门禁只有 `service.equipItem` 一处（职业 / 等级 / 双手 / 单手占位 / 背包栏），
+// 保留这些"看起来能用"的校验只会让后续改动落到不生效的分支上。
+// 保留 `validateSubtypeSlot`：`service.validateSlot`（即 equipItem 的槽位门禁）在用。
 
 /**
  * 基础槽位校验：子类型是否可装备到指定槽位
@@ -261,50 +256,3 @@ export function validateSubtypeSlot(
   return SUBTYPE_SLOTS[subtype]?.includes(slot) ?? false;
 }
 
-/**
- * 综合可装备性校验（替代旧版 `canEquipItem`）
- *
- * 三重校验：
- * 1. 目标槽位必须在该子类型的可装备槽位列表中（`validateSubtypeSlot`）
- * 2. 目标槽位必须空闲
- * 3. 双手武器额外校验：副手槽也必须空闲（否则无法双手握持）
- *
- * @param item - 装备模板
- * @param equipment - 当前装备状态
- * @param targetSlot - 目标槽位
- * @returns `{ ok, reason }`，ok 为 true 时 reason 为空串
- */
-export function canEquip(
-  item: EquipmentItem,
-  equipment: EquipmentState,
-  targetSlot: EquipmentSlot
-): { ok: boolean; reason: string } {
-  if (!validateSubtypeSlot(item.subtype, targetSlot)) {
-    return { ok: false, reason: '该装备不能放入此槽位' };
-  }
-  if (equipment[targetSlot]) {
-    return { ok: false, reason: '目标槽位已被占用' };
-  }
-  // 双手武器需要主副手同时空闲
-  if (item.grip === 'two_handed' && equipment.weapon2) {
-    return { ok: false, reason: '双手武器需要主副手槽位都空闲' };
-  }
-  // P8-207 修复：主手已装双手武器时，副手不可装备
-  if (targetSlot === 'weapon2' && equipment.weapon1?.item?.grip === 'two_handed') {
-    return { ok: false, reason: '主手双手武器占用副手' };
-  }
-  return { ok: true, reason: '' };
-}
-
-/**
- * 查询某装备在当前状态下所有可装备的空闲槽位
- *
- * 供 UI 高亮"可放置槽位"。遍历 `SUBTYPE_SLOTS` 候选，过滤掉被占用与双手武器冲突的槽位。
- */
-export function getAvailableSlots(
-  item: EquipmentItem,
-  equipment: EquipmentState
-): EquipmentSlot[] {
-  const candidates = SUBTYPE_SLOTS[item.subtype] ?? [];
-  return candidates.filter(slot => canEquip(item, equipment, slot).ok);
-}

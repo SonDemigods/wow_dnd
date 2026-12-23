@@ -1,0 +1,32 @@
+# Gitee Go 最小流水线（REL-001）
+#
+# 说明：
+# - 本文件按 Gitee Go 的 `version: 1.0` 流水线格式编写，触发 main / dev 的 push。
+# - 实际步骤统一收敛在 scripts/ci.sh：install -> build -> lint -> 测试子集，
+#   避免平台 YAML 与本地脚本两套口径漂移。
+# - 若仓库未启用 Gitee Go，可在任意 CI 中直接执行 `bash scripts/ci.sh`。
+# - 全量单测实测约 21 分钟，未放进每次推送；发布前须单独跑 `pnpm test`。
+version: 1.0
+name: wow-dnd-ci
+displayName: wow_dnd 最小发布流水线
+
+triggers:
+  push:
+    branches:
+      include:
+        - main
+        - dev
+
+stages:
+  - stage:
+      name: verify
+      displayName: 安装 / 构建 / 检查 / 测试子集
+      steps:
+        - step: npmbuild@1
+          name: verify
+          displayName: scripts/ci.sh
+          inputs:
+            nodeVersion: 20
+            goals: |
+              corepack enable
+              bash scripts/ci.sh

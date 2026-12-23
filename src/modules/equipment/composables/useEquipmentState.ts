@@ -5,13 +5,22 @@
  * @module equipment/composables
  */
 import { ref, computed, shallowRef, triggerRef } from 'vue';
-import type { EquipmentItem, EquipmentSlot, EquippedItem } from '../types';
-import type { Stats } from '@/modules/character/types';
+import type { EquipmentItem, EquipmentSlot, EquippedItem, AppliedSetBonus } from '../types';
+import type { Stats } from '@/modules/character';
 import { equipmentDbService } from '../db';
-import { useCharacterStore } from '@/modules/character/store';
+import { useCharacterStore } from '@/modules/character';
+// P15 收尾：经 character 模块公共入口取 db 服务（架构规则禁止直引其他模块 db.ts）
+import { characterDbService } from '@/modules/character';
+import { errorReporter } from '@/utils/errorReport';
 import { useGameStore } from '@/modules/game';
 import { configCache } from '@/modules/config';
-import { createEmptySlotMap, SLOT_CONFIG, getEquipmentBySlot } from '../service';
+import {
+  createEmptySlotMap,
+  SLOT_CONFIG,
+  getEquipmentBySlot,
+  ALL_EQUIPMENT_SLOTS,
+  EQUIPMENT_BONUS_STAT_KEYS,
+} from '../service';
 import { getAllSetProgresses } from '../setService';
 import type { AddItemToInventoryCallback, RemoveItemFromInventoryCallback } from './callbacks';
 
@@ -49,6 +58,25 @@ function getDefaultEquipment(): Record<EquipmentSlot, EquippedItem | null> {
   return createEmptySlotMap<EquippedItem | null>(null);
 }
 
+/**
+ * 六个核心属性键（bonusStats 一致性比较用）
+ *
+ * P15-216：改为复用 service 的装备加成白名单常量，使"totalStats 展示口径"与
+ * "进出 char_data.bonusStats 的裁剪口径"同源，避免两侧各自维护一份清单再次分叉。
+ */
+const BONUS_STAT_KEYS: readonly (keyof Stats)[] = EQUIPMENT_BONUS_STAT_KEYS;
+
+/** 六维键集合（totalStats 累加装备 bonus 时过滤非法键） */
+const BONUS_STAT_KEY_SET: ReadonlySet<keyof Stats> = new Set<keyof Stats>(EQUIPMENT_BONUS_STAT_KEYS);
+
+/**
+ * 比较两份 bonusStats 在六个核心属性上是否逐项相等（缺失键视为 0）。
+ * 用于装备写入后校验 DB 与内存态一致性，缺失/空对象与全 0 视为相等。
+ */
+function isSameBonusStats(a: Partial<Stats> | undefined, b: Partial<Stats> | undefined): boolean {
+  return BONUS_STAT_KEYS.every(key => (a?.[key] || 0) === (b?.[key] || 0));
+}
+
 export function useEquipmentState() {
   // ==================== 状态 ====================
   const equipment = ref<Record<EquipmentSlot, EquippedItem | null>>(getDefaultEquipment());
@@ -57,21 +85,33 @@ export function useEquipmentState() {
   const gameStore = useGameStore();
   const currentCharacterId = computed<string | null>(() => gameStore.currentCharacterId);
   const isLoading = ref(false);
-  const appliedSetBonuses = ref<Array<{ setId: string; stat: keyof Stats; value: number; requiredPieces: number; tierIndex: number }>>([]);
+  const appliedSetBonuses = ref<AppliedSetBonus[]>([]);
+  /**
+   * 本次读档是否拿到了落库的套装加成快照（P19-016）
+   *
+   * true  → 读档走「按快照 diff」的自愈路径（配置档位数值被改后双向回退/补齐）；
+   * false → 旧存档无该字段，历史施加值无从重算，回退为 P9-006 的「只对齐基线」旧口径。
+   */
+  const hasSavedSetBaseline = ref(false);
 
   // ==================== 计算属性 ====================
   const totalStats = computed<Stats>(() => {
     const stats: Stats = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
-    const validStatKeys: ReadonlySet<keyof Stats> = new Set(['str', 'dex', 'con', 'int', 'wis', 'cha']);
     Object.values(equipment.value).forEach(equippedItem => {
       if (equippedItem && equippedItem.item.bonus) {
         const bonus = equippedItem.item.bonus;
         Object.keys(bonus).forEach(key => {
-          if (validStatKeys.has(key as keyof Stats)) {
+          if (BONUS_STAT_KEY_SET.has(key as keyof Stats)) {
             const statKey = key as keyof Stats;
             stats[statKey] += bonus[statKey] || 0;
           }
         });
+      }
+    });
+    // P14-310 修复：累加套装 stat 加成（appliedSetBonuses），与 effectiveStats 口径一致
+    appliedSetBonuses.value.forEach(b => {
+      if (BONUS_STAT_KEY_SET.has(b.stat)) {
+        stats[b.stat] += b.value;
       }
     });
     return stats;
@@ -97,11 +137,48 @@ export function useEquipmentState() {
   async function persist(): Promise<void> {
     if (currentCharacterId.value) {
       const idMap = createEmptySlotMap<string | null>(null);
-      for (const slot of Object.keys(equipment.value) as EquipmentSlot[]) {
+      // P15-215 修复：按 ALL_EQUIPMENT_SLOTS 白名单序列化，不再遍历 Object.keys(equipment)。
+      // 导入存档 / 异常写入可能给 equipment 带入非法槽位键（如旧版 armor1），
+      // 原实现会把这些键原样回写 char_equipment 永久固化，且 totalStats/equippedCount
+      // 与落盘数据从此不一致。白名单外槽位的数据不落库（仅存在于内存，重新加载即消失）。
+      for (const slot of ALL_EQUIPMENT_SLOTS) {
         idMap[slot] = equipment.value[slot]?.item.id ?? null;
       }
-      await equipmentDbService.saveEquipment(currentCharacterId.value, idMap);
+      await equipmentDbService.saveEquipment(currentCharacterId.value, idMap, appliedSetBonuses.value);
       persistError.value = null;
+      // P15-200 修复：装备写入成功后校验 char_data.bonusStats 与内存 bonusStats 一致性。
+      // 装备属性经 characterStore.applyBonus 内部 persistCharacter 落盘，而该方法吞掉写库异常；
+      // 若那次写库失败而本次装备写入成功，char_equipment 已更新但 char_data.bonusStats 停留在旧值，
+      // 下次加载时 bonusStats 缺装备加成 → 属性永久偏差。此处以内存态为准自愈并上报。
+      // 用 try/catch 包裹：一致性校验/自愈本身失败不应回滚已成功的装备写入，仅需上报。
+      try {
+        await reconcileCharacterBonusStats();
+      } catch (err) {
+        errorReporter.report(err, 'manual', {
+          context: '装备写入后校验 bonusStats 一致性失败',
+          characterId: currentCharacterId.value,
+        });
+      }
+    }
+  }
+
+  /**
+   * P15-200 修复：校验 DB 中 char_data.bonusStats 与角色 Store 内存态是否一致。
+   * 不一致说明装备属性对应的 char_data 落盘丢失（persistCharacter 吞异常），
+   * 以内存装备态为准重新持久化角色数据一次（persistCharacter 内部已捕获写库异常）并上报。
+   */
+  async function reconcileCharacterBonusStats(): Promise<void> {
+    const id = currentCharacterId.value;
+    if (!id) return;
+    const characterStore = useCharacterStore();
+    const data = await characterDbService.getCharacterData(id);
+    if (!data) return;
+    if (!isSameBonusStats(data.bonusStats, characterStore.bonusStats)) {
+      errorReporter.report(new Error('char_data.bonusStats 与装备内存态不一致，已以内存态重新落盘'), 'manual', {
+        context: '装备写入后 bonusStats 跨表不一致，已自愈',
+        characterId: id,
+      });
+      await characterStore.persistCharacter();
     }
   }
 
@@ -119,17 +196,72 @@ export function useEquipmentState() {
 
       const idMap = await equipmentDbService.getEquipment(characterId);
       const resolved: Record<EquipmentSlot, EquippedItem | null> = getDefaultEquipment();
+      // P15-211 修复：收集"存档有槽位记录但 config_equipment_items 模板缺失"的槽位。
+      // 后台删改装备条目会让角色存档指向已不存在的 ID，原实现静默丢弃该槽位，
+      // 玩家只看到"装备凭空消失"，且该装备此前经 applyBonus 写入 char_data.bonusStats
+      // 的永久加成无人扣减（模板已删，无法用 computeEquipBonus 反推数值），
+      // P15-200 的 reconcile 只对齐"内存 ↔ DB"两侧、不按槽位重算，故也补不了这一笔。
+      const missingTemplates: Array<{ slot: EquipmentSlot; itemId: string }> = [];
       for (const slot of Object.keys(idMap) as EquipmentSlot[]) {
         const itemId = idMap[slot];
-        if (itemId) {
-          const template = map.get(itemId);
-          if (template) resolved[slot] = { item: template, equippedAt: Date.now() };
+        if (!itemId) continue;
+        const template = map.get(itemId);
+        // P14-306：DB 仅存 itemId 不存 equippedAt，重载后回退为加载时刻。
+        // 当前无功能依赖穿戴时长（equippedAt 无读取方），若未来需要持久化需扩展 DB 结构。
+        // 同一槽位若仍是同一件装备（重复 initialize / 重新进游戏），沿用内存里的时间戳，
+        // 否则每次初始化都会把所有槽位重盖成同一个 Date.now()，"第二次穿戴"看起来像
+        // 把别的槽位的穿戴时间一起改了。
+        if (template) {
+          const previous = equipment.value[slot];
+          resolved[slot] = {
+            item: template,
+            equippedAt: previous?.item.id === itemId ? previous.equippedAt : Date.now(),
+          };
+        } else {
+          missingTemplates.push({ slot, itemId });
         }
       }
       equipment.value = resolved;
+      persistError.value = null;
+
+      // P19-016 修复：读取上次落库的套装加成快照，作为读档 diff 的存档侧基线。
+      // 读不到（旧存档 / 无装备记录）时保持 P9-006 旧口径：只按当前配置对齐基线。
+      const savedSetBonuses = await equipmentDbService.getAppliedSetBonuses(characterId);
+      appliedSetBonuses.value = savedSetBonuses ?? [];
+      hasSavedSetBaseline.value = savedSetBonuses !== null;
+
+      if (missingTemplates.length > 0) {
+        // 上报使静默数据丢失可观测。此处刻意不把"已清空的槽位"回写 char_equipment：
+        // 模板表可能因导入/同步暂时读不到条目，回写会把玩家装备记录永久清空。
+        errorReporter.report(new Error(`装备模板缺失，${missingTemplates.length} 个槽位未加载`), 'manual', {
+          context: '初始化装备时存档引用的装备模板缺失，槽位已按空处理（bonusStats 中的残留加成需人工核对）',
+          characterId,
+          missingTemplates,
+        });
+      }
+    } catch (err) {
+      // P15-201 修复：初始化失败清空装备状态（equipment + 模板 map + 套装配额），
+      // 避免残留上一角色数据导致主 UI 以"新角色 + 旧装备"渲染；
+      // 置错误标记供 UI 判断，并上抛交由上层（P15-1002 initError 错误态）统一处理。
+      clearState();
+      persistError.value = err instanceof Error ? err.message : String(err);
+      throw err;
     } finally {
       isLoading.value = false;
     }
+  }
+
+  /**
+   * P15-201 修复：清空装备运行时状态（equipment 映射 + 模板 map + 套装配额）。
+   *
+   * 仅清理内存，不写 DB、不动角色 bonus —— 供初始化失败与登出/角色切换（GameBootstrap.dispose）
+   * 复用，避免"新角色 + 旧装备"残留；持久化的装备数据仍归属各角色，重新登录会重新加载。
+   */
+  function clearState(): void {
+    equipment.value = getDefaultEquipment();
+    equipmentTemplates.value = new Map();
+    appliedSetBonuses.value = [];
+    hasSavedSetBaseline.value = false;
   }
 
   // ==================== 查询 ====================
@@ -145,6 +277,10 @@ export function useEquipmentState() {
   }
 
   // ==================== 模板管理 ====================
+  // P15-211 修复：删除零调用方的 removeEquipmentTemplate（含 store 导出与对应测试）。
+  // 装备模板的删除由后台配置管理经 config_equipment_items 表完成；
+  // 运行时删除模板会让已穿戴该模板的角色槽位在下次加载时解析失败，
+  // 该场景已由 initialize 的 P15-211 上报覆盖，无需保留第二条删除路径。
   function addEquipmentTemplate(item: EquipmentItem): void {
     equipmentTemplates.value.set(item.id, item);
     triggerRef(equipmentTemplates);
@@ -154,56 +290,28 @@ export function useEquipmentState() {
       triggerRef(equipmentTemplates);
     });
   }
-  function removeEquipmentTemplate(itemId: string): void {
-    // P9-082 修复：保存被删除的模板引用，DB 删除失败时回滚内存 map 状态
-    const removedItem = equipmentTemplates.value.get(itemId);
-    equipmentTemplates.value.delete(itemId);
-    triggerRef(equipmentTemplates);
-    equipmentDbService.deleteEquipmentTemplate(itemId).catch(err => {
-      console.error('[EquipmentStore] deleteEquipmentTemplate 失败:', err);
-      // P9-082 修复：DB 删除失败时回滚内存 map 状态
-      if (removedItem) {
-        equipmentTemplates.value.set(itemId, removedItem);
-        triggerRef(equipmentTemplates);
-      }
-    });
-  }
 
   // ==================== 重置 ====================
-  async function reset(): Promise<void> {
-    const charId = currentCharacterId.value;
-    if (charId) {
-      for (const slot of Object.keys(equipment.value) as EquipmentSlot[]) {
-        const eq = equipment.value[slot];
-        if (!eq) continue;
-        const { computeEquipBonus } = await import('../service');
-        const bonus = computeEquipBonus(eq.item);
-        if (Object.keys(bonus).length > 0) {
-          await useCharacterStore().removeBonus(bonus);
-        }
-      }
-    }
-    equipment.value = getDefaultEquipment();
-    if (charId) {
-      const emptyIdMap = createEmptySlotMap<string | null>(null);
-      await equipmentDbService.saveEquipment(charId, emptyIdMap);
-    }
-    equipmentTemplates.value = new Map();
-  }
+  // P15-214 修复：删除本层与 store.ts 分叉的第二套 reset 实现（两者全仓零生产调用方）。
+  // 分叉风险：store 版经 reapplySetBonuses 移除套装加成、本层版按 appliedSetBonuses 快照直接移除，
+  // 且只有本层版清空模板缓存，任一侧后续修补都会让另一侧静默带上旧行为。
+  // 角色级运行时状态清理统一走 clearState（GameBootstrap.dispose 使用），
+  // "卸下全部装备并落盘"的能力如确有需求，再按单一实现重新开放。
 
   return {
     // 状态
     equipment, equipmentTemplates, currentCharacterId, isLoading, persistError, appliedSetBonuses,
+    hasSavedSetBaseline,
     // 计算属性
     totalStats, equippedCount, slotList, weaponSlots, armorSlots, activeSetBonuses,
     // 持久化
     persist,
     // 初始化 & 重置
-    initialize, reset,
+    initialize, clearState,
     // 查询
     getEquipment, getEquippedItem, getEquipmentTemplate,
     // 模板管理
-    addEquipmentTemplate, removeEquipmentTemplate,
+    addEquipmentTemplate,
     // 回调
     getInventoryCallbacks,
   };

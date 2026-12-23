@@ -10,7 +10,7 @@
  *
  * 遵循 code_rule：
  *  - shallowMount + createStubPinia 隔离子组件与 store 副作用。
- *  - mock @/services/GameBootstrap 避免真实初始化连锁调用其他 Store。
+ *  - mock @/bootstrap/GameBootstrap 避免真实初始化连锁调用其他 Store。
  *  - mock @iconify/vue 避免 BaseIcon 真实加载图标。
  *  - eventBus 真实实现，beforeEach 中 clearAll；vi.clearAllMocks 重置 mock 调用记录。
  *  - 不断言计算后 CSS 样式值，仅断言 class、文本、props、emit、action 调用。
@@ -28,7 +28,7 @@ import { useMapStore } from '@/modules/map';
 import { useExplorationStore } from '@/modules/exploration';
 import { useGameStore } from '@/modules/game';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { gameBootstrap } from '@/services/GameBootstrap';
+import { gameBootstrap } from '@/bootstrap/GameBootstrap';
 import { createStubPinia } from '../utils/setup';
 
 vi.mock('@iconify/vue', () => ({
@@ -42,7 +42,7 @@ vi.mock('@iconify/vue', () => ({
   loadIcon: vi.fn().mockResolvedValue({ body: '<path d="M0 0h512v512H0z"/>' }),
 }));
 
-vi.mock('@/services/GameBootstrap', () => ({
+vi.mock('@/bootstrap/GameBootstrap', () => ({
   gameBootstrap: {
     initialize: vi.fn().mockResolvedValue(undefined),
     dispose: vi.fn(),
@@ -171,6 +171,24 @@ describe('GameMain 游戏主界面组件', () => {
     });
   });
 
+  describe('P15-1002 初始化失败错误态', () => {
+    it('gameBootstrap.initialize 抛错时渲染错误提示且不渲染可交互地图', async () => {
+      useGameStore(pinia).$patch((state) => {
+        state.currentCharacterId = 'char-1';
+      });
+      vi.mocked(gameBootstrap.initialize).mockRejectedValueOnce(new Error('初始化失败'));
+
+      const wrapper = shallowMount(GameMain, { global: { plugins: [pinia] } });
+      await flushPromises();
+
+      // 初始化失败：渲染 .content-error 出口，不渲染地图（避免"假活"界面）
+      expect(wrapper.find('.content-error').exists()).toBe(true);
+      expect(wrapper.findComponent(MapView).exists()).toBe(false);
+      // 提供返回主菜单入口
+      expect(wrapper.find('.content-error-btn').exists()).toBe(true);
+    });
+  });
+
   describe('onUnmounted 清理', () => {
     it('卸载后调用 gameBootstrap.dispose', async () => {
       const wrapper = shallowMount(GameMain, { global: { plugins: [pinia] } });
@@ -286,6 +304,26 @@ describe('GameMain 游戏主界面组件', () => {
       await charBtn!.trigger('click');
       expect(spy).toHaveBeenCalledWith({ source: 'nav_character_info' });
     });
+
+    // P18-028 修复：顶栏玩家信息区原本只有 cursor:pointer + hover 的可点击暗示，
+    // 模板未绑定事件，点击无任何反应。现接上与底部导航「角色」同一路径。
+    it('P18-028：点击顶栏玩家信息区打开角色面板并发出面板打开事件', async () => {
+      const clickSpy = vi.fn();
+      const openSpy = vi.fn();
+      eventBus.on(GameEvents.UI_CLICK, clickSpy);
+      eventBus.on(GameEvents.UI_PANEL_OPENED, openSpy);
+
+      const wrapper = shallowMount(GameMain, { global: { plugins: [pinia] } });
+      await flushPromises();
+      await wrapper.find('.player-info').trigger('click');
+      await flushPromises();
+
+      expect(wrapper.vm.showCharacterInfo).toBe(true);
+      expect(wrapper.vm.popupMounted.characterInfo).toBe(true);
+      expect(wrapper.findComponent(CharacterInfoPopup).exists()).toBe(true);
+      expect(clickSpy).toHaveBeenCalledWith({ source: 'nav_character_info' });
+      expect(openSpy).toHaveBeenCalledWith({ panel: 'character_info' });
+    });
   });
 
   describe('子组件 emit 透传', () => {
@@ -313,6 +351,28 @@ describe('GameMain 游戏主界面组件', () => {
       systemPopup.vm.$emit('exit');
       await wrapper.vm.$nextTick();
       expect(wrapper.emitted('exit')).toHaveLength(1);
+    });
+
+    it('P15-1023：角色面板 emit open-inventory 跳转背包时补发 UI_PANEL_CLOSED(character_info)', async () => {
+      // P15-1023 回归：跳转直接改状态关闭角色面板，需补发面板关闭事件使开关成对
+      const closeSpy = vi.fn();
+      eventBus.on(GameEvents.UI_PANEL_CLOSED, closeSpy);
+      const wrapper = shallowMount(GameMain, { global: { plugins: [pinia] } });
+      await flushPromises();
+      // 先打开角色面板使 CharacterInfoPopup 挂载
+      const charBtn = wrapper.findAll('.footer-btn').find(b => b.text().includes('角色'));
+      await charBtn!.trigger('click');
+      await flushPromises();
+      closeSpy.mockClear();
+      const charPopup = wrapper.findComponent(CharacterInfoPopup);
+      expect(charPopup.exists()).toBe(true);
+      // Act：角色面板装备段点击"前往背包"
+      charPopup.vm.$emit('open-inventory');
+      await flushPromises();
+      // Assert：关闭事件成对补发，且背包面板被打开
+      expect(closeSpy).toHaveBeenCalledWith({ panel: 'character_info' });
+      expect(wrapper.vm.showInventory).toBe(true);
+      expect(wrapper.vm.popupMounted.inventory).toBe(true);
     });
   });
 });

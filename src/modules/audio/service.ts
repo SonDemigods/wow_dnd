@@ -6,7 +6,7 @@
  * 架构（QA-6 拆分后）：
  * - service.ts：生命周期协调、事件绑定、公共 API（本文件）
  * - effectChains.ts：Tone.js 节点工厂、效果链连接、动态路由
- * - synth/sfxSynth.ts：52 种 SfxType 的音效合成
+ * - synth/sfxSynth.ts：51 种 SfxType 的音效合成
  * - synth/bgmSynth.ts：6 种 BgmScene 的管风琴背景音乐合成
  *
  * 优化升级：
@@ -20,8 +20,11 @@ import * as Tone from 'tone';
 import { eventBus, GameEvents } from '@/modules/bus';
 import type { EventCallback, GameEventPayloadMap } from '@/modules/bus';
 import { useAudioStore } from './store';
+import { MASTER_HEADROOM_DB } from './types';
 import type { IAudioService, SfxType, BgmScene, AudioSettings } from './types';
-import { useToast } from '../../composables/useToast';
+// P17-028：服务层不再静态引用 composables/useToast（跨层值依赖），
+// 改用类型导入 + 回调注入（ARCH-2 模式，由应用装配点 main.ts 注入）
+import type { ToastOptions } from '@/composables/useToast';
 import {
   createAudioNodes,
   connectEffectChains,
@@ -30,7 +33,20 @@ import {
 } from './effectChains';
 import { SfxSynth } from './synth/sfxSynth';
 import { BgmSynth } from './synth/bgmSynth';
-import { STEP_THROTTLE_MS } from '@/config/audio';
+import { STEP_THROTTLE_MS, PENDING_SFX_MAX_SIZE, PENDING_SFX_TTL_MS } from '@/config/audio';
+
+/** 服务层 toast 回调（P17-028：由应用装配点 main.ts 注入，未注入时静默跳过） */
+let serviceToast: ((options: ToastOptions) => void) | null = null;
+
+/**
+ * 注入服务层 toast 回调（应用装配点调用，传 null 清除）
+ *
+ * 注意：本函数位于 service.ts（顶部静态 import Tone.js），按 P3-141 口径不得
+ * 经 @/modules/audio 入口 re-export；main.ts 在动态 import 本模块时一并调用。
+ */
+export function setAudioServiceToast(show: ((options: ToastOptions) => void) | null): void {
+  serviceToast = show;
+}
 
 /**
  * 音频服务实现类
@@ -75,12 +91,14 @@ class AudioService implements IAudioService {
   private resumeFailedNotified = false;
 
   /**
-   * P8-023 修复：pending 音效类型去重集合
-   *
-   * AudioContext 未就绪时，多次 playSfx 同类型调用只保留一个 pending，
-   * tryResume 成功后仅重放一次，避免 contextReady 后重复播放。
+   * P8-023 修复：pending 音效类型去重队列
+   * P15-963 修复：由 Set 改为带时间戳的有界 Map —— key 为音效类型（保留去重语义），
+   * value 为入队时间戳。AudioContext suspended（如页面后台化）期间入队的音效，
+   * 在 flushPendingSfx 重放时按时间戳丢弃超过时效（PENDING_SFX_TTL_MS）的过期条目，
+   * 且队列容量上限 PENDING_SFX_MAX_SIZE、超限丢弃最旧，
+   * 防止回前台一次性重放最多整条队列的过期音效造成爆音与内容错序。
    */
-  private pendingSfxTypes = new Set<SfxType>();
+  private pendingSfxTypes = new Map<SfxType, number>();
 
   /** P8-023 修复：pending BGM 场景（同一场景去重） */
   private pendingBgmScene: BgmScene | null = null;
@@ -96,9 +114,6 @@ class AudioService implements IAudioService {
   /** 脚步声节流时间戳（探索移动时避免每格都播放脚步声） */
   private lastStepTime = 0;
 
-  /** Store 订阅取消函数 */
-  private unsubscribeStore: (() => void) | null = null;
-
   /** 事件总线监听器记录（用于销毁时取消订阅） */
   private eventHandlers: { event: string; handler: EventCallback }[] = [];
 
@@ -113,11 +128,15 @@ class AudioService implements IAudioService {
   /**
    * 初始化音频服务
    *
-   * 流程：创建节点 → 同步音量 → 订阅 store → 绑定事件 → 监听首次交互。
+   * 流程：创建节点 → 同步音量 → 绑定事件 → 监听首次交互。
    * 重复调用会直接返回（幂等）。
    *
    * P3-116 修复：音频设置由 GameStore.initialize 统一加载（在 App.vue 中先于本服务调用），
    * 本服务无需再调用 store.loadFromDb()。
+   *
+   * P15-960 修复：移除 store.$subscribe 订阅 — audioStore 为 setup 式，settings 仅是
+   * 派生 computed、$state 近空，$subscribe 永远不会因设置变更触发。音量同步改由
+   * bindEvents 中监听 AUDIO_SETTINGS_CHANGED 事件驱动（audioStore.updateSettings 发布）。
    */
   async init(): Promise<void> {
     if (this.initialized) return;
@@ -127,19 +146,14 @@ class AudioService implements IAudioService {
     this.sfxSynth = new SfxSynth(this.nodes);
     this.bgmSynth = new BgmSynth(this.nodes, this.sfxSynth);
 
-    // 订阅 store 状态变化以同步音量
-    const store = useAudioStore();
-
-    // 同步音量
+    // 按当前 store 设置同步一次音量
     this.applyVolume();
 
-    // 监听内部状态变化，同步音量
-    this.unsubscribeStore = store.$subscribe(() => {
-      this.applyVolume();
-    });
-
-    // 绑定游戏事件
+    // 绑定游戏事件（含 AUDIO_SETTINGS_CHANGED 音量同步监听）
     this.bindEvents();
+
+    // P15-964 修复：冲刷"模块加载→init 完成"窗口内暂存的开场/场景 BGM 请求
+    this.flushPreInitBgm();
 
     // 监听首次用户交互以启动 AudioContext
     this.listenForFirstInteraction();
@@ -147,6 +161,25 @@ class AudioService implements IAudioService {
     this.initialized = true;
     if (import.meta.env.DEV) {
       console.log('[AudioService] 音频服务已就绪，等待用户交互启动 AudioContext');
+    }
+  }
+
+  /**
+   * 冲刷模块级"待初始化开场/场景 BGM"暂存槽（P15-964 修复）
+   *
+   * init 完成 bindEvents 后调用：注销模块求值时注册的轻量捕获监听，
+   * 关闭捕获窗口（此后由 bindEvents 常规订阅处理场景事件），
+   * 并把窗口内暂存的最后一次 BGM 场景请求经 setBgmScene 应用
+   * （此时 nodes 已创建但未启动 AudioContext，setBgmScene 会走 pending 队列，
+   *  待首次交互 flush，语义与常规调用一致）。
+   */
+  private flushPreInitBgm(): void {
+    // P16-R02 修复：只关窗、不注销捕获监听（监听随模块常驻，见 rearmPreInitBgmCapture 说明）
+    preInitBgmCaptureActive = false;
+    if (preInitBgmScene) {
+      const scene = preInitBgmScene;
+      preInitBgmScene = null;
+      this.setBgmScene(scene);
     }
   }
 
@@ -162,6 +195,13 @@ class AudioService implements IAudioService {
         // 生成混响脉冲响应并建立效果链（需要在 AudioContext 运行后）
         await this.ensureReverbReady();
 
+        // P14-707 修复：首次交互启动成功后，重放未就绪期间排队的音效
+        // （此前 pending 音效仅靠 playSfx 内部的 tryResume 回调重放，
+        //  经此监听器启动的路径会丢失 pending）
+        if (this.isReady()) {
+          this.flushPendingSfx();
+        }
+
         if (import.meta.env.DEV) {
           console.log('[AudioService] AudioContext 已启动，效果链已连接');
         }
@@ -173,7 +213,12 @@ class AudioService implements IAudioService {
     // 架构边界说明：service 层原则上不操作 DOM，但 Tone.js 要求 AudioContext.resume()
     // 必须在用户手势回调中调用（浏览器 Autoplay Policy），此处注册一次性交互监听
     // 是音频服务的必要边界例外。监听器使用 { once: true } 自动注销，无泄漏风险。
-    const events = ['click', 'touchstart', 'keydown'] as const;
+    // P15-964 修复：监听口径与 main.ts setupLazyAudioInit 统一为 pointerdown + keydown。
+    // 原实现监听 click/touchstart/keydown，与 main 的 pointerdown 不一致——
+    // main 的首次 pointerdown 会触发动态 import+init，init 完成后本监听才注册，
+    // 此时同一次手势的 click 已派发完毕，导致本监听错过首次手势、需等第二次交互才启动 AudioContext。
+    // 统一为 pointerdown 后两处响应同一交互，最大化首交互启动成功率。
+    const events = ['pointerdown', 'keydown'] as const;
     for (const event of events) {
       // P9-085 修复：记录 DOM 监听器，destroy 时移除未触发的监听器
       this.domListeners.push({ event, handler: resume as EventListener });
@@ -197,30 +242,68 @@ class AudioService implements IAudioService {
       if (!this.resumeFailedNotified) {
         this.resumeFailedNotified = true;
         try {
-          useToast().show({
+          serviceToast?.({
             message: '音效未能启动，请点击页面以启用音频',
             type: 'warning',
             duration: 3000,
           });
         } catch (toastErr) {
-          // useToast 调用失败时不影响音频服务主流程
+          // toast 回调抛错时不影响音频服务主流程
           console.warn('[AudioService] Toast 提示失败:', toastErr);
         }
       }
     }
   }
 
+  /**
+   * 重放未就绪期间排队的音效（P14-707 修复）
+   *
+   * AudioContext 就绪后调用：将 pendingSfxTypes 中排队的音效逐一经 sfxSynth 播放后清空。
+   * 由首次交互启动成功路径与 playSfx 的 tryResume 成功回调共同调用；两者都以播放后清空
+   * 收敛，故先后顺序不会造成重复播放。BGM 场景（pendingBgmScene）由 setBgmScene 的就绪回调
+   * 独立重放，不在本方法范围内。
+   *
+   * P15-963 修复：先快照再清空，按队列（插入）顺序重放，并丢弃入队时间超过
+   * PENDING_SFX_TTL_MS 的过期条目 —— 依据：回前台时入队已超过 2 秒的音效
+   * 已与实际画面脱节，重放无意义且会造成爆音与内容错序。
+   */
+  private flushPendingSfx(): void {
+    if (this.pendingSfxTypes.size === 0) return;
+    const now = Date.now();
+    const entries = [...this.pendingSfxTypes];
+    this.pendingSfxTypes.clear();
+    for (const [type, queuedAt] of entries) {
+      // P15-963：过期条目静默丢弃，不再重放
+      if (now - queuedAt > PENDING_SFX_TTL_MS) continue;
+      this.sfxSynth?.playSfx(type);
+    }
+  }
+
   /** 生成混响脉冲响应并建立效果链（需在 AudioContext 运行后调用） */
+  // P14-702 修复：in-flight Promise 去重，防止并发调用重复 connectEffectChains
+  private reverbReadyPromise: Promise<void> | null = null;
+
   private async ensureReverbReady(): Promise<void> {
     if (this.reverbReady || !this.nodes) return;
-    await Promise.all([
-      this.nodes.sfxReverb.generate(),
-      this.nodes.cathedralReverb.generate(),
-      this.nodes.combatReverb.generate(),
-      this.nodes.bgmReverb.generate(),
-    ]);
-    this.reverbReady = true;
-    connectEffectChains(this.nodes);
+    if (this.reverbReadyPromise) return this.reverbReadyPromise;
+    this.reverbReadyPromise = this.doEnsureReverbReady();
+    return this.reverbReadyPromise;
+  }
+
+  private async doEnsureReverbReady(): Promise<void> {
+    if (!this.nodes) return;
+    try {
+      await Promise.all([
+        this.nodes.sfxReverb.generate(),
+        this.nodes.cathedralReverb.generate(),
+        this.nodes.combatReverb.generate(),
+        this.nodes.bgmReverb.generate(),
+      ]);
+      this.reverbReady = true;
+      connectEffectChains(this.nodes);
+    } finally {
+      this.reverbReadyPromise = null;
+    }
   }
 
   /** 检查音频服务是否已初始化并可用 */
@@ -235,13 +318,20 @@ class AudioService implements IAudioService {
 
   // ==================== 音量控制 ====================
 
-  /** 应用音量设置到各通道 */
-  private applyVolume(): void {
+  /**
+   * 应用音量设置到各通道
+   *
+   * P15-960：由 init 初始同步与 AUDIO_SETTINGS_CHANGED 事件共同调用，
+   * 公开以支持测试断言及未来设置重载场景（始终从 store 读取最新设置）。
+   */
+  applyVolume(): void {
     if (!this.nodes || !this.bgmSynth) return;
     const store = useAudioStore();
 
-    // 主音量：masterVolume 映射到 -30..0 dB
-    const masterDb = this.dbFromLinear(store.settings.masterVolume);
+    // 主音量：用户线性音量 dB（20·log10(v)，v=0 时固定 -80dB）叠加限幅余量 MASTER_HEADROOM_DB
+    // P15-965 修复：原注释"映射到 -30..0 dB"与实现（20·log10）不符；且此前直接以用户 dB 覆写
+    // createAudioNodes 预留的 -6dB 余量。现改为相加，余量与用户音量在最终值并存。
+    const masterDb = MASTER_HEADROOM_DB + this.dbFromLinear(store.settings.masterVolume);
     this.nodes.masterVolume.volume.value = masterDb;
 
     // P7-024 修复：使用 effectiveBgmVolume/effectiveSfxVolume（含 muted 标志）做 dB 计算
@@ -289,25 +379,34 @@ class AudioService implements IAudioService {
 
   // ==================== 公共 API ====================
 
-  /** 播放指定音效（未就绪时调用 tryResume 尝试启动 AudioContext） */
+  /** 播放指定音效（未就绪时入队并尝试启动 AudioContext） */
   playSfx(type: SfxType): void {
-    if (!this.isReady()) {
-      // P10-023 修复：节流 tryResume 调用，AudioContext 恒不可启动时避免 pendingSfxTypes 无限累积
-      if (Date.now() - this.lastResumeAttempt < 5000) return;
-      this.lastResumeAttempt = Date.now();
-      // P8-023 修复：用 pendingSfxTypes Set 去重，防止 contextReady 后多次重放同一音效
-      if (this.pendingSfxTypes.has(type)) return;
-      this.pendingSfxTypes.add(type);
-      // P7-025 修复：tryResume 后若 context 就绪则重放本次请求，避免首次手势音效被吞
-      this.tryResume().then(() => {
-        this.pendingSfxTypes.delete(type);
-        if (this.isReady()) {
-          this.sfxSynth?.playSfx(type);
-        }
-      });
+    if (this.isReady()) {
+      this.sfxSynth?.playSfx(type);
       return;
     }
-    this.sfxSynth?.playSfx(type);
+    // P14-707 修复：未就绪时"先入队再判节流"——节流窗口内的音效不再被静默丢弃，
+    // 而是保留在 pendingSfxTypes，待任一就绪路径经 flushPendingSfx 重放。
+    // P8-023 修复：用 pendingSfxTypes 去重，防止就绪后多次重放同一音效
+    if (this.pendingSfxTypes.has(type)) return;
+    // P15-963：容量上限控制 —— 队列已满时丢弃最旧的入队条目
+    //（Map 迭代顺序即插入顺序，keys().next() 即最早入队类型），
+    // 并记录本次入队时间戳供 flushPendingSfx 做时效过滤
+    if (this.pendingSfxTypes.size >= PENDING_SFX_MAX_SIZE) {
+      const oldest = this.pendingSfxTypes.keys().next();
+      if (!oldest.done) this.pendingSfxTypes.delete(oldest.value);
+    }
+    this.pendingSfxTypes.set(type, Date.now());
+    // P10-023 修复：节流 tryResume 调用，AudioContext 恒不可启动时避免频繁重试。
+    // 节流仅决定是否触发本次重试，不再决定音效是否入队（入队已完成）
+    if (Date.now() - this.lastResumeAttempt < 5000) return;
+    this.lastResumeAttempt = Date.now();
+    // P7-025 修复：tryResume 后若 context 就绪则重放排队的音效，避免首次手势音效被吞
+    this.tryResume().then(() => {
+      if (this.isReady()) {
+        this.flushPendingSfx();
+      }
+    });
   }
 
   /** 切换 BGM 场景（未就绪时调用 tryResume 尝试启动 AudioContext） */
@@ -318,6 +417,14 @@ class AudioService implements IAudioService {
       this.pendingBgmScene = scene;
       // P7-025 修复：tryResume 后若 context 就绪则重放本次请求
       this.tryResume().then(() => {
+        // P16-R01 修复：只应用"仍是当前 pending"的场景。
+        // 原回调无条件把 pendingBgmScene 置 null 并应用自身闭包里的 scene：
+        // 未就绪期间连切两次场景（A→B）会产生两个在途回调，先完成的那个会把
+        // pending 抹成 null 并应用旧场景 A；若两个 tryResume 的完成顺序与入队
+        // 顺序相反（一个走 in-flight 复用、一个走新发起的 resume 时即可能），
+        // 最终停在旧场景 A，B 的场景请求被静默丢弃。
+        // 现：已被更新请求取代则让位给该次回调；自己已被应用过则不重复应用。
+        if (this.pendingBgmScene !== scene) return;
         this.pendingBgmScene = null;
         if (this.isReady()) {
           this.bgmSynth?.setBgmScene(scene);
@@ -466,8 +573,11 @@ class AudioService implements IAudioService {
       this.setBgmScene('shop');
     });
 
-    onEvent(GameEvents.SHOP_TRANSACTION, () => {
-      this.playSfx('shop_buy');
+    onEvent(GameEvents.SHOP_TRANSACTION, (data) => {
+      // P15-961 修复：按交易方向分流播放，出售不再误播购买音。
+      // 载荷类型无 action 字段：购买路径 emit 携带 totalPrice，出售路径 emit 携带 sellPrice
+      // （见 shop/store.ts 的 buyItem / sellItem），故以 sellPrice 是否存在判型。
+      this.playSfx(data.sellPrice !== undefined ? 'shop_sell' : 'shop_buy');
     });
 
     onEvent(GameEvents.SHOP_CLOSED, () => {
@@ -488,8 +598,11 @@ class AudioService implements IAudioService {
     });
 
     // -- 技能事件 --
-    onEvent(GameEvents.SKILL_CAST, () => {
-      this.playSfx('spell_cast');
+    onEvent(GameEvents.SKILL_CAST, (data) => {
+      // P15-961 修复：仅施法成功（success === true）时播放施法音，失败不再误播
+      if (data.success === true) {
+        this.playSfx('spell_cast');
+      }
     });
 
     onEvent(GameEvents.SKILL_LEARNED, () => {
@@ -503,6 +616,13 @@ class AudioService implements IAudioService {
 
     onEvent(GameEvents.EXPLORATION_END, () => {
       this.stopBgm();
+    });
+
+    // -- 音频设置变更（P15-960 修复）--
+    // audioStore.updateSettings 在 gameSettings 写入后发布本事件，
+    // 立即从 store 读取最新设置应用音量，无需刷新页面即可生效
+    onEvent(GameEvents.AUDIO_SETTINGS_CHANGED, () => {
+      this.applyVolume();
     });
 
     // -- UI 面板事件 --
@@ -565,11 +685,7 @@ class AudioService implements IAudioService {
     // 1. 停止 BGM 并清理 BGM 资源（Pattern/Loop/振荡器/LFO/定时器）
     this.bgmSynth?.dispose();
 
-    // 2. 取消 Store 订阅
-    this.unsubscribeStore?.();
-    this.unsubscribeStore = null;
-
-    // 3. 取消所有事件总线监听
+    // 2. 取消所有事件总线监听（含 P15-960 的 AUDIO_SETTINGS_CHANGED 音量同步监听）
     // P10-045：event 存储为 string，此处断言回 keyof GameEventPayloadMap 以满足
     // eventBus.off 的类型签名。运行时按字符串名匹配，类型断言不影响分发行为。
     for (const { event, handler } of this.eventHandlers) {
@@ -583,10 +699,10 @@ class AudioService implements IAudioService {
     }
     this.domListeners = [];
 
-    // 4. 释放 SFX 调度状态
+    // 3. 释放 SFX 调度状态
     this.sfxSynth?.dispose();
 
-    // 5. dispose 所有 Tone.js 节点（HMR/重复 init 时避免泄漏）
+    // 4. dispose 所有 Tone.js 节点（HMR/重复 init 时避免泄漏）
     if (this.nodes) {
       disposeAudioNodes(this.nodes);
       this.nodes = null;
@@ -595,7 +711,7 @@ class AudioService implements IAudioService {
     this.sfxSynth = null;
     this.bgmSynth = null;
 
-    // 6. 重置初始化标志，允许 destroy 后重新 init 重建节点
+    // 5. 重置初始化标志，允许 destroy 后重新 init 重建节点
     // （否则 init() 会因 initialized === true 直接 return，
     //  后续 playSfx 调用已 dispose 节点会抛异常）
     this.initialized = false;
@@ -608,7 +724,71 @@ class AudioService implements IAudioService {
     // P10-023 修复：重置节流时间戳，允许 destroy 后重新尝试 tryResume
     this.lastResumeAttempt = 0;
     this.lastStepTime = 0;
+
+    // P16-R02 修复：重新武装模块级 BGM 捕获窗口。
+    // destroy 后 init 可被再次调用（见上方 initialized 重置），
+    // 而捕获窗口在首次 flushPreInitBgm 时已关闭并注销监听，
+    // 不重武装则二次 init 的「模块已加载 → init 完成」窗口内
+    // 开场/场景 BGM 事件会再次被静默丢弃。
+    rearmPreInitBgmCapture();
   }
+}
+
+/**
+ * P15-964 修复：模块级"待初始化开场/场景 BGM"暂存槽
+ *
+ * 背景：音频模块经 main.ts setupLazyAudioInit 在首次交互时才动态 import，
+ * 且 import 完成后才调用 init()。bindEvents 内的事件→setBgmScene 订阅仅在 init 后才生效，
+ * 于是"模块已加载、init 尚未执行/尚未 bindEvents"这一窗口内 emit 的开场/场景类 BGM 事件
+ * 会被静默丢弃（首屏进入探索/主菜单等场景的 BGM 永久丢失）。
+ *
+ * 方案：模块求值时（import 完成即执行）在 eventBus 上注册一组轻量捕获监听，
+ * 记录窗口内最后一次请求的 BGM 场景（BGM 场景是状态量，后到覆盖先到，
+ * 单槽去重天然有界、无积压风险），init 完成后冲刷（见 AudioService.flushPreInitBgm）。
+ * 音效类（离散事件）不在此捕获范围——按最小方案仅覆盖开场/场景 BGM。
+ *
+ * 已知边界：受懒加载设计限制，模块被 import 之前（首次交互之前）emit 的事件本模块尚未加载、
+ * 无法捕获；本队列只覆盖"模块已加载→init 完成"窗口。配合 listenForFirstInteraction 与
+ * main.ts 统一 pointerdown 口径，最大化首交互启动成功率。
+ */
+let preInitBgmScene: BgmScene | null = null;
+/**
+ * 捕获窗口是否激活：init 冲刷后置 false（改由 bindEvents 常规订阅处理），
+ * destroy 时经 rearmPreInitBgmCapture 重新置 true，覆盖二次 init 的同类窗口。
+ */
+let preInitBgmCaptureActive = true;
+/** 开场/场景类 BGM 事件 → 目标场景映射（与 bindEvents 内 setBgmScene 场景保持一致） */
+const PRE_INIT_BGM_SCENE_EVENTS: Array<[keyof GameEventPayloadMap, BgmScene]> = [
+  [GameEvents.EXPLORATION_START, 'exploration'],
+  [GameEvents.COMBAT_START, 'combat'],
+  [GameEvents.SHOP_OPENED, 'shop'],
+  [GameEvents.CHARACTER_LOGOUT, 'main_menu'],
+];
+for (const [event, scene] of PRE_INIT_BGM_SCENE_EVENTS) {
+  const handler: EventCallback = () => {
+    // 关窗（flushPreInitBgm / destroy 之外）后仅做一次布尔判断即返回，不产生副作用；
+    // 监听本身随模块常驻，避免"注销—重注册" churn 与漏注册窗口（见 P16-R02 修复说明）。
+    if (preInitBgmCaptureActive) preInitBgmScene = scene;
+  };
+  // 修复 TS2345：同 flushPreInitBgm，EventCallback 对泛型载荷逆变兼容，无需 never 断言
+  eventBus.on(event, handler);
+}
+
+/**
+ * P16-R02 修复：重新开启模块级 BGM 捕获窗口（供 destroy 调用）。
+ *
+ * 原实现在 flushPreInitBgm 里把 preInitBgmCaptureActive 置 false 并注销捕获监听，
+ * 之后 destroy() → init() 的二次生命周期内既不重激活也不重注册，
+ * 「模块已加载 → init 完成」窗口重新变成静默丢弃（正是本机制要覆盖的场景）。
+ *
+ * 现方案：捕获监听只随模块求值注册一次、永不注销（4 个轻量监听，关窗后仅剩一次
+ * 布尔判断），窗口的开/关完全由本函数与 flushPreInitBgm 通过标志位控制。
+ * 这样 destroy 能可靠重开窗口，且 eventBus 上的注册数恒定，
+ * 不破坏"destroy 注销数 == 注册数"的防泄漏约定。
+ */
+function rearmPreInitBgmCapture(): void {
+  preInitBgmScene = null;
+  preInitBgmCaptureActive = true;
 }
 
 /** 音频服务单例 */

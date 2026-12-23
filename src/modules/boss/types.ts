@@ -14,7 +14,7 @@
  * @module boss
  */
 
-import type { EnemyData, EnemyInstance, EnemyDrop, DangerLevel, AiStrategyType } from '@/modules/enemy/types';
+import type { EnemyData, EnemyInstance, EnemyDrop, DangerLevel, AiStrategyType } from '@/modules/enemy';
 
 // ============================================================================
 // AiStrategyType 重导出（保留在 enemy/types.ts，boss 模块转出以维持公共 API 兼容）
@@ -48,33 +48,86 @@ export type BossIntroEffect = 'darken' | 'shake' | 'flame' | 'freeze' | 'lightni
  * 机制按 `intervalTurns` 间隔自动触发，丰富 Boss 战的策略深度。
  *
  * - `summon_minions`：召唤小怪
- * - `summon_elite`：召唤精英怪
+ * - `summon_elite`：召唤精英怪（属性强化的召唤物）
  * - `damage_shield`：伤害护盾
  * - `invulnerable`：无敌
  * - `reflect_damage`：反弹伤害
  * - `enrage`：狂暴（提升攻击力）
  * - `aoe_attack`：范围攻击
- * - `charge_attack`：冲锋攻击
+ * - `charge_attack`：冲锋攻击（蓄力后下次攻击倍率放大）
  * - `stun_player`：眩晕玩家
  * - `silence_player`：沉默玩家
  * - `debuff_aura`：减益光环
  * - `arena_hazard`：场地危险（环境伤害）
  * - `healing_zone`：治疗区域
- * - `split`：分裂
+ * - `split`：分裂（生成 Boss 复制体）
  * - `revive`：复活
- * - `steal_buff`：偷取增益
+ * - `steal_buff`：偷取增益（窃取玩家增益并据为己有）
  * - `counter_stance`：反击姿态
+ *
+ * 2026-11：全部 17 种机制均已实现 combat 层消费方（useBossMechanics.applyMechanicEffect
+ * 与 useEnemyAction.enemyAction），配置后均有实际战斗效果。
+ *
+ * 2026-11-19（P21-018）：本清单同时以运行时常量 `BOSS_MECHANIC_TYPES` 导出，
+ * 作为「配置枚举校验白名单」与「后台表单合法取值提示」的唯一来源。
+ * 此前它只有类型、没有运行时候选，于是配置校验器无法判断 `mechanics[].type` 是否拼错，
+ * 而引擎查不到执行器时 `return false` 静默跳过（日志照播「触发了机制」）——
+ * 后台把 `enrage` 拼成 `endrage`，整场狂暴不发生且无任何报错。
+ * 执行器注册表 `Record<BossMechanicType, MechanicExecutor>` 由类型系统强制覆盖全集，
+ * 故「清单里有、执行器没有」在编译期即失败。
  *
  * @see BossMechanic.type 每个机制实例需指定一个机制类型
  * @see BossPhase.mechanics Boss 阶段通过机制列表配置战斗行为
+ * @see src/data/validate.ts validateBossMechanicTypes 枚举白名单校验
+ * @see engine.ts mechanicExecutors 执行器实现现状清单
  */
-export type BossMechanicType =
-  | 'summon_minions' | 'summon_elite'
-  | 'damage_shield' | 'invulnerable' | 'reflect_damage'
-  | 'enrage' | 'aoe_attack' | 'charge_attack'
-  | 'stun_player' | 'silence_player' | 'debuff_aura'
-  | 'arena_hazard' | 'healing_zone'
-  | 'split' | 'revive' | 'steal_buff' | 'counter_stance';
+export const BOSS_MECHANIC_TYPES = [
+  'summon_minions', 'summon_elite',
+  'damage_shield', 'invulnerable', 'reflect_damage',
+  'enrage', 'aoe_attack', 'charge_attack',
+  'stun_player', 'silence_player', 'debuff_aura',
+  'arena_hazard', 'healing_zone',
+  'split', 'revive', 'steal_buff', 'counter_stance',
+] as const;
+
+export type BossMechanicType = typeof BOSS_MECHANIC_TYPES[number];
+
+/**
+ * 机制类型 → 玩家可见中文名（战斗日志 / UI 文案单源）
+ *
+ * 「战斗日志有英文变量」修复：机制触发日志曾有本地私有表 + `|| mechType`
+ * 英文兜底，新增机制漏配中文名就会把 `charge_attack` 直接漏进日志。
+ * 键型取 `BossMechanicType`，由编译期强制覆盖 `BOSS_MECHANIC_TYPES` 全集，
+ * 与 P21-018「配置枚举校验白名单」同源同闸。
+ */
+export const BOSS_MECHANIC_NAMES: Readonly<Record<BossMechanicType, string>> = {
+  summon_minions: '召唤小怪',
+  summon_elite: '召唤精英',
+  damage_shield: '伤害护盾',
+  invulnerable: '无敌',
+  reflect_damage: '反弹伤害',
+  enrage: '狂暴',
+  aoe_attack: '范围攻击',
+  charge_attack: '蓄力攻击',
+  stun_player: '眩晕玩家',
+  silence_player: '沉默玩家',
+  debuff_aura: '减益光环',
+  arena_hazard: '场地危险',
+  healing_zone: '治疗区域',
+  split: '分裂',
+  revive: '复活',
+  steal_buff: '偷取增益',
+  counter_stance: '反击姿态',
+};
+
+/**
+ * 机制类型 → 中文名；未登记类型兜底「未知机制」，不回显英文原文
+ *
+ * @param type - 机制类型（配置里的 `mechanics[].type`，理论上已被枚举闸约束）
+ */
+export function getBossMechanicName(type: string): string {
+  return (BOSS_MECHANIC_NAMES as Readonly<Record<string, string>>)[type] ?? '未知机制';
+}
 
 /**
  * Boss 出场配置接口
@@ -183,7 +236,8 @@ export interface BossPhase {
  * @property {[number, number]} damage - 伤害范围 [最小值, 最大值]
  * @property {number} xp - 经验值奖励（基础值，实际奖励会根据等级缩放）
  * @property {number} gold - 金币奖励（基础值，实际奖励会根据等级缩放）
- * @property {DangerLevel} dangerLevel - 危险等级（影响奖励缩放和 AI 行为）
+ * @property {DangerLevel} dangerLevel - 危险等级（人工难度标签，仅后台展示/筛选用；
+ *   P15-713 校正：运行时不参与奖励缩放与 AI 决策，缩放只看 level）
  * @property {1} isBoss - Boss 标记（恒为 1，区分于普通敌人的 config_mobs 表，对应 BossTemplate.isBoss: true）
  * @property {number|null} [physicalAttack] - 物理攻击力（null 表示未配置，由等级缩放推导）
  * @property {number|null} [physicalDefense] - 物理防御力（null 表示未配置，由等级缩放推导）
@@ -222,6 +276,8 @@ export interface BossStorage {
   phases?: BossPhase[];
   intro?: BossIntro;
   drops?: EnemyDrop[];
+  /** Boss 基准等级（P20-003 修复④，语义见 BossTemplate.baseLevel） */
+  baseLevel?: number;
 }
 
 // ============================================================================
@@ -257,6 +313,22 @@ export interface BossTemplate extends EnemyData {
   isBoss: true;
   phases?: BossPhase[];
   intro?: BossIntro;
+  /**
+   * Boss 基准等级（P20-003 修复④）
+   *
+   * 语义：该 Boss 的**属性面板按哪一级标定**——即 `maxHp`/`damage`/`physicalAttack`
+   * 等模板数值设计时对应的玩家等级。运行时等级仍由所在区域 `levelRange[0]` 决定
+   * （`buildAreaConfig` → `triggerBattle` → `createBossInstance(template, level)`），
+   * 本字段只用于 DEV 校验：出现在某区域时，该区域 `levelRange` 必须覆盖本字段，
+   * 否则等于让玩家在其标定等级之外遭遇该 Boss（如冰霜巨人挂进 Lv5-10 的镜湖谷，
+   * 第 20 轮审查复算为"Lv5 玩家需 36 回合击杀、自身仅能扛 7 回合"的必败遭遇）。
+   *
+   * 缺省（undefined）语义：**不参与校验，回退为"所在区域 levelRange[1]"**，
+   * 即视为"任意同区域等级段均可出现"。这样 16 个 Boss 中那些被程序化散布到
+   * 跨越 20 级多个区域的（如幼龙同时出现在 Lv1-5 与 Lv17-20）不必强行改造数据，
+   * 只让等级档确实自洽的 Boss 显式声明基准等级、纳入硬校验。
+   */
+  baseLevel?: number;
 }
 
 // ============================================================================
@@ -282,24 +354,45 @@ export interface BossRuntimeState {
   reflectDamage?: number;
   /** 待召唤小怪数量（summon_minions 机制累加，由 combat store 消费后清零） */
   pendingSummons?: number;
+  /**
+   * 本 Boss 机制召唤物的实例 ID 列表（P20-013：同时存活召唤物的计数依据）
+   *
+   * 缺陷：召唤只校验 `count > 0`，无任何存活计数与上限，按 `intervalTurns` 无限重复，
+   * 敌方单位数无界增长。combat 层在每次召唤前按存活过滤回收死者的名额，
+   * 使「同时存活的机制召唤物」受 `MAX_ALIVE_BOSS_SUMMONS` 约束。
+   */
+  summonedEnemyIds?: string[];
+  /**
+   * 已触发过「阶段转换演出」的阶段索引（P20-015②：同一阶段只演一次）
+   *
+   * 缺陷：`phaseIndex` 按当前血量比实时定位，`BOSS_HALF_HEAL_CHANCE` 半血治疗与
+   * `regenerate` 技能能把血线抬回阈值之上，于是同一阶段被反复判定为"刚进入"，
+   * 【阶段转换】日志、阶段台词与 `transitionEffect` 特效反复重播。
+   * combat 层在阶段转换演出前查此列表，重复进入同一阶段只同步属性与 AI 策略。
+   */
+  triggeredPhaseIndexes?: number[];
   /** 下次攻击是否为 AOE（aoe_attack 机制标记，攻击后由 combat store 清除） */
   aoeNextAttack?: boolean;
-  /** 待召唤精英怪标记（summon_elite 机制标记） */
+  /** 待召唤精英怪标记（summon_elite 机制设置，由 useBossMechanics.applyMechanicEffect 消费） */
   pendingEliteSummons?: boolean;
   /** 无敌标记（invulnerable 机制设置，期间免疫所有伤害） */
   invulnerable?: boolean;
-  /** 蓄力标记（charge_attack 机制设置，下回合释放蓄力攻击） */
+  /** 蓄力标记（charge_attack 机制设置，由 useEnemyAction.enemyAction 消费：置位后下一次攻击倍率放大） */
   charging?: boolean;
-  /** 减益光环类型（debuff_aura 机制设置，如 'attack_down' 表示降低攻击力） */
-  debuffAura?: string;
-  /** 治疗区域每回合回复量（healing_zone 机制设置） */
-  healingZone?: number;
   /** 可复活标记（revive 机制设置，死亡后自动复活一次） */
   canRevive?: boolean;
   /** 反击姿态标记（counter_stance 机制设置，被攻击时反击） */
   counterStance?: boolean;
   /** 狂暴已激活标记（enrage 机制设置，防止多次触发无限叠加攻击力） */
   enraged?: boolean;
+  /**
+   * 本次狂暴实际生效的攻击倍率（enrage 执行器写入配置值或默认 1.5）。
+   *
+   * P13-008：`applyPhaseStats` 从 originalBaseStats 快照重算属性会清掉狂暴效果，
+   * 需按同一倍率补回。原重应用处硬编码 1.5，与配置了非默认 attackMultiplier
+   * 的 Boss 不一致 → 阶段切换后狂暴倍率被静默改写。
+   */
+  enrageMultiplier?: number;
   /** P7-021：原始战斗属性快照，applyPhaseStats 基于此重算，防止阶段切换累积连乘 */
   originalBaseStats?: {
     physicalAttack?: number;

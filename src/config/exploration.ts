@@ -48,10 +48,13 @@ export const VISION_RANGE = 3;
 // ==================== Boss 封印（阶段四） ====================
 // Boss 格初始 sealed=true，触发战斗前检查解锁条件。
 // 解锁前点击 Boss 格不触发战斗，UI 显示锁形图标 + 红色警告色（"看得见打不到"的目标感）。
-// 解锁条件A：visitedCells >= BOSS_SEAL_REQUIRED_CELLS（约 1/3 网格，强制充分探索）。
+// 解锁条件A：visitedCells >= BOSS_SEAL_REQUIRED_CELLS（占 10×10=100 格的 30%，强制充分探索）。
 // 解锁条件B（选配）：已击败守卫怪数量 >= GUARD_MONSTER_COUNT；0 表示不启用守卫怪方案。
 
-/** Boss 封印解除所需已探索格数（建议 30，约 10×10 网格的 1/3） */
+/**
+ * Boss 封印解除所需已探索格数（建议 30，占 10×10=100 格的 30%）
+ * P15-966 校正：原注释"约 1/3 网格"与实际不符（30/100 = 30%，非 1/3），已按实现口径改为 30%。
+ */
 export const BOSS_SEAL_REQUIRED_CELLS = 30;
 /** 区域守卫怪数量（Boss 封印解锁条件B，0 表示不启用守卫怪方案） */
 export const GUARD_MONSTER_COUNT = 0;
@@ -308,9 +311,15 @@ export const AREA_THEME_MAP: Record<string, AreaTheme> = {
   feralas:     { theme: 'jungle',   surface: '#1a4025', wallTone: '#3a5a3a', vignette: 0.4 },
 
   // 火山/熔岩
-  burning_steppes: { theme: 'volcanic', surface: '#3a1510', wallTone: '#5a2a1a', vignette: 0.7 },
-  searing_gorge:   { theme: 'volcanic', surface: '#3a2010', wallTone: '#5a3a1a', vignette: 0.65 },
-  hyjal:       { theme: 'volcanic', surface: '#2a1510', wallTone: '#4a2a1a', vignette: 0.6 },
+  // 橙红由一盏独立的低角度熔岩灯承载（见 stylePresets 的 lavaColor / lavaIntensity），几何体本身不刷橙：
+  // 地面是覆灰的冷灰玄武，墙体是**去饱和**的受热岩石。
+  // 两轮真机取证推翻了直觉做法：① 原先地面墙体同为暗红（#3a1510 / #5a2a1a），3D 档糊成一片；
+  // ② 把墙体提亮加饱和（#75401f）后，它的红蓝比从 3.87:1 去饱和到 1.80:1，渲染出来**纹丝不动** ——
+  //    因为橙是主平行光 #ff9a4a@5.6 给的，不是墙给的。墙体只占内容像素 8.8%，却贡献了几乎全部红偏。
+  // 真机数值见 doc/project/3D_MANUAL_ACCEPTANCE.md。2D 档的 .theme-volcanic 必须与此处同步（有守卫双向卡住）。
+  burning_steppes: { theme: 'volcanic', surface: '#2e262e', wallTone: '#7e4a30', vignette: 0.7 },
+  searing_gorge:   { theme: 'volcanic', surface: '#302a26', wallTone: '#845234', vignette: 0.65 },
+  hyjal:       { theme: 'volcanic', surface: '#28242c', wallTone: '#72452c', vignette: 0.6 },
 
   // 冰雪/寒霜（寒霜废土大陆）
   winterspring: { theme: 'frozen',  surface: '#3d4a5a', wallTone: '#5a6a7a', vignette: 0.6 },

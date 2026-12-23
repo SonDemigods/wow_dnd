@@ -9,6 +9,7 @@
  */
 import { useEnemyStore } from '@/modules/enemy';
 import { useCombatStore } from '@/modules/combat';
+import { eventBus, GameEvents } from '@/modules/bus';
 import { adminQueryService } from '@/modules/admin';
 import { CONSOLE_KILL_DAMAGE } from '@/config/combat'; // P8-301
 import {
@@ -53,13 +54,30 @@ registerCommand({
       return { success: true, message: '已在上方列出所有可用怪物和Boss' };
     }
 
+    // P15-952 修复：与 win/kill 的守卫口径一致——战斗中禁止召唤新敌人。
+    // 此处不设守卫时，startCombat 内部的 state.reset() 会静默丢弃上一场战斗且不 emit COMBAT_END，
+    // 导致探索侧 onBattleResult 不回写战斗格子与击杀进度，未落盘的战斗日志也被 resetSaveIndex 丢弃。
+    // 列表分支（无参数）为只读查询，无需守卫，故守卫放在此处仅拦截真正开战的分支。
+    if (useCombatStore().isInCombat) {
+      return { success: false, message: '战斗中无法召唤新敌人，请先结束当前战斗' };
+    }
+
     const enemyId = args[0];
     try {
       const enemy = await useEnemyStore().createEnemy(enemyId);
       if (!enemy) {
         return { success: false, message: `未找到敌人: ${enemyId}，输入 spawn 查看可用列表` };
       }
-      await useCombatStore().startCombat([enemy]);
+      // P21-029 修复：显式声明本路径没有区域掉落池。控制台战斗不经探索流程，
+      // 没有 area.lootPool 可传，留空容易让"漏传"与"确实没有掉落池"看不出区别。
+      await useCombatStore().startCombat([enemy], { lootPool: null });
+      // P21-029 修复：战斗遮罩由 GameMain 侧的 useGameActions 独占持有，探索触发靠的是
+      // 它的 UI 回调；控制台直接开战绕过了那条链路，于是战斗状态机已进入 fighting、
+      // 敌人回合定时器照常推进，屏幕上却没有任何战斗界面（玩家只能 win/flee 盲打收尾）。
+      // 与 P15-600 口径一致：只有战斗真正建立后才请求展示界面。
+      if (useCombatStore().isInCombat) {
+        eventBus.emit(GameEvents.UI_REQUEST_COMBAT_OVERLAY, { source: 'console_spawn' });
+      }
       return { success: true, message: `已生成 ${enemy.name} (HP:${enemy.hp}) 并进入战斗` };
     } catch {
       return { success: false, message: `未找到敌人: ${enemyId}，输入 spawn 查看可用列表` };
@@ -79,17 +97,19 @@ registerCommand({
  *
  * @param {'victory' | 'fled'} result - 战斗结果类型
  * @param {string} msg - 成功消息
- * @returns {CommandResult} 执行结果
+ * @returns {Promise<CommandResult>} 执行结果
  *
  * @see useCombatStore().endCombat
  * @see win 命令
  * @see flee 命令
  */
-function endCombatCmd(result: 'victory' | 'fled', msg: string): CommandResult {
+async function endCombatCmd(result: 'victory' | 'fled', msg: string): Promise<CommandResult> {
   if (!useCombatStore().isInCombat) {
     return { success: false, message: '当前没有在战斗中' };
   }
-  useCombatStore().endCombat(result);
+  // P15-953 修复：endCombat 为 async（经验/金币/掉落/存档/清理均在结算内），
+  // 原同步调用即返回成功，命令返回时结算尚未完成；窗口内再 spawn 会让上一场结算作用于新战斗状态。
+  await useCombatStore().endCombat(result);
   return { success: true, message: msg };
 }
 
@@ -103,8 +123,9 @@ registerCommand({
   category: 'combat',
   description: '强制结束当前战斗（胜利）',
   usage: 'win',
-  handler() {
-    return endCombatCmd('victory', '战斗已强制胜利');
+  // P15-953 修复：handler 改为 async 并 await，确保命令返回时结算链路已完成
+  async handler() {
+    return await endCombatCmd('victory', '战斗已强制胜利');
   }
 });
 
@@ -118,8 +139,8 @@ registerCommand({
   category: 'combat',
   description: '强制结束当前战斗（逃跑）',
   usage: 'flee',
-  handler() {
-    return endCombatCmd('fled', '已从战斗中逃跑');
+  async handler() {
+    return await endCombatCmd('fled', '已从战斗中逃跑');
   }
 });
 

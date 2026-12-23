@@ -35,22 +35,37 @@
       </div>
 
       <!-- 战斗区域：敌人 + 玩家 -->
-      <div class="combat-arena">
-        <!-- 敌人区域（3×2 网格，程序区分前后排） -->
-        <div class="enemy-grid">
-          <div v-for="row in (['back', 'front'] as const)" :key="row" class="enemy-row">
+      <div class="combat-arena" :class="{ 'is-3d': combatIn3D }">
+        <!-- 3D 档：敌人网格 / VS 分隔 / 玩家头像三块演出层交给 TresJS 舞台，点热区即选目标。
+             尺寸必须由**外层槽位容器**给：直接把 .combat-stage-slot 挂到组件根节点上，
+             会与子组件自己的 .combat-stage-3d{height:100%} 同元素竞争（同特异性、子样式表
+             在后），300px 被压成 min-height 的 200px，人物跟着小一圈 -->
+        <div v-if="combatIn3D" class="combat-stage-slot">
+          <CombatStage3D
+            :target-enemy-id="combatStore.targetEnemyId"
+            @select-enemy="selectTarget"
+          />
+        </div>
+        <!-- 敌人区域：一排一个容器，一排 N 个敌人 N 张卡（空排整排不渲染）。
+             与 3D 档同一构图 —— 我方在左、敌方在右，左右关系见 .combat-arena 的 order -->
+        <div v-else class="enemy-grid">
+          <div
+            v-for="group in enemyRows"
+            :key="group.row"
+            :class="['enemy-row', `enemy-row-${group.row}`]"
+          >
             <div
-              v-for="col in 3"
-              :key="`${row}-${col}`"
+              v-for="e in group.enemies"
+              :key="e.id"
               class="enemy-slot"
             >
-              <template v-for="e in getEnemiesInSlot(row, col - 1)" :key="e.id">
                 <div
                   :class="['combatant', 'enemy-side', {
                     'shake': enemyShakes[e.id],
                     'crit-shake': enemyCritShakes[e.id],
                     'dodge-blink': enemyDodgeBlinks[e.id],
                     'defeated': e.hp <= 0,
+                    'is-avatar': combatStore.isRemoteEnemyUnit(e.id),
                     'targeted': combatStore.targetEnemyId === e.id && e.hp > 0
                   }]"
                   :data-enemy-shake="e.id"
@@ -61,6 +76,8 @@
                     <div class="combatant-name">{{ e.name }}</div>
                     <div class="combatant-level">Lv.{{ e.level || 1 }}</div>
                     <div v-if="e.isBoss" class="boss-badge"><BaseIcon :name="COMMON_ICONS.crownedSkull" gradient="gold" :size="12" /> 首领</div>
+                    <!-- N6：玩家化身专属徽章（对战对手不是「怪物」，一眼区分于普通敌方卡） -->
+                    <div v-else-if="combatStore.isRemoteEnemyUnit(e.id)" class="avatar-badge">玩家</div>
                   </div>
                   <div class="combatant-bars">
                     <ResourceBar icon="health-normal" iconGradient="blood" name="生命" :current="e.hp" :max="e.maxHp" :percent="getHpPercent(e)" type="hp" />
@@ -68,7 +85,22 @@
                   <!-- Buff/Debuff 效果指示器 -->
                   <div v-if="getEnemyEffectCount(e.id) > 0" class="effects-indicator enemy-effects">
                     <span v-for="eff in getEnemyEffects(e.id)" :key="eff.id" :class="['effect-badge', 'effect-' + eff.type, isBuffEffect(eff.type) ? 'effect-buff' : 'effect-debuff']">
-                      <BaseIcon :name="getEffectIcon(eff.type)" :gradient="isBuffEffect(eff.type) ? 'buff' : 'debuff'" :size="12" /> {{ effectLabels[eff.type] || eff.type }} {{ formatEffectValue(eff.type, eff.value) }} {{ eff.remainingTurns }}回合
+                      <BaseIcon :name="getEffectIcon(eff.type)" :gradient="isBuffEffect(eff.type) ? 'buff' : 'debuff'" :size="12" /> {{ getEffectTypeName(eff.type) }} {{ formatEffectValue(eff.type, eff.value) }} {{ eff.remainingTurns }}回合
+                    </span>
+                  </div>
+                  <!-- P20-024：只读状态徽章。站位标签解释「同属性打后排比打前排少 20%」的差额来源；
+                       无敌/护盾来自 Boss 引擎运行时（不进效果容器，故效果徽章里看不到），
+                       不标注时玩家面对"血条不动 + 画面零反馈"只能翻日志猜原因。 -->
+                  <div
+                    v-if="getRowTagLabel(e.id) || getDefenseLabel(e.id)"
+                    class="effects-indicator enemy-effects state-indicator"
+                  >
+                    <span
+                      v-if="getRowTagLabel(e.id)"
+                      :class="['effect-badge', 'row-tag', combatStore.getEnemyRowLabel(e.id) === 'front' ? 'row-front' : 'row-back']"
+                    >{{ getRowTagLabel(e.id) }}</span>
+                    <span v-if="getDefenseLabel(e.id)" class="effect-badge defense-tag">
+                      <BaseIcon :name="getEffectIcon('shield')" gradient="buff" :size="12" /> {{ getDefenseLabel(e.id) }}
                     </span>
                   </div>
                   <!-- 浮动伤害数字（每个敌人独立） -->
@@ -76,23 +108,17 @@
                     {{ enemyFloatings[e.id]?.text || '' }}
                   </div>
                 </div>
-              </template>
-              <!-- 空槽位占位符 -->
-              <div v-if="getEnemiesInSlot(row, col - 1).length === 0" class="combatant enemy-side enemy-empty">
-                <div class="empty-avatar">⬛</div>
-                <div class="empty-text">空位</div>
-              </div>
             </div>
           </div>
         </div>
 
-        <!-- VS 分隔 -->
-        <div ref="vsDividerRef" class="vs-divider" :class="{ 'flash': vsFlash }"><BaseIcon :name="COMMON_ICONS.crossedSwords" gradient="physical" :size="20" /></div>
+        <!-- VS 分隔（3D 档由舞台的两军对峙构图承担，不再放分隔线） -->
+        <div v-if="!combatIn3D" ref="vsDividerRef" class="vs-divider" :class="{ 'flash': vsFlash }"><BaseIcon :name="COMMON_ICONS.crossedSwords" gradient="physical" :size="20" /></div>
 
-        <!-- 玩家区域 -->
+        <!-- 玩家区域：3D 档只留状态条与宠物指令（头像 / 名字 / 飘字交给舞台的 billboard） -->
         <div class="combatant player-side" :class="{ 'shake': playerShake, 'crit-shake': playerCritShake, 'dodge-blink': playerDodgeBlink }">
-          <div class="combatant-avatar"><BaseIcon :name="playerIcon" :size="28" /></div>
-          <div class="combatant-info">
+          <div v-if="!combatIn3D" class="combatant-avatar"><BaseIcon :name="playerIcon" :size="28" /></div>
+          <div v-if="!combatIn3D" class="combatant-info">
             <div class="combatant-name">{{ playerName }}</div>
             <div class="combatant-level">Lv.{{ playerLevel }}</div>
           </div>
@@ -101,23 +127,51 @@
             <ResourceBar v-if="showManaBar" icon="magic-palm" iconGradient="mana" name="法力" :current="playerMp" :max="playerMaxMp" :percent="playerMpPercent" type="mp" />
             <!-- 职业专属资源条（怒气/能量/连击点/灵魂碎片/真气等） -->
             <ClassResourceBar
-              v-for="(sys, idx) in combatStore.resourceSystems"
-              :key="'class-res-' + idx"
+              v-for="sys in combatStore.resourceSystems"
+              :key="sys.type"
               :resource-system="sys"
             />
             <!-- P3-156：宠物 HP 条（仅当有激活的召唤物时显示） -->
-            <PetHpBar v-if="combatStore.hasActivePet && combatStore.activePet" :pet="combatStore.activePet" />
+            <div :class="['pet-unit', petFx]">
+              <PetHpBar v-if="combatStore.hasActivePet && combatStore.activePet" :pet="combatStore.activePet" :affinity="petAffinity" />
+            <!-- P3-1：宠物指令面板（姿态/锁定目标/指令技能） -->
+            <div v-if="hasActivePet" class="pet-command-bar">
+              <button
+                v-for="s in petStanceOptions"
+                :key="s.id"
+                :class="['pet-cmd-btn', { 'cmd-active': petStore.stance === s.id }]"
+                :title="s.tips"
+                :disabled="!canAct"
+                @click="petStore.setStance(s.id)"
+              >{{ s.label }}</button>
+              <button
+                class="pet-cmd-btn"
+                :disabled="!canAct || !currentTarget"
+                title="宠物持续攻击当前选中的敌人"
+                @click="lockPetTarget"
+              >锁敌</button>
+              <select
+                class="pet-cmd-select"
+                :disabled="!canAct"
+                :value="petStore.commandSkill ?? ''"
+                @change="onPetSkillCommand"
+              >
+                <option value="">技能·自动</option>
+                <option v-for="s in activePetSkillOptions" :key="s.id" :value="s.id">{{ s.name }}</option>
+              </select>
+            </div>
+            </div>
             <!-- Buff/Debuff 效果指示器 -->
             <template v-if="combatStore.playerEffects.effects.length > 0">
               <div class="effects-indicator">
                 <span v-for="eff in combatStore.playerEffects.effects" :key="eff.id" :class="['effect-badge', 'effect-' + eff.type, isBuffEffect(eff.type) ? 'effect-buff' : 'effect-debuff']">
-                  <BaseIcon :name="getEffectIcon(eff.type)" :gradient="isBuffEffect(eff.type) ? 'buff' : 'debuff'" :size="12" /> {{ effectLabels[eff.type] || eff.type }} {{ formatEffectValue(eff.type, eff.value) }} {{ eff.remainingTurns }}回合
+                  <BaseIcon :name="getEffectIcon(eff.type)" :gradient="isBuffEffect(eff.type) ? 'buff' : 'debuff'" :size="12" /> {{ getEffectTypeName(eff.type) }} {{ formatEffectValue(eff.type, eff.value) }} {{ eff.remainingTurns }}回合
                 </span>
               </div>
             </template>
           </div>
-          <!-- 浮动伤害数字 -->
-          <div v-show="playerFloating" :class="['floating-damage', playerFloating?.type || '']">
+          <!-- 浮动伤害数字（3D 档由舞台的 billboard 飘字承担，避免同一条伤害飘两次） -->
+          <div v-show="playerFloating && !combatIn3D" :class="['floating-damage', playerFloating?.type || '']">
             {{ playerFloating?.text || '' }}
           </div>
         </div>
@@ -125,7 +179,7 @@
 
       <!-- 战斗日志 -->
       <div class="combat-log" ref="logRef">
-        <div v-for="(log, i) in logsReversed" :key="log.timestamp + '-' + i" :class="['log-entry', 'log-' + log.actorType]">
+        <div v-for="log in logsReversed" :key="log.battleLogId" :class="['log-entry', 'log-' + log.actorType]">
           <span class="log-turn">[{{ log.turn }}]</span>
           <span class="log-msg">{{ log.message }}</span>
           <span v-if="log.damage && log.damage > 0" :class="['log-damage', getDamageTypeClass(log)]">
@@ -135,6 +189,8 @@
           <span v-if="log.isCrit" class="log-crit">暴击！</span>
           <span v-if="log.isDodge" class="log-dodge">闪避！</span>
         </div>
+        <!-- P20-026：超出渲染上限的更早日志折叠提示（日志已倒序，故占位在底部） -->
+        <div v-if="collapsedLogCount > 0" class="log-collapsed">更早日志已折叠（{{ collapsedLogCount }} 条）</div>
         <div v-if="logs.length === 0" class="log-empty">战斗即将开始...</div>
       </div>
 
@@ -145,8 +201,12 @@
             <BaseIcon name="sword-clash" gradient="physical" :size="16" /> 普通攻击
           </button>
           <!-- P3-156：召唤宠物按钮（仅术士显示） -->
-          <button v-if="isPetClass" class="action-btn pet-btn" @click="openPetSummonModal" :disabled="!canAct">
+          <button v-if="isPetClass" :class="['action-btn', 'pet-btn', petBtnFx]" @click="openPetSummonModal" :disabled="!canAct">
             <BaseIcon name="game-icons:imp" gradient="buff" :size="16" /> {{ hasActivePet ? '宠物' : '召唤' }}
+          </button>
+          <!-- P17-024：防御姿态（挂 defend_stance 减伤，结束回合） -->
+          <button class="action-btn defend-btn" @click="doAction('defend')" :disabled="!canAct">
+            <BaseIcon name="game-icons:shield" gradient="metal" :size="16" /> 防御
           </button>
           <button class="action-btn item-btn" @click="openItemModal" :disabled="!canAct || !hasConsumables">
             <BaseIcon name="potion-ball" gradient="heal" :size="16" /> 物品
@@ -158,14 +218,30 @@
             <BaseIcon name="run" gradient="dodge" :size="16" /> 逃跑
           </button>
         </div>
+        <!-- P20-002：德鲁伊形态切换入口（职业门禁口径同「宠物仅猎人/术士」；切换消耗当前回合，冷却中/未解锁禁用） -->
+        <div v-if="isDruidClass && switchableForms.length > 0" class="action-row form-actions">
+          <button
+            v-for="form in switchableForms"
+            :key="form.id"
+            :class="['action-btn', 'form-btn', { 'on-cooldown': formCooldownRemaining > 0 }]"
+            :disabled="!canAct || formCooldownRemaining > 0"
+            :title="form.description"
+            @click="doFormSwitch(form.id)"
+          >
+            <BaseIcon :name="form.icon" gradient="buff" :size="16" /> {{ form.name }}
+            <span v-if="formCooldownRemaining > 0" class="form-cooldown">冷却 {{ formCooldownRemaining }}</span>
+          </button>
+        </div>
+        <!-- P20-025：被沉默时给出可见原因，并同步置灰全部技能按钮（判定与 playerAction 的施放门禁同源） -->
+        <div v-if="isPlayerSilenced" class="skill-blocked-tip">沉默中，无法施放技能</div>
         <div class="action-row skill-actions" v-if="equippedSkills.length > 0">
           <button
             v-for="skill in equippedSkills"
             :key="skill.id"
             class="action-btn skill-btn"
-            :class="{ 'no-mp': !canCastSkill(skill), 'on-cooldown': skillsStore.isOnCooldown(skill.id) }"
+            :class="{ 'no-mp': !canCastSkill(skill), 'on-cooldown': skillsStore.isOnCooldown(skill.id), 'silenced': isPlayerSilenced }"
             @click="doSkill(skill.id)"
-            :disabled="!canAct || !canCastSkill(skill) || skillsStore.isOnCooldown(skill.id)"
+            :disabled="!canAct || isPlayerSilenced || !canCastSkill(skill) || skillsStore.isOnCooldown(skill.id)"
           >
             <span class="skill-icon"><BaseIcon :name="skill.icon" :size="18" /></span>
             <span class="skill-name">{{ skill.name }}</span>
@@ -184,8 +260,8 @@
       </div>
     </div>
 
-    <!-- 战斗结果弹窗 -->
-    <div v-if="combatStore.combatResult" class="result-overlay">
+    <!-- 战斗结果弹窗：延迟到死亡 / 胜负演出播过一段之后再盖上（见 RESULT_OVERLAY_DELAY_MS） -->
+    <div v-if="combatStore.combatResult && resultOverlayVisible" class="result-overlay">
       <div ref="resultPopupRef" class="result-popup">
         <div ref="resultIconRef" class="result-icon"><BaseIcon :name="resultIconName" :gradient="resultIconGradient" :size="24" /></div>
         <div ref="resultTextRef" :class="['result-text', 'result-' + combatStore.combatResult]">
@@ -194,6 +270,13 @@
         <div class="result-rewards" v-if="combatStore.combatResult === 'victory'">
           <div v-if="combatStore.expGained > 0" class="reward-item"><BaseIcon name="star-formation" gradient="gold" :size="14" /> +{{ combatStore.expGained }} 经验</div>
           <div v-if="combatStore.goldGained > 0" class="reward-item"><BaseIcon :name="COMMON_ICONS.gold" gradient="gold" :size="14" /> +{{ combatStore.goldGained }} 金币</div>
+          <!-- P20-027：战利品明细（原本只有一行战斗日志，3 秒自动关闭后无处回看） -->
+          <div v-for="loot in combatStore.combatLoot" :key="loot.id" :class="['reward-item', 'loot-item', loot.lostAmount > 0 ? 'loot-lost' : '']">
+            <BaseIcon name="backpack" gradient="gold" :size="14" /> {{ loot.itemName }} x{{ loot.amount }}
+            <span v-if="loot.lostAmount > 0" class="loot-lost-note">
+              （{{ loot.lostAmount }} 件背包已满未入包{{ loot.salvageGold > 0 ? `，已折现 ${loot.salvageGold} 金币` : '' }}）
+            </span>
+          </div>
         </div>
         <div class="result-countdown" v-if="autoCloseCountdown > 0">
           {{ autoCloseCountdown }} 秒后自动关闭
@@ -258,6 +341,8 @@
       :resource-name="petResourceName"
       :has-active-pet="!!combatStore.hasActivePet"
       :active-pet-id="combatStore.activePet?.petId ?? null"
+      :class-id="characterStore.classId"
+      :resummon-cooldown="combatStore.petResummonCooldown"
       @summon="handlePetSummon"
       @dismiss="handlePetDismiss"
       @close="showPetSummonModal = false"
@@ -271,10 +356,13 @@
  * @description 回合制战斗界面，支持普通攻击、技能释放、物品使用和逃跑等行动，包含回合日志、伤害浮动数字和战斗结果展示
  */
 
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent } from 'vue';
 import { errorHandler } from '@/services/ErrorHandler';
 import { useToast } from '@/composables/useToast';
 import { useCombatStore } from '@/modules/combat';
+import { usePetStore } from '@/modules/combat/pets';
+// P20-002：形态切换动作的目标形态类型
+import type { DruidFormType } from '@/modules/combat/forms';
 import { ResourceSystemFactory } from '@/modules/combat/resources';
 import { useCharacterStore } from '@/modules/character';
 import { useSkillStore } from '@/modules/skill';
@@ -282,6 +370,7 @@ import { useInventoryStore } from '@/modules/inventory';
 import { useEquipmentStore } from '@/modules/equipment';
 import { useCombatUiHelpers } from '@/composables/useCombatUiHelpers';
 import { eventBus, GameEvents } from '@/modules/bus';
+// P21-023：notifyRejectedAction 入参放宽为 { message?: string }，本组件不再直接引用 CombatActionResult
 import type { CombatResult, CombatActionType } from '@/modules/combat';
 import type { Skill } from '@/modules/skill';
 import type { ItemRarity } from '@/modules/inventory';
@@ -292,15 +381,39 @@ import ClassResourceBar from '@/components/common/ClassResourceBar.vue';
 import PetHpBar from '@/components/common/PetHpBar.vue';
 import ItemIcon from '@/components/common/ItemIcon.vue';
 import BaseIcon from '@/components/common/BaseIcon.vue';
+import Scene3DStatus from '@/components/common/Scene3DStatus.vue';
 import { COMMON_ICONS } from '@/config/icons';
 import PetSummonPopup from '@/components/popup/PetSummonPopup.vue';
 import { animateResultPopup } from '@/modules/animation';
 // QA-5 阶段四：抽离的 4 个 composable（通过 combat 模块公共入口导入，符合 ARCH-4 规范）
 import { useCombatSpeed, useCombatAutoClose, useBossIntroOverlay, useCombatAnimations } from '@/modules/combat';
+// 3D 化改造 D2：只取档位决策，直接从组合式文件导入 —— 走 components/three 桶文件会把
+// three + TresJS 静态拉进本弹窗 chunk，懒加载就失去意义
+import { useRenderMode } from '@/components/three/composables/useRenderMode';
+
+/** 3D 战斗舞台按需懒加载：three + TresJS 约 600KB，只在 3D 档进网络 */
+// D4：占位与失败出口交给 3D 专用组件（旋转指示 + 重新加载 + 切回 2D 的指引）
+const CombatStage3D = defineAsyncComponent({
+  loader: () => import('@/components/three/CombatStage3D.vue'),
+  loadingComponent: Scene3DStatus,
+  errorComponent: Scene3DStatus,
+  delay: 200,
+  timeout: 20000,
+});
 
 const emit = defineEmits<{
   (e: 'close', result?: CombatResult): void;
 }>();
+
+/**
+ * 3D 化改造 D2：战斗舞台的渲染档位
+ *
+ * 与 GameMain 同一判据（档位为 3D 且设备真能建出 WebGL2 上下文）。3D 档只替换
+ * **演出层**（敌人网格 / VS 分隔 / 玩家头像）为 TresJS 舞台，资源条、宠物指令、
+ * 战斗日志、技能栏等操作面板一律保留 DOM，两条档位共用同一套 Store 与结算路径。
+ */
+const render = useRenderMode();
+const combatIn3D = computed(() => render.is3D.value && render.webgl2Supported.value);
 
 /** 组件是否已卸载，防止异步回调在卸载后修改状态触发 Vue DOM 错误 */
 const isUnmounted = ref(false);
@@ -335,6 +448,30 @@ function clearAllAnimationTimers(): void {
   animationTimers.clear();
 }
 
+/** 撤销一个还没触发的动画定时器（结果面板延迟被新一场战斗打断时用） */
+function cancelAnimTimer(timer: ReturnType<typeof setTimeout> | null): void {
+  if (timer == null) return;
+  animationTimers.delete(timer);
+  clearTimeout(timer);
+}
+
+/**
+ * 结算面板盖上前的演出留白（毫秒）
+ *
+ * 清单 3.10 判据「胜负演出后才切结算面板」：`combatResult` 在 `endCombat` 内同步赋值，
+ * 面板若直接跟着它渲染，就与单位消失挤在同一帧（真机取证同为 548ms），玩家看不到任何
+ * 倒地过程。这里把面板挂到 `COMBAT_RESULT_FINALIZED` 之后再延迟这么久才盖上。
+ *
+ * 与 3D 舞台的收尾保留窗 `STAGE_END_HOLD_MS = 1100ms` 是一对配套常量，必须满足
+ * **本延迟 < 保留窗**，让玩家先看见单位倒下、再被面板盖住；面板反过来若晚于保留窗结束，
+ * 玩家就会先看见空场再看见面板。
+ *
+ * 前提（已核实，不需要额外加门禁）：所有行动按钮都吃 `:disabled="!canAct"`，
+ * 而 `canAct` 里已含 `!combatStore.combatResult`，所以这 800ms 内按钮本来就是灰的，
+ * 延迟不会给玩家留出"点了没反应"的窗口。
+ */
+const RESULT_OVERLAY_DELAY_MS = 800;
+
 const characterStore = useCharacterStore();
 const skillsStore = useSkillStore();
 const inventoryStore = useInventoryStore();
@@ -342,6 +479,16 @@ const equipmentStore = useEquipmentStore();
 const combatStore = useCombatStore();
 const logRef = ref<HTMLElement | null>(null);
 const isAnimating = ref(false);
+/**
+ * 结算面板是否已盖上
+ *
+ * `combatResult` 置位的那一刻不渲染面板，先让 3D 舞台播完倒地 / 胜负演出，
+ * 延迟 `RESULT_OVERLAY_DELAY_MS` 后才由 `COMBAT_RESULT_FINALIZED` 的处理链翻真；
+ * `combatResult` 回到 null（新一场战斗开打）时复位。
+ */
+const resultOverlayVisible = ref(false);
+/** 结算面板延迟定时器（挂在 animationTimers 池里，卸载由 clearAllAnimationTimers 清理） */
+let resultOverlayTimer: ReturnType<typeof setTimeout> | null = null;
 const showItemModal = ref(false);
 // P3-156：宠物召唤弹窗状态
 const showPetSummonModal = ref(false);
@@ -416,8 +563,11 @@ const {
   applyCombatDamageEffects,
   onCritHit,
   onEnemyDealDamage,
+  onPetDealDamage,
+  onDamageBlocked,
   onDodge,
   onBossPhase,
+  dispose: disposeCombatAnimations,
 } = useCombatAnimations({
   getCombatSpeed: () => combatSpeed.value,
   setAnimTimer,
@@ -434,16 +584,27 @@ const turnCount = computed(() => combatStore.turnCount);
 const logs = computed(() => combatStore.combatLogs);
 
 /**
- * 战斗日志倒序（最新在最上面）
- * [性能] 带缓存的 computed：当 logs.value 引用未变时直接返回缓存数组，避免每次访问都创建新副本。
- * 当前战斗日志条数有限（通常 &lt; 100 条），浅拷贝开销可接受。
- * 若未来日志量增大，可改用 shallowRef + 手动控制更新频率。
+ * P20-026：日志面板单帧渲染上限（条）
+ *
+ * 日志区只有 `max-height: 160px` 的滚动窗口，但原实现把 Store 里的**全部**日志一次性铺进
+ * DOM：挂几百回合（或反复点「跳过」）就能堆到上千个 `.log-entry` 节点，滚动与 patch 成本
+ * 随回合线性上涨。展示侧只渲染最近这些条，更早的出折叠占位。
+ *
+ * 注意与 P20-018 的口径分离：**Store 仍保留全量日志**（增量落库指针 `lastSavedIndex` 依赖
+ * 数组不被就地裁剪，落库范围也必须完整），本上限只作用于渲染，不改变数据。
  */
-const logsReversed = computed(() => {
-  // P13-015 修复：addCombatLog 使用 push（不替换数组引用），
-  // 引用比较缓存失效，直接浅拷贝反转即可（日志 <100 条，开销可忽略）
-  return [...logs.value].reverse();
-});
+const MAX_RENDERED_LOGS = 300;
+
+/**
+ * 战斗日志倒序（最新在最上面），并裁剪到最近 `MAX_RENDERED_LOGS` 条（P20-026）
+ *
+ * P13-015：addCombatLog 用 push 不替换数组引用，故不能用"引用是否变化"做缓存。
+ * `slice` 返回新数组，`reverse` 原地反转的是这个副本，不会污染 Store 里的日志顺序。
+ */
+const logsReversed = computed(() => logs.value.slice(-MAX_RENDERED_LOGS).reverse());
+
+/** P20-026：未渲染的更早日志条数（0 = 无折叠，不出占位） */
+const collapsedLogCount = computed(() => Math.max(0, logs.value.length - MAX_RENDERED_LOGS));
 
 // 动画状态、Boss 出场演出状态、Boss 阶段转换状态、模板 refs 已迁移至 useCombatAnimations / useBossIntroOverlay
 
@@ -470,16 +631,62 @@ const showManaBar = computed(() => !ResourceSystemFactory.replacesMana(character
 // P3-163：UI 辅助函数抽离到 useCombatUiHelpers composable
 const {
   getSkillCostText, canCastSkill, getHpPercent,
-  getEnemiesInSlot, getEnemyEffects, getEnemyEffectCount,
+  getEnemiesInRow, getEnemyEffects, getEnemyEffectCount,
   buildItemDescription, getSkillEffectText, getTargetTypeText,
   getDamageTypeClass, getDamageTypeIcon,
-  isBuffEffect, formatEffectValue, getEffectIcon,
+  isBuffEffect, formatEffectValue, getEffectIcon, getEffectTypeName,
 } = useCombatUiHelpers();
+
+/**
+ * 2D 档的敌人排布（后排在上、前排在下，与"我方在左、敌方在右"的对峙构图配套）
+ *
+ * 只有真的有敌人的排才出现在列表里：旧版固定渲染 3×2 六格并给空位画"空位"占位卡，
+ * 遭遇一两只怪时画面一半是灰卡，信息密度极低。
+ */
+const enemyRows = computed<Array<{ row: 'back' | 'front'; enemies: ReturnType<typeof getEnemiesInRow> }>>(() =>
+  (['back', 'front'] as const)
+    .map(row => ({ row, enemies: getEnemiesInRow(row) }))
+    .filter(group => group.enemies.length > 0),
+);
+
+/**
+ * P20-024：敌人卡站位标签文案（前排 / 后排）。
+ * 站位减伤对玩家是"同属性却少打 20%"的隐形规则，标注后差额可自证。
+ */
+function getRowTagLabel(enemyId: string): string {
+  const row = combatStore.getEnemyRowLabel(enemyId);
+  return row === 'front' ? '前排' : row === 'back' ? '后排' : '';
+}
+
+/** P20-024：Boss 防御机制的只读徽章文案（无敌 / 护盾 N），无则空串 */
+function getDefenseLabel(enemyId: string): string {
+  // P21-035 修复：`?? { invulnerable: false, shield: 0 }` 与 `playerDisabledActions`
+  // 同一组件测试口径——`createStubPinia` 把 setup store 的方法替成返回 undefined 的 spy，
+  // 渲染期直接取 `.invulnerable` 会让每个挂载用例抛 TypeError（敌卡上有徽章表达式）。
+  // 真实 Store 恒返回 `EnemyDefenseState` 对象，兜底只影响测试环境，不改变线上语义。
+  const defense = combatStore.getEnemyDefenseState(enemyId) ?? { invulnerable: false, shield: 0 };
+  if (defense.invulnerable) return '无敌';
+  if (defense.shield > 0) return `护盾 ${defense.shield}`;
+  return '';
+}
 
 // 状态
 const isPlayerTurn = computed(() => turn.value === 'player');
 const isFighting = computed(() => !combatStore.combatResult);
 const canAct = computed(() => isPlayerTurn.value && isFighting.value && !isAnimating.value);
+
+/**
+ * P20-025：玩家当前被控制效果禁用的行动类型（沉默 → 'skill'，眩晕/冻结 → 全禁）。
+ *
+ * 判定取自效果注册表（Store 的 `getPlayerDisabledActions`），与 `playerAction` 的拒绝分支同源，
+ * UI 不再自己维护「哪些效果算沉默」。`?? []` 是组件测试口径：`createStubPinia` 会把 Store
+ * 方法替换成返回 undefined 的 spy，渲染期直接取 `.types` 会让每个用例抛 TypeError。
+ */
+const playerDisabledActions = computed<string[]>(
+  () => combatStore.getPlayerDisabledActions()?.types ?? []
+);
+/** P20-025：被沉默时技能按钮必须置灰并给出原因，原先 4 个按钮全亮、点击零反馈 */
+const isPlayerSilenced = computed(() => playerDisabledActions.value.includes('skill'));
 
 // 可用技能：使用 skillsStore 响应式数据，确保角色切换后自动更新
 const equippedSkills = computed<Skill[]>(() => {
@@ -565,11 +772,36 @@ const hasConsumables = computed(() => itemMenuEntries.value.length > 0);
 
 // ==================== P3-156：宠物系统 UI 辅助 ====================
 
+/** 宠物 Store（P3-2：读取养成数据/亲密度） */
+const petStore = usePetStore();
+
 /** 当前职业是否为宠物职业（术士或猎人） */
 const isPetClass = computed(() => characterStore.classId === 'warlock' || characterStore.classId === 'hunter');
 
+// ==================== P20-002：德鲁伊形态切换 UI 辅助 ====================
+
+/**
+ * 当前职业是否为德鲁伊
+ * 门禁口径与上方 `isPetClass` 完全一致（组件层只按 `characterStore.classId` 判定显隐，
+ * 真正的拒绝由 combat store 的 `playerSwitchForm` 兜底），避免出现第三套职业判断。
+ */
+const isDruidClass = computed(() => characterStore.classId === 'druid');
+
+/** 可切换形态列表（不含当前形态，数据源为形态 Store → 战斗上下文 → 战斗 Store） */
+const switchableForms = computed(() => combatStore.switchableForms);
+
+/** 形态切换冷却剩余回合数（>0 时按钮禁用） */
+const formCooldownRemaining = computed(() => combatStore.formCooldownRemaining);
+
 /** 当前是否有激活的宠物 */
 const hasActivePet = computed(() => !!combatStore.hasActivePet);
+
+/** 当前宠物亲密度（P3-2：养成数据，供 PetHpBar 展示属性加成） */
+const petAffinity = computed(() => {
+  const pet = combatStore.activePet;
+  if (!pet) return undefined;
+  return petStore.growth[pet.petId]?.affinity ?? 0;
+});
 
 /** 已解锁的宠物列表（供 PetSummonPopup 展示，术士/猎人通用） */
 const unlockedWarlockPets = computed(() => combatStore.unlockedPets || []);
@@ -598,10 +830,80 @@ function openPetSummonModal(): void {
   eventBus.emit(GameEvents.UI_CLICK, { source: 'combat_pet_summon_btn' });
 }
 
+// ==================== P3-1：宠物指令面板 ====================
+
+/** 宠物姿态选项 */
+const petStanceOptions = [
+  { id: 'active' as const, label: '主动', tips: '按宠物习性自主选择目标并攻击' },
+  { id: 'defensive' as const, label: '防御', tips: '护卫主人，优先攻击正在攻击你的敌人' },
+  { id: 'passive' as const, label: '被动', tips: '不主动行动，仅响应指令' },
+];
+
+/** 当前宠物可指令的技能列表 */
+const activePetSkillOptions = computed(() => combatStore.activePet?.skills ?? []);
+
+/** 锁定目标：宠物持续攻击当前选中敌人 */
+function lockPetTarget(): void {
+  const target = currentTarget.value;
+  if (!target) return;
+  petStore.setCommandTarget(target.id);
+  eventBus.emit(GameEvents.UI_CLICK, { source: 'combat_pet_lock_target_btn' });
+}
+
+/** 指令技能选择（空值 = 取消指令，恢复自动） */
+function onPetSkillCommand(e: Event): void {
+  const value = (e.target as HTMLSelectElement).value;
+  petStore.setCommandSkill(value || null);
+}
+
+// ==================== P3-3：宠物演出反馈 ====================
+
+/** 宠物区域演出动效类（召唤弹出） */
+const petFx = ref('');
+/** 召唤按钮演出动效类（阵亡警示/可重召脉冲） */
+const petBtnFx = ref('');
+let petFxTimer: ReturnType<typeof setTimeout> | null = null;
+let petBtnFxTimer: ReturnType<typeof setTimeout> | null = null;
+
+function triggerPetFx(cls: string, duration = 900): void {
+  petFx.value = cls;
+  if (petFxTimer) clearTimeout(petFxTimer);
+  petFxTimer = setTimeout(() => { petFx.value = ''; }, duration);
+}
+
+function triggerPetBtnFx(cls: string, duration = 900): void {
+  petBtnFx.value = cls;
+  if (petBtnFxTimer) clearTimeout(petBtnFxTimer);
+  petBtnFxTimer = setTimeout(() => { petBtnFx.value = ''; }, duration);
+}
+
+/** 召唤成功：宠物区弹出动效 + 提示 */
+function onPetSummoned(data: { name: string }): void {
+  triggerPetFx('pet-fx-summon');
+  useToast().show({ message: `${data.name} 加入战斗`, type: 'success' });
+}
+
+/** 阵亡：召唤按钮红闪警示 + 提示 */
+function onPetDied(data: { name: string }): void {
+  triggerPetBtnFx('pet-btn-fx-death');
+  useToast().show({ message: `${data.name} 阵亡`, type: 'warning' });
+}
+
+/** 重召冷却结束：召唤按钮绿色脉冲 + 提示 */
+function onPetResummonReady(): void {
+  triggerPetBtnFx('pet-btn-fx-ready');
+  useToast().show({ message: '宠物已可以重新召唤', type: 'info' });
+}
+
 /** 处理宠物召唤 */
 function handlePetSummon(petType: import('@/modules/combat/pets').PetType): void {
   const result = combatStore.summonPet(petType);
   if (result.success) {
+    showPetSummonModal.value = false;
+  } else {
+    // P15-991 修复：召唤失败原为静默（result.success=false 时不做任何反馈），
+    // 玩家点击召唤后无响应。补 danger toast 透出失败原因并关闭召唤选择窗。
+    useToast().show({ message: result.message || '召唤宠物失败', type: 'danger' });
     showPetSummonModal.value = false;
   }
 }
@@ -611,16 +913,14 @@ function handlePetDismiss(): void {
   const result = combatStore.dismissPet();
   if (result.success) {
     showPetSummonModal.value = false;
+  } else {
+    // P18-009 修复：与 handlePetSummon（P15-991）对称补失败反馈并关窗。
+    // dismissPet 的四条拒绝（非本回合 / 初始化中 / 正在执行行动 / 被控制）都带中文 message，
+    // 原实现全部丢弃 → 玩家点击「解散当前宠物」后既无提示也不关窗，表现为界面卡死。
+    useToast().show({ message: result.message || '解散宠物失败', type: 'danger' });
+    showPetSummonModal.value = false;
   }
 }
-
-/** 效果类型标签 */
-const effectLabels: Record<string, string> = {
-  poison: '中毒', burn: '灼烧', stun: '眩晕', freeze: '冰冻', silence: '沉默',
-  shield: '护盾', attack_up: '攻击↑', attack_down: '攻击↓', defense_up: '防御↑',
-  defense_down: '防御↓', speed_up: '速度↑', speed_down: '速度↓', regen: '恢复',
-  thorn: '反伤', vulnerable: '易伤',
-};
 
 const resultText = computed(() => {
   switch (combatStore.combatResult) {
@@ -645,8 +945,8 @@ const resultIconGradient = computed(() => {
   return 'dodge';
 });
 
-/** 战斗日志变化时自动滚动到顶部（倒序显示，最新在最上面） */
-watch(logs, () => {
+/** P14-802 修复：watch logs.length 而非 logs 引用（P13-015 后 addCombatLog 用 push 不替换引用，watch 不触发） */
+watch(() => logs.value.length, () => {
   nextTick(() => scrollToTop());
 });
 
@@ -668,8 +968,23 @@ function selectTarget(enemyId: string) {
   if (!canAct.value) return;
   const e = combatStore.enemies.find(en => en.id === enemyId);
   if (e && e.hp > 0) {
-    combatStore.targetEnemyId = enemyId;
+    // P15-991 修复：原直写 combatStore.targetEnemyId 绕过 action，改走公开 action 统一收口
+    combatStore.setTargetEnemy(enemyId);
   }
+}
+
+/**
+ * P20-025：玩家行动被 Store 拒绝时的统一反馈
+ *
+ * `playerAction` 的每一条拒绝分支（不是你的回合 / 战斗初始化中 / 正在执行行动中 /
+ * 被控制 / 被沉默 / 没有可攻击的目标 / 资源不足）都带中文 message，但 `doAction`、
+ * `doSkill`、`useItem` 三处调用点原来只复位 `isAnimating` 就 `return`，把原因整段丢弃，
+ * 玩家表现为「点了没反应」，只能反复点。口径对齐召唤/解散宠物（P15-991 / P18-009）：
+ * 失败必弹 toast。
+ */
+// P21-023：入参放宽为「带 message 的任意行动结果」，使 skipTurn 的 SkipTurnResult 也能复用同一收口
+function notifyRejectedAction(result: { message?: string }, fallback: string): void {
+  useToast().show({ message: result.message || fallback, type: 'warning' });
 }
 
 // 执行玩家动作（普通攻击/逃跑）
@@ -685,6 +1000,7 @@ async function doAction(type: CombatActionType) {
     if (isUnmounted.value) return;
 
     if (!result.success) {
+      notifyRejectedAction(result, '行动失败');
       isAnimating.value = false;
       return;
     }
@@ -698,11 +1014,52 @@ async function doAction(type: CombatActionType) {
       // 战斗结束（击败/逃跑失败等）
       isAnimating.value = false;
     }
+    // P14-907 修复：若 playerAction resolve 后仍为玩家回合（如 buff/防御无回合切换），主动复位 isAnimating
+    else if (combatStore.turn === 'player') {
+      isAnimating.value = false;
+    }
     // 否则 isAnimating 由 watch(turn) 在敌人回合结束后恢复
   } catch (e) {
     isAnimating.value = false;
     errorHandler.report(e instanceof Error ? e : new Error(String(e)));
     useToast().show({ message: '战斗操作异常，请重试', type: 'danger' });
+  }
+}
+
+/**
+ * P20-002：切换德鲁伊形态
+ *
+ * 走 `combatStore.playerAction({ type:'form' })` 分发链（不在组件内直调形态 Store），
+ * 成功即消耗当前回合；失败按项目口径弹 toast 且不消耗回合。
+ *
+ * @param formType - 目标形态
+ */
+async function doFormSwitch(formType: DruidFormType) {
+  if (!canAct.value) return;
+  eventBus.emit(GameEvents.UI_CLICK, { source: 'combat_form' });
+  isAnimating.value = true;
+  triggerVsFlash();
+
+  try {
+    const result = await combatStore.playerAction({ type: 'form', formType });
+
+    if (isUnmounted.value) return;
+
+    if (!result.success) {
+      notifyRejectedAction(result, '形态切换失败！');
+      isAnimating.value = false;
+      return;
+    }
+
+    // 切换成功已结束玩家回合，isAnimating 由 watch(turn) 在敌人回合后恢复；
+    // 若仍为玩家回合则立即复位，避免按钮永久禁用（口径同 P14-907）
+    if (combatStore.combatResult || combatStore.turn === 'player') {
+      isAnimating.value = false;
+    }
+  } catch (e) {
+    isAnimating.value = false;
+    errorHandler.report(e instanceof Error ? e : new Error(String(e)));
+    useToast().show({ message: '形态切换异常，请重试', type: 'danger' });
   }
 }
 
@@ -719,6 +1076,7 @@ async function doSkill(skillId: string) {
     if (isUnmounted.value) return;
 
     if (!result.success) {
+      notifyRejectedAction(result, '技能施放失败');
       isAnimating.value = false;
       return;
     }
@@ -735,7 +1093,10 @@ async function doSkill(skillId: string) {
     applyCombatDamageEffects(result, dmgType);
     if (result.heal && result.heal > 0) {
       // P8-007 修复：mana_restore 显示为法力恢复而非生命恢复
-      if (skillType === 'mana_restore') {
+      // P19-002：施放链已随结果返回 healType（与物品侧 P14-902 同口径），优先采信；
+      // 缺省时仍按 skillType 兜底，兼容未返回该字段的其他动作路径
+      const isManaHeal = result.healType === 'mana' || (result.healType === undefined && skillType === 'mana_restore');
+      if (isManaHeal) {
         showFloating('player', `MP+${result.heal}`, 'heal-mp');
         triggerManaGlow();
         triggerParticles('player', MANA_PARTICLES);
@@ -747,6 +1108,10 @@ async function doSkill(skillId: string) {
     }
 
     if (combatStore.combatResult) {
+      isAnimating.value = false;
+    }
+    // P14-907 修复：若 playerAction resolve 后仍为玩家回合，主动复位 isAnimating
+    else if (combatStore.turn === 'player') {
       isAnimating.value = false;
     }
   } catch (e) {
@@ -763,8 +1128,16 @@ function doSkip() {
   isAnimating.value = true;
   // skipTurn 内部调用 endPlayerTurn → 自动调度敌人回合
   // P13-013 修复：try/catch 包裹，失败时复位 isAnimating，避免永久锁定
+  // P21-023 修复：跳过回合是第五个行动入口，此前 skipTurn 返 void 且四条拒绝路径静默，
+  // turn 未变化 → watch(turn) 不复位 isAnimating，全部行动按钮永久禁用。
+  // 现按显式契约处理：拒绝即提示原因并复位门禁（口径同 playerAction / 形态 / 技能 / 物品）
   try {
-    combatStore.skipTurn();
+    const result = combatStore.skipTurn();
+    if (!result.success) {
+      notifyRejectedAction(result, '跳过回合失败');
+      isAnimating.value = false;
+      return;
+    }
   } catch (e) {
     console.error('[CombatPopup] 跳过回合失败:', e);
     isAnimating.value = false;
@@ -788,9 +1161,6 @@ async function useItem(itemId: string, index: number) {
   isAnimating.value = true;
 
   try {
-    const prevPlayerHp = playerHp.value;
-    const prevPlayerMp = playerMp.value;
-
     // P10-029 修复：不再忽略 index 参数，传入 playerAction 以便按索引使用指定物品组
     const result = await combatStore.playerAction({ type: 'item', itemId, index });
 
@@ -798,6 +1168,7 @@ async function useItem(itemId: string, index: number) {
 
     // P8-501 修复：物品使用失败时复位动画状态，避免战斗卡死（与 doAction/doSkill 一致）
     if (!result.success) {
+      notifyRejectedAction(result, '物品使用失败');
       isAnimating.value = false;
       return;
     }
@@ -816,21 +1187,25 @@ async function useItem(itemId: string, index: number) {
         triggerParticles('enemy', result.isCrit ? CRIT_PARTICLES : PHYSICAL_PARTICLES, currentTarget.value?.id);
       }
 
-      // 物品恢复效果（通过 HP/MP 差值计算）
-      const hpHeal = playerHp.value - prevPlayerHp;
-      if (hpHeal > 0) {
-        showFloating('player', `+${hpHeal}`, 'heal-hp');
-        triggerHealGlow();
-        triggerParticles('player', HEAL_PARTICLES);
-      }
-      const mpHeal = playerMp.value - prevPlayerMp;
-      if (mpHeal > 0) {
-        showFloating('player', `MP+${mpHeal}`, 'heal-mp');
-        triggerManaGlow();
-        triggerParticles('player', MANA_PARTICLES);
+      // P14-902 修复：恢复飘字改用行动返回值中的实际恢复量（healType 区分生命/法力），
+      // 原 HP/MP 差值计算会被 await 期间同时到来的敌人回合伤害抵消，导致飘字数值错误
+      if (result.heal && result.heal > 0) {
+        if (result.healType === 'mana') {
+          showFloating('player', `MP+${result.heal}`, 'heal-mp');
+          triggerManaGlow();
+          triggerParticles('player', MANA_PARTICLES);
+        } else {
+          showFloating('player', `+${result.heal}`, 'heal-hp');
+          triggerHealGlow();
+          triggerParticles('player', HEAL_PARTICLES);
+        }
       }
     }
-    // isAnimating 由 watch(turn) 在敌人回合结束后恢复
+    // P14-907 修复：若 playerAction resolve 后仍为玩家回合或战斗已结束，主动复位 isAnimating
+    if (combatStore.combatResult || combatStore.turn === 'player') {
+      isAnimating.value = false;
+    }
+    // 否则 isAnimating 由 watch(turn) 在敌人回合结束后恢复
   } catch (e) {
     isAnimating.value = false;
     errorHandler.report(e instanceof Error ? e : new Error(String(e)));
@@ -842,29 +1217,79 @@ async function useItem(itemId: string, index: number) {
 
 // 监听 turn 切换：玩家回合恢复后可操作
 watch(() => combatStore.turn, (newTurn, oldTurn) => {
-  // 仅在战斗中、结果未出、且回合从 enemy 切回 player 时，恢复操作
-  if (newTurn === 'player' && oldTurn === 'enemy' && !combatStore.combatResult) {
+  // 仅在战斗中、结果未出、且刚进入玩家回合时恢复操作。
+  // P21-001 修复：守卫不能枚举 oldTurn。`turn` 是三态（player / enemy / pet），
+  // 原条件 `oldTurn === 'enemy'` 漏掉了「宠物 → 玩家」这条转场：宠物先攻恒为 baseSpeed 6，
+  // 玩家带装备 dex 通常更高，宠物落在先攻末位时回绕后必然直接接玩家，
+  // 于是 isAnimating 永不复位（四处 resolve 期兜底读的是行动 resolve 当时的 turn，那时早已切走），
+  // canAct 被一票否决，普攻/技能/物品/防御/跳过/逃跑全灰且 turn 此后不再变化，只能刷新页面。
+  // 语义要的只是「刚进入玩家回合」，与从哪个态过来无关，故只判 newTurn 并排除自身重入。
+  if (newTurn === 'player' && oldTurn !== 'player' && !combatStore.combatResult) {
     isAnimating.value = false;
   }
 });
 
-// 监听 combatResult：战斗结束时显示结果弹窗
+// 监听 combatResult：战斗结束时解开动画锁
 watch(() => combatStore.combatResult, (result) => {
   if (result) {
     isAnimating.value = false;
-    scheduleAutoClose();
-    // 使用 anime.js 播放结果弹窗动画
-    nextTick(() => {
-      if (resultPopupRef.value && resultIconRef.value && resultTextRef.value) {
-        // P3 TS-13 修复：使用 instanceof 守卫收窄 HTMLElement 类型，替代 as 断言
-        const rewardEls = Array.from(
-          resultPopupRef.value.querySelectorAll('.reward-item')
-        ).filter((el): el is HTMLElement => el instanceof HTMLElement);
-        animateResultPopup(resultPopupRef.value, resultIconRef.value, resultTextRef.value, rewardEls, combatSpeed.value);
-      }
-    });
+    // P21-033 修复：`scheduleAutoClose()` 从此处移走，改挂 COMBAT_RESULT_FINALIZED。
+    // `combatResult` 在结算链里会被写两次（victory 分支在 `gainExp/gainGold` 之前先写一次，
+    // `cleanup()` 清成 null 后在收尾处再写一次），本 watch 因此在"奖励还没入账、掉落还没 roll、
+    // 战斗日志还没落库"时就启动了倒计时。倒计时时长只有 2~3 秒，结算尾部（IndexedDB 落库 /
+    // 任务上报 / 掉落）一旦超过它，弹窗就在结算未完时 `emit('close')` 卸载。
+    // 展示与排程都交给最终盖章信号（清单 3.10：面板不再跟着首次置位渲染）。
+    //
+    // 清单 3.10 再次修正：面板本身也不再跟着"首次置位"渲染（它要多等一个
+    // `RESULT_OVERLAY_DELAY_MS`，见 `onCombatResultFinalized`），因此这里连入场动画都不能
+    // 起播 —— 那一刻 refs 还是 null，anime.js 会静默跳过。入场动画改由
+    // `watch(resultOverlayVisible)` 在面板真的挂出来之后触发。
+  } else {
+    // 新一场战斗开打（`startCombat` 把结果清回 null）：撤掉还没触发的延迟，面板退回未盖上，
+    // 否则上一场的"确定"按钮会带着上一场的结算文案留在屏幕上。
+    cancelAnimTimer(resultOverlayTimer);
+    resultOverlayTimer = null;
+    resultOverlayVisible.value = false;
   }
 });
+
+/**
+ * 结果弹窗的入场动画（由 `watch(resultOverlayVisible)` 在面板挂出来之后调用）
+ */
+function playResultAnimation(): void {
+  if (resultPopupRef.value && resultIconRef.value && resultTextRef.value) {
+    // P3 TS-13 修复：使用 instanceof 守卫收窄 HTMLElement 类型，替代 as 断言
+    const rewardEls = Array.from(
+      resultPopupRef.value.querySelectorAll('.reward-item')
+    ).filter((el): el is HTMLElement => el instanceof HTMLElement);
+    animateResultPopup(resultPopupRef.value, resultIconRef.value, resultTextRef.value, rewardEls, combatSpeed.value);
+  }
+}
+
+// 面板挂出来（refs 存在）之后再播入场动画
+watch(resultOverlayVisible, (visible) => {
+  if (!visible) return;
+  nextTick(() => playResultAnimation());
+});
+
+/**
+ * P21-033：结果最终盖章 → 启动自动关闭倒计时
+ *
+ * 信号由 combatStore 在三条收口路径（无敌人早退 / 正常收尾 / 结算异常）的
+ * cleanup 与结果回填之后发出，此时 `combatResult / expGained / goldGained / combatLoot`
+ * 均已定型，倒计时覆盖的就是玩家看到完整结果的时间。
+ */
+function onCombatResultFinalized(): void {
+  scheduleAutoClose();
+  // 清单 3.10：盖章才是"结果定型"的唯一信号（`combatResult` 会被写两次，第一次时奖励
+  // 还没入账），面板挂在这里再延迟 `RESULT_OVERLAY_DELAY_MS`，让 3D 舞台先播完倒地 /
+  // 胜负演出。定时器挂在 animationTimers 池里，卸载时由 clearAllAnimationTimers 统一清理。
+  cancelAnimTimer(resultOverlayTimer);
+  resultOverlayTimer = setAnimTimer(() => {
+    resultOverlayTimer = null;
+    resultOverlayVisible.value = true;
+  }, RESULT_OVERLAY_DELAY_MS);
+}
 
 // scheduleAutoClose / clearAutoClose 已迁移至 useCombatAutoClose
 // （解构为 scheduleAutoClose / clearAutoCloseTimer）
@@ -876,9 +1301,29 @@ function handleClose() {
 }
 
 onMounted(async () => {
+  // P15-986 修复：监听注册必须先于 await initialize（首战需读 IndexedDB）。
+  // 原实现在 initialize 之后才 eventBus.on，注册前 emit 的事件全部丢失
+  // （Boss 出场演出延迟 300ms、首批暴击/闪避特效缺失）。
+  // 各 handler 内部均为惰性读取 Store 最新状态，不依赖 initialize 的完成时序
+  // 事件处理函数来自 useCombatAnimations / useBossIntroOverlay
+  eventBus.on(GameEvents.COMBAT_CRITICAL_HIT, onCritHit);
+  eventBus.on(GameEvents.COMBAT_DEAL_DAMAGE, onEnemyDealDamage);
+  // P20-021：宠物造成的伤害走同一事件，由 onPetDealDamage 渲染到被击中的敌人卡
+  eventBus.on(GameEvents.COMBAT_DEAL_DAMAGE, onPetDealDamage);
+  eventBus.on(GameEvents.COMBAT_DODGE, onDodge);
+  // P20-024：无敌/护盾把伤害归零时的「免疫 / 吸收 N」飘字（发射点在 applyBossDefenseMechanics）
+  eventBus.on(GameEvents.COMBAT_DAMAGE_BLOCKED, onDamageBlocked);
+  eventBus.on(GameEvents.COMBAT_BOSS_INTRO, onBossIntro);
+  eventBus.on(GameEvents.COMBAT_BOSS_PHASE, onBossPhase);
+  // P3-3：宠物演出反馈信号
+  eventBus.on(GameEvents.PET_SUMMONED, onPetSummoned);
+  eventBus.on(GameEvents.PET_DIED, onPetDied);
+  eventBus.on(GameEvents.PET_RESUMMON_READY, onPetResummonReady);
+  // P21-033：结果最终盖章 → 启动自动关闭倒计时（结算收尾完成后才收到）
+  eventBus.on(GameEvents.COMBAT_RESULT_FINALIZED, onCombatResultFinalized);
   // P9-105 修复：改 async + await skillsStore.initialize + try-catch
   try {
-    // 确保技能 Store 已初始化
+    // 确保技能 Store 已初始化（上方监听已生效，此处的异步加载不阻塞事件接收）
     const id = characterStore.currentCharacterId;
     if (id) {
       await skillsStore.initialize(id);
@@ -886,27 +1331,37 @@ onMounted(async () => {
   } catch (err) {
     console.error('[CombatPopup] skillsStore.initialize 失败:', err);
   }
-  // 事件处理函数来自 useCombatAnimations / useBossIntroOverlay
-  eventBus.on(GameEvents.COMBAT_CRITICAL_HIT, onCritHit);
-  eventBus.on(GameEvents.COMBAT_DEAL_DAMAGE, onEnemyDealDamage);
-  eventBus.on(GameEvents.COMBAT_DODGE, onDodge);
-  eventBus.on(GameEvents.COMBAT_BOSS_INTRO, onBossIntro);
-  eventBus.on(GameEvents.COMBAT_BOSS_PHASE, onBossPhase);
 });
 
 onUnmounted(() => {
   isUnmounted.value = true;
   eventBus.off(GameEvents.COMBAT_CRITICAL_HIT, onCritHit);
   eventBus.off(GameEvents.COMBAT_DEAL_DAMAGE, onEnemyDealDamage);
+  eventBus.off(GameEvents.COMBAT_DEAL_DAMAGE, onPetDealDamage);
   eventBus.off(GameEvents.COMBAT_DODGE, onDodge);
+  eventBus.off(GameEvents.COMBAT_DAMAGE_BLOCKED, onDamageBlocked);
   eventBus.off(GameEvents.COMBAT_BOSS_INTRO, onBossIntro);
   eventBus.off(GameEvents.COMBAT_BOSS_PHASE, onBossPhase);
+  // P3-3：宠物演出反馈信号
+  eventBus.off(GameEvents.PET_SUMMONED, onPetSummoned);
+  eventBus.off(GameEvents.PET_DIED, onPetDied);
+  eventBus.off(GameEvents.PET_RESUMMON_READY, onPetResummonReady);
+  // P21-033：与 onMounted 成对解除
+  eventBus.off(GameEvents.COMBAT_RESULT_FINALIZED, onCombatResultFinalized);
+  // P3-3：清理宠物演出动效定时器
+  if (petFxTimer) clearTimeout(petFxTimer);
+  if (petBtnFxTimer) clearTimeout(petBtnFxTimer);
   // 清理自动关闭定时器（来自 useCombatAutoClose）
   clearAutoCloseTimer();
   // 清理所有未触发的动画定时器，防止卸载后访问响应式状态
+  // （清单 3.10 的结果面板盖上定时器也在这个池里，一并被清）
   clearAllAnimationTimers();
+  resultOverlayTimer = null;
   // P2-60 修复：取消 Boss 出场演出动画控制器（来自 useBossIntroOverlay）
   disposeBossIntro();
+  // P15-967 修复：卸载时统一 cancel 进行中的粒子爆发与阶段转换时间线
+  // （来自 useCombatAnimations，此前 dispose 未被调用导致粒子 DOM 泄漏）
+  disposeCombatAnimations();
 });
 
 </script>
@@ -962,12 +1417,59 @@ onUnmounted(() => {
 .combat-title { font-size: @font-xl; font-weight: @font-weight-bold; color: @color-danger-accent; }
 .combat-turn { font-size: 13px; color: @color-dodge; }
 
-/* 战斗区域 */
+/* 战斗区域：与 3D 档同一构图 —— 我方在左、敌方在右
+ * （DOM 顺序仍是"演出层在前"，3D 档的舞台要占第一块，所以左右关系用 order 表达） */
 .combat-arena {
   display: flex;
   align-items: stretch;
   padding: 16px;
   gap: @spacing-xl;
+
+  .player-side {
+    order: 1;
+    flex: 0 0 260px;
+  }
+
+  .vs-divider {
+    order: 2;
+  }
+
+  .enemy-grid {
+    order: 3;
+  }
+}
+
+/* 3D 档：舞台独占上方演出区，玩家状态条压到舞台下方成一条横排 */
+.combat-arena.is-3d {
+  flex-direction: column;
+  gap: @spacing-lg;
+  padding: 12px;
+
+  .combatant.player-side {
+    flex: none;
+    padding: 10px 12px;
+    gap: @spacing-sm;
+  }
+}
+
+.combat-stage-slot {
+  flex: none;
+  /* 舞台要给足高度：人物大小由取景距离决定，但画面越扁人物相对越小 */
+  height: 300px;
+  min-height: 240px;
+  border: 1px solid @color-dark-line;
+  border-radius: @radius-xl;
+  overflow: hidden;
+}
+
+/* D4 移动端：窄视口下舞台又扁又矮 —— 取景按宽度反解会把相机推远，头顶标签也没有
+ * 竖直错位的空间（planLabelLifts 的档位预算直接由舞台高度决定）。窄屏抬高舞台，
+ * 人物与标签一起受益；上限 420px 免得把操作面板挤出屏幕 */
+@media (max-width: 640px) {
+  .combat-stage-slot {
+    height: 420px;
+    min-height: 320px;
+  }
 }
 
 .combatant {
@@ -992,57 +1494,34 @@ onUnmounted(() => {
   gap: @spacing-sm;
 }
 
+/* 一排一个容器：列数由该排实际敌人数量决定（旧的固定三列在两只怪时留两格空白），
+ * 后排在上、前排在下，读起来就是"敌方阵型" */
 .enemy-row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: @spacing-sm;
 }
 
 /* 敌人槽位 */
 .enemy-slot {
-  min-height: 100px;
+  min-height: 96px;
   display: flex;
   align-items: stretch;
 }
 
 .enemy-slot .combatant {
   flex: 1;
-  min-width: 100px;
-  padding: @spacing-lg;
-  gap: @spacing-sm;
+  min-width: 96px;
+  /* 卡片收紧一档：敌人卡与玩家卡抢纵向空间是 2D 档布局的老毛病 */
+  padding: @spacing-md;
+  gap: @spacing-xs;
   cursor: pointer;
   transition: border-color 0.2s, box-shadow 0.2s, transform 0.1s;
 }
 
 .enemy-slot .combatant:hover {
   border-color: @damage-physical;
-}
-
-/* 空槽位占位符 */
-.enemy-slot .combatant.enemy-empty {
-  cursor: default;
-  opacity: @opacity-disabled;
-  border-style: dashed;
-  border-color: @white-18;
-  background: @white-03;
-  .flex-col-center();
-  justify-content: center;
-  gap: @spacing-xs;
-}
-
-.enemy-slot .combatant.enemy-empty:hover {
-  border-color: @white-18;
-}
-
-.enemy-slot .combatant.enemy-empty .empty-avatar {
-  font-size: @font-6xl;
-  opacity: @opacity-subtle;
-}
-
-.enemy-slot .combatant.enemy-empty .empty-text {
-  font-size: 13px;
-  opacity: @opacity-subtle;
-  color: rgba(255, 255, 255, 0.5);
 }
 
 /* 选中目标高亮 */
@@ -1059,6 +1538,24 @@ onUnmounted(() => {
 .boss-badge {
   font-size: @font-xs;
   color: #ff6b5a;
+  margin-top: 2px;
+  font-weight: @font-weight-bold;
+}
+
+/* N6：玩家化身（对战对手）——冷金描边 + 专属徽章，与首领的赤红区分；
+   受击演出刻意保留：那是行动反馈不是怪物语义 */
+.combatant.enemy-side.is-avatar {
+  border-color: #6fb3ff;
+  box-shadow: 0 0 6px rgba(111, 179, 255, 0.35);
+}
+
+.avatar-badge {
+  display: inline-block;
+  font-size: @font-xs;
+  color: #6fb3ff;
+  border: 1px solid rgba(111, 179, 255, 0.6);
+  border-radius: 3px;
+  padding: 0 4px;
   margin-top: 2px;
   font-weight: @font-weight-bold;
 }
@@ -1150,6 +1647,14 @@ onUnmounted(() => {
 .log-crit { color: @damage-crit; font-weight: @font-weight-bold; font-size: @font-sm; }
 .log-dodge { color: @color-dodge; font-weight: @font-weight-bold; font-size: @font-sm; }
 .log-empty { color: @color-mid-gray; text-align: center; padding: @spacing-4xl 0; font-style: italic; }
+/* P20-026：折叠占位（弱化处理，不与日志正文抢注意力） */
+.log-collapsed {
+  color: @color-mid-gray;
+  font-size: @font-xs;
+  text-align: center;
+  padding: @spacing-sm 0;
+  font-style: italic;
+}
 
 /* 行动按钮区域 */
 .combat-actions {
@@ -1184,10 +1689,96 @@ onUnmounted(() => {
 .action-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); border-color: @color-dim-gray; }
 .action-btn:disabled { opacity: @opacity-disabled; cursor: not-allowed; }
 .attack-btn:hover:not(:disabled) { border-color: @color-danger-accent; background: rgba(233, 69, 96, 0.15); }
+.defend-btn:hover:not(:disabled) { border-color: @skill-blue; background: rgba(0, 153, 255, 0.15); }
 .item-btn:hover:not(:disabled) { border-color: @heal-hp; background: rgba(76, 175, 80, 0.15); }
 .skip-btn:hover:not(:disabled) { border-color: @log-system; background: rgba(251, 191, 36, 0.15); }
 .flee-btn:hover:not(:disabled) { border-color: @color-dodge; background: rgba(136, 136, 136, 0.15); }
 .pet-btn:hover:not(:disabled) { border-color: @log-pet; background: rgba(74, 222, 128, 0.15); }
+
+/* P3-1：宠物指令面板 */
+.pet-command-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 2px 0 4px;
+}
+
+.pet-cmd-btn {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: @radius-xs;
+  border: 1px solid rgba(74, 222, 128, 0.25);
+  background: rgba(0, 0, 0, 0.35);
+  color: #a7f3d0;
+  cursor: pointer;
+  transition: all 0.2s ease;
+
+  &:hover:not(:disabled) {
+    border-color: @log-pet;
+    background: rgba(74, 222, 128, 0.15);
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  &.cmd-active {
+    border-color: @log-pet;
+    background: rgba(74, 222, 128, 0.28);
+    color: #fff;
+  }
+}
+
+.pet-cmd-select {
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: @radius-xs;
+  border: 1px solid rgba(74, 222, 128, 0.25);
+  background: rgba(0, 0, 0, 0.35);
+  color: #a7f3d0;
+  max-width: 96px;
+
+  &:disabled {
+    opacity: 0.45;
+  }
+}
+
+/* P3-3：宠物演出反馈动效 */
+.pet-unit {
+  transition: filter 0.3s ease;
+
+  &.pet-fx-summon {
+    animation: pet-summon-anim 0.9s ease;
+  }
+}
+
+@keyframes pet-summon-anim {
+  0% { transform: scale(0.85); filter: brightness(2); }
+  40% { transform: scale(1.04); filter: brightness(1.4); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+
+.pet-btn {
+  &.pet-btn-fx-death {
+    animation: pet-btn-death-anim 0.9s ease;
+  }
+
+  &.pet-btn-fx-ready {
+    animation: pet-btn-ready-anim 0.9s ease;
+  }
+}
+
+@keyframes pet-btn-death-anim {
+  0%, 100% { box-shadow: none; transform: translateX(0); }
+  20%, 60% { border-color: #f87171; box-shadow: 0 0 10px rgba(248, 113, 113, 0.7); transform: translateX(-2px); }
+  40%, 80% { border-color: #f87171; box-shadow: 0 0 10px rgba(248, 113, 113, 0.7); transform: translateX(2px); }
+}
+
+@keyframes pet-btn-ready-anim {
+  0%, 100% { box-shadow: none; }
+  50% { border-color: #4ade80; box-shadow: 0 0 12px rgba(74, 222, 128, 0.8); }
+}
 
 .skill-btn {
   border-color: @skill-purple;
@@ -1198,6 +1789,13 @@ onUnmounted(() => {
 
 .skill-btn:hover:not(:disabled) { background: rgba(139, 92, 246, 0.15); border-color: #a78bfa; }
 .skill-btn.no-mp { border-color: @color-mid-gray; }
+/* P20-025：沉默态的原因提示与置灰描边（原因可见，避免"点了没反应"） */
+.skill-blocked-tip {
+  font-size: @font-sm;
+  color: @debuff-color;
+  text-align: center;
+}
+.skill-btn.silenced { border-color: @color-mid-gray; }
 .skill-icon { font-size: @font-xl; }
 .skill-name { font-size: @font-sm; font-weight: @font-weight-semibold; }
 .skill-effect { font-size: @font-2xs; }
@@ -1288,6 +1886,20 @@ onUnmounted(() => {
   font-size: @font-xl;
   color: @accent-color;
   /* 滑入动画由 anime.js animateResultPopup 处理 */
+}
+
+/* P20-027：战利品明细条目 */
+.loot-item {
+  font-size: @font-lg;
+  .loot-lost-note {
+    font-size: @font-sm;
+    color: @color-dodge;
+  }
+}
+/* 背包已满导致未入包的条目标红（P20-027） */
+.loot-item.loot-lost {
+  color: @damage-crit;
+  .loot-lost-note { color: @damage-crit; }
 }
 
 .result-countdown { font-size: 13px; color: @color-dodge; margin-bottom: 16px; }
@@ -1439,6 +2051,41 @@ onUnmounted(() => {
   gap: 5px;
   margin-top: 6px;
   padding: 4px 0;
+}
+
+/* P20-024：只读状态徽章（站位 / Boss 无敌·护盾）。刻意比效果徽章弱一档，
+   它们是解释性上下文而非战斗事件，不能与增益减益抢注意力。 */
+.state-indicator {
+  margin-top: 2px;
+  padding: 0;
+  gap: 4px;
+
+  .row-tag,
+  .defense-tag {
+    font-size: @font-2xs;
+    padding: 1px 6px;
+    border-radius: @radius-xs;
+  }
+
+  .row-tag {
+    &.row-front {
+      color: #f0a020;
+      background: rgba(240, 160, 32, 0.12);
+      border: 1px solid rgba(240, 160, 32, 0.28);
+    }
+
+    &.row-back {
+      color: #9aa5b1;
+      background: rgba(154, 165, 177, 0.12);
+      border: 1px solid rgba(154, 165, 177, 0.24);
+    }
+  }
+
+  .defense-tag {
+    color: #4ade80;
+    background: rgba(74, 222, 128, 0.12);
+    border: 1px solid rgba(74, 222, 128, 0.28);
+  }
 }
 
 .effect-badge {

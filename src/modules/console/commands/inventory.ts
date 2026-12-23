@@ -12,6 +12,7 @@ import { useEquipmentStore } from '@/modules/equipment';
 import { adminQueryService } from '@/modules/admin';
 import {
   registerCommand,
+  requireCharacter,
   rarityColorKey,
   logTag,
   STYLE
@@ -99,6 +100,9 @@ registerCommand({
   description: '显示背包物品',
   usage: 'bag',
   handler() {
+    // P14-714 修复：添加 requireCharacter 前置检查
+    const req = requireCharacter();
+    if (!req.ok) return req.result;
     const items = useInventoryStore().inventory;
     if (items.length === 0) {
       return { success: true, message: '背包是空的' };
@@ -126,8 +130,13 @@ registerCommand({
   category: 'item',
   description: '清空背包',
   usage: 'clearBag',
-  handler() {
-    useInventoryStore().resetInventory();
+  // P16-R03 修复：resetInventory 是 async（内部 await persistInventory），
+  // 原同步 handler 不 await 即返回"已清空"，落库可能尚未完成就刷新/关页会残留物品
+  async handler() {
+    // P14-714 修复：添加 requireCharacter 前置检查
+    const req = requireCharacter();
+    if (!req.ok) return req.result;
+    await useInventoryStore().resetInventory();
     return { success: true, message: '背包已清空' };
   }
 });
@@ -144,6 +153,9 @@ registerCommand({
   description: '查看当前装备状态',
   usage: 'equips',
   handler() {
+    // P14-714 修复：添加 requireCharacter 前置检查
+    const req = requireCharacter();
+    if (!req.ok) return req.result;
     const equipment = useEquipmentStore().equipment;
     const slots = Object.entries(equipment);
     const occupied = slots.filter((entry): entry is [string, NonNullable<typeof entry[1]>] => entry[1] !== null);

@@ -16,7 +16,10 @@
  */
 import { describe, it, expect } from 'vitest';
 import { useSkillDisplay } from '@/composables/useSkillDisplay';
-import type { Skill } from '@/modules/skill';
+import { calculateSkillDamage, calculateBuffValue, type Skill } from '@/modules/skill';
+import { useCombatStore } from '@/modules/combat/store';
+import type { ResourceSystem } from '@/modules/combat/resources/types';
+import { createTestPinia } from '../utils/setup';
 
 /** 构造测试用 Skill 对象，默认为物理伤害技能（value=50） */
 function makeSkill(o: Partial<Skill> = {}): Skill {
@@ -230,6 +233,74 @@ describe('useSkillDisplay - 技能展示工具函数', () => {
       expect(getSkillEffectText(skill)).toBe('unknown_debuff (3回合)');
     });
 
+    /**
+     * P20-023：局部富文案表只覆盖了部分 EffectType，原实现对未登记的**合法**类型
+     * （vulnerable / taunt / thorn / defend_stance）直接透出英文 key，玩家在技能详情里看到英文变量。
+     */
+    it('P20-023：debuff 表未登记的合法类型回落中文名（vulnerable）', () => {
+      const skill = makeSkill({
+        type: 'debuff',
+        effect: { type: 'debuff', value: 0 },
+        buffs: [{ type: 'vulnerable', value: 15, turns: 2 }],
+      });
+      expect(getSkillEffectText(skill)).toBe('易伤 -15 (2回合)');
+    });
+
+    it('P20-023：标记型减益（taunt，value 为 0）回落中文名且不带「-0」', () => {
+      const skill = makeSkill({
+        type: 'debuff',
+        effect: { type: 'debuff', value: 0 },
+        buffs: [{ type: 'taunt', value: 0, turns: 1 }],
+      });
+      expect(getSkillEffectText(skill)).toBe('嘲讽 (1回合)');
+    });
+
+    it('P20-023：buff 表未登记的合法类型回落中文名（thorn / defend_stance）', () => {
+      const skill = makeSkill({
+        type: 'buff',
+        effect: { type: 'buff', value: 0 },
+        buffs: [
+          { type: 'thorn', value: 8, turns: 3 },
+          { type: 'defend_stance', value: 0, turns: 2 },
+        ],
+      });
+      expect(getSkillEffectText(skill)).toBe('反伤 +8 (3回合)，防御姿态 (2回合)');
+    });
+
+    /**
+     * P21-011：增益 / 减益数值原先直接输出配置原值，而施放侧走
+     * `calculateBuffValue(b, 有效属性, skill.rank)`（属性加成 + 技能等级缩放）。
+     */
+    it('P21-011：传入 stats 时增益数值与 calculateBuffValue 同口径（含等级缩放）', () => {
+      const stats = { str: 10, dex: 10, con: 10, int: 10, wis: 20, cha: 10 };
+      const buff = { type: 'attack_up', value: 12, turns: 2 };
+      const skill = makeSkill({
+        type: 'buff', effect: { type: 'buff', value: 0 }, rank: 3, buffs: [buff],
+      });
+      // 结算侧基准：floor(12 + 20×0.30) = 18 → ×skillRankMultiplier(3)=1.2 → floor 21.6 = 21
+      expect(calculateBuffValue(buff, stats as never, 3)).toBe(21);
+      expect(getSkillEffectText(skill, stats as never)).toBe('攻击 +21 (2回合)');
+      // 战斗外拿不到属性 → 退回配置原值（与伤害 / 恢复分支的兜底一致）
+      expect(getSkillEffectText(skill)).toBe('攻击 +12 (2回合)');
+    });
+
+    it('P21-011：减益数值同样走结算口径，标记型效果不做缩放', () => {
+      const stats = { str: 10, dex: 10, con: 10, int: 10, wis: 20, cha: 10 };
+      const debuff = makeSkill({
+        type: 'debuff', effect: { type: 'debuff', value: 0 },
+        buffs: [{ type: 'attack_down', value: 12, turns: 2 }],
+      });
+      // floor(12 + 20×0.30) = 18，rank 缺省 1 → 不缩放
+      expect(getSkillEffectText(debuff, stats as never)).toBe('攻击 -18 (2回合)');
+
+      // 标记型（配置 value 为 0）即便传入属性也不得凭空长出数值
+      const marker = makeSkill({
+        type: 'debuff', effect: { type: 'debuff', value: 0 },
+        buffs: [{ type: 'taunt', value: 0, turns: 1 }],
+      });
+      expect(getSkillEffectText(marker, stats as never)).toBe('嘲讽 (1回合)');
+    });
+
     it('未知 effect.type 返回 ${value}', () => {
       const skill = { ...makeSkill(), effect: { type: 'unknown', value: 99 } } as Skill;
       expect(getSkillEffectText(skill)).toBe('99');
@@ -332,6 +403,65 @@ describe('useSkillDisplay - 技能展示工具函数', () => {
     it('未知 effect.type 返回空字符串', () => {
       const skill = { ...makeSkill(), effect: { type: 'unknown', value: 99 } } as Skill;
       expect(getSkillEffectBrief(skill)).toBe('');
+    });
+  });
+
+  // P15-987 修复：终结技展示值必须与结算公式（base × consumedAmount × 倍率）同口径
+  describe('P15-987 终结技展示缩放', () => {
+    /** 终结技：base = 50 + str×coefficient(2)；倍率 3，副资源 combo_point */
+    function makeFinisher(): Skill {
+      return makeSkill({
+        effect: { type: 'physical_damage', value: 50, coefficient: 2 },
+        scalingResource: 'combo_point',
+        scalingMultiplier: 3,
+      });
+    }
+
+    /** 预设战斗资源系统中连击点数量（只构造读取所需的 type/currentValue） */
+    function setupCombatResource(currentValue: number) {
+      createTestPinia();
+      const combatStore = useCombatStore();
+      const fakeSys = { type: 'combo_point', currentValue } as ResourceSystem;
+      combatStore.$patch((s) => {
+        s.resourceSystems = [fakeSys];
+      });
+      return combatStore;
+    }
+
+    const stats = { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 };
+
+    it('P15-987：战斗内展示值=结算公式值（给定 consumedAmount 断言放大）', () => {
+      // Arrange：连击点 5 点
+      setupCombatResource(5);
+      const skill = makeFinisher();
+      const { getSkillEffectText, getSkillEffectBrief } = useSkillDisplay();
+      // 结算口径基准：base=50+10×2=70 → floor(70×5×3)=1050
+      const settled = calculateSkillDamage(skill, stats, 5);
+      expect(settled).toBe(1050);
+
+      // Act & Assert：详情文本与按钮简述均按结算口径放大，而非未缩放的 70
+      expect(getSkillEffectText(skill, stats)).toBe(`造成 ${settled} 点伤害`);
+      expect(getSkillEffectBrief(skill, stats)).toBe(`物理伤害${settled}`);
+    });
+
+    it('P15-987：战斗外（无战斗资源）维持未缩放 base 展示', () => {
+      // Arrange：全新 pinia，resourceSystems 未初始化
+      createTestPinia();
+      const skill = makeFinisher();
+      const { getSkillEffectText } = useSkillDisplay();
+
+      // Act & Assert：与 calculateSkillDamage 未传 consumedAmount 的现行行为一致
+      expect(getSkillEffectText(skill, stats)).toBe('造成 70 点伤害');
+    });
+
+    it('P15-987：非终结技不受影响，仍为未缩放 base', () => {
+      // Arrange：无 scalingResource 的普通技能，即便战斗内有连击点资源
+      setupCombatResource(5);
+      const skill = makeSkill({ effect: { type: 'physical_damage', value: 50, coefficient: 2 } });
+      const { getSkillEffectText } = useSkillDisplay();
+
+      // Act & Assert：base=50+10×2=70，不随副资源缩放
+      expect(getSkillEffectText(skill, stats)).toBe('造成 70 点伤害');
     });
   });
 });

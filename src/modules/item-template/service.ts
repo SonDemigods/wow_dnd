@@ -10,7 +10,7 @@
  * @module item-template
  */
 import type { Item } from './types';
-import type { EquipmentItem } from '../equipment/types';
+import type { EquipmentItem } from '@/modules/equipment';
 
 /**
  * 将装备模板转换为统一的 Item 格式
@@ -34,8 +34,13 @@ export function convertEquipmentToItem(equip: EquipmentItem): Item {
  * 合并普通物品模板与装备模板为统一的 Map
  *
  * 合并策略：
- * - 普通物品模板优先（先插入），与原 inventory/store.ts loadItemTemplates 行为一致
- * - 装备模板仅在 ID 不冲突时插入（避免覆盖普通物品定义）
+ * - 先插入普通物品模板，再插入装备模板
+ * - ID 冲突时**装备模板优先**（P15-312 修复，原为普通物品优先）：
+ *   config_equipment_items 是装备字段的权威来源，普通物品行不含 bonus/slots/grip，
+ *   若保留普通物品会让同 ID 装备在统一视图里退化成不可装备的材料，
+ *   属性加成与槽位信息静默丢失（后台脏数据 / 手改 config_items 即可触发）。
+ *   选择"装备优先"而非"冲突上报"，是为了保持本文件的纯函数属性（不引入上报副作用），
+ *   且装备模板覆盖普通物品是可预期的单向结果，无额外状态需要清理。
  * - 装备模板通过 convertEquipmentToItem 转换为 Item 格式后插入
  *
  * 此函数不修改入参数组，返回新的 Map 实例。
@@ -46,13 +51,9 @@ export function convertEquipmentToItem(equip: EquipmentItem): Item {
  */
 export function mergeItemTemplates(items: Item[], equipment: EquipmentItem[]): Map<string, Item> {
   const map = new Map<string, Item>();
-  // 第一步：普通物品模板优先插入
+  // 第一步：普通物品模板先插入（无冲突条目保持原有顺序语义）
   items.forEach(item => map.set(item.id, item));
-  // 第二步：装备模板仅在不冲突时插入（保留普通物品优先级）
-  equipment.forEach(equip => {
-    if (!map.has(equip.id)) {
-      map.set(equip.id, convertEquipmentToItem(equip));
-    }
-  });
+  // 第二步：装备模板插入，同名冲突时覆盖普通物品（P15-312：装备字段更完整、更权威）
+  equipment.forEach(equip => map.set(equip.id, convertEquipmentToItem(equip)));
   return map;
 }

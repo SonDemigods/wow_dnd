@@ -26,30 +26,42 @@ import { computed } from 'vue';
 import BaseIcon from '@/components/common/BaseIcon.vue';
 import { RESOURCE_ICONS } from '@/config/icons';
 import type { ResourceSystem, ResourceType } from '@/modules/combat/resources';
+// P21-041：资源中文名单源（深路径导入，本组件只需要这张表与类型）
+import { RESOURCE_TYPE_NAMES } from '@/modules/combat/resources/types';
 
 const props = defineProps<{
   resourceSystem: Pick<ResourceSystem, 'type' | 'currentValue' | 'maxValue'>;
 }>();
 
-/** 资源类型对应的显示配置 */
-const RESOURCE_DISPLAY_CONFIG: Record<ResourceType, { name: string; icon: string; gradient: string }> = {
-  rage: { name: '怒气', icon: RESOURCE_ICONS.rage, gradient: 'physical' },
-  energy: { name: '能量', icon: RESOURCE_ICONS.energy, gradient: 'gold' },
-  combo_point: { name: '连击', icon: RESOURCE_ICONS.combo_point, gradient: 'gold' },
-  soul_shard: { name: '碎片', icon: RESOURCE_ICONS.soul_shard, gradient: 'debuff' },
-  chi: { name: '真气', icon: RESOURCE_ICONS.chi, gradient: 'heal' },
-  focus: { name: '集中', icon: RESOURCE_ICONS.focus, gradient: 'physical' },
-  holy_power: { name: '神圣', icon: RESOURCE_ICONS.holy_power, gradient: 'holy' },
-  runic_power: { name: '符能', icon: RESOURCE_ICONS.runic_power, gradient: 'blood' },
-  rune: { name: '符文', icon: RESOURCE_ICONS.rune, gradient: 'blood' },
-  fury: { name: '怒火', icon: RESOURCE_ICONS.fury, gradient: 'debuff' },
-  soul: { name: '灵魂', icon: RESOURCE_ICONS.soul, gradient: 'debuff' },
-  essence: { name: '精华', icon: RESOURCE_ICONS.essence, gradient: 'mana' },
-  mana: { name: '法力', icon: RESOURCE_ICONS.mana, gradient: 'mana' },
+/**
+ * 资源类型对应的显示配置（图标 + 渐变）
+ *
+ * P21-041：原先此处自带一份 `name` 中文表，与 `useCombatUiHelpers` 的同义表分叉
+ * （`runic_power` 一个叫「符能」一个叫「符文」），现只保留本组件独有的视觉映射，
+ * 中文名统一取 `RESOURCE_TYPE_NAMES` 单源表。
+ */
+const RESOURCE_DISPLAY_CONFIG: Record<ResourceType, { icon: string; gradient: string }> = {
+  rage: { icon: RESOURCE_ICONS.rage, gradient: 'physical' },
+  energy: { icon: RESOURCE_ICONS.energy, gradient: 'gold' },
+  combo_point: { icon: RESOURCE_ICONS.combo_point, gradient: 'gold' },
+  soul_shard: { icon: RESOURCE_ICONS.soul_shard, gradient: 'debuff' },
+  chi: { icon: RESOURCE_ICONS.chi, gradient: 'heal' },
+  focus: { icon: RESOURCE_ICONS.focus, gradient: 'physical' },
+  holy_power: { icon: RESOURCE_ICONS.holy_power, gradient: 'holy' },
+  runic_power: { icon: RESOURCE_ICONS.runic_power, gradient: 'blood' },
+  rune: { icon: RESOURCE_ICONS.rune, gradient: 'blood' },
+  fury: { icon: RESOURCE_ICONS.fury, gradient: 'debuff' },
+  soul: { icon: RESOURCE_ICONS.soul, gradient: 'debuff' },
+  essence: { icon: RESOURCE_ICONS.essence, gradient: 'mana' },
+  mana: { icon: RESOURCE_ICONS.mana, gradient: 'mana' },
 };
 
 const resourceConfig = computed(() => {
-  return RESOURCE_DISPLAY_CONFIG[props.resourceSystem.type] || RESOURCE_DISPLAY_CONFIG.mana;
+  const type = props.resourceSystem.type;
+  // 存档/配置漂移出未知类型时，样式与名字一并回落到法力（默认资源）
+  const isKnownType = type in RESOURCE_DISPLAY_CONFIG;
+  const style = isKnownType ? RESOURCE_DISPLAY_CONFIG[type] : RESOURCE_DISPLAY_CONFIG.mana;
+  return { ...style, name: isKnownType ? RESOURCE_TYPE_NAMES[type] : RESOURCE_TYPE_NAMES.mana };
 });
 
 const percent = computed(() => {

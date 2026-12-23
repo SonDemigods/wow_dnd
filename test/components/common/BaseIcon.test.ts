@@ -5,6 +5,8 @@
  * 1. finalIcon 计算：空值回退 fallback、无冒号补前缀、含冒号原样
  * 2. size 默认 24，传入时应用到 Icon 的 width
  * 3. gradient 模式：初始渲染 Icon（loadIcon 异步），flushPromises 后渲染 svg；loadIcon 失败回退 Icon
+ * 4. P14-913 卸载守卫：loadIcon 挂起时卸载，随后 resolve/reject 均被 disposed 守卫拦截，
+ *    不写状态、DOM 保持卸载前形态、不产生 Vue 警告或未捕获异常
  *
  * 遵循 code_rule：
  *  - 不断言计算后 CSS 样式值（红线），仅断言 class、data-* 属性与元素存在性。
@@ -112,6 +114,82 @@ describe('BaseIcon 图标组件', () => {
 
       expect(wrapper.find('svg').exists()).toBe(false);
       expect(wrapper.find('.mock-icon').exists()).toBe(true);
+    });
+  });
+
+  describe('P14-913 卸载守卫', () => {
+    /** 构造可控的 deferred，用于模拟尚未完成的 loadIcon 请求 */
+    function createDeferred(): {
+      promise: Promise<{ body: string }>;
+      resolve: (value: { body: string }) => void;
+      reject: (reason: Error) => void;
+    } {
+      let resolve!: (value: { body: string }) => void;
+      let reject!: (reason: Error) => void;
+      const promise = new Promise<{ body: string }>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+
+    it('loadIcon resolve 前卸载：resolve 后不写状态、DOM 保持卸载前形态且无 Vue 警告', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const deferred = createDeferred();
+      vi.mocked(loadIcon).mockImplementationOnce(() => deferred.promise);
+
+      const wrapper = mount(BaseIcon, {
+        props: { name: 'sword', gradient: 'warrior' },
+      });
+
+      // loadIcon 挂起中：gradientSvgBody 为空，渲染 Icon 回退
+      expect(wrapper.find('.mock-icon').exists()).toBe(true);
+
+      // 在请求未返回时卸载组件（onUnmounted 将 disposed 置 true）
+      wrapper.unmount();
+
+      // 迟到的 resolve 到达：disposed 守卫应提前 return，不写入任何响应式状态
+      deferred.resolve({ body: '<path d="M0 0h512v512H0z"/>' });
+      await flushPromises();
+      await nextTick();
+
+      // 断言：无异常/无 Vue 警告；DOM 仍保持卸载前形态（未注入渐变 svg）
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(loadIcon).toHaveBeenCalledTimes(1);
+      expect(wrapper.find('svg').exists()).toBe(false);
+      expect(wrapper.find('.mock-icon').exists()).toBe(true);
+
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    });
+
+    it('loadIcon reject 前卸载：reject 后 catch 分支同样被守卫，无未捕获异常与警告', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const deferred = createDeferred();
+      vi.mocked(loadIcon).mockImplementationOnce(() => deferred.promise);
+
+      const wrapper = mount(BaseIcon, {
+        props: { name: 'sword', gradient: 'warrior' },
+      });
+
+      wrapper.unmount();
+
+      // 迟到的 reject 到达：catch 分支的 disposed 守卫应提前 return（不写回退状态）
+      deferred.reject(new Error('load failed after unmount'));
+      await flushPromises();
+      await nextTick();
+
+      // 断言：无未捕获异常（flushPromises 未抛出）、无 Vue 警告、DOM 未被改写
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(wrapper.find('svg').exists()).toBe(false);
+      expect(wrapper.find('.mock-icon').exists()).toBe(true);
+
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
     });
   });
 });

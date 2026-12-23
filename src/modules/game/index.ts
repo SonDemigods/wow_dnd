@@ -5,6 +5,6 @@
  * @module game
  */
 
-export type { GameSettings, GameRuntimeState } from './types';
+export type { GameSettings, GameRuntimeState, RenderMode, RenderQuality } from './types';
 export { DEFAULT_GAME_SETTINGS } from './types';
 export { useGameStore } from './store';

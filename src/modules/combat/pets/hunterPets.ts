@@ -50,7 +50,8 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'buff',
         damageMultiplier: 0,
         cooldown: 3,
-        priority: 6
+        priority: 6,
+        effects: [{ type: 'attack_up', value: 15, turns: 2, target: 'owner' }]
       },
       {
         id: 'savage_bite',
@@ -62,7 +63,7 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         priority: 8
       }
     ],
-    focusCost: 30,
+    cost: 30,
     duration: 0,
     owner: 'hunter',
     resourceType: 'focus'
@@ -101,7 +102,8 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'debuff',
         damageMultiplier: 0.5,
         cooldown: 2,
-        priority: 10
+        priority: 10,
+        effects: [{ type: 'taunt', value: 0, turns: 2, target: 'enemy' }]
       },
       {
         id: 'thick_hide',
@@ -110,10 +112,11 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'buff',
         damageMultiplier: 0,
         cooldown: 4,
-        priority: 7
+        priority: 7,
+        effects: [{ type: 'defense_up', value: 30, turns: 3, target: 'self' }]
       }
     ],
-    focusCost: 30,
+    cost: 30,
     duration: 0,
     owner: 'hunter',
     resourceType: 'focus'
@@ -152,7 +155,11 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'buff',
         damageMultiplier: 0,
         cooldown: 3,
-        priority: 7
+        priority: 7,
+        effects: [
+          { type: 'attack_up', value: 15, turns: 2, target: 'self' },
+          { type: 'speed_up', value: 20, turns: 2, target: 'self' }
+        ]
       },
       {
         id: 'rip_and_tear',
@@ -164,7 +171,7 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         priority: 9
       }
     ],
-    focusCost: 40,
+    cost: 40,
     duration: 0,
     owner: 'hunter',
     resourceType: 'focus'
@@ -203,7 +210,8 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'control',
         damageMultiplier: 0.8,
         cooldown: 3,
-        priority: 10
+        priority: 10,
+        effects: [{ type: 'stun', value: 0, turns: 1, target: 'enemy' }]
       },
       {
         id: 'intimidating_presence',
@@ -212,10 +220,11 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'debuff',
         damageMultiplier: 0,
         cooldown: 2,
-        priority: 6
+        priority: 6,
+        effects: [{ type: 'attack_down', value: 15, turns: 2, target: 'enemy' }]
       }
     ],
-    focusCost: 40,
+    cost: 40,
     duration: 0,
     owner: 'hunter',
     resourceType: 'focus'
@@ -254,7 +263,8 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'attack',
         damageMultiplier: 1.3,
         cooldown: 3,
-        priority: 9
+        priority: 9,
+        aoe: true
       },
       {
         id: 'terrifying_roar',
@@ -263,10 +273,12 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
         category: 'debuff',
         damageMultiplier: 0,
         cooldown: 4,
-        priority: 7
+        priority: 7,
+        aoe: true,
+        effects: [{ type: 'attack_down', value: 20, turns: 2, target: 'enemy' }]
       }
     ],
-    focusCost: 80,
+    cost: 80,
     duration: 8,
     owner: 'hunter',
     resourceType: 'focus'
@@ -277,6 +289,21 @@ export const HUNTER_PETS: Record<HunterPetType, HunterPet> = {
  * 默认可解锁的猎人宠物列表（按解锁顺序）
  */
 export const DEFAULT_UNLOCKED_HUNTER_PETS: HunterPetType[] = ['wolf', 'bear'];
+
+/**
+ * 可驯服敌人映射（P17-016：猎人驯服获取宠物）
+ *
+ * 战胜映射中的敌人后，猎人按 `PET_SUMMON_CONFIG.tameChance` 概率驯服对应宠物
+ * （已解锁的宠物不重复判定）。映射不到的敌人不可驯服。
+ * 扩展方式：在 config_mobs.ts 中新增野兽敌人后，于此登记 敌人ID → 宠物ID。
+ */
+export const TAMEABLE_ENEMY_PETS: Record<string, HunterPetType> = {
+  mob_gray_wolf: 'wolf',
+  mob_brown_bear: 'bear',
+  mob_dire_bear: 'bear',
+  mob_boar: 'boar',
+  mob_raptor: 'cat',
+};
 
 /**
  * 根据猎人宠物 ID 获取定义
@@ -301,5 +328,5 @@ export function getAllHunterPets(): HunterPet[] {
  * @returns 可召唤的猎人宠物列表
  */
 export function getSummonableHunterPets(focus: number): HunterPet[] {
-  return Object.values(HUNTER_PETS).filter(pet => pet.focusCost <= focus);
+  return Object.values(HUNTER_PETS).filter(pet => pet.cost <= focus);
 }

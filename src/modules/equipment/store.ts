@@ -9,10 +9,6 @@ import { defineStore } from 'pinia';
 import { useEquipmentState, setInventoryCallbacks, clearInventoryCallbacks } from './composables/useEquipmentState';
 import { useSetBonus } from './composables/useSetBonus';
 import { useEquipmentOps } from './composables/useEquipmentOps';
-import { useCharacterStore } from '@/modules/character/store';
-import { equipmentDbService } from './db';
-import { createEmptySlotMap, computeEquipBonus } from './service';
-import type { EquipmentSlot } from './types';
 
 // 重新导出回调管理函数（供 GameBootstrap 调用）
 export { setInventoryCallbacks, clearInventoryCallbacks };
@@ -25,30 +21,14 @@ export const useEquipmentStore = defineStore('equipment', () => {
   async function initialize(characterId: string): Promise<void> {
     await state.initialize(characterId);
     // P9-006 修复：角色加载时对齐 diff 基线，不重复 applyBonus（bonusStats 已从 DB 恢复）
-    setBonus.syncAppliedBonuses();
+    // P19-016 修复：有落库快照时改走快照 diff，后台改套装档位数值后读档可双向自愈；
+    // 无快照的旧存档在 restoreAppliedBonuses 内回退为上面这条「只对齐基线」的旧口径
+    await setBonus.restoreAppliedBonuses();
   }
 
-  async function reset(): Promise<void> {
-    const charId = state.currentCharacterId.value;
-    if (charId) {
-      for (const slot of Object.keys(state.equipment.value) as EquipmentSlot[]) {
-        const eq = state.equipment.value[slot];
-        if (!eq) continue;
-        const bonus = computeEquipBonus(eq.item);
-        if (Object.keys(bonus).length > 0) {
-          await useCharacterStore().removeBonus(bonus);
-        }
-      }
-    }
-    state.equipment.value = createEmptySlotMap(null);
-
-    if (charId) {
-      await setBonus.reapplySetBonuses();
-      const emptyIdMap = createEmptySlotMap<string | null>(null);
-      await equipmentDbService.saveEquipment(charId, emptyIdMap);
-    }
-    state.equipmentTemplates.value = new Map();
-  }
+  // P15-214 修复：删除 Store 层零调用方的 reset（useEquipmentState 内的第二套实现已一并删除）。
+  // 两套 reset 在"套装加成移除方式"和"是否清空模板缓存"上分叉，任一侧修补都会让另一侧静默带病；
+  // 登出 / 角色切换的状态清理由 clearState（GameBootstrap.dispose）承担，装备本身仍归属各角色存档。
 
   return {
     // 状态
@@ -68,7 +48,7 @@ export const useEquipmentStore = defineStore('equipment', () => {
 
     // 生命周期
     initialize,
-    reset,
+    clearState: state.clearState,
 
     // 装备操作
     equipItem: ops.equipItem,
@@ -77,12 +57,11 @@ export const useEquipmentStore = defineStore('equipment', () => {
     // 查询
     getEquipment: state.getEquipment,
     getEquippedItem: state.getEquippedItem,
-    canEquip: ops.canEquip,
+    // P20-032①：`canEquip` 死 API 已删除（组件层零引用，穿戴门禁由 equipItem 内部逐条校验）
     isSlotLocked: ops.isSlotLocked,
     getEquipmentTemplate: state.getEquipmentTemplate,
 
-    // 模板管理
+    // 模板管理（P15-211：removeEquipmentTemplate 为零调用方死代码，已随 state 层一并删除）
     addEquipmentTemplate: state.addEquipmentTemplate,
-    removeEquipmentTemplate: state.removeEquipmentTemplate,
   };
 });

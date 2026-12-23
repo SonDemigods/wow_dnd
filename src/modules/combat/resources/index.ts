@@ -4,6 +4,9 @@
  * @module combat/resources
  */
 export type { ResourceType, ResourceSource, ResourceSystem, ResourceSystemFactoryMap } from './types';
+// 资源中文名单源表（P21-041）：战斗资源条、技能消耗文案、3D 头顶资源条共用同一份，
+// 不再各处各维护一份 Record（历史上两份表已分叉过一次）
+export { RESOURCE_TYPE_NAMES, getResourceTypeName } from './types';
 export { BaseResourceSystem } from './BaseResourceSystem';
 export { RageSystem } from './RageSystem';
 export { EnergySystem } from './EnergySystem';
@@ -18,3 +21,4 @@ export { FurySystem } from './FurySystem';
 export { SoulSystem } from './SoulSystem';
 export { EssenceSystem } from './EssenceSystem';
 export { ResourceSystemFactory } from './ResourceSystemFactory';
+export { hasEnoughSkillResource, consumeSkillResourceBySystems, getEffectiveSkillCost } from './skillResource';

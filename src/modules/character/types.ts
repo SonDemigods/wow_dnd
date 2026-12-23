@@ -212,6 +212,9 @@ export interface RaceData {
  * @property {string} description - 职业描述文本
  * @property {string} color - 职业主色调（CSS 颜色值，用于 UI 主题）
  * @property {Partial<Stats>} [bonus] - 职业属性调整值（可选，叠加到初始属性）
+ * @property {'physical'|'magical'} [attackType] - 普攻伤害类型（P17-025 明示）
+ *   与敌人 `attackType`（P3-95）同口径：'magical' 走魔法攻击 vs 魔法防御，
+ *   未配置默认 'physical'。法系职业普攻不再恒走物理，弱于设计预期的问题随之消除。
  *
  * @see computeInitialStats bonus 作为职业加成参数参与初始属性计算
  * @see ClassStorage 对应的 IndexedDB 存储格式
@@ -226,6 +229,7 @@ export interface ClassData {
   description: string;
   color: string;
   bonus?: Partial<Stats>;
+  attackType?: 'physical' | 'magical';
 }
 
 // ============================================================================
@@ -388,8 +392,27 @@ export interface Character {
    * @see setMountChoice 修改单档选择
    */
   mountChoices: (string | null)[];
+  /** P17-014：已购买的坐骑档位索引列表（购买后才能选用该档方向；旧存档按已选档位视为已购买） */
+  mountPurchasedTiers: number[];
+  /**
+   * P15-962 修复：上一次实际固化（写入 bonusStats）的坐骑总加成快照。
+   *
+   * 背景：computeMountBonus 对失效方向 ID（配置版本变更/后台删除）静默跳过；
+   * 若重算/卸下时仍用该重算结果做扣除，失效 ID 已固化的加成永远扣不掉，
+   * 造成 UI 坐骑层显示 0 而属性永久虚高。扣除改以本固化快照为准，
+   * 遇失效 ID 也能按上次实际加成全额扣除并自愈。
+   *
+   * 旧存档无此字段（undefined）时，扣除回退为按当前选择重算（best-effort）。
+   *
+   * @see setMountChoice 应用坐骑加成时同步写入本字段（reset/resetMountChoices 时清空为 {}）
+   */
+  mountBonusApplied?: Partial<Stats>;
   /** 天赋分配状态：key 为天赋 ID，value 为当前等级 */
   talentAllocations?: Record<string, number>;
+  /** 天赋构筑预设列表（T3-2b） */
+  talentPresets?: Record<string, number>[];
+  /** 宠物数据（P2-2：随角色存档持久化，宠物系统为猎人/术士专属） */
+  petData?: CharacterPetData;
   /** 角色创建时间戳（毫秒），持久化用，不在 UI 中展示 */
   createdTime?: number;
 }
@@ -641,6 +664,7 @@ export interface RaceStorage {
  * @property {string} description - 职业描述
  * @property {string} color - 职业主色调
  * @property {Partial<Record<string,number>>} [bonus] - 属性加成
+ * @property {string} [attackType] - 普攻伤害类型（'physical'|'magical'，P17-025）
  *
  * @see ClassData 运行时职业数据类型（通过 as 断言转换）
  */
@@ -654,6 +678,26 @@ export interface ClassStorage {
   description: string;
   color: string;
   bonus?: Partial<Record<string, number>>;
+  attackType?: string;
+}
+
+/**
+ * 角色宠物数据（P2-2：宠物系统为猎人/术士专属，随角色存档持久化）
+ *
+ * 解除宠物解锁对天赋重建的单依赖：解锁列表与养成进度直接随存档读写，
+ * 天赋 unlock_pet 仅作为解锁来源之一在战斗开始时补充同步。
+ *
+ * 结构与 combat/pets 的 PetGrowthMap 结构性兼容（TS 结构化类型，无跨模块依赖）。
+ *
+ * @property {string[]} unlockedPets - 已解锁宠物类型列表
+ * @property {Record<string, { exp: number; bonusLevel: number; affinity: number }>} growth -
+ *   养成数据（经验/额外等级/亲密度），key 为宠物类型
+ * @property {string | null} [lastPetType] - 最近召唤（参战）的宠物
+ */
+export interface CharacterPetData {
+  unlockedPets: string[];
+  growth: Record<string, { exp: number; bonusLevel: number; affinity: number }>;
+  lastPetType?: string | null;
 }
 
 /**
@@ -677,7 +721,7 @@ export interface ClassStorage {
  * @property {string} classId - 职业 ID
  * @property {number} level - 等级
  * @property {number} exp - 当前经验值
- * @property {number} expToNextLevel - 升级所需经验值
+ * @property {number|null} expToNextLevel - 升级所需经验值（满级以 null 表达，P15-115）
  * @property {number} gold - 金币数量
  * @property {Stats} baseStats - 基础核心属性（10 + 种族 + 职业；不含等级加成）
  * @property {Stats} [potionStats] - 药剂层累加属性（可选，旧存档缺失时由 fromStorageFormat 迁移为全 0）
@@ -689,6 +733,7 @@ export interface ClassStorage {
  * @property {number} maxMp - 最大法力值（对应 Character.maxMana）
  * @property {Partial<Stats>} bonusStats - 装备/buff 提供的属性加成
  * @property {(string|null)[]} [mountChoices] - 坐骑配置（可选，旧存档缺失时迁移为全 null）
+ * @property {Partial<Stats>} [mountBonusApplied] - 上次实际固化的坐骑加成快照（P15-962，可选，旧存档缺失时扣除回退重算）
  * @property {number} createdTime - 角色创建时间戳（毫秒）
  * @property {number} lastPlayedTime - 最后游玩时间戳（毫秒）
  * @property {number} updatedAt - 数据最后更新时间戳（毫秒）
@@ -696,6 +741,7 @@ export interface ClassStorage {
  * @see toStorageFormat Character → CharacterDataStorage 转换
  * @see fromStorageFormat CharacterDataStorage → Character 转换
  */
+
 export interface CharacterDataStorage {
   characterId: string;
   name: string;
@@ -704,7 +750,13 @@ export interface CharacterDataStorage {
   classId: string;
   level: number;
   exp: number;
-  expToNextLevel: number;
+  /**
+   * 升级所需经验值。
+   *
+   * P15-115 修复：运行时满级值为 Infinity，JSON 序列化（备份导出）会失真为 null。
+   * 落盘统一以 null 表达"已满级"，读取侧由 fromStorageFormat 按等级还原。
+   */
+  expToNextLevel: number | null;
   gold: number;
   baseStats: Stats;
   /** 药剂层累加属性（可选，旧存档缺失时迁移为全 0） */
@@ -720,8 +772,16 @@ export interface CharacterDataStorage {
   bonusStats: Partial<Stats>;
   /** 坐骑配置（可选，旧存档缺失时迁移为 [null,null,null,null,null]） */
   mountChoices?: (string | null)[];
+  /** P17-014：已购买的坐骑档位索引列表（可选，旧存档缺失时按已选档位迁移） */
+  mountPurchasedTiers?: number[];
+  /** 上次实际固化的坐骑加成快照（P15-962，可选；旧存档缺失时扣除回退为按当前选择重算） */
+  mountBonusApplied?: Partial<Stats>;
   /** 天赋分配状态（可选，旧存档缺失时迁移为空对象） */
   talentAllocations?: Record<string, number>;
+  /** 天赋构筑预设列表（T3-2b，可选，旧存档缺失时迁移为空列表） */
+  talentPresets?: Record<string, number>[];
+  /** 宠物数据（P2-2，可选，旧存档缺失时迁移为空养成/无解锁） */
+  petData?: CharacterPetData;
   createdTime: number;
   lastPlayedTime: number;
   updatedAt: number;

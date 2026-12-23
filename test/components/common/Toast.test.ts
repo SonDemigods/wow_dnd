@@ -80,18 +80,20 @@ describe('Toast 提示组件', () => {
   });
 
   describe('icon 图标', () => {
-    it('传入 icon 时渲染在 .toast-icon', () => {
+    it('传入 icon 时通过 BaseIcon 渲染（P14-911 修复）', () => {
       const wrapper = mount(Toast, {
-        props: { visible: true, message: 'msg', icon: '⚠' },
+        props: { visible: true, message: 'msg', icon: 'game-icons:padlock' },
       });
-      expect(wrapper.find('.toast-icon').text()).toBe('⚠');
+      // P14-911: icon 通过 BaseIcon 渲染而非字面文本
+      expect(wrapper.find('.toast-icon').exists()).toBe(true);
     });
 
-    it('未传 icon 时 .toast-icon 渲染为空字符串', () => {
+    it('未传 icon 时不渲染 .toast-icon', () => {
       const wrapper = mount(Toast, {
         props: { visible: true, message: 'msg' },
       });
-      expect(wrapper.find('.toast-icon').text()).toBe('');
+      // P14-911: v-if="icon" 未传 icon 时 BaseIcon 不渲染
+      expect(wrapper.find('.toast-icon').exists()).toBe(false);
     });
   });
 });

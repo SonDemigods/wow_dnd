@@ -25,6 +25,8 @@ export interface UseConfigCrudReturn {
   showDeleteConfirm: ReturnType<typeof ref<boolean>>;
   /** 引用完整性警告文本（删除确认弹窗中展示） */
   referenceWarning: ReturnType<typeof ref<string>>;
+  /** P18-027：保存是否在途（供表单按钮禁用与 Ctrl+S 守卫，杜绝双击并发写入） */
+  saving: ReturnType<typeof ref<boolean>>;
   /** 打开创建表单 */
   handleCreate: () => void;
   /** 打开编辑表单 */
@@ -49,6 +51,12 @@ export function useConfigCrud(deps: UseConfigCrudDeps): UseConfigCrudReturn {
   const pendingDeleteRecord = ref<AdminRecord | null>(null);
   /** 引用完整性警告文本 */
   const referenceWarning = ref('');
+  /**
+   * P18-027：保存是否在途。双击保存或连按 Ctrl+S 会并发进入两次 saveRecord，
+   * 新建模式下第二次命中主键冲突被 catch 成「保存失败」，而第一次其实已成功 ——
+   * 玩家看到凭空一条失败提示，无法判断是否存进去。故在 in-flight 期间直接拒绝二次提交。
+   */
+  const saving = ref(false);
 
   /** 打开创建表单 */
   function handleCreate(): void {
@@ -93,7 +101,9 @@ export function useConfigCrud(deps: UseConfigCrudDeps): UseConfigCrudReturn {
       return;
     }
     try {
-      const success = await store.deleteRecord(deps.currentDbTable.value, String(id));
+      // P15-934：引用门禁已收口 store/service；UI 侧 handleDelete 已先行展示
+      // 引用告警并由用户点击确认，故以 force=true 保持"告警 + 确认放行"的既有交互
+      const success = await store.deleteRecord(deps.currentDbTable.value, String(id), { force: true });
       if (!success) {
         useToast().show({ message: '删除失败，请查看控制台', type: 'danger', duration: 3000 });
       }
@@ -109,6 +119,10 @@ export function useConfigCrud(deps: UseConfigCrudDeps): UseConfigCrudReturn {
 
   /** 提交表单 */
   async function handleFormSubmit(data: AdminRecord): Promise<void> {
+    // P18-027：in-flight 守卫 —— 二次提交直接丢弃（首次提交仍在写，不做排队以免
+    // 把两次不同的表单数据都写进同一主键）
+    if (saving.value) return;
+    saving.value = true;
     try {
       const success = await store.saveRecord(deps.currentDbTable.value, data);
       if (!success) {
@@ -117,12 +131,15 @@ export function useConfigCrud(deps: UseConfigCrudDeps): UseConfigCrudReturn {
     } catch (e) {
       console.error('[useConfigCrud] 保存记录失败:', e);
       useToast().show({ message: '保存失败，请查看控制台', type: 'danger', duration: 3000 });
+    } finally {
+      saving.value = false;
     }
   }
 
   return {
     showDeleteConfirm,
     referenceWarning,
+    saving,
     handleCreate,
     handleEdit,
     handleDelete,

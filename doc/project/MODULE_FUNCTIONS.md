@@ -60,10 +60,11 @@
 | 项 | 内容 |
 |----|------|
 | 定位 | 配置管理和数据管理后台 |
-| 核心职责 | 配置项 CRUD（含分页/排序/搜索）、数据表直管（CONFIG_TABLES 15 张）、批量导入/导出（JSON/CSV）、单表重置默认值、引用完整性检查（referenceGraph）、AdminQueryService 收口控制台跨模块查询 |
+| 核心职责 | 配置项 CRUD（含分页/排序/搜索）、数据表直管（CONFIG_TABLES 14 张）、批量导入/导出（JSON/CSV）、单表重置默认值、引用完整性检查（referenceGraph）、AdminQueryService 收口控制台跨模块查询 |
 | 模块文件 | types.ts / db.ts（getPaged/bulkPut/增强 search）/ service.ts（WRITABLE_TABLES 白名单/getPagedData/resetToDefaults）/ store.ts（分页/排序/导入/重置/ConfigCache 失效）/ queryService.ts / referenceGraph.ts / defaultData.ts |
 | UI 组件 | AdminLayout / DashboardPanel / AdminTable（分页/排序/列显隐/批量选择/行详情/行克隆）/ AdminForm（7 个 fields/ 子组件 + useFormValidation 校验）/ ConfigManager / ImportDialog + composables/（useConfigTableMeta / useConfigCrud / useFormValidation）+ config-meta/（columns / formFields / dictionaries） |
-| 依赖模块 | data、config |
+| 运行时刷新通道 | 四个写库入口统一走 `invalidateConfigCache(dbTable)`，按表名分三类通道：配置三表 `configCache.refresh(category)`（失效 + 回填合一，P19-004）、物品两表失效统一模板缓存 + 背包 `loadItemTemplates()`（P15-304）、基础三表广播 `GAME_DATA_UPDATED` 供 baseStore 重载（P19-005）；回填/广播失败只上报不抛出 |
+| 依赖模块 | data、config、item-template、inventory、bus |
 
 ### 1.5 音频模块（`modules/audio/`）
 
@@ -139,7 +140,7 @@
 | 项 | 内容 |
 |----|------|
 | 定位 | 玩家角色数据核心，管理属性、状态、成长 |
-| 核心职责 | 多角色管理（创建/选择/删除/登出）、六大核心属性（str/dex/con/int/wis/cha）、次级属性计算（11 项衍生）、等级成长（MAX_LEVEL=20）、HP/MP 管理、金币管理、装备加成（applyBonus/removeBonus）、死亡复活（损失本级经验，恢复 50% HP/MP） |
+| 核心职责 | 多角色管理（创建/选择/删除/登出）、六大核心属性（str/dex/con/int/wis/cha）、次级属性计算（11 项衍生）、等级成长（MAX_LEVEL=20）、HP/MP 管理、金币管理、装备加成（applyBonus/removeBonus）、死亡复活（损失本级经验，恢复 50% HP/MP）、基础数据快照刷新（应用级订阅 `GAME_DATA_UPDATED`，`refreshBaseSnapshots()` 重派生 factions/races/classes 快照与 raceBonus/classBonus，P19-019） |
 | 关键接口 | `createCharacter`、`selectCharacter`、`deleteCharacter`、`gainExp`、`takeDamage`、`receiveHeal`、`changeMp`、`applyBonus`、`removeBonus`、`gainGold`、`spendGold`、`handleDeath`、`resurrect` |
 | 存储表 | `char_data`（characterId）；当前角色 ID 经 `gameStore.currentCharacterId` 收敛管理（P3-116），不再由本模块直接读写 `runtime_gameState` |
 | 属性计算优先级 | 基础(10) < 种族调整 < 职业调整 < 装备加成 |
@@ -155,7 +156,7 @@
 | 角色删除流程 | 说明 |
 |----------|------|
 | 本模块数据 | `characterDbService.deleteCharacterData` 删除 char_data |
-| 跨模块数据 | `characterLifecycleService.cascadeDeleteCharacter(id)` 并行删除 6 个模块数据（Promise.all：skill/inventory/equipment/exploration/log/quest） |
+| 跨模块数据 | `characterLifecycleService.cascadeDeleteCharacter(id)` 并行删除 9 个模块数据（Promise.allSettled：skill/inventory/equipment/exploration/log/quest/map/combat/shop，P19-023 补 shop） |
 
 #### 2.1.1 天赋树子模块（`modules/character/talents/`）
 
@@ -191,9 +192,9 @@
 | 项 | 内容 |
 |----|------|
 | 定位 | 装备穿戴与属性加成计算 |
-| 核心职责 | 6 槽位管理（weapon1/weapon2/armor1-4）、装备穿戴/卸下、类型校验、等级要求、属性加成同步（直接调 characterStore.applyBonus/removeBonus）、稀有度颜色显示 |
+| 核心职责 | 6 槽位管理（weapon1/weapon2/armor1-4）、装备穿戴/卸下、类型校验、等级要求、属性加成同步（直接调 characterStore.applyBonus/removeBonus）、套装奖励键级 diff 同步（读档按落库快照 `appliedSetBonuses` 做 diff 自愈，P19-016）、稀有度颜色显示 |
 | 关键接口 | `equipItem(slot, item)`、`unequipItem(slot)`、`getEquipment`、`getTotalStats`、`canEquip` |
-| 存储表 | `char_equipment`（characterId）、`config_equipmentItems`（装备模板） |
+| 存储表 | `char_equipment`（characterId；字段 `characterId`/`equipment`/`updatedAt`/可选 `appliedSetBonuses` 套装加成快照，P19-016）、`config_equipmentItems`（装备模板） |
 | 回调注入 | 导出 `setInventoryCallbacks` / `clearInventoryCallbacks`：装备卸下时放回背包通过注入的 `addItem` 回调完成，不再直接 import `inventory/store`（A1/G1 修复）。由 `gameBootstrap.initialize` 在 inventory 初始化后注入，`dispose` 时清除 |
 | 依赖模块 | character（applyBonus/removeBonus）、inventory（通过 `setInventoryCallbacks` 回调注入，非静态依赖） |
 | 被依赖方 | 无（消费方为 UI） |
@@ -252,7 +253,7 @@
 | 架构特色 | 14 个 composables 拆分（useCombatState/useCombatLog/useBossMechanics/useEnemyAction/useInitiative/usePlayerAction/usePassiveSkills/usePlayerSkill/usePlayerItem/useLootHandler/useCombatSpeed/useCombatAutoClose/useBossIntroOverlay/useCombatAnimations）、`combatContext.ts`（ICombatContext 上下文工厂，S2 修复）、effects 子系统（pipeline+container+handler）、ai 子系统（strategies+targetSelection）、resources 子系统（职业资源）、forms 子系统（德鲁伊变形）、pets 子系统（术士召唤） |
 | ICombatContext | `createCombatContext()` 是 combat 模块内唯一引用 6 个外部 Store（character/skill/enemy/quest/log/inventory）的位置。拆分为 `ICombatQuery`（只读）与 `ICombatCommand`（写入），composable 可按需声明读/写意图（S2 修复） |
 | IBossContext | combat/store.ts 实现 `IBossContext` 接口（`getPlayerName`/`createMinion`/`rebuildInitiativeOrder`）并注入到 `useBossMechanics`，boss 不再直接 import combat Store（S3 修复） |
-| 关键接口 | `startCombat(enemies)`、`playerAction(action)`、`enemyTurn()`、`endCombat(result)`、`skipTurn()`、`toggleCombatSpeed()`、`canCastSkill`、`consumeSkillResource` |
+| 关键接口 | `startCombat(enemies)`、`playerAction(action)`、`enemyTurn()`、`endCombat(result)`、`skipTurn()`、`toggleCombatSpeed()`、`canCastSkill(skill, costReduction?)`（专属资源扣除只在施放链单点发生，Store 不设扣除入口） |
 | 存储表 | `runtime_combatLogs`（combatId） |
 | AI 策略 | aggressive（50% 技能）、defensive（HP<40% 治疗，20% 技能）、balanced（HP<50% 60% 治疗，30% 技能）、boss_phase（HP<20% 狂暴必定技能；半血以下激进模式 60% 技能） |
 | 伤害公式 | `floor(attack × 0.4) + random(0-9)`，防御减免 `min(baseDamage × 0.3, defense)`，暴击 1.5x，逃跑 `0.5 + dex × 0.01`；AOE 每目标伤害 = 面板伤害 × 玩家 0.7 / 敌方 0.8（P3-147，常量抽离至 `@/config/combat`） |
@@ -473,6 +474,8 @@ AI 目标选择系统，替代简单的"攻击玩家"逻辑。
 
 > 新增可释放 Store 时将其加入 `gameBootstrap.dispose()` 的 disposables 列表，TypeScript 在编译期校验 dispose 方法签名（ARCH-8 修复）。
 
+> `useBaseStore` 不在该列表（P19-006）：它的 `GAME_DATA_UPDATED` 监听器由应用级 `App.vue` 的 `initialize()` 注册，与阵营/种族/职业这类应用级基础数据同寿命，若被每趟游戏的 `gameBootstrap.dispose()` 注销，退出到主菜单后会对所有外部数据变更永久失聪。`baseStore.dispose()` 保留为应用卸载 / 测试收尾的显式释放入口，不由 GameBootstrap 调用。
+
 ---
 
 ## 六、模块功能边界与职责确认
@@ -518,6 +521,7 @@ AI 目标选择系统，替代简单的"攻击玩家"逻辑。
 | v3.0 | 2026-08-03 | System | 模块数量从 19 个更新为 21 个（新增 game 全局游戏状态模块，P3-116）；服务层 6 个减为 5 个（删除 ItemTemplateCache，ARCH-1）；音频 db.ts 删除、设置收敛 GameStore、audioService 懒加载（P3-141）；战斗资源系统扩至 13 种资源类型（P3-148）、效果管线 8 handler 文件（P3-146）、AOE 常量 0.7/0.8（P3-147）；控制台拆分为 console/commands/ 7 个命令文件；GameBootstrap 4 层并行初始化（P3-128）；数据库表修正为 config_ 15 / char_ 6 / runtime_ 6；EventBus 事件修正为 46 个 |
 | v4.0 | 2026-08-03 | System | 音频模块补充 QA-6 拆分架构（service.ts 生命周期协调 + effectChains.ts 节点工厂/效果链 + synth/sfxSynth.ts 52 种音效 + synth/bgmSynth.ts 6 种 BGM 场景，SfxType 52 种、SfxRoute 6 条）；动画函数数量修正为 15 个（animateHealGlow/animateManaGlow 为 const 导出，原 14 个为笔误）；数据模块关键文件修正（QA-11 拆分 initializer/backup/importer，service.ts 为 re-export 入口）；探索模块移除过时的「步数限制（初始 20 步）」描述；game/console/item-template/admin 模块、services 5 个服务、数据库表 15/6/6、EventBus 事件 46 个经源码核实与 v3.0 一致 |
 | v5.0 | 2026-08-13 | System | admin 模块全面升级：AdminQueryService 从 src/services/ 迁入 modules/admin/queryService.ts（services 目录减至 4 个文件）；admin 模块新增 queryService.ts / referenceGraph.ts / defaultData.ts 三文件；CONFIG_TABLES 从 11 张扩展到 15 张（补入 DATA-4 职业扩展 4 张）；UI 组件新增 DashboardPanel / ImportDialog + fields/ 7 个字段子组件 + config-meta/ 3 个元信息文件 + composables/ 新增 useFormValidation；AdminTable 增加分页/排序/列显隐/批量选择/行详情/行克隆；AdminForm 增加表单校验与键盘快捷键；ConfigManager 增加导出/导入/重置/批量删除 |
+| v5.1 | 2026-11-06 | System | P18-013：`classEquipment`（config_class_equipment）退出 admin 可编辑清单，CONFIG_TABLES 15→14 张（Dexie schema 与 initializer 下种保留为备份镜像，写操作被 WRITABLE_TABLES 拒绝）；注意 config_ 表总数仍为 15 张 |
 
 ---
 

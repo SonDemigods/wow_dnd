@@ -11,12 +11,21 @@
  * - ❌ 数据持久化（由 DB 层负责）
  */
 
-import type { Item } from '@/modules/inventory/types';
+import type { Item } from '@/modules/inventory';
 import type { ShopConfig, ShopItem, ShopType } from './types';
-import type { Character } from '@/modules/character/types';
-import { RARITY_PRICE_MULTIPLIER, RARITY_SELL_DISCOUNT } from '@/config/inventory';
+import type { Character } from '@/modules/character';
+import {
+  RARITY_PRICE_MULTIPLIER,
+  RARITY_SELL_DISCOUNT,
+  SHOP_ITEM_COUNT_MIN,
+  SHOP_ITEM_COUNT_MAX,
+  SHOP_ITEM_QUANTITY_MIN,
+  SHOP_ITEM_QUANTITY_MAX,
+  SHOP_RARITY_PURCHASE_LIMIT,
+  SHOP_LEVEL_OVERBUY_SLACK
+} from '@/config/inventory';
 import { defaultRng, type Rng } from '@/utils/rng';
-import { isWeaponSubtype } from '../equipment/slotRegistry';
+import { isWeaponSubtype } from '@/modules/equipment';
 
 /**
  * 商店分类（P3.3：替代旧 SHOP_TYPE_ITEM_TYPE_MAP）
@@ -72,6 +81,23 @@ export const SHOP_CATEGORIES: Record<ShopType, ShopCategory[]> = {
     { id: 'armor', name: '护甲', match: i => i.kind === 'equipment' && !isWeaponSubtype(i.subtype) },
   ],
 };
+
+/**
+ * 判断商店是否收购某类物品（P15-511）
+ *
+ * 复用 {@link SHOP_CATEGORIES} 的 `match` 谓词，作为收购范围的单一事实来源：
+ * 商店只收购其类型分类列表覆盖的物品，UI 筛选与 store 校验共用同一份规则，
+ * 避免仅前端过滤导致直接调用 store 时越类出售。
+ *
+ * @param shopConfig   - 商店配置（提供 `type`）
+ * @param itemTemplate - 待出售的物品模板
+ * @returns 商店是否收购该物品
+ */
+export function shopBuysCategory(shopConfig: ShopConfig, itemTemplate: Item): boolean {
+  const categories = SHOP_CATEGORIES[shopConfig.type];
+  if (!categories) return false;
+  return categories.some(cat => cat.match(itemTemplate));
+}
 
 /**
  * 计算物品在商店中的标准价格
@@ -153,34 +179,66 @@ function getSellDiscount(rarity: string): number {
 }
 
 /**
+ * 按角色可穿戴等级过滤商店物品池（P18-019）
+ *
+ * - 装备：仅保留 `levelRequirement ≤ 角色等级 + SHOP_LEVEL_OVERBUY_SLACK`，
+ *   保留适度超前购买空间（升几级即可用上），但不摆出永久用不上的高级货
+ * - 非装备（消耗品 / 材料 / 任务物 / 杂项）：不过滤，补给与收集物与等级无关
+ * - 过滤后货架会空时回退到未过滤池：宁可摆出高级装备，也不能让商店整店空转
+ *
+ * @param items - 已按商店分类匹配的物品池
+ * @param characterLevel - 角色等级，未传（无角色语境）时不做过滤
+ * @returns 过滤后的物品池
+ */
+function filterByWearableLevel(items: Item[], characterLevel?: number): Item[] {
+  if (characterLevel === undefined) return items;
+  const ceiling = characterLevel + SHOP_LEVEL_OVERBUY_SLACK;
+  const kept = items.filter(item => item.kind !== 'equipment' || (item.levelRequirement ?? 0) <= ceiling);
+  return kept.length > 0 ? kept : items;
+}
+
+/**
  * 为指定商店生成商品列表
  *
  * 算法流程：
  * 1. 通过 {@link SHOP_CATEGORIES} 获取该商店的分类列表（含 match 谓词）
  * 2. 从物品池中筛选匹配任一分类的模板
- * 3. 随机抽取 6~12 件物品（不足时全取）
+ * 3. 随机抽取 SHOP_ITEM_COUNT_MIN~SHOP_ITEM_COUNT_MAX 件物品（不足时全取）
  * 4. 每件物品调用 {@link calculatePrice} 计算购买价
- * 5. 随机生成 1~5 的库存数量
+ * 5. 随机生成 SHOP_ITEM_QUANTITY_MIN~SHOP_ITEM_QUANTITY_MAX 的库存数量
  * 6. BIZ-21：稀有及以上商品携带 `maxPurchaseCount` 限制购买次数，`purchasedCount` 初始化为 0
+ *
+ * P14-604 修复：商品数量、库存数量的上下限均为 `config/inventory.ts` 配置常量，
+ * service 层无硬编码，平衡性调整只需修改 config。
  *
  * P3.3：旧版用 `SHOP_TYPE_ITEM_TYPE_MAP[type].includes(item.type)` 按扁平 ItemType 筛选，
  * 新版用 `SHOP_CATEGORIES[type].some(cat => cat.match(item))` 按判别联合 kind+subtype 筛选。
  *
- * @param shopConfig - 商店配置
- * @param allItems   - 所有物品模板列表
- * @param rng        - 随机数生成器，默认 `defaultRng`。传入确定性 RNG 可复现商品列表
+ * @param shopConfig    - 商店配置
+ * @param allItems      - 所有物品模板列表
+ * @param rng           - 随机数生成器，默认 `defaultRng`。传入确定性 RNG 可复现商品列表
+ * @param characterLevel - 角色等级（P18-019：装备商品按可穿戴等级过滤），缺省不做等级过滤
  * @returns 生成的商品列表，物品池为空时返回空数组
  */
-export function generateShopItems(shopConfig: ShopConfig, allItems: Item[], rng: Rng = defaultRng): ShopItem[] {
+export function generateShopItems(
+  shopConfig: ShopConfig,
+  allItems: Item[],
+  rng: Rng = defaultRng,
+  characterLevel?: number
+): ShopItem[] {
   const categories = SHOP_CATEGORIES[shopConfig.type];
 
   // 筛选出该商店可售分类的物品模板（匹配任一分类即入选）
-  const availableItems = allItems.filter(item =>
+  const matched = allItems.filter(item =>
     categories.some(cat => cat.match(item))
   );
+  // P18-019 修复：装备商品按角色可穿戴等级过滤，与 P17-011 掉落侧同口径。
+  // 原实现只看分类不看等级，铁匠铺会把 20 级史诗装备摆给 1 级角色且可购买，
+  // 玩家花光金币买回永久用不上的装备（金币陷阱），商店侧零提示零门禁。
+  const availableItems = filterByWearableLevel(matched, characterLevel);
 
-  // 随机选择 6-12 件商品
-  const count = Math.min(rng.int(6, 12), availableItems.length);
+  // 随机选择商品（数量区间取自配置常量 SHOP_ITEM_COUNT_MIN/MAX，物品池不足时按池大小取）
+  const count = Math.min(rng.int(SHOP_ITEM_COUNT_MIN, SHOP_ITEM_COUNT_MAX), availableItems.length);
   // BIZ-8：使用 Fisher-Yates 洗牌算法，避免 sort(random) 分布不均匀（阶段十二：复用 rng.shuffle）
   const shuffled = rng.shuffle(availableItems);
   const selected = shuffled.slice(0, count);
@@ -190,7 +248,10 @@ export function generateShopItems(shopConfig: ShopConfig, allItems: Item[], rng:
     const shopItem: ShopItem = {
       itemId: item.id,
       price: calculatePrice(item, true),
-      quantity: Math.max(1, rng.int(1, 5)),
+      quantity: Math.max(
+        SHOP_ITEM_QUANTITY_MIN,
+        rng.int(SHOP_ITEM_QUANTITY_MIN, SHOP_ITEM_QUANTITY_MAX)
+      ),
     };
     // BIZ-21：为稀有及以上商品设置购买次数上限，防止玩家囤积稀有物品
     const maxPurchaseCount = getMaxPurchaseCount(item.rarity);
@@ -211,14 +272,13 @@ export function generateShopItems(shopConfig: ShopConfig, allItems: Item[], rng:
  * - legendary（传说）: 1 次
  * - 其他             : 不限制（返回 undefined）
  *
+ * P14-604 修复：上限表提取至 config/inventory.ts 的 SHOP_RARITY_PURCHASE_LIMIT，
+ * 平衡性调整只需修改 config，service 层无硬编码。
+ *
  * @param rarity - 物品稀有度
  * @returns 购买次数上限，未定义表示不限制
  */
 function getMaxPurchaseCount(rarity: string): number | undefined {
-  const limits: Record<string, number> = {
-    rare: 5,
-    epic: 3,
-    legendary: 1,
-  };
+  const limits = SHOP_RARITY_PURCHASE_LIMIT as Partial<Record<string, number>>;
   return limits[rarity];
 }

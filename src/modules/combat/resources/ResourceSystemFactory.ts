@@ -11,7 +11,7 @@ import { EnergySystem } from './EnergySystem';
 import { ComboPointSystem } from './ComboPointSystem';
 import { SoulShardSystem } from './SoulShardSystem';
 import { ChiSystem } from './ChiSystem';
-import { FocusSystem } from './FocusSystem';
+import { FocusSystem, FOCUS_INITIAL_VALUE } from './FocusSystem';
 import { HolyPowerSystem } from './HolyPowerSystem';
 import { RunicPowerSystem } from './RunicPowerSystem';
 import { RuneSystem } from './RuneSystem';
@@ -74,8 +74,8 @@ export class ResourceSystemFactory {
         return [new EnergySystem(100), new ChiSystem(0)];
 
       case 'hunter':
-        // 猎人：集中值
-        return [new FocusSystem(100)];
+        // 猎人：集中值（P21-050：起手 70 而非满值，给「集中值掌控」被动留出 30 点缺口）
+        return [new FocusSystem(FOCUS_INITIAL_VALUE)];
 
       case 'paladin':
         // 圣骑士：神圣（辅助资源）+ MP（主资源，生成器技能积攒 holy_power）
@@ -121,10 +121,13 @@ export class ResourceSystemFactory {
    * 用于非战斗 UI（主界面、角色面板）显示职业专属资源条。
    * 返回的实例携带初始值（战士怒气 0、潜行者能量 100、猎人集中值 100 等），仅供展示。
    *
+   * P14-020 修复：不复用 _cache 中的战斗实例（战后值残留），每次创建新实例用于 UI 展示。
+   *
    * @param classId - 职业 ID
    * @returns 替代型资源系统数组（空数组表示该职业使用 MP）
    */
   static getManaReplacingSystems(classId: string): ResourceSystem[] {
-    return this.create(classId).filter(sys => this.MANA_REPLACING_TYPES.has(sys.type));
+    // P14-020: 不使用缓存，避免战后脏值影响 UI 显示
+    return this._doCreate(classId).filter(sys => this.MANA_REPLACING_TYPES.has(sys.type));
   }
 }

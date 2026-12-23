@@ -5,6 +5,8 @@
  * 1. currentTable / currentDbTable：按 store.selectedConfigTable 正确映射到 Dexie 表名
  * 2. currentColumns：各配置表分发对应列定义；字典字段注入翻译 format
  * 3. currentFormFields：各配置表分发对应字段定义；参考数据填充时注入下拉选项
+ * 4. 字典翻译口径（P15-1050）：quests.type 的 explore、setDefinitions.category 翻译，
+ *    以及自由文本字典未命中时的原值回退
  *
  * 使用 createTestPinia（真实 store，action 不 stub），通过修改 store state 验证计算属性。
  */
@@ -155,6 +157,58 @@ describe('useConfigTableMeta 配置表元信息 composable', () => {
       expect(typeCol!.format!('potion' as never, {} as never)).toBe('药水');
     });
 
+    // P15-1050 修复：QUEST_TYPE_NAMES 原缺 explore 项，探索类任务列表直显英文 key
+    it('type 列 quests：explore 翻译为"探索"，kill/collect 保持既有口径', () => {
+      const store = useAdminStore();
+      store.selectedConfigTable = 'quests';
+      const { currentColumns } = useConfigTableMeta();
+
+      const typeCol = currentColumns.value.find(c => c.key === 'type');
+      expect(typeCol?.format).toBeDefined();
+      expect(typeCol!.format!('explore' as never, {} as never)).toBe('探索');
+      expect(typeCol!.format!('kill' as never, {} as never)).toBe('击杀');
+      expect(typeCol!.format!('collect' as never, {} as never)).toBe('收集');
+    });
+
+    // P15-1050 修复：setDefinitions.category 原无字典，列表直显 armor_set
+    it('category 列 setDefinitions：注入 SET_CATEGORY_NAMES 中文翻译', () => {
+      const store = useAdminStore();
+      store.selectedConfigTable = 'setDefinitions';
+      const { currentColumns } = useConfigTableMeta();
+
+      const categoryCol = currentColumns.value.find(c => c.key === 'category');
+      expect(categoryCol?.format).toBeDefined();
+      // 现有种子数据全部为 armor_set
+      expect(categoryCol!.format!('armor_set' as never, {} as never)).toBe('护甲套');
+      // SetCategory 联合类型的其他三档同样可翻译
+      expect(categoryCol!.format!('weapon_set' as never, {} as never)).toBe('武器套');
+      expect(categoryCol!.format!('mixed_set' as never, {} as never)).toBe('混合套');
+      expect(categoryCol!.format!('accessory_set' as never, {} as never)).toBe('饰品套');
+    });
+
+    // P15-1050 修复：自由文本字典未命中时必须原样回显，不吞值也不显示占位符
+    it('字典未命中回退：自由文本中文标签与未收录英文 key 均原样显示', () => {
+      const store = useAdminStore();
+      const { currentColumns } = useConfigTableMeta();
+
+      store.selectedConfigTable = 'shops';
+      const shopTypeCol = currentColumns.value.find(c => c.key === 'type');
+      // shops.type 实际存在字典未收录的 equipment（种子数据 2 家装备店）
+      expect(shopTypeCol!.format!('equipment' as never, {} as never)).toBe('equipment');
+      // 管理员直填中文标签时同样原样显示，不被吞成 '-'
+      expect(shopTypeCol!.format!('杂货' as never, {} as never)).toBe('杂货');
+
+      store.selectedConfigTable = 'quests';
+      const questTypeCol = currentColumns.value.find(c => c.key === 'type');
+      expect(questTypeCol!.format!('护送' as never, {} as never)).toBe('护送');
+
+      store.selectedConfigTable = 'setDefinitions';
+      const categoryCol = currentColumns.value.find(c => c.key === 'category');
+      expect(categoryCol!.format!('unknown_set' as never, {} as never)).toBe('unknown_set');
+      // 空值仍按既有口径显示占位符
+      expect(categoryCol!.format!(null as never, {} as never)).toBe('-');
+    });
+
     it('classRestriction 列：classOptions 为空时返回"无限制"或原值', () => {
       const store = useAdminStore();
       store.selectedConfigTable = 'skills';
@@ -176,6 +230,48 @@ describe('useConfigTableMeta 配置表元信息 composable', () => {
       const col = currentColumns.value.find(c => c.key === 'classRestriction');
       expect(col!.format!('warrior' as never, {} as never)).toBe('战士');
       expect(col!.format!('' as never, {} as never)).toBe('无限制');
+    });
+
+    // P14-929 修复：多职业限制完整展示，不静默截断
+    // P18-013：原用例借 classEquipment 表验证数组值，该表已退出 admin 可编辑列表，
+    // 改借同样有 classRestriction 列的 skills 表验证同一格式化逻辑（值域无关，逻辑同一条）
+    it('classRestriction 列：数组多职业值逐项翻译并用 / 完整连接', () => {
+      const store = useAdminStore();
+      store.selectedConfigTable = 'skills';
+      store.referenceClasses = [
+        { value: 'warrior', label: '战士' },
+        { value: 'mage', label: '法师' },
+      ];
+      const { currentColumns } = useConfigTableMeta();
+
+      const col = currentColumns.value.find(c => c.key === 'classRestriction');
+      expect(col!.format!(['warrior', 'mage'] as never, {} as never)).toBe('战士/法师');
+      // 空数组视为无限制（原实现渲染为空白）
+      expect(col!.format!([] as never, {} as never)).toBe('无限制');
+    });
+
+    it('classRestriction 列：斜杠分隔字符串多职业值逐项翻译且不丢项', () => {
+      const store = useAdminStore();
+      store.selectedConfigTable = 'skills';
+      store.referenceClasses = [
+        { value: 'warrior', label: '战士' },
+        { value: 'mage', label: '法师' },
+      ];
+      const { currentColumns } = useConfigTableMeta();
+
+      const col = currentColumns.value.find(c => c.key === 'classRestriction');
+      expect(col!.format!('warrior/mage' as never, {} as never)).toBe('战士/法师');
+      // 未识别的条目保留原值，不丢失
+      expect(col!.format!('warrior/priest' as never, {} as never)).toBe('战士/priest');
+    });
+
+    it('classRestriction 列：classOptions 为空时数组值也以 / 连接展示', () => {
+      const store = useAdminStore();
+      store.selectedConfigTable = 'skills';
+      const { currentColumns } = useConfigTableMeta();
+
+      const col = currentColumns.value.find(c => c.key === 'classRestriction');
+      expect(col!.format!(['warrior', 'mage'] as never, {} as never)).toBe('warrior/mage');
     });
 
     it('factionId 列：factionOptions 有值时注入 FACTION_NAMES 翻译', () => {

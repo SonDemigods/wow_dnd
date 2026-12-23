@@ -166,8 +166,12 @@ export function createInitialCharacter(params: CreateCharacterParams, raceData: 
     gold: 50,
     // 坐骑配置：5 档全 null（1 级仅解锁 common 档选择权，但初始不预选任何方向）
     mountChoices: [null, null, null, null, null],
+    mountPurchasedTiers: [],
     // 天赋分配：初始为空（10 级前无天赋点）
-    talentAllocations: {}
+    talentAllocations: {},
+    // P15-117 修复：回填创建时间。原实现留空导致本会话每次 persistCharacter 都以
+    // toStorageFormat 的 `?? Date.now()` 兜底覆写 DB 中的 createdTime（创建时间随会话漂移）
+    createdTime: Date.now()
   };
 }
 
@@ -304,6 +308,55 @@ export function computeBonusChange(currentBonus: Partial<Stats>, delta: Partial<
   return result;
 }
 
+/**
+ * 从聚合加成中剔除「战斗内临时加成」，得到可落库的持久化快照（P20-002）
+ *
+ * 德鲁伊形态等战斗内临时增益只应存在于内存 `bonusStats`：`applyBonus` 内部会
+ * `await persistCharacter()`，若不排除临时量，玩家中途关页面/组件异常卸载时
+ * `+5 力量 +8 体质` 会被永久烤进存档，且下次登录还会与装备/天赋加成重复叠加。
+ * 逐项取 0 下限，避免临时量异常大于聚合量时写出负值。
+ *
+ * @param bonus - 内存中的聚合加成（含临时部分）
+ * @param transient - 战斗内临时加成（transientBonusStats）
+ * @returns 扣除临时部分后的加成，仅用于落库
+ */
+export function subtractBonusStats(bonus: Partial<Stats>, transient: Partial<Stats>): Partial<Stats> {
+  const result: Partial<Stats> = {};
+  for (const key of Object.keys(bonus) as (keyof Stats)[]) {
+    result[key] = clampBonus((bonus[key] || 0) - (transient[key] || 0));
+  }
+  return result;
+}
+
+/**
+ * 计算「移除量 > 当前值」时被 0 下限截掉的属性差额（P18-012）
+ *
+ * `bonusStats` 是装备/套装/坐骑/天赋/药剂多来源聚合后的**单值**，而
+ * {@link computeBonusChange} 的移除分支带 0 下限。任一来源的扣除量超过当前聚合值，
+ * 说明该来源的基线已错位（DB `bonusStats` 未含其加成、旧存档缺字段等），而被 0 截掉的
+ * 那部分实际归属**其他来源** —— 这些加成会被静默吞掉且无自愈路径（装备侧只在穿卸时
+ * 重新 applyBonus）。按来源分账（`bonusBySource`）后聚合是中期方案，本函数先把被吞的
+ * 量显式算出来，供 Store 层上报，使该缺陷从"静默"变为"可观测"。
+ *
+ * @param currentBonus - 移除前的 bonusStats
+ * @param delta - 本次移除量
+ * @returns 被截断的差额（仅 `delta[k] > currentBonus[k]` 的键；无截断时为空对象）
+ */
+export function computeSwallowedBonusRemoval(
+  currentBonus: Partial<Stats>,
+  delta: Partial<Stats>
+): Partial<Stats> {
+  const swallowed: Partial<Stats> = {};
+  // 与 computeBonusChange 同口径：Object.keys 返回 string[]，键已由 Partial<Stats> 类型保证
+  const keys = Object.keys(delta) as (keyof Stats)[];
+  for (const key of keys) {
+    const need = delta[key] || 0;
+    const have = currentBonus[key] || 0;
+    if (need > have) swallowed[key] = need - have;
+  }
+  return swallowed;
+}
+
 /** 根据有效 stats 重新计算 HP/MP 上限并修正当前值（上限变化时，当前值不超新上限） */
 export function recalculateHpMp(character: Character, effectiveStats: Stats): Character {
   const newMaxHp = calculateMaxHp(effectiveStats);
@@ -386,16 +439,21 @@ export function isTierUnlocked(tierIndex: number, level: number): boolean {
  *
  * 行为：
  * - `unallocatedPoints <= 0` 时返回原 character 不变（点数不足）
+ * - P15-112 修复：升级层 `allocatedStats[stat]` 已达 MAX_STAT 时同样返回原 character 不变，
+ *   与 store 层的前置拦截对称；原实现依赖 clampStat 削平结果但仍扣 1 点，白耗玩家点数
  * - 否则 allocatedStats[stat]++（受 clampStat 限制 [1, MAX_STAT]），unallocatedPoints--
  * - 不重算 HP/MP：若 stat 为 con/int/wis，由 Store Action 调用 recalculateHpMp
  *
- * 边界：allocatedStats[stat] 已达 MAX_STAT 时仍消耗点数（clampStat 兜底），上层应校验。
+ * 边界说明：本纯函数只能看到 character 自身的升级层，无法感知 potionStats/bonusStats；
+ * 聚合口径（effectiveStats）的上限校验仍由 Store Action 负责。
  *
  * @param character - 当前角色数据
  * @param stat - 目标属性键
  */
 export function allocateStat(character: Character, stat: keyof Stats): Character {
   if (character.unallocatedPoints <= 0) return character;
+  // P15-112 修复：已达上限不再扣点，直接返回原状（对称防御，避免"分配失败仍耗点"）
+  if (character.allocatedStats[stat] >= MAX_STAT) return character;
   return {
     ...character,
     allocatedStats: {

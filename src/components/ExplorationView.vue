@@ -27,32 +27,39 @@
         >
           <div class="grid iso-grid" :class="areaThemeClass" :style="isoGridStyle">
             <template v-for="(row, y) in grid" :key="y">
-              <div
-                v-for="(cell, x) in row"
-                :key="x"
-                :class="[...getCellClasses(cell, x, y), ...getWallClasses(cell)]"
-                :data-x="x"
-                :data-y="y"
-                :style="getIsoStyle(x, y)"
-              >
-                <!-- 立体墙面层（只画 top 和 left） -->
-                <div v-if="cell.walls?.top" class="wall-face wall-top"></div>
-                <div v-if="cell.walls?.left" class="wall-face wall-left"></div>
-                <!-- 瓦片顶面内容 -->
-                <div class="cell-surface">
-                  <!-- 玩家位置标记（金色人物图标） -->
-                  <BaseIcon v-if="isPlayerPosition(x, y)" name="position-marker" gradient="gold" :size="20" class="player-marker" />
-                  <!-- 可通行格：无图标，仅绿色呼吸背景 -->
-                  <template v-else-if="cell.accessible && !cell.discovered && !cell.explored"></template>
-                  <!-- 阶段四：封印门 Boss 格 -->
-                  <BaseIcon v-else-if="isBossSealed(cell)" :name="COMMON_ICONS.padlock" gradient="dragon" :size="16" class="sealed-icon" />
-                  <BaseIcon v-else-if="cell.explored" :name="getCellIcon(cell.type).name" :gradient="getCellIcon(cell.type).gradient" :size="16" />
-                  <!-- 阶段三：discovered 层模糊图标 -->
-                  <BaseIcon v-else-if="cell.discovered && cell.type === 'trap' && cell.hint" name="caltrops" gradient="shadow" :size="16" class="discovered-icon hint-icon" />
-                  <BaseIcon v-else-if="cell.discovered" :name="COMMON_ICONS.uncertainty" gradient="shadow" :size="16" class="discovered-icon" />
-                  <BaseIcon v-else :name="COMMON_ICONS.uncertainty" gradient="shadow" :size="16" />
+              <template v-for="(cell, x) in row">
+                <!-- 未揭示且不在探索前沿的格子整块不渲染（与 3D 档同口径，见 cellRenderData.render） -->
+                <div
+                  v-if="cellRenderData[y][x].render"
+                  :key="x"
+                  :class="cellRenderData[y][x].classes"
+                  :data-x="x"
+                  :data-y="y"
+                  :style="cellRenderData[y][x].style"
+                >
+                  <!-- 立体墙面层（内部墙只画 top 和 left，右 / 下只补地图外边界） -->
+                  <div v-if="cell.walls?.top" class="wall-face wall-top"></div>
+                  <div v-if="cell.walls?.left" class="wall-face wall-left"></div>
+                  <div v-if="cellRenderData[y][x].wallRight" class="wall-face wall-right"></div>
+                  <div v-if="cellRenderData[y][x].wallBottom" class="wall-face wall-bottom"></div>
+                  <!-- 瓦片顶面内容 -->
+                  <div class="cell-surface">
+                    <!-- N2 联机：队友落点角标（同房主自己的金色标记区分，只显示昵称） -->
+                    <span v-if="cellRenderData[y][x].peerLabel" class="peer-marker">{{ cellRenderData[y][x].peerLabel }}</span>
+                    <!-- 玩家位置标记（金色人物图标） -->
+                    <BaseIcon v-if="isPlayerPosition(x, y)" name="position-marker" gradient="gold" :size="20" class="player-marker" />
+                    <!-- 可通行格：无图标，仅绿色呼吸背景 -->
+                    <template v-else-if="cell.accessible && !cell.discovered && !cell.explored"></template>
+                    <!-- 阶段四：封印门 Boss 格 -->
+                    <BaseIcon v-else-if="isBossSealed(cell)" :name="COMMON_ICONS.padlock" gradient="dragon" :size="16" class="sealed-icon" />
+                    <BaseIcon v-else-if="cell.explored" :name="getCellIcon(cell.type).name" :gradient="getCellIcon(cell.type).gradient" :size="16" />
+                    <!-- 阶段三：discovered 层模糊图标 -->
+                    <BaseIcon v-else-if="cell.discovered && cell.type === 'trap' && cell.hint" name="caltrops" gradient="shadow" :size="16" class="discovered-icon hint-icon" />
+                    <BaseIcon v-else-if="cell.discovered" :name="COMMON_ICONS.uncertainty" gradient="shadow" :size="16" class="discovered-icon" />
+                    <BaseIcon v-else :name="COMMON_ICONS.uncertainty" gradient="shadow" :size="16" />
+                  </div>
                 </div>
-              </div>
+              </template>
             </template>
           </div>
         </div>
@@ -63,6 +70,17 @@
         <span class="exploration-progress">探索进度: {{ explorationProgress }}%</span>
       </div>
     </template>
+
+    <!-- P15-601：切换到其他区域前的进度覆盖确认，避免误丢弃未完成探索 -->
+    <ConfirmPopup
+      :visible="showAreaSwitchConfirm"
+      title="切换区域"
+      message="切换到其他区域将丢弃当前未完成的探索进度，确定继续？"
+      type="danger"
+      action="switch_area"
+      @confirm="confirmAreaSwitch"
+      @cancel="cancelAreaSwitch"
+    />
   </div>
 </template>
 
@@ -74,20 +92,45 @@
  */
 
 import { ref, computed, onMounted, onUnmounted } from 'vue';
-import { useExplorationStore, isPassable, shouldShowEnemyAlert } from '@/modules/exploration';
-import { useCharacterStore } from '@/modules/character';
+import { useExplorationStore, isPassable, shouldShowEnemyAlert, isFrontierCell } from '@/modules/exploration';
 import { useMapStore } from '@/modules/map';
-import { useToast } from '@/composables/useToast';
 import BaseIcon from '@/components/common/BaseIcon.vue';
+import ConfirmPopup from '@/components/common/ConfirmPopup.vue';
 import { CELL_ICONS, CELL_ICON_FALLBACK, COMMON_ICONS } from '@/config/icons';
 import { AREA_THEME_MAP, DEFAULT_AREA_THEME, type AreaTheme } from '@/config/exploration';
 import { ISO_TILE_W, ISO_TILE_H } from '@/config/exploration';
 import type { ExplorationCell } from '@/modules/exploration';
+// N2 联机：共享网格的队友落点角标 + 联机副本内改走房主侧统一移动入口（收益均分代理）
+import { useNetGridStore, useNetRoomStore } from '@/modules/net';
+// 3D 化改造 D1：移动意图与封印门禁判定抽到共用组合式，2D / 3D 两条渲染路径共用同一入口
+import { isCellBossSealed, useExplorationMove } from '@/composables/useExplorationMove';
+// 3D 化改造 D1：探索会话初始化（载入进度 + 生成网格 + 切换确认）同样两档共用
+import { useExplorationSession } from '@/composables/useExplorationSession';
 
 const explorationStore = useExplorationStore();
-const characterStore = useCharacterStore();
 const mapStore = useMapStore();
-const toast = useToast();
+const netRoom = useNetRoomStore();
+const netGrid = useNetGridStore();
+// 3D 化改造 D1：点击格子的移动意图统一走共用入口（3D 场景用同一个 composable）
+const explorationMove = useExplorationMove();
+
+/**
+ * N2：队友在共享网格上的落点角标（键 `x,y`，值为昵称）
+ *
+ * 未联机 / 未在副本时为空表，渲染层因此零成本；昵称取房间成员表而非单位 ID，
+ * 避免把 `party:xxxx` 这种内部标识漏到界面上。
+ */
+const netPeerLabels = computed<Map<string, string>>(() => {
+  const labels = new Map<string, string>();
+  if (!netRoom.isActive || !netGrid.exploring) return labels;
+  for (const entry of netGrid.partyPositions) {
+    const peerId = entry.unitId.startsWith('party:') ? entry.unitId.slice('party:'.length) : entry.unitId;
+    const nick = netRoom.members.find(member => member.peerId === peerId)?.nick ?? '队友';
+    const key = `${entry.x},${entry.y}`;
+    labels.set(key, labels.has(key) ? `${labels.get(key)}、${nick}` : nick);
+  }
+  return labels;
+});
 
 /** 探索网格，直接从 Store 响应式数据派生 */
 const grid = computed(() => {
@@ -164,7 +207,8 @@ const bossSealBroken = computed(() => explorationStore.bossSealBroken);
  * 判断 Boss 格是否处于封印状态（阶段四）
  */
 function isBossSealed(cell: ExplorationCell): boolean {
-  return cell.type === 'boss' && cell.sealed === true && !bossSealBroken.value;
+  // 判定口径与 3D 场景共用同一纯函数，避免两条渲染路径演化出不同的封印门禁
+  return isCellBossSealed(cell, bossSealBroken.value);
 }
 
 /**
@@ -175,13 +219,20 @@ function isEnemyAlert(x: number, y: number): boolean {
 }
 
 /**
- * 根据 walls 字段生成墙线 class（只画 top 和 left，避免冗余重叠）
+ * 根据 walls 字段生成墙线 class（内部墙只画 top 和 left，避免与邻格重复重叠）
+ *
+ * 右 / 下两条只补在地图外边界：迷宫生成只在界内邻居之间开通路，最右列的 right 墙与
+ * 最下行的 bottom 墙恒为封死，若每格都画会与邻格的 left / top 墙共面重影。
+ * 外边界墙不依赖 `cell.walls` 是否存在 —— 旧存档没有墙数据，地图边界照样存在。
  */
-function getWallClasses(cell: ExplorationCell): string[] {
-  if (!cell.walls) return [];
+function getWallClasses(cell: ExplorationCell, x: number, y: number): string[] {
   const classes: string[] = [];
-  if (cell.walls.top) classes.push('wall-top');
-  if (cell.walls.left) classes.push('wall-left');
+  if (cell.walls) {
+    if (cell.walls.top) classes.push('wall-top');
+    if (cell.walls.left) classes.push('wall-left');
+  }
+  if (x + 1 >= (grid.value[y]?.length ?? 0)) classes.push('wall-right');
+  if (y + 1 >= grid.value.length) classes.push('wall-bottom');
   return classes;
 }
 
@@ -299,6 +350,53 @@ function getCellClasses(cell: ExplorationCell, x: number, y: number) {
   return classes;
 }
 
+/** 单格渲染数据：预计算的 class 列表、等距定位样式与渲染门禁 */
+interface CellRenderInfo {
+  classes: string[];
+  style: Record<string, string>;
+  /** N2：该格上的队友昵称角标（空串表示无队友落点） */
+  peerLabel: string;
+  /** 该格是否进 DOM（未揭示且不在探索前沿的格子整块不渲染） */
+  render: boolean;
+  /** 是否画地图右外边界墙（与 classes 里的 wall-right 同源，模板据此挂节点） */
+  wallRight: boolean;
+  /** 是否画地图下外边界墙 */
+  wallBottom: boolean;
+}
+
+/**
+ * 该格是否需要进 DOM —— 与 3D 档完全同口径
+ *
+ * 前沿判定收口在模块层的 `isFrontierCell`（`useExplorationScene.planScene` 用的是同一个函数），
+ * 两条渲染路径不会分叉。未揭示且不在前沿的格子整块不渲染：保留暗色菱形等于把整张
+ * 地图的形状与大小直接白送给玩家，也就能提前看出哪里是墙、哪里是通路。
+ */
+function shouldRenderCell(cell: ExplorationCell, x: number, y: number): boolean {
+  if (cell.explored || cell.discovered) return true;
+  return isFrontierCell(grid.value, x, y);
+}
+
+/**
+ * P14-914 修复：原模板逐格调用 getCellClasses/getIsoStyle 纯函数，
+ * 任何无关重渲染（平移、缩放、hover 等）都会把整张网格的纯计算重复执行一遍。
+ * 改为 computed 缓存：仅当 grid/玩家位置/封印状态等真实依赖变化时重算。
+ */
+const cellRenderData = computed<CellRenderInfo[][]>(() =>
+  grid.value.map((row, y) =>
+    row.map((cell, x) => {
+      const wallClasses = getWallClasses(cell, x, y);
+      return {
+        classes: [...getCellClasses(cell, x, y), ...wallClasses],
+        style: getIsoStyle(x, y),
+        peerLabel: netPeerLabels.value.get(`${x},${y}`) ?? '',
+        render: shouldRenderCell(cell, x, y),
+        wallRight: wallClasses.includes('wall-right'),
+        wallBottom: wallClasses.includes('wall-bottom'),
+      };
+    })
+  )
+);
+
 // 拖动功能 - 鼠标事件
 const mouseDownTarget = ref<EventTarget | null>(null);
 let rafId = 0;
@@ -392,16 +490,21 @@ function onTouchMove(e: TouchEvent) {
   const touch = e.touches[0];
   const dx = touch.clientX - touchStartX;
   const dy = touch.clientY - touchStartY;
-  
-  // 只有移动超过阈值才视为拖动
-  if (Math.abs(dx) > DRAG_THRESHOLD || Math.abs(dy) > DRAG_THRESHOLD) {
-    if (e.cancelable) {
-      e.preventDefault(); // 拖动时阻止页面滚动
-    }
+
+  // P13-018 修复：与鼠标路径 onDrag 的 P11-600 口径统一 ——
+  // 阈值只用于判定"这次触摸是拖动还是点击"，一旦判定为拖动就持续更新 pan。
+  // 原实现每帧都要求"相对起触点的累计位移仍超过阈值"才更新 pan，
+  // 于是手指拖过阈值后又移回起点附近时（dx/dy 双双回落到阈值内）停止更新，
+  // 地图会停在原位不再跟随甚至回跳；鼠标端同场景则始终平滑跟随。
+  if (!hasDragged.value) {
+    if (Math.abs(dx) <= DRAG_THRESHOLD && Math.abs(dy) <= DRAG_THRESHOLD) return;
     hasDragged.value = true;
-    panX.value = touch.clientX - startX.value;
-    panY.value = touch.clientY - startY.value;
   }
+  if (e.cancelable) {
+    e.preventDefault(); // 拖动时阻止页面滚动
+  }
+  panX.value = touch.clientX - startX.value;
+  panY.value = touch.clientY - startY.value;
 }
 
 function onTouchEnd() {
@@ -422,55 +525,21 @@ function onTouchEnd() {
   touchStartTarget = null;
 }
 
-async function initExploration() {
-  const currentLocation = mapStore.getCurrentLocation;
-  
-  // 未选择区域时无需操作（computed grid 会自动返回空数组）
-  if (!currentLocation) {
-    return;
-  }
-  
-  const targetArea = currentLocation.id;
-  
-  // 只有切换区域时才重新生成探索网格
-  const currentAreaId = explorationStore.currentAreaId;
-  if (currentAreaId !== targetArea) {
-    await explorationStore.enterArea(targetArea);
-  }
-}
+/**
+ * 3D 化改造 D1：会话初始化抽到 useExplorationSession
+ *
+ * 2D 与 3D 两条档必须跑同一份「载入进度 + 按当前区域生成网格 + 切换确认」逻辑，
+ * 否则 3D 档（不挂载本组件）拿不到网格，场景只剩玩家棋子与空地。
+ */
+const { showAreaSwitchConfirm, start: startExplorationSession, confirmAreaSwitch, cancelAreaSwitch } = useExplorationSession();
 
 async function handleCellClick(cell: ExplorationCell) {
-    // 阶段四：封印 Boss 格点击提示——解锁前不触发战斗，toast 提示"封印尚未解除"
-    if (isBossSealed(cell)) {
-      toast.show({
-        message: '封印尚未解除，继续探索以解锁 Boss 挑战',
-        type: 'warning',
-        icon: 'game-icons:padlock',
-        duration: 2500,
-      });
-      return;
-    }
-    // 阶段二：改为移动式交互，由 movePlayer 校验 4 邻域 + isPassable
-    try {
-      await explorationStore.movePlayer(cell.x, cell.y);
-    } catch (err) {
-      console.error('[ExplorationView] handleCellClick 失败:', err);
-      toast.show({ message: '移动失败，请重试', type: 'danger' });
-    }
+    // 3D 化改造 D1：门禁提示与移动意图交给共用入口，本组件只负责"被点了一下"这件事
+    await explorationMove.moveTo(cell);
   }
 
 onMounted(async () => {
-  // P5-017 修复：包裹 try/catch，避免初始化失败导致未捕获 rejection
-  try {
-    const characterId = characterStore.currentCharacterId;
-    if (characterId) {
-      await explorationStore.init(characterId);
-    }
-    await initExploration();
-  } catch (err) {
-    console.error('[ExplorationView] 初始化失败:', err);
-    toast.show({ message: '探索初始化失败', type: 'danger' });
-  }
+  await startExplorationSession();
 });
 
 // P2-68 修复：组件卸载时清理 rafId，避免卸载后回调执行导致错误
@@ -534,7 +603,7 @@ onUnmounted(() => {
 .theme-corrupt   { --tile-surface: #2a2030; --wall-tone: #4a3a5a; --vignette: 0.6; --tile-texture: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='52' height='52'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.2' numOctaves='3' seed='5'/%3E%3CfeColorMatrix values='0 0 0 0 0.16 0 0 0 0 0.13 0 0 0 0 0.19 0 0 0 0.4 0'/%3E%3C/filter%3E%3Crect width='52' height='52' filter='url(%23n)'/%3E%3C/svg%3E"); }
 .theme-plains    { --tile-surface: #3a4a30; --wall-tone: #5a6a4a; --vignette: 0.3; --tile-texture: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='52' height='52'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.12' numOctaves='2' seed='6'/%3E%3CfeColorMatrix values='0 0 0 0 0.23 0 0 0 0 0.29 0 0 0 0 0.19 0 0 0 0.3 0'/%3E%3C/filter%3E%3Crect width='52' height='52' filter='url(%23n)'/%3E%3C/svg%3E"); }
 .theme-jungle    { --tile-surface: #1a4a1a; --wall-tone: #3a6a3a; --vignette: 0.45; --tile-texture: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='52' height='52'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.18' numOctaves='3' seed='7'/%3E%3CfeColorMatrix values='0 0 0 0 0.1 0 0 0 0 0.29 0 0 0 0 0.1 0 0 0 0.4 0'/%3E%3C/filter%3E%3Crect width='52' height='52' filter='url(%23n)'/%3E%3C/svg%3E"); }
-.theme-volcanic  { --tile-surface: #3a1510; --wall-tone: #5a2a1a; --vignette: 0.7; --tile-texture: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='52' height='52'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.35' numOctaves='4' seed='8'/%3E%3CfeColorMatrix values='0 0 0 0 0.23 0 0 0 0 0.08 0 0 0 0 0.06 0 0 0 0.45 0'/%3E%3C/filter%3E%3Crect width='52' height='52' filter='url(%23n)'/%3E%3C/svg%3E"); }
+.theme-volcanic  { --tile-surface: #2e262e; --wall-tone: #7e4a30; --vignette: 0.7; --tile-texture: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='52' height='52'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.35' numOctaves='4' seed='8'/%3E%3CfeColorMatrix values='0 0 0 0 0.23 0 0 0 0 0.08 0 0 0 0 0.06 0 0 0 0.45 0'/%3E%3C/filter%3E%3Crect width='52' height='52' filter='url(%23n)'/%3E%3C/svg%3E"); }
 .theme-frozen    { --tile-surface: #3d4a5a; --wall-tone: #5a6a7a; --vignette: 0.6; --tile-texture: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='52' height='52'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.4' numOctaves='2' seed='9'/%3E%3CfeColorMatrix values='0 0 0 0 0.24 0 0 0 0 0.29 0 0 0 0 0.35 0 0 0 0.3 0'/%3E%3C/filter%3E%3Crect width='52' height='52' filter='url(%23n)'/%3E%3C/svg%3E"); }
 .theme-hive      { --tile-surface: #2a2515; --wall-tone: #4a3a2a; --vignette: 0.65; --tile-texture: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='52' height='52'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.22' numOctaves='3' seed='10'/%3E%3CfeColorMatrix values='0 0 0 0 0.16 0 0 0 0 0.15 0 0 0 0 0.08 0 0 0 0.4 0'/%3E%3C/filter%3E%3Crect width='52' height='52' filter='url(%23n)'/%3E%3C/svg%3E"); }
 .theme-generic   { --tile-surface: #2a2a3e; --wall-tone: #555555; --vignette: 0.4; --tile-texture: none; }
@@ -614,6 +683,24 @@ onUnmounted(() => {
 /* wall-left: 左上边 Left(0,13)→Top(26,0)，法向偏移 (+1,-2) */
 .wall-face.wall-left {
   clip-path: path('M 0 13 L 26 0 L 27 2 L 1 15 Z');
+}
+
+/* ===== 地图外边界墙（右 / 下）
+ * 迷宫生成只在界内邻居之间开通路，最右列的 right 墙与最下行的 bottom 墙恒为封死，
+ * 但渲染层内部墙只画 top / left（右邻的 left、下邻的 top 就是同一面墙），故这两条
+ * 边界只补在最右列与最下行，否则地图右下两侧看着敞着。
+ * 盒高向下多留 6px（bottom: -6px）让墙面垂到菱形外：垂落区落在地图外空白
+ * （最右列右下、最下行左下都没有相邻格），不会被别的格子盖住。 */
+.wall-face.wall-right {
+  bottom: -6px;
+  /* 右下边 Right(52,13)→Bottom(26,26) 垂直下垂 6px */
+  clip-path: path('M 52 13 L 26 26 L 26 32 L 52 19 Z');
+}
+
+.wall-face.wall-bottom {
+  bottom: -6px;
+  /* 左下边 Bottom(26,26)→Left(0,13) 垂直下垂 6px */
+  clip-path: path('M 26 26 L 0 13 L 0 19 L 26 32 Z');
 }
 
 /* ===== 未探索格子 ===== */
@@ -847,6 +934,23 @@ onUnmounted(() => {
 @keyframes player-bob {
   0%, 100% { opacity: 0.9; }
   50% { opacity: 1; }
+}
+
+/* N2 联机：队友落点角标（昵称气泡，压在格子右上角，不遮挡瓦片图标） */
+.peer-marker {
+  position: absolute;
+  top: -2px;
+  right: 0;
+  z-index: 4;
+  padding: 0 3px;
+  border: 1px solid @accent-color;
+  border-radius: 3px;
+  background: @primary-bg;
+  color: @accent-color;
+  font-size: @font-2xs;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .cell.movable .cell-surface {

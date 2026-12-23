@@ -12,6 +12,19 @@ import type { BossTemplate } from '../modules/boss/types';
  * 阶段四升级：类型从 EnemyData[] 改为 BossTemplate[]。
  * EnemyData 已移除 phases/intro 字段，Boss 专属配置由 BossTemplate 独立声明。
  *
+ * P20-003 修复④：`baseLevel` 为该 Boss 属性面板标定的基准等级，DEV 校验器要求
+ * 其出现的每个区域 `levelRange` 必须覆盖它。仅对"等级档自洽"的 Boss 显式声明；
+ * 被程序化散布到跨 20 级多个区域的 Boss（幼龙 / 亡灵骑士 / 巨魔战王 / 恶魔领主 /
+ * 暗影刺客）留空，按"任意同区域等级段均可出现"处理，避免为通过校验而大改分布数据。
+ *
+ * P21-055 复核（2026-11-24）：留空集**不是遗漏而是数据事实**——幼龙 22 区（Lv1~20）、
+ * 亡灵骑士 7 区（Lv4~20）、巨魔战王 8 区（Lv4~17）、恶魔领主 7 区（Lv10~20）、
+ * 暗影刺客 4 区（Lv7~17），任何单一基准等级都会让其余区域全部判越级；且 `baseLevel`
+ * 在 `src` 无属性缩放读路径（运行时敌人等级取 `levelRange[0]`），补声明不改变任何数值。
+ * 该豁免集现由 `test/data/mobs_bosses_expansion.test.ts` 的三道闸守护：
+ * 未声明者必须恰等于这五个 id、每个豁免者必须确实跨 ≥2 个等级档起点、
+ * 声明者必须全部被所在区域覆盖。新增 Boss 漏声明会直接失败，豁免集也不得私自扩大。
+ *
  * @type {BossTemplate[]}
  */
 export const BOSSES: BossTemplate[] = [
@@ -40,12 +53,13 @@ export const BOSSES: BossTemplate[] = [
     intro: { effect: 'flame', lines: ['幼龙拦住了去路！', '它的双翼遮蔽了天空...'], duration: 2000 },
     drops: [
       { itemId: 'dragon_scale', minAmount: 1, maxAmount: 2, dropRate: 1.0 },
-      { itemId: 'mithril_sword', minAmount: 1, maxAmount: 1, dropRate: 0.15 },
+      { itemId: 'steel_sword', minAmount: 1, maxAmount: 1, dropRate: 0.15 },
       { itemId: 'large_health_potion', minAmount: 1, maxAmount: 2, dropRate: 0.5 },
     ]
   },
   {
     id: 'boss_abyss_guard',
+    baseLevel: 17,
     name: '深渊卫士',
     icon: 'game-icons:daemon-skull',
     maxHp: 200,
@@ -75,6 +89,7 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_frost_wyrm',
+    baseLevel: 17,
     name: '冰霜巨龙',
     icon: 'game-icons:frozen-orb',
     maxHp: 200,
@@ -121,18 +136,19 @@ export const BOSSES: BossTemplate[] = [
     aiStrategy: 'balanced',
     skillPool: ['death_grip', 'soul_drain', 'fear_roar'],
     phases: [
-      { hpThreshold: 0.4, name: '亡者军团', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 2 } }], statMultipliers: { physicalAttack: 1.2 }, transitionEffect: 'darken', dialogue: ['亡灵骑士高举咒文剑！', '亡者从地底爬出...'] },
+      { hpThreshold: 0.4, name: '亡者军团', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 2, minionId: 'mob_skeleton' } }], statMultipliers: { physicalAttack: 1.2 }, transitionEffect: 'darken', dialogue: ['亡灵骑士高举咒文剑！', '亡者从地底爬出...'] },
       { hpThreshold: 0, name: '正常', aiStrategy: 'balanced', mechanics: [], dialogue: [] }
     ],
     intro: { effect: 'darken', lines: ['亡灵骑士缓缓拔出咒文剑...', '冰冷的死亡气息笼罩了战场'], duration: 2200 },
     drops: [
       { itemId: 'primal_earth', minAmount: 1, maxAmount: 2, dropRate: 1.0 },
-      { itemId: 'rune_carved_sword', minAmount: 1, maxAmount: 1, dropRate: 0.15 },
+      { itemId: 'knight_longsword', minAmount: 1, maxAmount: 1, dropRate: 0.15 },
       { itemId: 'large_health_potion', minAmount: 1, maxAmount: 2, dropRate: 0.5 },
     ]
   },
   {
     id: 'boss_lich',
+    baseLevel: 17,
     name: '亡灵大法师',
     icon: 'game-icons:skull-mask',
     maxHp: 190,
@@ -164,6 +180,9 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_frost_giant',
+    // P20-003 修复④：面板 maxHp220/物攻50/damage[20,38] 标定在 Lv16（雷暴山巅档），
+    // 原被挂在 Lv5-10 的镜湖谷，属低级区必败遭遇，已从该区域移出
+    baseLevel: 16,
     name: '冰霜巨人',
     icon: 'game-icons:giant',
     maxHp: 220,
@@ -194,6 +213,7 @@ export const BOSSES: BossTemplate[] = [
   // ========== P3-167 新增：Lv1-5 区间 ==========
   {
     id: 'boss_hogger',
+    baseLevel: 5,
     name: '兽王',
     icon: 'game-icons:orc-head',
     maxHp: 100,
@@ -223,6 +243,7 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_murloc_chieftain',
+    baseLevel: 5,
     name: '蛙人酋长',
     icon: 'game-icons:fish-monster',
     maxHp: 110,
@@ -240,7 +261,7 @@ export const BOSSES: BossTemplate[] = [
     aiStrategy: 'boss_phase',
     skillPool: ['tidal_wave', 'cleave'],
     phases: [
-      { hpThreshold: 0.4, name: '召唤潮汐', aiStrategy: 'balanced', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 2 } }], statMultipliers: { magicAttack: 1.2 }, transitionEffect: 'darken', dialogue: ['蛙人酋长吹响了海螺！', '蛙人战士从泥沼中涌出...'] },
+      { hpThreshold: 0.4, name: '召唤潮汐', aiStrategy: 'balanced', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 2, minionId: 'mob_murloc' } }], statMultipliers: { magicAttack: 1.2 }, transitionEffect: 'darken', dialogue: ['蛙人酋长吹响了海螺！', '蛙人战士从泥沼中涌出...'] },
       { hpThreshold: 0, name: '正常', aiStrategy: 'balanced', mechanics: [], dialogue: [] }
     ],
     intro: { effect: 'darken', lines: ['蛙人酋长从泥沼中站起！', '它举起了锈蚀的三叉戟...'], duration: 1800 },
@@ -282,6 +303,7 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_naga_seawitch',
+    baseLevel: 9,
     name: '海妖女巫',
     icon: 'game-icons:mermaid',
     maxHp: 145,
@@ -312,6 +334,7 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_centaur_khan',
+    baseLevel: 10,
     name: '半人马可汗',
     icon: 'game-icons:centaur',
     maxHp: 150,
@@ -359,7 +382,7 @@ export const BOSSES: BossTemplate[] = [
     aiStrategy: 'boss_phase',
     skillPool: ['demon_fire', 'inferno', 'cleave', 'war_cry'],
     phases: [
-      { hpThreshold: 0.5, name: '地狱之门', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 4, params: { count: 2 } }], statMultipliers: { physicalAttack: 1.2, magicAttack: 1.2 }, transitionEffect: 'flame', dialogue: ['恶魔领主撕开了地狱之门！', '低级恶魔蜂拥而出...'] },
+      { hpThreshold: 0.5, name: '地狱之门', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 4, params: { count: 2, minionId: 'mob_imp' } }], statMultipliers: { physicalAttack: 1.2, magicAttack: 1.2 }, transitionEffect: 'flame', dialogue: ['恶魔领主撕开了地狱之门！', '低级恶魔蜂拥而出...'] },
       { hpThreshold: 0.25, name: '燃烧之血', aiStrategy: 'aggressive', mechanics: [{ type: 'enrage', intervalTurns: 1 }, { type: 'aoe_attack', intervalTurns: 2 }], statMultipliers: { physicalAttack: 1.4 }, transitionEffect: 'flame', dialogue: ['恶魔领主血液沸腾！', '地狱之火在它身后燃烧！'] },
       { hpThreshold: 0, name: '正常', aiStrategy: 'balanced', mechanics: [], dialogue: [] }
     ],
@@ -372,6 +395,7 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_rock_lord',
+    baseLevel: 13,
     name: '岩石之王',
     icon: 'game-icons:mountains',
     maxHp: 200,
@@ -389,7 +413,13 @@ export const BOSSES: BossTemplate[] = [
     aiStrategy: 'boss_phase',
     skillPool: ['rock_barrage', 'giant_stomp', 'stone_skin'],
     phases: [
-      { hpThreshold: 0.4, name: '山崩', aiStrategy: 'defensive', mechanics: [{ type: 'damage_shield', intervalTurns: 2, params: { shieldAmount: 80 } }, { type: 'stun_player', intervalTurns: 4 }], statMultipliers: { physicalDefense: 1.5, magicDefense: 1.3 }, transitionEffect: 'shake', dialogue: ['岩石之王硬化了外壳！', '大地在它脚下龟裂...'] },
+      // P20-003 修复③：护盾 80/2回合 → 30/3回合。推导（同档装备玩家，见数值回归测试）：
+      //   玩家 DPS(Lv12)=33，本体 Lv12 maxHp=332 → 护盾上限 cap=floor(332×0.2)=66
+      //   旧口径 shieldAmount 80 经 Lv12 等级缩放为 150 → 被 cap 截断为 66，
+      //         每 2 回合回盾 33 == 玩家 DPS 33 → 本体血量永不下降（不可胜）
+      //   新口径 shieldAmount 30 → Lv12 缩放后 56（< cap 66），每 3 回合回盾 18.7，
+      //         净掉血 33-18.7=14.3/回合 → TTK≈23，与玩家承受回合数量级一致
+      { hpThreshold: 0.4, name: '山崩', aiStrategy: 'defensive', mechanics: [{ type: 'damage_shield', intervalTurns: 3, params: { shieldAmount: 30 } }, { type: 'stun_player', intervalTurns: 4 }], statMultipliers: { physicalDefense: 1.5, magicDefense: 1.3 }, transitionEffect: 'shake', dialogue: ['岩石之王硬化了外壳！', '大地在它脚下龟裂...'] },
       { hpThreshold: 0, name: '正常', aiStrategy: 'balanced', mechanics: [{ type: 'aoe_attack', intervalTurns: 4 }], dialogue: [] }
     ],
     intro: { effect: 'shake', lines: ['大地颤抖...', '岩石之王从山腹中剥离而出！'], duration: 2500 },
@@ -432,6 +462,7 @@ export const BOSSES: BossTemplate[] = [
   // ========== P3-167 新增：Lv16-20 区间 ==========
   {
     id: 'boss_death_lord',
+    baseLevel: 17,
     name: '亡者领主',
     icon: 'game-icons:skull-mask',
     maxHp: 290,
@@ -449,7 +480,7 @@ export const BOSSES: BossTemplate[] = [
     aiStrategy: 'boss_phase',
     skillPool: ['death_grip', 'plague_cloud', 'soul_drain', 'shadow_bolt', 'fear_roar'],
     phases: [
-      { hpThreshold: 0.6, name: '亡者大军', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 3 } }], statMultipliers: { physicalAttack: 1.2 }, transitionEffect: 'darken', dialogue: ['亡者领主召唤亡者大军！', '骷髅从地底爬出...'] },
+      { hpThreshold: 0.6, name: '亡者大军', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 3, minionId: 'mob_skeleton' } }], statMultipliers: { physicalAttack: 1.2 }, transitionEffect: 'darken', dialogue: ['亡者领主召唤亡者大军！', '骷髅从地底爬出...'] },
       { hpThreshold: 0.3, name: '瘟疫降临', aiStrategy: 'defensive', mechanics: [{ type: 'debuff_aura', intervalTurns: 3, params: { debuffType: 'attack_down' } }, { type: 'aoe_attack', intervalTurns: 3 }], statMultipliers: { magicAttack: 1.3 }, transitionEffect: 'darken', dialogue: ['瘟疫弥漫战场...', '你的力量被腐蚀了！'] },
       { hpThreshold: 0.1, name: '死亡挣扎', aiStrategy: 'aggressive', mechanics: [{ type: 'enrage', intervalTurns: 1 }, { type: 'aoe_attack', intervalTurns: 2 }, { type: 'stun_player', intervalTurns: 3 }], statMultipliers: { physicalAttack: 1.5, magicAttack: 1.5 }, transitionEffect: 'lightning', dialogue: ['亡者领主发出最后的咆哮！', '死亡能量爆裂开来！'] },
       { hpThreshold: 0, name: '正常', aiStrategy: 'balanced', mechanics: [], dialogue: [] }
@@ -457,12 +488,13 @@ export const BOSSES: BossTemplate[] = [
     intro: { effect: 'lightning', lines: ['亡者领主端坐于枯骨王座...', '它的目光穿透了你的灵魂！'], duration: 2800 },
     drops: [
       { itemId: 'void_crystal', minAmount: 1, maxAmount: 2, dropRate: 1.0 },
-      { itemId: 'rune_carved_sword', minAmount: 1, maxAmount: 1, dropRate: 0.15 },
+      { itemId: 'ashkandi', minAmount: 1, maxAmount: 1, dropRate: 0.15 },
       { itemId: 'super_health_potion', minAmount: 2, maxAmount: 3, dropRate: 0.60 },
     ]
   },
   {
     id: 'boss_void_lord',
+    baseLevel: 18,
     name: '虚空领主',
     icon: 'game-icons:floating-tentacles',
     maxHp: 310,
@@ -482,7 +514,7 @@ export const BOSSES: BossTemplate[] = [
     attackType: 'magical',
     phases: [
       { hpThreshold: 0.5, name: '虚空护盾', aiStrategy: 'defensive', mechanics: [{ type: 'damage_shield', intervalTurns: 3, params: { shieldAmount: 100 } }, { type: 'debuff_aura', intervalTurns: 4, params: { debuffType: 'attack_down' } }], statMultipliers: { magicDefense: 1.5 }, transitionEffect: 'darken', dialogue: ['虚空领主展开了护盾！', '现实在它身边扭曲...'] },
-      { hpThreshold: 0.25, name: '空间裂变', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 2 } }, { type: 'aoe_attack', intervalTurns: 2 }, { type: 'enrage', intervalTurns: 1 }], statMultipliers: { magicAttack: 1.4 }, transitionEffect: 'lightning', dialogue: ['空间在虚空领主身边裂变！', '虚空能量爆裂开来！'] },
+      { hpThreshold: 0.25, name: '空间裂变', aiStrategy: 'aggressive', mechanics: [{ type: 'summon_minions', intervalTurns: 3, params: { count: 2, minionId: 'mob_void_walker' } }, { type: 'aoe_attack', intervalTurns: 2 }, { type: 'enrage', intervalTurns: 1 }], statMultipliers: { magicAttack: 1.4 }, transitionEffect: 'lightning', dialogue: ['空间在虚空领主身边裂变！', '虚空能量爆裂开来！'] },
       { hpThreshold: 0, name: '正常', aiStrategy: 'balanced', mechanics: [{ type: 'aoe_attack', intervalTurns: 4 }], dialogue: [] }
     ],
     intro: { effect: 'darken', lines: ['空间在你面前撕裂...', '虚空领主从裂隙中走出，现实在它身边扭曲！'], duration: 3000 },

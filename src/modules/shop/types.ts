@@ -6,8 +6,8 @@
  * @module shop
  */
 
-import type { ItemRarity, ItemEffect } from '@/modules/inventory/types';
-import type { ItemKind } from '@/modules/item/types';
+import type { ItemRarity, ItemEffect } from '@/modules/inventory';
+import type { ItemKind } from '@/modules/item';
 
 /**
  * 商店类型（联合类型字面量）
@@ -129,13 +129,15 @@ export interface ShopDisplayItem {
 /**
  * 商店商品持久化格式
  *
- * 存储在 IndexedDB `runtime_shopItems` 表中，以 shopId 为主键。
+ * 存储在 IndexedDB `runtime_shopItemsByChar` 表中，主键为复合键 `[characterId+shopId]`（P16-001）。
  * `lastRefresh` 记录上次生成时间戳，用于判断是否超过 {@link ShopConfig.refreshInterval}
  * 并触发自动刷新。
  *
- * @property {string} shopId - 商店ID，作为主键
+ * @property {string} shopId - 商店ID，复合主键的第二段
  * @property {ShopItem[]} items - 商品列表
  * @property {number} lastRefresh - 上次生成时间戳（Date.now()）
+ * @property {string} [characterId] - 归属角色ID（P16-001 复合主键第一段）；
+ *              无角色上下文与 P15-513 之前的存量公共行统一落 ''
  *
  * @see shopDbService.saveShopItems 写入此格式到 DB
  * @see shopDbService.getShopItems 从 DB 读取此格式
@@ -144,6 +146,8 @@ export interface ShopItemsStorage {
   shopId: string;
   items: ShopItem[];
   lastRefresh: number;
+  /** P15-513：记录该商品记录归属的角色，读取时按角色过滤，避免多角色串用库存/限购计数 */
+  characterId?: string;
 }
 
 /**
@@ -155,6 +159,7 @@ export interface ShopItemsStorage {
  *
  * @property {string} shopId - 商店ID，作为主键
  * @property {SoldItemEntry[]} soldItems - 回购物品列表
+ * @property {string} [characterId] - 归属角色ID（P15-513），用于多角色读写隔离；旧行缺省视为公共
  *
  * @see shopDbService.saveSoldItems 写入此格式到 DB
  * @see shopDbService.getSoldItems 从 DB 读取此格式
@@ -162,6 +167,8 @@ export interface ShopItemsStorage {
 export interface ShopSoldItemsStorage {
   shopId: string;
   soldItems: SoldItemEntry[];
+  /** P15-513：记录该回购记录归属的角色，读取时按角色过滤，避免多角色串用回购物品 */
+  characterId?: string;
 }
 
 /**

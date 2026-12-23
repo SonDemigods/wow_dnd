@@ -31,6 +31,7 @@
           <div class="quest-actions" v-if="quest.instance.status !== 'completed'">
             <button
               class="abandon-btn"
+              :disabled="busy"
               @click="abandonQuest(quest.questId)"
             >
               放弃
@@ -48,7 +49,7 @@
       :message="confirmState.message"
       type="danger"
       @confirm="onConfirmAbandon"
-      @cancel="confirmState.visible = false"
+      @cancel="closeConfirm"
     />
   </div>
 </template>
@@ -58,7 +59,7 @@
  * @fileoverview 任务面板内容组件（无 BasePopup 外壳）
  * @description 展示玩家当前进行中的任务列表，支持查看目标进度和放弃任务。供 ProgressPopup 分段复用。
  */
-import { reactive, computed, onMounted, watch } from 'vue';
+import { reactive, ref, computed, onMounted, watch } from 'vue';
 import { useQuestStore } from '@/modules/quest';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { useToast } from '@/composables/useToast';
@@ -132,18 +133,36 @@ function abandonQuest(questId: string) {
   confirmState.visible = true;
 }
 
-async function onConfirmAbandon() {
-  const questId = confirmState.questId;
+/** P19-031：放弃任务的在途互斥（abandonQuest 为 async，await 期间界面无变化） */
+const busy = ref(false);
+
+/** 关闭确认框并清空残留 questId，避免重复点击带旧任务再走一次流程 */
+function closeConfirm(): void {
   confirmState.visible = false;
+  confirmState.questId = '';
+}
+
+async function onConfirmAbandon() {
+  if (busy.value) return;
+  const questId = confirmState.questId;
+  closeConfirm();
+  if (!questId) return;
+  busy.value = true;
   try {
     const success = await questStore.abandonQuest(questId);
     if (success) {
       await loadQuests();
       toast.show({ message: '已放弃任务', type: 'warning', icon: '⚠️' });
+    } else {
+      // P19-031：门禁拒绝（任务状态已变 / 不可放弃）原先完全静默，玩家反复点击无任何反馈
+      toast.show({ message: '放弃失败：任务状态已变更，请刷新后重试', type: 'danger' });
+      await loadQuests();
     }
   } catch (err) {
     console.error('[QuestPanel] onConfirmAbandon 失败:', err);
     toast.show({ message: '放弃任务失败，请重试', type: 'danger' });
+  } finally {
+    busy.value = false;
   }
 }
 

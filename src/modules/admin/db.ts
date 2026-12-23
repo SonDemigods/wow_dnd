@@ -4,8 +4,8 @@
  * 封装对 IndexedDB 中所有数据表的通用 CRUD 操作，
  * 复用现有 db（GameDatabase）实例
  */
-import { db as gameDb, dbService } from '@/modules/data/core';
-import type { GameDatabaseSchema } from '@/modules/data/core';
+import { db as gameDb, dbService } from '@/modules/data';
+import type { GameDatabaseSchema } from '@/modules/data';
 import { toRawData } from '../../utils';
 import type { Table } from 'dexie';
 
@@ -79,6 +79,49 @@ export class AdminDbService {
   }
 
   /**
+   * 写入一条记录（覆盖同主键旧值）
+   *
+   * P15-932 修复：批量导入改走覆盖更新语义。与 add 的区别：同主键已存在时
+   * add 抛 ConstraintError，put 直接覆盖，使导入可以更新既有配置。
+   *
+   * @param tableName - Dexie 表名（受 keyof GameDatabaseSchema 约束）
+   * @param data - 记录数据
+   * @param key - 可选主键值（不提供则取记录自身主键 / 由 Dexie 生成）
+   * @returns 主键值
+   */
+  async put<T>(tableName: keyof GameDatabaseSchema, data: T, key?: string): Promise<string> {
+    return dbService.withRetry(async () => {
+      const table = getTable(tableName);
+      // JSON 序列化去除 Vue/Proxy 包装，避免 IndexedDB DataCloneError
+      const cleanData = toRawData(data) as Record<string, unknown>;
+      if (key) {
+        await table.put({ ...cleanData, id: key }, key);
+        return key;
+      }
+      return String(await table.put(cleanData));
+    });
+  }
+
+  /**
+   * 在单个 Dexie 事务内执行一批操作
+   *
+   * P15-932 修复：批量导入需要"整批成功或整批回滚"的原子性。事务内任一步抛错
+   * 即整体回滚，不会留下部分写入的脏数据。Dexie 的 transaction 可嵌套（内层
+   * 自动并入外层事务），因此外壳事务内调用 add/put/update 等既有 withRetry 方法
+   * 不会另起独立事务。withRetry 位于事务之外，不会在已中止的事务内重试。
+   *
+   * @param tableNames - 事务作用域的表名列表
+   * @param operation - 事务内执行的异步操作
+   */
+  async runInTransaction<T>(
+    tableNames: Array<keyof GameDatabaseSchema>,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const tables = tableNames.map(name => getTable(name));
+    return gameDb.transaction('rw', tables, operation);
+  }
+
+  /**
    * 批量写入记录（覆盖同 ID）
    * @param tableName - Dexie 表名
    * @param data - 记录数组
@@ -140,6 +183,29 @@ export class AdminDbService {
   async clear(tableName: keyof GameDatabaseSchema): Promise<void> {
     return dbService.withRetry(async () => {
       await getTable(tableName).clear();
+    });
+  }
+
+  /**
+   * 原子重置表：在同一 Dexie 事务内清空并写入新数据
+   *
+   * P15-931 修复：原 resetToDefaults 分别调用 clear 与 bulkPut（各自独立 withRetry 事务），
+   * clear 提交成功后 bulkPut 失败会留下空表。此处将 clear+bulkPut 收拢进单个事务并整体重试，
+   * 任一步失败整个事务回滚，表数据保持重置前状态，杜绝"空表"中间态。
+   *
+   * @param tableName - Dexie 表名（受 keyof GameDatabaseSchema 约束）
+   * @param data - 重置后写入的记录数组（清空目标）
+   */
+  async resetTable(tableName: keyof GameDatabaseSchema, data: Record<string, unknown>[]): Promise<void> {
+    return dbService.withRetry(async () => {
+      const table = getTable(tableName);
+      const cleanData = data.map(d => toRawData(d) as Record<string, unknown>);
+      await gameDb.transaction('rw', table, async () => {
+        await table.clear();
+        if (cleanData.length > 0) {
+          await table.bulkPut(cleanData);
+        }
+      });
     });
   }
 

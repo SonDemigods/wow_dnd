@@ -1,7 +1,7 @@
 <template>
   <Transition name="toast">
     <div v-if="visible" class="toast" :class="type">
-      <span class="toast-icon">{{ icon }}</span>
+      <BaseIcon v-if="icon" :name="icon" :size="16" class="toast-icon" />
       <span class="toast-message">{{ message }}</span>
     </div>
   </Transition>
@@ -11,7 +11,9 @@
 /**
  * @fileoverview Toast 提示组件
  * @description 顶部浮动消息提示，支持 info/success/warning/danger 四种类型，带有进出场动画
+ * P14-911 修复：icon 通过 BaseIcon 渲染，而非字面文本插值
  */
+import BaseIcon from './BaseIcon.vue';
 
 withDefaults(defineProps<{
   visible: boolean;

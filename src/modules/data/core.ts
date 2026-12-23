@@ -14,20 +14,20 @@ import { APP_VERSION, DATA_VERSION, DB_SCHEMA_VERSION } from '@/config/version';
 import type { DBServiceConfig } from '@/modules/data/types';
 
 // ==================== 各模块 Storage 类型导入 ====================
-import type { FactionStorage, RaceStorage, ClassStorage, CharacterDataStorage, PassiveSkill } from '@/modules/character/types';
-import type { TalentTree } from '@/modules/character/talents/types';
-import type { ItemStorage, InventoryStorage } from '@/modules/inventory/types';
-import type { EquipmentTemplateStorage, EquipmentStorage, EquipmentItem } from '@/modules/equipment/types';
-import type { ItemSet } from '@/modules/equipment/setTypes';
-import type { EnemyStorage } from '@/modules/enemy/types';
-import type { BossStorage } from '@/modules/boss/types';
-import type { LocationStorage, MapStateStorage } from '@/modules/map/types';
-import type { ShopConfig, ShopItemsStorage, ShopSoldItemsStorage } from '@/modules/shop/types';
-import type { SkillTemplateStorage, SkillsData } from '@/modules/skill/types';
-import type { QuestDefinitionStorage, CharQuestStorage } from '@/modules/quest/types';
-import type { ExplorationStorage } from '@/modules/exploration/types';
-import type { CombatLogStorage } from '@/modules/combat/types';
-import type { AdventureLogData } from '@/modules/log/types';
+import type { FactionStorage, RaceStorage, ClassStorage, CharacterDataStorage, PassiveSkill } from '@/modules/character';
+import type { TalentTree } from '@/modules/character/talents';
+import type { ItemStorage, InventoryStorage } from '@/modules/inventory';
+import type { EquipmentTemplateStorage, EquipmentStorage, EquipmentItem } from '@/modules/equipment';
+import type { ItemSet } from '@/modules/equipment';
+import type { EnemyStorage } from '@/modules/enemy';
+import type { BossStorage } from '@/modules/boss';
+import type { LocationStorage, MapStateStorage } from '@/modules/map';
+import type { ShopConfig, ShopItemsStorage, ShopSoldItemsStorage } from '@/modules/shop';
+import type { SkillTemplateStorage, SkillsData } from '@/modules/skill';
+import type { QuestDefinitionStorage, CharQuestStorage } from '@/modules/quest';
+import type { ExplorationStorage } from '@/modules/exploration';
+import type { CombatLogStorage } from '@/modules/combat';
+import type { AdventureLogData } from '@/modules/log';
 
 /**
  * 全局游戏状态存储格式
@@ -52,6 +52,8 @@ export interface GameStateStorage {
   appVersion?: string;
   /** 写入时的 DATA_VERSION（数据格式版本，整数递增，迁移服务据此判断是否需要迁移） */
   dataVersion?: number;
+  /** P18-015：已完成的种子字段补齐版本（仅 data_initialized 标记记录使用） */
+  seedFieldBackfillVersion?: number;
   /** P3-116：游戏设置（含音频设置），合并原 audio_settings 键的数据 */
   gameSettings?: {
     masterVolume: number;
@@ -109,8 +111,8 @@ export interface GameDatabaseSchema {
   runtime_combatLogs: Table<CombatLogStorage, string>;
   runtime_adventureLogs: Table<AdventureLogData, string>;
   runtime_mapState: Table<MapStateStorage, string>;
-  runtime_shopItems: Table<ShopItemsStorage, string>;
-  runtime_shopSoldItems: Table<ShopSoldItemsStorage, string>;
+  runtime_shopItemsByChar: Table<ShopItemsStorage, [string, string]>;
+  runtime_shopSoldItemsByChar: Table<ShopSoldItemsStorage, [string, string]>;
 }
 
 /**
@@ -151,8 +153,8 @@ export class GameDatabase extends Dexie {
   runtime_combatLogs!: Table<CombatLogStorage, string>;
   runtime_adventureLogs!: Table<AdventureLogData, string>;
   runtime_mapState!: Table<MapStateStorage, string>;
-  runtime_shopItems!: Table<ShopItemsStorage, string>;
-  runtime_shopSoldItems!: Table<ShopSoldItemsStorage, string>;
+  runtime_shopItemsByChar!: Table<ShopItemsStorage, [string, string]>;
+  runtime_shopSoldItemsByChar!: Table<ShopSoldItemsStorage, [string, string]>;
 
   /**
    * 构造函数：初始化数据库连接和表结构
@@ -171,7 +173,7 @@ export class GameDatabase extends Dexie {
      * - 角色表（char_*）：绑定角色 ID，每个角色独立
      * - 运行时表（runtime_*）：日志和临时状态
      */
-    this.version(DB_SCHEMA_VERSION).stores({
+    this.version(1).stores({
       // 配置表
       config_factions: 'id, name',
       config_races: 'id, name, factionId',
@@ -206,6 +208,60 @@ export class GameDatabase extends Dexie {
       runtime_shopItems: 'shopId',
       // 商店回购列表持久化表（原 v2，BIZ-16）
       runtime_shopSoldItems: 'shopId'
+    });
+
+    // P14-703 修复：runtime_combatLogs 主键改为 battleLogId（每条日志唯一），
+    // combatId 作为索引（同一场战斗多条日志）。原主键 combatId 导致同场战斗日志互相覆盖。
+    //
+    // P15-901 说明（Dexie 4.4.x 实测结论）：Dexie 不支持同一表名跨版本变更主键，
+    // 即使补 .upgrade() 也会在 versionchange 时抛 UpgradeError:
+    // "Not yet support for changing primary key"。官方 workaround 是新增表名两步搬迁，
+    // 但 version(2) 声明已发布、改声明会使已升到 v2 的库报 InvalidStateError，
+    // 故此处无法追加自动迁移。旧行缺 battleLogId 的导入风险已由
+    // ImportService.importData 写库前规范化回填兜底（缺 battleLogId 回填为 combatId）。
+    // 注：此处必须保持字面量 2。DB_SCHEMA_VERSION 已升至 3，
+    // 若沿用常量会使 version(2) 声明消失，已升到 v2 的库将报 InvalidStateError（P15-901）。
+    this.version(2).stores({
+      runtime_combatLogs: 'battleLogId, combatId, timestamp',
+    });
+
+    /**
+     * 版本 3：商店运行时表按角色隔离（P16-001）
+     *
+     * 原 runtime_shopItems / runtime_shopSoldItems 主键仅 shopId，
+     * `saveShopItems` / `saveSoldItems` 直接 `put()` 整行（characterId 只是普通字段），
+     * 角色 B 打开同一商店即整行覆盖角色 A 的数据；P15-513 只做了读侧过滤，
+     * 写侧未隔离 → A 的回购物品（出售时背包已扣，回购记录是唯一副本）被永久销毁，
+     * 库存扣减与 purchasedCount 限购计数一并归零。
+     *
+     * Dexie 不支持同一表名跨版本变更主键（P15-901 实测结论），故按官方
+     * workaround 新增表名两步搬迁：新表以 `[characterId+shopId]` 为复合主键、
+     * `characterId` 独立索引，upgrade 内把旧行复制到新表后删除旧表。
+     *
+     * 旧行无 characterId（P15-513 之前写入的公共行）归属键落 ''；读侧在自有行
+     * 缺失时回落 '' 行，保留 P15-513 "旧公共行可读" 语义，而首次写入即按当前
+     * 角色另存副本（copy-on-write），不再互相覆盖。
+     */
+    this.version(DB_SCHEMA_VERSION).stores({
+      runtime_shopItemsByChar: '[characterId+shopId], characterId',
+      runtime_shopSoldItemsByChar: '[characterId+shopId], characterId',
+      // 旧表数据已在 upgrade 中搬迁，删除避免残留过期行
+      runtime_shopItems: null,
+      runtime_shopSoldItems: null,
+    }).upgrade(async tx => {
+      const migrateRows = async (
+        fromName: string,
+        toName: string
+      ): Promise<void> => {
+        const rows = await tx.table(fromName).toArray() as Array<Record<string, unknown>>;
+        if (rows.length === 0) return;
+        // 复合主键要求两个键字段均非 undefined，旧公共行统一落 ''
+        await tx.table(toName).bulkPut(
+          rows.map(row => ({ ...row, characterId: row.characterId ?? '' }))
+        );
+      };
+      await migrateRows('runtime_shopItems', 'runtime_shopItemsByChar');
+      await migrateRows('runtime_shopSoldItems', 'runtime_shopSoldItemsByChar');
     });
 
     /**

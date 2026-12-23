@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @fileoverview 阵营数据定义文件
  * @description 包含游戏中所有可选择的阵营信息
  * @module data/faction

@@ -8,10 +8,55 @@
  */
 import { db as gameDb, dbService } from '@/modules/data';
 import type { CharacterDataStorage } from './types';
-import type { Character, CharacterListItem, Stats, RaceType, ClassType, FactionType } from './types';
+import type { Character, CharacterListItem, CharacterPetData, Stats, RaceType, ClassType, FactionType } from './types';
 import { toRawData } from '../../utils';
 import { POINTS_PER_LEVEL } from '@/config/character';
+import { getExpForLevel } from '@/utils/calculations';
 import { computeEffectiveStats, recalculateHpMp } from './service';
+import { errorReporter } from '@/utils/errorReport';
+
+/**
+ * P19-021：读取侧的数值字段净化
+ *
+ * 写入侧（`character/store.ts` 的 `gainExp` / `gainGold` / `takeDamage` / `changeMp` 等入口）
+ * 已统一收口为「非有限值按 0 处理」，但那只能阻止**新**污染：修复上线前已落库的
+ * NaN / Infinity 仍会让升级线永久停摆（NaN 相加永远是 NaN）、MP 永久锁死在上限，
+ * 重载也不恢复。故读档时再做一次兜底，使已污染存档可自愈，并把来源上报以便排查。
+ */
+const sanitizedFields = new Set<string>();
+
+function sanitizeNumeric(
+  roleId: string,
+  field: string,
+  value: number | undefined | null,
+  fallback: number
+): number {
+  if (Number.isFinite(value as number)) return value as number;
+  const key = `${roleId}|${field}`;
+  if (!sanitizedFields.has(key)) {
+    sanitizedFields.add(key);
+    errorReporter.report(
+      new Error(`角色存档 ${field} 为非有限值（${String(value)}），读档时已按 ${fallback} 净化`),
+      'manual',
+      { context: `P19-021 存档数值净化：${roleId}.${field}` },
+    );
+  }
+  return fallback;
+}
+
+/**
+ * 当前值兜底：非有限 → 上限（`sanitizeNumeric` 负责上报），再夹进 [0, 上限]
+ * 避免净化后反而出现负值 / 超上限
+ */
+function sanitizeCurrent(
+  roleId: string,
+  field: string,
+  value: number | undefined | null,
+  max: number
+): number {
+  const raw = sanitizeNumeric(roleId, field, value, max);
+  return Math.min(Math.max(raw, 0), max);
+}
 
 /**
  * 角色数据层服务
@@ -19,18 +64,43 @@ import { computeEffectiveStats, recalculateHpMp } from './service';
 export class CharacterDbService {
   /**
    * 保存角色列表项（写入 char_data，仅更新列表字段）
-   * 注：因 char_data 表同时存储完整角色数据，需要先读出已有数据以避免覆盖非列表字段
+   *
+   * P18-002 修复：既有行改走 Dexie 部分更新（`table.update`），只写本方法拥有的
+   * 7 个列表字段 + updatedAt，其余字段由 IndexedDB 原地保留。
+   *
+   * 原实现是"读出整行 → 逐字段显式构造 → put 整行覆盖"，保留清单必须与
+   * `CharacterDataStorage` 手工同步，已三次漏改（P15-962 mountBonusApplied、
+   * P17-014 mountPurchasedTiers、本项 petData / mountPurchasedTiers）：
+   * 每次切角色与启动自动恢复都会整行覆盖，把未列入清单的字段静默清零，
+   * 且在下次完整落库前关页面即永久丢失。部分更新从结构上消除该漏改类别。
+   *
+   * P3-107 的"显式构造以剔除脏字段"顾虑在此不成立：部分更新只覆盖调用方本就
+   * 拥有的字段，比白名单重建更少丢数据；残留的无读路径历史列本身无害。
+   *
+   * 新建角色场景（行尚不存在）保留原占位写入语义：P15-118 依赖该占位行存在，
+   * 首存失败时按它做回滚删除，紧随其后的 saveCharacterData 会写入完整数据。
+   *
    * @param character - 角色列表项
    */
   async saveCharacterListItem(character: CharacterListItem): Promise<void> {
     await dbService.withRetry(async () => {
-      const existing = await gameDb.char_data.get(character.id) as Partial<CharacterDataStorage> | undefined;
-      // P3-107 修复：显式构造对象，逐字段从 existing 中提取需要保留的字段，
-      // 避免 `{ ...existing, ...data }` spread 合并可能保留 existing 中的脏字段
-      // （如历史遗留字段或意外写入的临时字段）。
-      // 新建场景下 existing 不存在，使用合理默认值占位（随后 persistCharacter 会写入完整数据覆盖）。
+      const modified = await gameDb.char_data.update(character.id, {
+        name: character.name,
+        factionId: character.factionId,
+        raceId: character.raceId,
+        classId: character.classId,
+        level: character.level,
+        createdTime: character.createdTime,
+        lastPlayedTime: character.lastPlayedTime,
+        updatedAt: Date.now()
+      });
+      if (modified > 0) return;
+
+      // 行不存在 → 新建角色的占位记录（随后 persistCharacter 写入完整数据覆盖）。
+      // 新建场景下无任何既有字段需要保留，全部使用合理默认值占位。
       const defaultStats: Stats = { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 };
-      const defaultZeroStats: Stats = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
+      // P14-305 修复：工厂函数替代单一常量，避免共享引用
+      const createZeroStats = (): Stats => ({ str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 });
       await gameDb.char_data.put({
         characterId: character.id,
         name: character.name,
@@ -38,23 +108,23 @@ export class CharacterDbService {
         raceId: character.raceId,
         classId: character.classId,
         level: character.level,
-        // 以下字段来自 existing，保留以避免覆盖完整角色数据
-        exp: existing?.exp ?? 0,
-        expToNextLevel: existing?.expToNextLevel ?? 100,
-        gold: existing?.gold ?? 0,
-        baseStats: existing?.baseStats ?? defaultStats,
-        // 四层属性新字段：existing 存在则保留，否则初始化为 0（新角色或旧存档由 fromStorageFormat 迁移）
-        potionStats: existing?.potionStats ?? defaultZeroStats,
-        allocatedStats: existing?.allocatedStats ?? defaultZeroStats,
-        unallocatedPoints: existing?.unallocatedPoints ?? 0,
-        currentHp: existing?.currentHp ?? 100,
-        maxHp: existing?.maxHp ?? 100,
-        currentMp: existing?.currentMp ?? 50,
-        maxMp: existing?.maxMp ?? 50,
-        bonusStats: existing?.bonusStats ?? {},
-        // 坐骑配置：existing 存在则保留，否则初始化为全 null（旧存档由 fromStorageFormat 迁移）
-        mountChoices: existing?.mountChoices ?? [null, null, null, null, null],
-        talentAllocations: existing?.talentAllocations ?? {},
+        exp: 0,
+        // P15-115：新建占位用 100，满级 null 语义只在既有行上才可能承载
+        expToNextLevel: 100,
+        gold: 0,
+        baseStats: defaultStats,
+        potionStats: createZeroStats(),
+        allocatedStats: createZeroStats(),
+        unallocatedPoints: 0,
+        currentHp: 100,
+        maxHp: 100,
+        currentMp: 50,
+        maxMp: 50,
+        bonusStats: {},
+        mountChoices: [null, null, null, null, null],
+        mountBonusApplied: {},
+        talentAllocations: {},
+        talentPresets: [],
         createdTime: character.createdTime,
         lastPlayedTime: character.lastPlayedTime,
         updatedAt: Date.now()
@@ -150,7 +220,8 @@ export class CharacterDbService {
   toStorageFormat(
     characterId: string,
     character: Character,
-    bonusStats: Partial<Stats>
+    bonusStats: Partial<Stats>,
+    petData?: CharacterPetData
   ): CharacterDataStorage {
     return {
       characterId,
@@ -160,7 +231,10 @@ export class CharacterDbService {
       classId: character.classId,
       level: character.level,
       exp: character.exp,
-      expToNextLevel: character.expToNextLevel,
+      // P15-115 修复：满级时 expToNextLevel 为 Infinity，JSON 序列化（备份导出/结构化克隆兜底）
+      // 会失真为 null，导致导入后满级语义丢失。写库前统一以 null 表达"已满级"，
+      // 读取侧由 fromStorageFormat 按等级还原为 getExpForLevel(level + 1)
+      expToNextLevel: Number.isFinite(character.expToNextLevel) ? character.expToNextLevel : null,
       gold: character.gold,
       baseStats: character.stats,
       // 四层属性：药剂层、升级层、未分配点数
@@ -174,7 +248,15 @@ export class CharacterDbService {
       bonusStats,
       // 坐骑配置：直接写入（Character.mountChoices 必有值，由 createInitialCharacter/fromStorageFormat 保证）
       mountChoices: character.mountChoices,
+      // P17-014：已购买坐骑档位随档位选择一并持久化
+      mountPurchasedTiers: character.mountPurchasedTiers ?? [],
+      // P15-962：上次实际固化的坐骑加成快照，重算/卸下时以此为扣除基准（缺失时 store 回退重算）
+      mountBonusApplied: character.mountBonusApplied ?? {},
       talentAllocations: character.talentAllocations ?? {},
+      // T3-2b：天赋构筑预设（旧存档缺失时迁移为空列表）
+      talentPresets: character.talentPresets ?? [],
+      // P2-2：宠物数据（提供器 > 运行时角色数据 > 空默认），旧存档无字段时由读取侧迁移
+      petData: petData ?? character.petData ?? { unlockedPets: [], growth: {} },
       createdTime: character.createdTime ?? Date.now(), // 兜底：createdTime 为可选字段
       lastPlayedTime: Date.now(),
       updatedAt: Date.now()
@@ -202,11 +284,33 @@ export class CharacterDbService {
    * @returns 角色数据
    */
   fromStorageFormat(storage: CharacterDataStorage): Character {
-    const defaultZeroStats: Stats = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
+    // P14-305 修复：工厂函数替代单一常量，避免 potionStats/allocatedStats 共享同一对象引用
+    const createZeroStats = (): Stats => ({ str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 });
     const isOldSave = storage.potionStats === undefined;
 
+    // P19-021：数值字段兜底净化（详见文件头 sanitizeNumeric / sanitizeCurrent 的说明）。
+    // 上限被污染时以「当前值」兜底而非直接归零，避免净化本身把角色打成 0 血 / 0 蓝。
+    const saveKey = storage.name ?? '未知角色';
+    const level = sanitizeNumeric(saveKey, 'level', storage.level, 1);
+    const exp = sanitizeNumeric(saveKey, 'exp', storage.exp, 0);
+    const gold = sanitizeNumeric(saveKey, 'gold', storage.gold, 0);
+    // 未分配点数保留「字段缺失」语义（旧存档迁移分支要靠 undefined 补发点数）
+    const unallocatedPointsSave = storage.unallocatedPoints === undefined
+      ? undefined
+      : sanitizeNumeric(saveKey, 'unallocatedPoints', storage.unallocatedPoints, 0);
+    const maxHpSave = sanitizeNumeric(
+      saveKey, 'maxHp', storage.maxHp,
+      Number.isFinite(storage.currentHp) ? storage.currentHp : 0
+    );
+    const maxManaSave = sanitizeNumeric(
+      saveKey, 'maxMp', storage.maxMp,
+      Number.isFinite(storage.currentMp) ? storage.currentMp : 0
+    );
+    const hpSave = sanitizeCurrent(saveKey, 'currentHp', storage.currentHp, maxHpSave);
+    const manaSave = sanitizeCurrent(saveKey, 'currentMp', storage.currentMp, maxManaSave);
+
     // 旧存档反推 baseStats：剥离 (level - 1) 的等级加成
-    const levelBonus = storage.level - 1;
+    const levelBonus = level - 1;
     const migratedBaseStats: Stats = isOldSave
       ? {
           str: Math.max(1, storage.baseStats.str - levelBonus),
@@ -223,24 +327,44 @@ export class CharacterDbService {
       factionId: storage.factionId as FactionType,
       raceId: storage.raceId as RaceType,
       classId: storage.classId as ClassType,
-      level: storage.level,
-      exp: storage.exp,
-      expToNextLevel: storage.expToNextLevel,
-      hp: storage.currentHp,
-      maxHp: storage.maxHp,
-      mana: storage.currentMp,
-      maxMana: storage.maxMp,
+      level,
+      exp,
+      // P15-115 修复：满级以 null 落盘（Infinity 无法 JSON 序列化），读取侧按等级还原
+      // getExpForLevel(level + 1)：满级得到 Infinity（满级语义），异常缺失值也回到正确档位
+      expToNextLevel: storage.expToNextLevel ?? getExpForLevel(level + 1),
+      hp: hpSave,
+      maxHp: maxHpSave,
+      mana: manaSave,
+      maxMana: maxManaSave,
       stats: migratedBaseStats,
       // 四层属性：旧存档迁移为默认值，新存档直接使用
-      potionStats: storage.potionStats ?? defaultZeroStats,
-      allocatedStats: storage.allocatedStats ?? defaultZeroStats,
-      unallocatedPoints: storage.unallocatedPoints ?? levelBonus * POINTS_PER_LEVEL,
-      gold: storage.gold,
+      potionStats: storage.potionStats ?? createZeroStats(),
+      allocatedStats: storage.allocatedStats ?? createZeroStats(),
+      // P15-113 修复：旧存档补发点数与存档已有值取较大者。曾转职（setRace/setClass 会重置
+      // baseStats）或已部分迁移过的旧档，其 baseStats 并不含等级加成，上方的反推剥离会过度扣减属性；
+      // 此时若直接以补发值覆盖 unallocatedPoints，玩家已持有的点数会被一并剥离（二次损失）。
+      // 取 max(补发值, 存档已有值) 保证迁移"只补不扣"。新存档（含 potionStats）保持原语义。
+      unallocatedPoints: isOldSave
+        ? Math.max(unallocatedPointsSave ?? 0, levelBonus * POINTS_PER_LEVEL)
+        : unallocatedPointsSave ?? levelBonus * POINTS_PER_LEVEL,
+      gold,
       // 坐骑配置：旧存档缺失时迁移为全 null（5 档未选）；新存档直接使用
       // 旧存档即使有 mountChoices 也无需重算 bonus（store 加载时由 selectCharacter 重建 bonusStats）
       mountChoices: storage.mountChoices ?? [null, null, null, null, null],
+      // P17-014：旧存档缺失购买记录时，按已选档位迁移为已购买（老玩家已享有的配置不回退）
+      mountPurchasedTiers: storage.mountPurchasedTiers
+        ?? (storage.mountChoices ?? [])
+          .map((c, i) => (c ? i : -1))
+          .filter(i => i >= 0),
+      // P15-962：固化加成快照直接透传；旧存档缺失时保持 undefined，
+      // store 扣除路径回退为按当前选择重算（见 getMountBonusDeduction）
+      mountBonusApplied: storage.mountBonusApplied,
       // 天赋分配：旧存档缺失时迁移为空对象
       talentAllocations: storage.talentAllocations ?? {},
+      // T3-2b：天赋构筑预设（可选，旧存档缺失时迁移为空列表）
+      talentPresets: storage.talentPresets ?? [],
+      // P2-2：宠物数据（可选，旧存档缺失时迁移为空养成/无解锁）
+      petData: storage.petData ?? { unlockedPets: [], growth: {} },
       // P1-16 修复：保留 createdTime，避免重新加载角色时被 Date.now() 覆盖
       createdTime: storage.createdTime
     };

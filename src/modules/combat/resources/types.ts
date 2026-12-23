@@ -41,6 +41,38 @@ export type ResourceType =
   | 'mana';
 
 /**
+ * 资源类型 → 面向玩家的中文名（P21-041 单源）
+ *
+ * 修前有两份已分叉的同义表：`composables/useCombatUiHelpers.ts`（`Record<string, string>`，
+ * **缺 `rune`**，于是集中值类技能之外、符文类技能的消耗文案直接印成空字符串「5  」）
+ * 与 `components/common/ClassResourceBar.vue`（13 键齐全）。两份还把 `runic_power`
+ * 分别叫「符文」「符能」——「符文」是 `rune` 的名字，属错标。
+ *
+ * 类型标成 `Record<ResourceType, string>`：新增资源类型时编译期即要求补键，
+ * 不再出现「UI 静默少一个名字」。消费方：战斗资源条、技能消耗文案、天赋 tooltip。
+ */
+export const RESOURCE_TYPE_NAMES: Record<ResourceType, string> = {
+  rage: '怒气',
+  energy: '能量',
+  combo_point: '连击',
+  soul_shard: '碎片',
+  chi: '真气',
+  focus: '集中',
+  holy_power: '圣能',
+  runic_power: '符能',
+  rune: '符文',
+  fury: '怒火',
+  soul: '灵魂',
+  essence: '精华',
+  mana: '法力',
+};
+
+/** 资源中文名（未知类型返回 undefined，由调用方决定展示侧回落文案） */
+export function getResourceTypeName(type: ResourceType): string | undefined {
+  return RESOURCE_TYPE_NAMES[type];
+}
+
+/**
  * 资源获取来源
  *
  * 用于资源系统在 `generate` 方法中按来源差异化处理获取量上限。
@@ -75,11 +107,35 @@ export interface ResourceSystem {
   readonly isSecondary: boolean;
 
   /**
-   * 生成资源
+   * 生成资源（**技能积攒**语义）
+   *
+   * 供自带节流规则的通道调用：技能生成器、回合开始、击杀回能等。
+   * 实现类按 `source` 差异化裁剪（副资源只认 `'skill'`、怒气按 `RAGE_CAPS` 截断），
+   * 因此它**不适合**承载被动 / 套装的一次性给予（见 `grant`）。
+   *
    * @param amount - 期望生成量（实现类可按 source 调整实际获取量）
    * @param source - 资源来源（攻击/受伤/回合/技能/击杀）
    */
   generate(amount: number, source: ResourceSource): void;
+
+  /**
+   * 授予资源（**外部授予**语义，P20-004~007 新增）
+   *
+   * 承载职业被动（`resource_gen`）、套装触发（`kind:'resource'` /
+   * `percent_regen` / `chance_grant`）这类「配置写死给多少就给多少」的一次性给予。
+   * 与 `generate` 的分工是接口级收口：这两类下发方原本借用 `'passive'` / `'kill'`
+   * 来源走 `generate`，被副资源系统的 `source` 白名单静默丢弃，
+   * 而 `rage`/`fury`/`energy`/`focus`/`runic_power` 又因 CAPS 表放行——
+   * 同一份配置在不同职业上效果不一致。把两种语义拆成两个显式入口后，
+   * 新增下发方不会再与 `source` 白名单各自成文（漂移根因）。
+   *
+   * 约束：只受 `maxValue`（含天赋 `addMaxBonus` 派生上限）钳制，
+   * **不受各子系统 `source` 白名单与每来源节流约束**。
+   *
+   * @param amount - 期望授予量
+   * @returns 实际授予量（0 表示被上限吞掉或入参非法，调用方据此判定是否可观测）
+   */
+  grant(amount: number): number;
 
   /**
    * 消耗资源

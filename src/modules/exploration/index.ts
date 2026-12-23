@@ -11,6 +11,7 @@ export type {
   ExplorationState,
   GridEventProbability,
   AreaConfig,
+  AreaLootPool,
   RandomEventResult,
   EventChoice,
   MultiOptionEventResult,
@@ -26,6 +27,7 @@ export {
   pickRandomFromArray,
   computeEventProbability,
   buildItemPool,
+  buildLootPool,
   determineCellEvent,
   generateTrapDamage,
   generateCampHeal,
@@ -39,8 +41,17 @@ export {
   isPassable,
   computeVision,
   applyVision,
+  isFrontierCell,
   shouldShowEnemyAlert,
   GRID_SIZE
 } from './service';
 
 export { useExplorationStore } from './store';
+
+// N2 联机：探索收益归属代理（net 侧在结算窗口内替换收益去向）
+export {
+  getExplorationRewardSink,
+  withExplorationRewardSink,
+  resolveExplorationRewardStores
+} from './rewardSink';
+export type { ExplorationRewardSink } from './rewardSink';

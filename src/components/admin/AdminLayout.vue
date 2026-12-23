@@ -69,8 +69,9 @@
  * 左侧导航 + 右侧内容区的经典后台布局，
  * 支持仪表盘和 15 张配置表的管理视图切换。
  * Phase 5：仪表盘内容提取到 DashboardPanel.vue。
+ * P15-1051：仪表盘统计加载下移到 DashboardPanel（本组件此前只在 onMounted
+ * 里 try/catch 后 console.error，失败对用户完全不可见，且与子组件重复请求）。
  */
-import { onMounted } from 'vue';
 import { useAdminStore } from '@/modules/admin';
 import { CONFIG_TABLES } from '@/modules/admin';
 import type { ConfigTableName } from '@/modules/admin';
@@ -83,14 +84,6 @@ const configTables = CONFIG_TABLES;
 defineEmits<{
   exit: [];
 }>();
-
-onMounted(async () => {
-  try {
-    await store.loadDashboardStats();
-  } catch (err) {
-    console.error('[AdminLayout] loadDashboardStats 失败:', err);
-  }
-});
 
 /** 导航到指定配置表 */
 function navigateToConfig(tableName: ConfigTableName) {

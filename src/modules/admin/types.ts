@@ -18,7 +18,7 @@
  *
  * @see OperationResult data 模块的通用操作结果接口
  */
-export type { OperationResult as AdminOperationResult } from '@/modules/data/types';
+export type { OperationResult as AdminOperationResult } from '@/modules/data';
 
 // ============================================================================
 // 通用接口
@@ -69,13 +69,21 @@ export type AdminView = 'dashboard' | 'config';
 /**
  * 配置表名称联合类型
  *
- * 定义后台管理可操作的全部 15 张配置表的后缀标识（B1 定义型 4 张 + B2 调参型 11 张）。
+ * 定义后台管理可操作的全部 14 张配置表的后缀标识（B1 定义型 4 张 + B2 调参型 10 张）。
  * 注意：此为短名称（key），对应完整的 Dexie 表名需拼接 `config_` 前缀
  * （如 `factions` → `config_factions`）。
  *
  * 数据分层归属：本联合类型列举的表均属 B 层 Hybrid（源码默认值 + DB 可变副本，admin 可编辑）。
- * DATA-4 新增的 4 张表（classEquipment / classPassives / classTalents / setDefinitions）
- * 于 2026-08-06 补入，使 admin 通用 CRUD 覆盖全部 B 层表。
+ * DATA-4 新增的 3 张表（classPassives / classTalents / setDefinitions）
+ * 于 2026-08-06 补入，使 admin 通用 CRUD 覆盖运行时可读的 B 层表。
+ *
+ * P18-013：`classEquipment`（config_class_equipment）已从本联合类型与 CONFIG_TABLES 移除。
+ * 该表的 26 件职业专属装备在整个 src 中无任何读取路径（无掉落、商店、任务、
+ * 统一模板缓存引用），后台编辑后对游戏运行零影响，属于"可编辑但改了不生效"的误导入口。
+ * 该表保留 Dexie schema 与 initializer 下种，仅作为存档/备份的镜像数据
+ * （见 modules/data/backup.ts 的 classEquipment 字段，与 CONFIG_TABLES 无关），
+ * 待职业装备接入运行时读路径后再重新登记。移除后 adminService 的 WRITABLE_TABLES
+ * （由 CONFIG_TABLES 派生）会自动拒绝该表的写操作。
  *
  * @see CONFIG_TABLES key 字段使用此类型，dbTable 字段存储完整表名
  */
@@ -91,7 +99,6 @@ export type ConfigTableName =
   | 'skills'
   | 'locations'
   | 'shops'
-  | 'classEquipment'
   | 'classPassives'
   | 'classTalents'
   | 'setDefinitions';
@@ -107,6 +114,9 @@ export type ConfigTableName =
  * @property {string} description - 表说明（用于提示和帮助文本）
  * @property {string} dbTable - 对应的 Dexie 表全名（如 `config_factions`），
  *   传递给 AdminDbService 进行数据库操作
+ * @property {string} [primaryKey] - 该表的主键字段名（P14-926 新增），供行克隆等
+ *   需要按主键名剥离标识字段的操作使用；省略时为 'id'（与 Dexie schema 中
+ *   config_* 表的 keyPath 一致）。表的主键不是 id 时必须显式声明。
  *
  * @see CONFIG_TABLES 所有表的元信息列表
  * @see AdminDbService 使用 dbTable 字段作为 tableName 参数访问 Dexie 表
@@ -116,6 +126,8 @@ export interface ConfigTableMeta {
   label: string;
   description: string;
   dbTable: string;
+  /** 主键字段名，省略时为 'id'（P14-926：主键非 id 的表必须显式声明） */
+  primaryKey?: string;
 }
 
 // ============================================================================
@@ -160,11 +172,15 @@ export interface FormConfig {
 /**
  * 所有配置表元信息列表
  *
- * 模块内配置表的唯一事实来源。包含全部 15 张配置表的元数据
- * （B1 定义型 4 张 + B2 调参型 11 张，其中 4 张 DATA-4 表于 2026-08-06 补入），
+ * 模块内配置表的唯一事实来源。包含全部 14 张配置表的元数据
+ * （B1 定义型 4 张 + B2 调参型 10 张，其中 3 张 DATA-4 表于 2026-08-06 补入），
  * 用于动态生成侧边栏导航、仪表盘统计和表名映射。
  *
  * 数据分层归属：所有表均属 B 层 Hybrid（源码默认值 + DB 可变副本，admin 可编辑）。
+ *
+ * P18-013：`classEquipment` 已移出本列表（详见 `ConfigTableName` 上的说明）。
+ * 本列表同时是 `AdminService.WRITABLE_TABLES` 的唯一来源，移除后后台对该表的
+ * add/update/delete/clear 一律被白名单拒绝，仅保留 initializer 下种与备份镜像。
  *
  * 使用场景：
  * 1. `AdminLayout.vue` 使用此列表渲染侧边栏表选择器
@@ -189,7 +205,7 @@ export const CONFIG_TABLES: ConfigTableMeta[] = [
   { key: 'skills', label: '技能', description: '职业技能模板', dbTable: 'config_skills' },
   { key: 'shops', label: '商店', description: '商店配置', dbTable: 'config_shops' },
   // -------- DATA-4 职业扩展系统（2026-08-06 补入 admin 可编辑列表） --------
-  { key: 'classEquipment', label: '职业装备', description: '职业装备模板', dbTable: 'config_class_equipment' },
+  // P18-013：classEquipment（config_class_equipment）已移出，理由见 ConfigTableName 说明
   { key: 'classPassives', label: '职业被动', description: '职业被动技能配置', dbTable: 'config_class_passives' },
   { key: 'classTalents', label: '职业天赋', description: '职业天赋树配置', dbTable: 'config_class_talents' },
   { key: 'setDefinitions', label: '职业套装', description: '套装规则配置', dbTable: 'config_set_definitions' },

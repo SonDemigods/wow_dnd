@@ -24,6 +24,7 @@ export type {
   EquipmentSlot,
   EquipmentItem,
   EquipmentItemDraft,
+  EquipResult,
   EquippedItem,
   EquipmentState,
   EquipmentDataStorage,
@@ -61,6 +62,13 @@ export {
 
 export { EquipmentDbService, equipmentDbService } from './db';
 
+// P21-013 / 015 / 036：可穿戴门禁（等级 + 职业）单源判定，供穿戴 / 取池 / 掉落三个消费侧共用
+export { checkEquipWearable } from './service';
+export type { WearableContext, WearableRejection } from './service';
+
+// N6：装备属性加成的唯一入口（联机面板复算按槽位重算装备 Σ 时复用，禁止外部另写一份累加）
+export { computeEquipBonus } from './service';
+
 export { useEquipmentStore, setInventoryCallbacks, clearInventoryCallbacks } from './store';
 
 // P3.3b：套装进度查询与触发效果执行器对外暴露，供 UI/战斗模块使用
@@ -70,7 +78,8 @@ export {
   getAllSetProgresses,
   getActiveBonusEffects,
   getActiveTriggers,
-  hasActiveBonus
+  hasActiveBonus,
+  reportUnownedSetBonusKind
 } from './setService';
 
 export type {

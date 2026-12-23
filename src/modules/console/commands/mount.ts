@@ -11,7 +11,7 @@
  * @module console/commands/mount
  */
 import { useCharacterStore } from '@/modules/character';
-import { computeMountBonus, isTierUnlocked } from '@/modules/character/service';
+import { computeMountBonus, isTierUnlocked } from '@/modules/character';
 import {
   MOUNT_TIERS,
   STAT_NAME_SHORT, // P8-302：复用 config_mounts 的属性简写，消除重复定义
@@ -19,7 +19,7 @@ import {
   getMountOptionsByTier,
   getMountTierByIndex,
 } from '@/data/config_mounts';
-import type { Stats } from '@/modules/character/types';
+import type { Stats } from '@/modules/character';
 import {
   registerCommand,
   requireCharacter,

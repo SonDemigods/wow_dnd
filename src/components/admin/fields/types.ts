@@ -3,6 +3,10 @@
  * @description 从 AdminForm.vue 中提取的字段类型接口，供各字段子组件和 composable 共享。
  * @module admin/fields
  */
+import type {
+  JsonEnumSchema,
+  JsonPatternSchema,
+} from '@/modules/admin/jsonFieldSchema';
 
 /** 字段类型枚举 */
 export type FormFieldType =
@@ -38,6 +42,15 @@ export interface FormField {
   minLength?: number;
   /** 文本最大长度 */
   maxLength?: number;
+  /**
+   * P19-032：json 类型字段的**取值**门禁（路径 → 枚举白名单）。
+   *
+   * 原先 json 字段只校验「可 JSON.parse」，效果类型写错（`damage_mulitplier`）也能保存，
+   * 运行时 switch 无匹配分支即静默丢弃。路径语法见 `@/modules/admin/jsonFieldSchema`。
+   */
+  jsonEnums?: JsonEnumSchema;
+  /** P19-032：json 类型字段的取值格式门禁（路径 → 正则，用于多形态合法值） */
+  jsonPatterns?: JsonPatternSchema;
 }
 
 /**

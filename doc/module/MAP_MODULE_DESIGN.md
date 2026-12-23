@@ -235,7 +235,7 @@ export interface LocationStorage {
 
 | 事件名 | 载荷 | 发射时机 |
 |--------|------|----------|
-| `GameEvents.ZONE_ENTERED` | `{ locationId: string, location: LocationData }` | `enterZone` 成功设置 currentLocation 后 |
+| `GameEvents.ZONE_ENTERED` | `{ locationId: string, locationName: string }`（P17-029 最小信号） | P9-091 起由 exploration/store.ts `enterArea` 发射（`enterZone` 不再发射） |
 
 ---
 
@@ -259,7 +259,7 @@ export interface LocationStorage {
 2. 从 `locations` Map 查找地点数据（`getLocationById`），不存在则返回 `false`
 3. 设置 `currentLocation = location`
 4. 持久化当前区域 ID 到 `runtime_mapState`（按角色隔离，fire and forget，失败时 `.catch` 捕获、`console.error` 记录并调用 `errorReporter.report` 上报，不影响返回值）
-5. 发射 `ZONE_ENTERED` 事件（载荷 `{ locationId: zoneId, location }`）
+5. 发射 `ZONE_ENTERED` 事件（载荷 `{ locationId: zoneId, locationName }`，P17-029 最小信号；P9-091 起发射点已移至 exploration/store.ts `enterArea`）
 6. 返回 `true`
 7. 探索模块监听此事件后进入对应区域
 
@@ -421,7 +421,7 @@ const DEFAULT_MAP_VIEW = {
 
 | 事件 | 发射位置 | 载荷 |
 |------|----------|------|
-| `ZONE_ENTERED` | `enterZone` 设置 currentLocation 并持久化后 | `{ locationId: string, location: LocationData }` |
+| `ZONE_ENTERED` | `enterZone` 设置 currentLocation 并持久化后 | `{ locationId: string, locationName: string }`（P17-029 最小信号；P9-091 起由 exploration/store.ts `enterArea` 发射） |
 
 ---
 

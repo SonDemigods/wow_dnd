@@ -95,7 +95,7 @@
 | `applyEventChoice` | `(choice: { label; icon?; effect: { type; amount } }) => Promise<void>` | 应用多选项事件中玩家选择的选项效果 |
 | `reset` | `() => void` | 重置探索内存状态 |
 | `exitExploration` | `() => void` | 退出探索（`reset` 别名） |
-| `dispose` | `() => void` | 清理 EventBus 监听器与 UI 回调，重置挂起状态 |
+| `dispose` | `() => void` | 清理 EventBus 监听器与 UI 回调，并经 `clearRuntimeState()` 清空运行时内存态（P19-025：与 init 无存档分支 / `reset` 同一子集，含区域配置与商店分配） |
 | `registerUICallbacks` | `(callbacks: ExplorationUICallbacks) => void` | 注册 UI 回调 |
 | `unregisterUICallbacks` | `() => void` | 取消注册 UI 回调 |
 | `getGridCell` | `(x: number, y: number) => ExplorationCell \| null` | 获取指定坐标格子数据 |
@@ -301,7 +301,7 @@ export function dispatchCellEvent(cellType: CellType, ctx: CellEventContext): Pr
 3. 从 `char_exploration` 表加载角色探索数据
 4. 如果存在有效探索数据（含 `currentAreaId` 且 `grid` 非空），恢复全部状态（`currentAreaId`、`grid`、`campUsed`、`playerPosition`、`visitedCells`、`bossDefeated`、`explorationComplete`、`assignedShopId`），设置 `isExploring=true`，并调用 `loadAreaConfig` 恢复区域配置（网格经 `migrateExplorationGrid` 迁移旧怪物 ID）
 5. 如果不存在，重置为空状态（`visitedCells=1`）
-6. 调用 `setupCombatListener()` 设置 `COMBAT_END` 事件监听器（先 `clearGroup('exploration')` 清理旧监听，再 `onGroup` 订阅）
+6. 调用 `setupCrossModuleListeners()` 设置跨模块事件监听（先 `clearGroup('exploration')` 清理旧监听，再 `onGroup` 订阅）：`COMBAT_END` 结算战斗结果、`CHARACTER_LEVEL_UP` 按升级后的等级与职业重建战利品池（P21-014）
 
 ### 进入区域流程
 
@@ -513,7 +513,7 @@ export function dispatchCellEvent(cellType: CellType, ctx: CellEventContext): Pr
 | 事件 | 发射位置 | 载荷 |
 |------|----------|------|
 | `EXPLORATION_START` | `enterArea` | `{ characterId, areaId }` |
-| `ZONE_ENTERED` | `enterArea` | `{ locationId, location }` |
+| `ZONE_ENTERED` | `enterArea` | `{ locationId, locationName }`（P17-029 最小信号） |
 | `EXPLORATION_CELL_EXPLORED` | `revealGrid` 路径2/路径3 | `{ characterId, x, y, cellType?, interactionId? }` |
 | `EXPLORATION_BATTLE_TRIGGERED` | `triggerBattle` | `{ characterId, eventData: { monsterId, areaLevel } }` |
 | `EXPLORATION_ITEM_FOUND` | events.ts treasure 处理器 | `{ characterId, itemId, count, itemName }` |
@@ -526,7 +526,8 @@ export function dispatchCellEvent(cellType: CellType, ctx: CellEventContext): Pr
 
 | 事件 | 订阅位置 | 处理 |
 |------|----------|------|
-| `COMBAT_END` | `setupCombatListener`（分组 `'exploration'`） | `data.result === 'victory'` → `onBattleResult(isVictory)` |
+| `COMBAT_END` | `setupCrossModuleListeners`（分组 `'exploration'`） | `data.result === 'victory'` → `onBattleResult(isVictory)` |
+| `CHARACTER_LEVEL_UP` | `setupCrossModuleListeners`（分组 `'exploration'`） | `refreshLootPoolOnLevelUp()`：按当前等级/职业重建 `currentAreaConfig.lootPool`，不触碰落库的 `itemPool` 快照（P21-014） |
 
 ### UI 回调机制
 

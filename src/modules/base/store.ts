@@ -6,11 +6,11 @@
  */
 import { defineStore } from 'pinia';
 import { ref, computed, type Ref } from 'vue';
-import type { FactionData, RaceData, ClassData, RaceType, FactionType } from '@/modules/character/types';
+import type { FactionData, RaceData, ClassData, RaceType, FactionType } from '@/modules/character';
 import type { FactionCreateUpdateData, RaceCreateUpdateData, ClassCreateUpdateData } from './types';
 import { baseDbService } from './db';
 import { eventBus, GameEvents } from '@/modules/bus';
-import { errorHandler } from '@/services/ErrorHandler';
+import { errorHandler } from '@/services';
 import { errorReporter } from '@/utils/errorReport';
 
 // ==================== 通用工厂函数 ====================
@@ -355,12 +355,18 @@ export const useBaseStore = defineStore('base', () => {
     // 过滤出 base 相关类型后重新加载本地缓存
     if (dataUpdatedHandler === null) {
       dataUpdatedHandler = (payload) => {
-        // 仅响应 base 类型或通配符的更新通知
-        // 忽略 'bulk' action：这是 initialize 自身 emit 的，避免循环刷新
-        if (
-          (payload.type === 'base' || payload.type === '*' || payload.id === '*') &&
-          payload.action !== 'bulk'
-        ) {
+        // P15-810 修复：原过滤要求 (type∈{base,*} 或 id==='*') 且 action!=='bulk'，
+        // 而全库实际 emit 的载荷只有两类，且全部被旧条件挡掉 → 缓存失效通道永不执行：
+        //   1) 本 store CRUD：{ type:'faction'|'race'|'class', action:'create'|'update'|'delete', id }
+        //   2) dataInitializer 的 init/repair：{ type:'init'|'repair', action:'bulk', id:'*' }
+        // 现按实际载荷字段过滤：命中 base 关心的三类实体，或任一全量广播（action==='bulk' / id==='*'），
+        // 都重新加载本地缓存；仅排除本 store initialize 自身发出的 'base' 就绪信号以避免自激重载。
+        // 副作用：本 store CRUD 会额外触发一次全量重载（此前由 loadFn 增量刷新），
+        // 属幂等读操作且 loadAllData 不再 emit，不会形成循环。
+        if (payload.type === 'base') return;
+        const isBaseEntity = payload.type === 'faction' || payload.type === 'race' || payload.type === 'class';
+        const isBulkBroadcast = payload.action === 'bulk' || payload.id === '*';
+        if (isBaseEntity || isBulkBroadcast) {
           loadAllData().catch(err => {
             // P2 DB-8 修复：上报 errorReporter 便于运维监测
             console.error('[BaseStore] 响应 GAME_DATA_UPDATED 刷新失败:', err);
@@ -378,7 +384,12 @@ export const useBaseStore = defineStore('base', () => {
    * 释放 Store 持有的资源
    *
    * P2-64 修复：注销 GAME_DATA_UPDATED 监听器，避免内存泄漏。
-   * 角色切换或应用卸载时由 GameBootstrap.dispose 调用。
+   *
+   * P19-006 修复：本方法的所有权归「注册方同一生命周期」——监听器由应用级
+   * `initialize()`（App.vue 启动 / 数据迁移完成）注册，故只由应用卸载或测试收尾调用。
+   * `GameBootstrap.dispose()` 原先也注销本方法，但它是每进出一趟游戏就跑一轮的
+   * 会话级清理，且其 `initialize()` 不会重新注册 → 第一次退出到主菜单后本 store
+   * 对所有外部数据变更永久失聪。现 GameBootstrap 不再调用本方法。
    */
   function dispose(): void {
     if (dataUpdatedHandler !== null) {

@@ -21,6 +21,12 @@ import type { PassiveSkill } from '@/modules/character/types';
  * - stat_modifier：百分比小数（如 value: 0.1 = 属性提升 10%）
  * - damage_reduction：百分比小数（如 value: 0.2 = 减伤 20%）
  * - buff：百分比小数（如 value: 0.08 = 8% 增益）
+ *
+ * P21-005：stat_modifier 的 `stat` 必须使用引擎登记的规范 key，清单与各 key 的消费方见
+ * `@/modules/combat/effects/statModifierKeys.ts`；写了未登记的 key 会在 DEV 被
+ * `validatePassiveStatKeys` 点名（历史上曾有 15 条词条因 key 无人消费而静默无效）。
+ * 注：`physical_attack` / `physical_defense` 两个旧写法已在引擎侧作为历史别名归一，
+ * 因为被动表整行 seed 进 IndexedDB 且补种「存在即跳过」，改此表不会回灌既有存档。
  */
 export const CLASS_PASSIVES: PassiveSkill[] = [
   // ==================== 战士 ====================
@@ -75,7 +81,7 @@ export const CLASS_PASSIVES: PassiveSkill[] = [
     effect: {
       type: 'stat_modifier',
       target: 'self',
-      stat: 'physical_defense',
+      stat: 'physical_defense_multiplier',
       value: 0.1,
     },
   },
@@ -104,7 +110,7 @@ export const CLASS_PASSIVES: PassiveSkill[] = [
     effect: {
       type: 'stat_modifier',
       target: 'self',
-      stat: 'physical_attack',
+      stat: 'physical_attack_multiplier',
       value: 0.15,
       condition: 'target_hp < 0.2',
     },
@@ -363,7 +369,7 @@ export const CLASS_PASSIVES: PassiveSkill[] = [
     effect: {
       type: 'stat_modifier',
       target: 'self',
-      stat: 'physical_attack',
+      stat: 'physical_attack_multiplier',
       value: 0.15,
       condition: 'target_hp < 0.2',
     },
@@ -451,7 +457,7 @@ export const CLASS_PASSIVES: PassiveSkill[] = [
     effect: {
       type: 'stat_modifier',
       target: 'self',
-      stat: 'physical_attack',
+      stat: 'physical_attack_multiplier',
       value: 0.15,
       condition: 'target_hp < 0.2',
     },

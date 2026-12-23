@@ -12,8 +12,16 @@ export type {
   AoeHitInfo,
   CombatActionResult,
   CombatLog,
+  CombatLootEntry,
   CombatLogStorage
 } from './types';
+
+// P17-028：战斗子域基础类型经聚合入口导出（效果/资源/宠物），
+// 供 skill、character/talents 等模块以类型形式引用
+export type { EffectType } from './effects/effect-type';
+export type { DamageType } from './effects/types';
+export type { ResourceType } from './resources/types';
+export type { PetType } from './pets/types';
 
 export { CombatDbService, combatDbService } from './db';
 
@@ -28,6 +36,9 @@ export {
 } from './service';
 
 export { useCombatStore } from './store';
+// P18-004：折后技能消耗量的唯一计算口径，供战斗 UI 侧（技能栏置灰与消耗文案）复用，
+// 避免 UI 自行按原价判定而与权威施放链的减免口径分裂。
+export { getEffectiveSkillCost } from './resources';
 export type { ICombatContext, ICombatQuery, ICombatCommand } from './combatContext';
 export { createCombatContext } from './combatContext';
 

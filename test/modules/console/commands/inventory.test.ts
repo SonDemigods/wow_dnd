@@ -44,6 +44,14 @@ vi.mock('@/modules/admin', () => ({
   adminQueryService: adminQueryMock,
 }));
 
+// P14-714 修复：bag/clearBag/equips 命令现在调用 requireCharacter()，需 mock characterStore
+const characterMock = vi.hoisted(() => ({
+  getCharacterData: vi.fn().mockReturnValue({ id: 'c1', name: 'Hero', level: 5 }),
+}));
+vi.mock('@/modules/character/store', () => ({
+  useCharacterStore: () => characterMock,
+}));
+
 // 触发 inventory 命令注册
 import '@/modules/console/commands/inventory';
 import { exec, getCommands } from '@/modules/console/framework';

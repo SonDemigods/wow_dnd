@@ -12,7 +12,8 @@
  *   能力处理器内部仍可按 kind 收窄访问专有字段，但分发轴是能力，不泄漏到调用方。
  *
  *   阶段定位：C1（纯新增）。本文件只定义类型，不改任何分发逻辑。
- *   C2 改造 describeItem/usePlayerItem/equipItem 等入口从 kind 判断改为 getCapability 查询。
+ *   C2 改造 usePlayerItem/equipItem/describeItem 等入口从 kind 判断改为 getCapability 查询
+ *   （describeItem 后已作为零调用死 API 删除，见 P20-032③）。
  *
  *   设计原则（plan.md §3.2）：
  *   - 能力是"行为维度"，与 kind（数据维度）正交
@@ -21,7 +22,7 @@
  *
  * @module item
  */
-import type { Stats } from '../character/types';
+import type { Stats } from '@/modules/character';
 import type {
   Item,
   MaterialItem,
@@ -50,7 +51,7 @@ import type {
  * 新增能力只需：扩展此联合 + 定义 Handler 接口（若有）+ 在 CAPABILITY_REGISTRY 注册处理器（若有）。
  */
 export type Capability =
-  | 'describable' // 可描述（所有物品都有，收口 describeItem）
+  | 'describable' // 可描述（所有物品都有，描述出口见 descriptors.ts 的细粒度函数）
   | 'usable' // 可使用（药水/食物/卷轴/魔法武器主动技能）
   | 'equippable' // 可装备（武器/护甲/饰品）
   | 'stackable' // 可堆叠（材料/消耗品，纯声明标签）
@@ -154,7 +155,8 @@ export interface EnchantSpec {
 /**
  * 可描述能力处理器（所有物品默认具备）
  *
- * C1 占位：describe 在 C2 由 describeItem 改造时填充真实逻辑（按能力查询分发）。
+ * C1 占位：describe 至今仍是占位实现（返回空数组）；物品描述走 `descriptors.ts`
+ * 的细粒度出口由弹窗自行拼装（P20-032③ 删除了未接线的整件描述器）。
  */
 export interface DescribableHandler {
   /** 描述物品为多行文本 */
@@ -176,8 +178,8 @@ export interface UsableHandler {
 /**
  * 可装备能力处理器
  *
- * C1 占位：canEquip/equip/unequip 在 C2 改造 equipItem 时接入真实逻辑。
- * 处理器内部复用 slotRegistry 的 SUBTYPE_SLOTS/canEquip 约束。
+ * C1 占位：canEquip/equip/unequip 至今仍是占位实现；真实穿戴门禁在
+ * `equipment/store.ts` 的 `equipItem`（内部复用 slotRegistry 的 SUBTYPE_SLOTS 约束）。
  */
 export interface EquippableHandler {
   /** 是否可装备到目标槽位（校验 subtype 槽位约束 / 职业限制 / 等级） */

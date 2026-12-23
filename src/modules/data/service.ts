@@ -14,8 +14,8 @@
  * 注意：遵循硬约束"禁止使用 `export *`"，所有导出均显式命名。
  */
 export { DataInitializer } from './initializer';
-export { BackupService, calculateChecksum, TABLES_TO_BACKUP } from './backup';
-export type { ArrayBackupField, Table } from './backup';
+export { BackupService, calculateChecksum, calculateBackupChecksum, TABLES_TO_BACKUP } from './backup';
+export type { ArrayBackupField, BackupEnvelope, Table } from './backup';
 export { ImportService } from './importer';
 
 import { DataInitializer } from './initializer';

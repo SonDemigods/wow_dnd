@@ -11,6 +11,14 @@
         <div class="pet-resource-info">
           <span class="resource-label">{{ resourceName }}</span>
           <span class="resource-value">{{ currentResource }} / {{ maxResource }}</span>
+          <!-- P2-3：宠物图鉴入口 -->
+          <button class="codex-entry-btn" @click="showCodex = true">
+            <BaseIcon name="game-icons:book-cover" :size="12" /> 图鉴
+          </button>
+        </div>
+        <!-- P21-038：宠物阵亡的重召冷却在窗内可见（与引擎判定同一口径），不再靠玩家试错 -->
+        <div v-if="cooldownTurns > 0" class="resummon-cooldown">
+          宠物阵亡，{{ cooldownTurns }} 回合后可重新召唤
         </div>
         <div
           v-for="pet in unlockedPets"
@@ -49,6 +57,13 @@
         </button>
       </div>
     </div>
+    <!-- P2-3：宠物图鉴弹窗 -->
+    <PetCodexPopup
+      :visible="showCodex"
+      :unlocked-ids="unlockedIds"
+      :class-id="classId ?? ''"
+      @close="showCodex = false"
+    />
   </div>
 </template>
 
@@ -56,11 +71,13 @@
 /**
  * @fileoverview 宠物召唤选择弹窗（P3-156）
  * @description 展示已解锁宠物列表，允许玩家选择召唤。
- *              标灰不可召唤的宠物（资源不足/已有激活宠物）。
+ *              标灰不可召唤的宠物（资源不足 / 已有激活宠物 / 阵亡后的重召冷却）。
  *              术士/猎人共用，根据资源类型切换显示。
  */
 import BaseIcon from '@/components/common/BaseIcon.vue';
+import PetCodexPopup from '@/components/popup/PetCodexPopup.vue';
 import { COMMON_ICONS } from '@/config/icons';
+import { ref, computed } from 'vue';
 import type { Pet, PetType } from '@/modules/combat/pets';
 
 const props = defineProps<{
@@ -76,7 +93,26 @@ const props = defineProps<{
   hasActivePet: boolean;
   /** 当前激活宠物的类型 ID（用于标记 active 状态） */
   activePetId?: PetType | null;
+  /** 当前角色职业 ID（P2-3 / P21-008：图鉴只展示本职业宠物） */
+  classId?: string;
+  /**
+   * 重召冷却剩余回合（P21-038）
+   *
+   * 宠物阵亡后引擎按 `PET_SUMMON_CONFIG.resummonCooldownTurns` 计冷却，重召走同一动作入口，
+   * 原窗口只看资源与「是否已有激活宠物」，冷却内每个选项都显示可点，点了才被引擎拒绝。
+   * 未传（undefined）视为无冷却，兼容未接线的调用方。
+   */
+  resummonCooldown?: number;
 }>();
+
+/** 重召冷却剩余回合（缺省 / 负值一律按无冷却处理） */
+const cooldownTurns = computed(() => Math.max(0, props.resummonCooldown ?? 0));
+
+/** P2-3：宠物图鉴弹窗显示状态 */
+const showCodex = ref(false);
+
+/** 已解锁宠物 ID 列表（图鉴收集状态） */
+const unlockedIds = computed(() => props.unlockedPets.map(p => p.id));
 
 const emit = defineEmits<{
   (e: 'summon', petType: PetType): void;
@@ -84,9 +120,9 @@ const emit = defineEmits<{
   (e: 'close'): void;
 }>();
 
-/** 获取宠物的资源消耗量（通用，支持术士和猎人） */
+/** 获取宠物的资源消耗量（R-1：统一 cost 字段） */
 function getPetCost(pet: Pet): number {
-  return pet.resourceType === 'soul_shard' ? pet.soulShardCost : pet.focusCost;
+  return pet.cost;
 }
 
 /** 获取宠物召唤消耗文本 */
@@ -99,9 +135,9 @@ function hasEnoughResource(pet: Pet): boolean {
   return props.currentResource >= getPetCost(pet);
 }
 
-/** 检查宠物是否可召唤（资源足够且当前无激活宠物） */
+/** 检查宠物是否可召唤（资源足够、当前无激活宠物、不在重召冷却内） */
 function canSummon(pet: Pet): boolean {
-  return hasEnoughResource(pet) && !props.hasActivePet;
+  return hasEnoughResource(pet) && !props.hasActivePet && cooldownTurns.value === 0;
 }
 
 /** 检查是否为当前激活的宠物 */
@@ -204,6 +240,25 @@ function handleClose(): void {
     font-size: @font-sm;
     color: #4ade80;
     font-weight: @font-weight-bold;
+  }
+
+  /* P2-3：宠物图鉴入口 */
+  .codex-entry-btn {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: @font-xs;
+    color: #a78bfa;
+    background: rgba(167, 139, 250, 0.1);
+    border: 1px solid rgba(167, 139, 250, 0.2);
+    border-radius: @radius-xs;
+    padding: 2px 8px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+
+    &:hover {
+      background: rgba(167, 139, 250, 0.2);
+    }
   }
 }
 
@@ -313,6 +368,17 @@ function handleClose(): void {
     background: rgba(248, 113, 113, 0.1);
     border-color: rgba(248, 113, 113, 0.2);
   }
+}
+
+.resummon-cooldown {
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border: 1px solid rgba(233, 69, 96, 0.35);
+  border-radius: 4px;
+  background: rgba(233, 69, 96, 0.08);
+  color: @color-danger-accent;
+  font-size: @font-sm;
+  text-align: center;
 }
 
 .pet-empty {

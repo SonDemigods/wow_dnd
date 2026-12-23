@@ -13,12 +13,12 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import type { EnemyInstance, AiStrategyType } from './types';
-import type { Skill } from '@/modules/skill/types';
+import type { Skill } from '@/modules/skill';
 import { createEnemyInstance, calculateEnemyDamage } from './service';
 import { enemyDbService } from './db';
-import { useSkillStore } from '@/modules/skill/store';
-import { errorHandler } from '@/services/ErrorHandler';
-import { ENEMY_HEAL_HP_RATIO } from '@/config/combat';
+import { useSkillStore } from '@/modules/skill';
+import { errorHandler } from '@/services';
+import { ENEMY_HEAL_HP_RATIO, ENEMY_SKILL_COEFFICIENT_DEFAULT } from '@/config/combat';
 
 // ============================================================================
 // Boss 创建回调注入（阶段四：切断 enemy → boss 反向依赖）
@@ -114,17 +114,29 @@ export const useEnemyStore = defineStore('enemies', () => {
 
   /**
    * 对敌人造成伤害
+   *
+   * P15-700 修复：写操作就地修改缓存对象，不再用 `{ ...enemy }` 整体替换。
+   * Boss 侧 wrapAsBossInstance 的 `base` 与 enemy store 缓存是同引用契约，
+   * boss/engine 与 useBossMechanics 通过 base.* 写入阶段倍率、狂暴与恢复量；
+   * 一旦替换缓存对象，这些写入会落到脱离缓存的孤儿对象上而静默失效。
+   *
    * @param id - 敌人实例 ID
    * @param damage - 伤害值
-   * @returns 敌人是否死亡（hp <= 0）
+   * @returns 本次伤害是否造成击杀（敌人由存活变为 hp <= 0）
    */
   function takeDamage(id: string, damage: number): boolean {
     const enemy = enemiesCache.value[id];
     if (!enemy) return false;
 
-    const newHp = Math.max(0, enemy.hp - damage);
-    enemiesCache.value[id] = { ...enemy, hp: newHp };
-    return newHp <= 0;
+    // P20-001 修复：已死敌人（hp<=0）直接返回 false。原实现对尸体执行 Math.max(0, 0 - damage)
+    // 后 `return enemy.hp <= 0` 仍为 true，使「已死」与「本次击杀」无法区分——上层把"打尸体"
+    // 判为"再次击杀"，资源系统 onKill、被动/套装 on_kill 特效与击杀类奖励可被反复刷取。
+    // 调用方（普攻/技能/AOE/物品/宠物/DOT/反伤/调试命令）均只把返回值用作"本次击杀"，
+    // 无任何路径依赖"对已死敌人返回 true"，故收窄语义安全。
+    if (enemy.hp <= 0) return false;
+
+    enemy.hp = Math.max(0, enemy.hp - damage);
+    return enemy.hp <= 0;
   }
 
   /**
@@ -137,8 +149,8 @@ export const useEnemyStore = defineStore('enemies', () => {
   function receiveHeal(id: string, amount: number): void {
     const enemy = enemiesCache.value[id];
     if (!enemy) return;
-    const newHp = Math.min(enemy.maxHp, enemy.hp + amount);
-    enemiesCache.value[id] = { ...enemy, hp: newHp };
+    // P15-700 修复：就地修改保持缓存对象引用稳定（见 takeDamage 说明）
+    enemy.hp = Math.min(enemy.maxHp, enemy.hp + amount);
   }
 
   /**
@@ -161,6 +173,10 @@ export const useEnemyStore = defineStore('enemies', () => {
    *   - `name`：技能名称
    *   - `isHeal`：是否为治疗技能
    *   - `isBuff`：是否为 buff/debuff 技能
+   *
+   * P15-710 口径说明：mana_restore 与 health_restore 一并归入 `isHeal`（两者同属"恢复类"，
+   * AI 据此进入治疗决策），但 useSkill 侧不会给它算恢复量——敌人无资源体系，
+   * 施放时按安全空操作返回失败并回退普攻（见 useSkill 的 P15-710 分支）。
    */
   function getAvailableSkills(id: string): { id: string; name: string; isHeal?: boolean; isBuff?: boolean }[] {
     const enemy = enemiesCache.value[id];
@@ -188,7 +204,12 @@ export const useEnemyStore = defineStore('enemies', () => {
   function recordCooldown(id: string, skillId: string, cooldown?: number): void {
     if (cooldown && cooldown > 0) {
       if (!skillCooldowns.value[id]) skillCooldowns.value[id] = {};
-      skillCooldowns.value[id][skillId] = cooldown;
+      // P15-400 修复：与玩家侧（useSkillCasting）同一语义——cooldown=N 需完整封锁 N 个自身回合。
+      // tickSingleEnemyCooldowns 在敌人自身回合开始（enemyAction 前）递减，施法当回合的回合结束
+      // 也已递减一次，故写入 N+1 才能实际封锁 N 个完整自身回合。
+      // P15-702 复核：与玩家侧 P15-400 采用同一 +1 补偿口径（等价于"决策前不 tick"），
+      // 前提是每个自身回合恰好 tick 一次，见 useInitiative.singleEnemyTurn 的测试约束。
+      skillCooldowns.value[id][skillId] = cooldown + 1;
     }
   }
 
@@ -196,9 +217,11 @@ export const useEnemyStore = defineStore('enemies', () => {
    * 敌人使用技能（通过 skillsStore 获取真实技能数据，基于敌人属性计算伤害/生命恢复量）
    *
    * 根据技能类型分三条分支处理：
-   * - buff/debuff：记录冷却，返回 buff 数据供调用方处理
+   * - buff/debuff：记录冷却，返回 buff 数据供调用方处理；buffs 为空视为施法失败（不扣冷却）
    * - 治疗：记录冷却，恢复敌人 HP，damage 为负值表示恢复量
    * - 攻击：记录冷却，返回伤害值，由 combat 模块进一步计算防御减免
+   *
+   * mana_restore 类技能对敌人无意义（无资源体系），按安全空操作处理并上报，返回失败。
    *
    * @param id - 敌人实例 ID
    * @param skillId - 技能 ID
@@ -226,35 +249,63 @@ export const useEnemyStore = defineStore('enemies', () => {
     const isHeal = skill.type === 'health_restore';
     const isBuff = skill.type === 'buff' || skill.type === 'debuff';
 
+    // P15-710 修复：mana_restore 在 getAvailableSkills 中按"恢复类"归入 isHeal（口径未变），
+    // 但敌人没有 MP/资源体系，恢复目标不存在。原实现让它落到攻击分支算出正数 damage，
+    // 调用方 handleEnemyHeal 用 Math.max(0, -damage) 归零 → 冷却白扣、整回合空转。
+    // 现按"安全空操作 + 上报"收口：不扣冷却、返回 success:false，
+    // 调用方（useEnemyAction 的 skill/heal 分支）按施法失败回退普攻，回合不空转。
+    if (skill.type === 'mana_restore') {
+      errorHandler.report(
+        new Error(`敌人技能 ${skillId} 为 mana_restore，敌人无资源体系可恢复，已按空操作处理`),
+      );
+      return { success: false, damage: 0, isHeal: false };
+    }
+
     // buff/debuff 技能：不造成伤害，将 buff 数据传回调用方处理
     if (isBuff) {
+      // P15-716 修复：buffs 为空（未配置/配置丢失）时技能无任何可施加效果，
+      // 原实现仍返回 success:true + buffs:[]，调用方判 `result.buffs` truthy（空数组亦 truthy）
+      // → 扣冷却并记"获得增益"日志，实际零效果入容器。
+      // 现返回施法失败且不记录冷却，调用方按失败回退普攻。
+      if (!skill.buffs || skill.buffs.length === 0) {
+        return { success: false, damage: 0, isHeal: false };
+      }
       // 记录技能冷却
       recordCooldown(id, skillId, skill.cooldown);
-      if (skill.buffs && skill.buffs.length > 0) {
-        return {
-          success: true, damage: 0, isHeal: false, isBuff: true,
-          buffs: skill.buffs.map(b => ({ type: b.type, value: b.value, turns: b.turns }))
-        };
-      }
-      return { success: true, damage: 0, isHeal: false, isBuff: true, buffs: [] };
+      return {
+        success: true, damage: 0, isHeal: false, isBuff: true,
+        buffs: skill.buffs.map(b => ({ type: b.type, value: b.value, turns: b.turns }))
+      };
     }
 
     // 根据技能伤害类型选择对应的攻击属性
     const attackStat = (skill.type === 'magic_damage'
       ? enemy.magicAttack
       : enemy.physicalAttack) ?? 10;
-    const coefficient = skill.effect.coefficient ?? 1;
-    const baseDamage = Math.round(attackStat * coefficient + skill.effect.value);
+    // P21-016：缺省不再是 1.0。1.0 高于 P20-034 的标定带上限（0.55）近一倍，
+    // 「忘配 coefficient」会静默变成一倍伤害加成（death_grip 即是），且旧存档里
+    // 已存在漏配行（技能表整行 seed、补种跳过已存在行），故缺省走标定带中位值。
+    const coefficient = skill.effect.coefficient ?? ENEMY_SKILL_COEFFICIENT_DEFAULT;
+    // P14-608 修复：effect.value 缺少 ?? 0 兜底，DB 数据损坏时 NaN 伤害进入 takeDamage
+    const baseDamage = Math.round(attackStat * coefficient + (skill.effect.value ?? 0));
 
     if (isHeal) {
       // 生命恢复技能：恢复敌人生命值
-      // P9-088 修复：治疗量基于敌人最大生命值比例而非物理攻击力
+      // P9-088 修复：治疗量不再基于物理攻击力（低攻击力的敌人治疗量近乎为 0），
+      // 改为与生命池相关的口径。
+      // P20-033① 修复：**治疗量以技能配置的 `effect.value` 为权威**，未配置（缺省或 0）
+      // 时才回落到 `maxHp × ENEMY_HEAL_HP_RATIO`。原实现完全忽略 `effect.value`，
+      // 于是 `soul_drain`（灵魂汲取，配置 `value: 25`）实际回的是"最大生命 15%"——
+      // 配置读起来是一回事、跑起来是另一回事，后台调这一列毫无反馈。
+      // 口径固化和自检见 `src/data/validate.ts` 的 `validateEnemyHealSkills`。
+      // 说明：`coefficient`（攻击力系数）不参与治疗量，治疗不与攻击力挂钩。
       recordCooldown(id, skillId, skill.cooldown);
-      const healAmount = Math.min(
-        Math.floor(enemy.maxHp * ENEMY_HEAL_HP_RATIO),
-        enemy.maxHp - enemy.hp
-      );
-      enemiesCache.value[id] = { ...enemy, hp: enemy.hp + healAmount };
+      const configuredHeal = skill.effect.value ?? 0;
+      const healTarget = configuredHeal > 0
+        ? configuredHeal
+        : Math.floor(enemy.maxHp * ENEMY_HEAL_HP_RATIO);
+      const healAmount = Math.min(healTarget, enemy.maxHp - enemy.hp);
+      enemy.hp = enemy.hp + healAmount;
       return { success: true, damage: -healAmount, isHeal: true };
     }
 
@@ -331,14 +382,18 @@ export const useEnemyStore = defineStore('enemies', () => {
   function setAiStrategy(enemyId: string, strategy: AiStrategyType): void {
     const enemy = enemiesCache.value[enemyId];
     if (enemy) {
-      enemiesCache.value[enemyId] = { ...enemy, aiStrategy: strategy };
+      // P15-700 修复：就地赋值保持缓存对象引用稳定（见 takeDamage 说明），
+      // 响应式追踪不受影响——enemiesCache 为深层 ref，属性写入同样触发更新
+      enemy.aiStrategy = strategy;
     }
   }
 
   /**
-   * 删除敌人实例
+   * 删除敌人实例（战斗模块的实例清理入口，等价于 removeEnemyInstance 语义）
    *
    * 同时清理活跃 ID 列表、实例缓存和技能冷却记录，避免内存泄漏。
+   * P15-714：战斗结束（combat/useCombatState.cleanup）会对**本场全部**敌人调用本函数，
+   * 存活/逃跑敌人不再跨战斗滞留缓存——这是缓存唯一的回收点，勿在别处省略。
    *
    * @param id - 敌人实例 ID
    */
@@ -348,11 +403,42 @@ export const useEnemyStore = defineStore('enemies', () => {
     delete skillCooldowns.value[id];
   }
 
-  /** 清除所有敌人（活跃 ID 列表、实例缓存、技能冷却记录全部重置） */
-  function clearAll(): void {
-    activeEnemyIds.value = [];
-    enemiesCache.value = {};
-    skillCooldowns.value = {};
+  // P15-714 修复：删除全库零调用方的 clearAll()。
+  // 原"整体清空"入口从未被调用（缓存回收只发生在 deleteEnemy），保留它只会让人
+  // 误以为存在批量清理路径；战斗侧的批量清理由 cleanup 逐个调用 deleteEnemy 完成。
+
+  /**
+   * 注册一个外部构造好的敌人实例（N5 PvP：客侧玩家在房主引擎里的化身）
+   *
+   * 与 createEnemy 的区别：不查配置表、不按等级重算属性——数值完全由调用方给定
+   * （对战化身的数值来源是「对手角色的派生面板」，见 net/netAvatar.ts）。
+   *
+   * 为什么提供本函数而不是让调用方直接写 enemiesCache：
+   * 1. 直接写会漏掉 activeEnemyIds 与 skillCooldowns 的初始化（getAvailableSkills 读后者）；
+   * 2. 破坏「缓存写入点只在 store 内」这条既有不变量（P9-035 返回缓存引用、
+   *    P15-700 就地写保引用，两处注释即其成文依据）；
+   * 3. 会让上层依赖 enemiesCache 的响应式细节，测试成本更高。
+   *
+   * 回收：本函数不配对 unregister —— deleteEnemy 是缓存唯一回收点，
+   * 战斗结束的 cleanup 会对本场全部 enemyIds 调用它，化身随之回收。
+   *
+   * @param instance - 已构造完整的敌人实例（id 必须非空且唯一）
+   * @returns 注册是否成功
+   */
+  function registerEnemyInstance(instance: EnemyInstance): boolean {
+    if (!instance || typeof instance.id !== 'string' || instance.id.length === 0) {
+      console.warn('[Enemy] 注册敌人实例失败：缺少实例 ID');
+      return false;
+    }
+    if (enemiesCache.value[instance.id]) {
+      // 同 ID 重复注册（同一对手重开一局）：覆盖实例并重置冷却，不重复计入活跃列表
+      console.warn(`[Enemy] 敌人实例已存在，覆盖注册: ${instance.id}`);
+    } else {
+      activeEnemyIds.value.push(instance.id);
+    }
+    enemiesCache.value[instance.id] = instance;
+    skillCooldowns.value[instance.id] = {};
+    return true;
   }
 
   return {
@@ -376,6 +462,6 @@ export const useEnemyStore = defineStore('enemies', () => {
     calculateDamage,
     setAiStrategy,
     deleteEnemy,
-    clearAll
+    registerEnemyInstance
   };
 });

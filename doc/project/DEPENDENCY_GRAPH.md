@@ -68,6 +68,8 @@ graph TD
     base --> data
     base --> bus
     admin --> data
+    admin --> bus
+    admin --> config
     audio --> bus
     audio --> game
     animation --> config[config/*]
@@ -337,7 +339,7 @@ graph TD
 > - `boss` 的 `data` 列标记为 `S`：boss/db.ts 经 `data/core` 的 DBService 基类访问数据库（本次复核修正）。
 > - `character` 不再直接依赖 6 个模块的 DbService，通过 `characterLifecycleService` 收口级联删除/初始化（CHR-4 修复）。
 > - `audio` 的 `data` 列标记为 `-`：音频设置持久化已迁移到 GameStore，`audio/db.ts` 删除（P3-116 修复）；另 P3-141：`audioService` 不再从 modules 聚合入口导出，由 main.ts 动态 import 加载（避免静态拉入 Tone.js）。
-> - `animation` 与 `admin` 未列入矩阵行：animation 仅依赖 `config/combat-colors` 与 `utils/rng`（不依赖 bus/data）；admin 仅依赖 `data/core`（db/service）。
+> - `animation` 与 `admin` 未列入矩阵行：animation 仅依赖 `config/combat-colors` 与 `utils/rng`（不依赖 bus/data）；admin 依赖 `data/core`（db/service）、`config`（`configCache.refresh`）、`item-template`（统一模板缓存失效）、`inventory`（重载背包模板）与 `bus`（写基础三表后广播 `GAME_DATA_UPDATED` 供 baseStore 重载，P19-005）。
 
 ### 3.2 运行时调用矩阵（Store Action 调用）
 
@@ -646,6 +648,7 @@ import { characterLifecycleService } from '@/services/CharacterLifecycleService'
 | `cascadeDeleteCharacter` | `explorationDbService.deleteExplorationData` | 删除 char_exploration 表 |
 | `cascadeDeleteCharacter` | `adventureLogDbService.deleteAdventureLog` | 删除 runtime_adventureLogs 表 |
 | `cascadeDeleteCharacter` | `questDbService.deleteCharacterQuests` | 删除 char_quests 表 |
+| `cascadeDeleteCharacter` | `shopDbService.deleteCharacterShopData` | 删除 runtime_shopItemsByChar / runtime_shopSoldItemsByChar 中本角色的行（P19-023 补充） |
 
 ### 6.1.2 CHR-5 console 直接依赖多模块 DbService（已修复）
 
@@ -668,7 +671,7 @@ import { adminQueryService } from '@/modules/admin';
 
 ### 6.2 Store 初始化顺序耦合
 
-初始化顺序由 `src/services/GameBootstrap.ts` 统一编排，各 Store 的 `init` 仅负责加载自身状态，不再隐式初始化其他 Store。
+初始化顺序由 `src/bootstrap/GameBootstrap.ts` 统一编排，各 Store 的 `init` 仅负责加载自身状态，不再隐式初始化其他 Store。
 
 **`GameBootstrap.initialize(characterId)` 初始化顺序（P3-128 分层并行）**：
 
@@ -700,6 +703,8 @@ Layer 4            ：quest
 | `setBossCreateFn(null)` | 清除 enemy 模块的 Boss 创建回调引用（阶段四：避免回调泄漏） |
 
 > 仅清理显式实现了 `Disposable` 接口的 Store，TypeScript 在编译期校验 dispose 方法签名（ARCH-8 修复）。
+
+> **baseStore 不在 disposables 列表（P19-006）**：baseStore 的 `GAME_DATA_UPDATED` 数据变更监听器由应用级 `App.vue` 的 `initialize()` 注册（全仓仅此一处 + 迁移完成一次），若被每进出一趟游戏就跑一轮的 `dispose()` 注销，第一次「退出到主菜单」后 baseStore 会对所有外部数据变更永久失聪。注册方与注销方必须同生命周期，故 disposables 列表为 `combatStore` / `explorationStore` / `audioStore` / `logStore`（不含 baseStore）；`baseStore.dispose()` 保留为应用卸载 / 测试收尾的显式释放入口，与阵营/种族/职业这类应用级基础数据同寿命。
 
 ---
 
@@ -797,18 +802,19 @@ graph LR
 | S2 | combat 模块直接 import 6 个外部 Store | 新增 `combatContext.ts`，聚合为 `ICombatContext`（`ICombatQuery` + `ICombatCommand` 读写分离） | `src/modules/combat/combatContext.ts`、`src/modules/combat/store.ts` |
 | S3 | combat ↔ boss 双向静态耦合 | 新增 `IBossContext` 接口，combat/store.ts 实现接口并注入到 `useBossMechanics` | `src/modules/combat/composables/useBossMechanics.ts`、`src/modules/combat/store.ts` |
 | A1/G1 | inventory ↔ equipment 双向依赖 | 新增 `item-template` 模块（`unifiedItemTemplateCache`）+ `setInventoryCallbacks` 回调注入 | `src/modules/item-template/*`、`src/modules/inventory/store.ts`、`src/modules/equipment/store.ts` |
-| EXP-5 | 探索模块隐式初始化其他 Store | 新增 `GameBootstrap`，统一编排初始化顺序与逆序 dispose 清理 | `src/services/GameBootstrap.ts` |
+| EXP-5 | 探索模块隐式初始化其他 Store | 新增 `GameBootstrap`，统一编排初始化顺序与逆序 dispose 清理 | `src/bootstrap/GameBootstrap.ts` |
 | EXP-4 | 探索模块跨模块查询分散 | 新增 `CrossModuleQuery`，收口 map/inventory/quest/shop 查询 | `src/services/CrossModuleQuery.ts` |
 | PERF-1 | 探索模块每次 buildAreaConfig 全表扫描 | 物品模板懒加载内存缓存统一收敛于 `unifiedItemTemplateCache`（ARCH-1 后替代原 `services/ItemTemplateCache`） | `src/modules/item-template/cache.ts` |
 | ARCH-1 | services/ItemTemplateCache 与模块缓存双重缓存 | 删除 `services/ItemTemplateCache`，统一走 item-template 模块的 `unifiedItemTemplateCache` | `src/services/CrossModuleQuery.ts`（删除 `src/services/ItemTemplateCache.ts`） |
-| ARCH-2 | inventory ↔ quest 双向静态依赖 | 新增 `setInventoryExternalCallbacks` / `setQuestExternalCallbacks` 双向回调注入 | `src/modules/inventory/store.ts`、`src/modules/quest/store.ts`、`src/services/GameBootstrap.ts` |
+| ARCH-2 | inventory ↔ quest 双向静态依赖 | 新增 `setInventoryExternalCallbacks` / `setQuestExternalCallbacks` 双向回调注入 | `src/modules/inventory/store.ts`、`src/modules/quest/store.ts`、`src/bootstrap/GameBootstrap.ts` |
 | ARCH-6 | modules 聚合入口 `export *` 重名静默覆盖风险 | 改为显式命名导出，重名在编译期直接报错 | `src/modules/index.ts` |
 | ARCH-7 | item-template 聚合层引入循环依赖风险 | 聚合层直接引用 `inventory/db` 与 `equipment/db` 内部文件，避免走公共入口的循环 | `src/modules/item-template/db.ts` |
-| ARCH-8 | dispose 使用 `as unknown as` 断言无类型安全 | 定义 `Disposable` 接口，TypeScript 编译期校验 dispose 签名 | `src/services/GameBootstrap.ts` |
+| ARCH-8 | dispose 使用 `as unknown as` 断言无类型安全 | 定义 `Disposable` 接口，TypeScript 编译期校验 dispose 签名 | `src/bootstrap/GameBootstrap.ts` |
 | ARCH-11 | 探索事件处理器分散在 store.ts 的 switch 语句 | 新增 `events.ts`，注册表模式分发（`cellEventHandlers` + `effectHandlers`） | `src/modules/exploration/events.ts`、`src/modules/exploration/store.ts` |
 | P3-116 | 音频设置散落 audio/db.ts 且直接操作 IndexedDB | 新增 `game` 模块 `GameStore` 收敛全局状态（currentCharacterId/currentShopId/gameSettings），删除 `audio/db.ts`，audio 仅依赖 bus + game | `src/modules/game/*`、`src/modules/audio/store.ts` |
-| P3-128 | GameBootstrap 7 步串行初始化耗时 | 按依赖重组为 4 层并行初始化 + 回调注入层 | `src/services/GameBootstrap.ts` |
+| P3-128 | GameBootstrap 7 步串行初始化耗时 | 按依赖重组为 4 层并行初始化 + 回调注入层 | `src/bootstrap/GameBootstrap.ts` |
 | P3-141 | modules 聚合入口静态导出 audioService 拉入 Tone.js | audioService 不再从 modules 入口 re-export，由 main.ts 动态 `import('@/modules/audio/service')` 加载 | `src/modules/audio/index.ts`、`src/modules/index.ts`、`src/main.ts` |
+| P17-018 | 目录级值导入互指环 36 个（services ↔ character 等跨模块互指 + utils 内部互指），靠函数级调用规避，存在 ESM 初始化顺序隐患 | ① 新增 `@/modules/db` 公共 DbService 聚合入口（仅数据层叶子），services 与 item-template 改经该入口引用；② GameBootstrap（装配层）迁出 services 至 `src/bootstrap/`；③ character/shop Store 的 toast 改回调注入（main.ts 装配点注入，ARCH-2 模式）；④ formFieldsMap 归位 modules/admin；⑤ errorReport 内联 ID 生成断 utils 互指。修复后跨模块互指对 11 对 / 38 边清零，文件级运行时环（2 个 SCC）清零 | `src/modules/db/index.ts`、`src/services/CharacterLifecycleService.ts`、`src/services/CrossModuleQuery.ts`、`src/modules/item-template/db.ts`、`src/bootstrap/GameBootstrap.ts`、`src/main.ts`、`src/modules/character/store.ts`、`src/modules/shop/store.ts`、`src/modules/admin/formFields.ts`、`src/utils/errorReport.ts` |
 
 ---
 
@@ -816,6 +822,7 @@ graph LR
 
 | 日期 | 版本 | 作者 | 变更说明 |
 |------|------|------|----------|
+| 2026-11-05 | v5.1 | System | P17-018 循环依赖治理：GameBootstrap 迁至 `src/bootstrap/`（装配层独立）；新增 `@/modules/db` 公共 DbService 聚合入口；character/shop Store toast 改回调注入（main.ts 装配）；formFieldsMap 归位 `modules/admin`；跨模块值导入互指对清零、文件级运行时环清零（详见第九节 P17-018 行） |
 | 2026-08-13 | v5.0 | System | AdminQueryService 从 src/services/ 迁入 modules/admin/queryService.ts；import 路径改为 `@/modules/admin`；全景图/分层图 adminQuery 节点标注新位置；CHR-5 涉及文件路径更新 |
 | 2026-08-03 | v4.0 | System | 基于源码逐项复核修正：矩阵补全 console 行（命令子模块经各模块 Store 访问数据）并修正 boss 行 data 列；全景图移除源码中不存在的 animation → bus、admin → bus 边，补充 console → character 边；补充 P3-141（audioService 由 main.ts 动态 import 加载）；P3-116 全局状态收敛内容复核一致 |
 | 2026-08-03 | v3.0 | System | 新增 `game` 全局状态模块节点（P3-116）；audio 移除 data 依赖（audio/db.ts 删除）；ARCH-1 统一物品模板缓存；ARCH-2 inventory ↔ quest 双向回调注入；GameBootstrap 分层并行初始化（P3-128）；ARCH-6 显式命名导出；map 移除 character 依赖；exploration 新增 enemy 依赖 |

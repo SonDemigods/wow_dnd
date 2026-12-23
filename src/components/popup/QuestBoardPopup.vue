@@ -114,6 +114,7 @@ import { DynamicScroller, DynamicScrollerItem } from 'vue-virtual-scroller';
 import { useQuestStore } from '@/modules/quest';
 import { useCharacterStore } from '@/modules/character';
 import { useExplorationStore } from '@/modules/exploration';
+import { useMapStore } from '@/modules/map';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { useToast } from '@/composables/useToast';
 import { errorHandler } from '@/services/ErrorHandler';
@@ -133,6 +134,7 @@ defineEmits<{
 }>();
 
 const explorationStore = useExplorationStore();
+const mapStore = useMapStore();
 const characterStore = useCharacterStore();
 const questStore = useQuestStore();
 const toast = useToast();
@@ -167,8 +169,13 @@ function getQuestIcon(type: string): string {
 
 // 获取当前区域的任务板ID
 function getBoardId(): string {
-  // 优先使用传入的 boardId，否则使用当前探索区域ID
-  return props.boardId || explorationStore.currentAreaId || 'village';
+  // P14-905 修复：非探索上下文不再回退硬编码 'village'（其并非真实地点 ID，
+  // 永远匹配不到任务板）。boardId 与地点共用同一 ID 空间（探索 areaId 即地点 id），
+  // 探索上下文外从角色当前所在地点（mapStore 按角色持久化恢复）推导
+  if (props.boardId) return props.boardId;
+  const areaId = explorationStore.currentAreaId;
+  if (areaId) return areaId;
+  return mapStore.getCurrentLocation?.id ?? '';
 }
 
 async function acceptQuest(questId: string) {

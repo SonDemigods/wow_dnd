@@ -1,6 +1,6 @@
 <template>
   <div v-if="visible" class="form-overlay" @click.self="$emit('cancel')">
-    <div class="form-dialog" @keydown="onKeydown">
+    <div ref="formDialogRef" class="form-dialog" @keydown="onKeydown">
       <div class="form-header">
         <h3>{{ title }}</h3>
         <button class="close-btn" @click="$emit('cancel')">×</button>
@@ -9,11 +9,13 @@
         <div v-for="field in fields" :key="field.key" class="form-field-wrapper">
           <component
             :is="fieldComponentMap[field.type]"
-            :field="field"
+            :field="renderField(field)"
             v-model="formData[field.key]"
             v-bind="field.type === 'json' ? { submitError: !!jsonSubmitErrors[field.key] } : {}"
             @blur="handleFieldBlur(field.key)"
           />
+          <!-- 只读主键说明（编辑态） -->
+          <p v-if="isReadOnlyField(field)" class="field-hint">主键不可修改</p>
           <!-- 校验错误提示 -->
           <p v-if="errors[field.key]" class="field-error">{{ errors[field.key] }}</p>
         </div>
@@ -24,7 +26,9 @@
       <div class="form-footer">
         <span class="shortcut-hint">Esc 取消 · Ctrl+S 保存</span>
         <button class="btn btn-secondary" @click="$emit('cancel')">取消</button>
-        <button class="btn btn-primary" @click="handleSubmit">保存</button>
+        <button class="btn btn-primary" :disabled="submitting" @click="handleSubmit">
+          {{ submitting ? '保存中…' : '保存' }}
+        </button>
       </div>
     </div>
   </div>
@@ -41,7 +45,7 @@
  * Phase 3 新增：字段校验（required/pattern/min-max/minLength-maxLength/json）
  * + 键盘快捷键（Esc 取消 / Ctrl+S 保存）
  */
-import { reactive, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import { reactive, ref, computed, watch, nextTick } from 'vue';
 import type { Component } from 'vue';
 import type { AdminRecord } from '@/modules/admin';
 import type { FormField, FormFieldValue, FormFieldType } from './fields/types';
@@ -78,6 +82,17 @@ const props = defineProps<{
   fields: FormField[];
   /** 初始数据（编辑模式时传入） */
   initialData?: AdminRecord | null;
+  /**
+   * 只读字段 key 列表（编辑态传入主键）
+   * P15-1032 修复：编辑态主键不可改，渲染为禁用输入框并附说明文案，
+   * 避免"改 ID → 提交假成功、实际仍写回旧 ID"。
+   */
+  readOnlyKeys?: string[];
+  /**
+   * P18-027：父级保存是否在途。为 true 时禁用保存按钮并让 Ctrl+S 提前返回，
+   * 避免双击 / 连按快捷键并发进入两次 saveRecord。
+   */
+  submitting?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -91,11 +106,44 @@ const formData = reactive<Record<string, FormFieldValue>>({});
 /** JSON 提交时解析错误标记 */
 const jsonSubmitErrors = reactive<Record<string, boolean>>({});
 
-/** 校验引擎 */
-const { errors, validate, validateField, clearErrors } = useFormValidation(props.fields, formData);
+/** 只读字段 key 集合（编辑态主键） */
+const readOnlyKeySet = computed(() => new Set(props.readOnlyKeys ?? []));
 
-/** 表单对话框 ref（用于自动 focus） */
-let formDialogEl: HTMLElement | null = null;
+/** 判断字段是否处于只读（编辑态主键） */
+function isReadOnlyField(field: FormField): boolean {
+  return readOnlyKeySet.value.has(field.key);
+}
+
+/** 渲染用字段：只读字段强制禁用输入 */
+function renderField(field: FormField): FormField {
+  return isReadOnlyField(field) ? { ...field, disabled: true } : field;
+}
+
+/**
+ * 多选值规范化为字符串数组
+ * P15-1031：数组原样保留；字符串按 '/' 拆条；空值 → []。
+ */
+function normalizeToArray(value: FormFieldValue): string[] {
+  if (Array.isArray(value)) return value.map(v => String(v)).filter(s => s !== '');
+  if (value === null || value === undefined || value === '') return [];
+  return String(value).split('/').map(s => s.trim()).filter(Boolean);
+}
+
+/**
+ * 校验引擎
+ * P15-1030 修复：传入 `() => props.fields` getter，validate 实时读取当前表字段集，
+ * 避免切换配置表时用旧表字段校验新表 formData。
+ */
+const { errors, validate, validateField, clearErrors } = useFormValidation(() => props.fields, formData);
+
+/**
+ * 表单对话框模板 ref（用于自动 focus）
+ *
+ * P14-923 修复：原实现用 document.querySelector('.form-dialog') 全局查找，
+ * 在 v-if 弹窗首次打开前节点不存在（onMounted 时拿到 null 且不再更新），
+ * 多实例并存时还会跨实例误命中。改用模板 ref，节点随 v-if 自动绑定/解绑。
+ */
+const formDialogRef = ref<HTMLElement | null>(null);
 
 // 监听 initialData / visible 变化，初始化表单数据
 watch(
@@ -121,15 +169,21 @@ watch(
         } else {
           formData[field.key] = '';
         }
+      } else if (field.type === 'multiselect') {
+        // P15-1031 修复：多选字段（如职业装备 classRestriction）历史/导入值可能是字符串，
+        // 直接进 multiselect 会丢失原值并在改动时降级为单值。统一规范化为数组：
+        // 数组原样保留，字符串按 '/' 拆分为条目，空值归零为 []。
+        formData[field.key] = normalizeToArray(formData[field.key]);
       }
       // JSON 类型字段：将对象/数组序列化为格式化的 JSON 字符串
       if (field.type === 'json' && typeof formData[field.key] === 'object') {
         formData[field.key] = JSON.stringify(formData[field.key], null, 2);
       }
     });
-    // 自动 focus 第一个输入框
+    // P14-923 修复：nextTick 待 v-if 节点渲染后经模板 ref 取首个可聚焦元素，并加空值守卫
     nextTick(() => {
-      (formDialogEl?.querySelector('input, textarea, select') as HTMLElement | null)?.focus();
+      const focusable = formDialogRef.value?.querySelector('input, textarea, select') as HTMLElement | null;
+      focusable?.focus();
     });
   },
   { immediate: true }
@@ -151,6 +205,8 @@ function onKeydown(e: KeyboardEvent): void {
   // Ctrl+S / Cmd+S → 保存
   if ((e.ctrlKey || e.metaKey) && e.key === 's') {
     e.preventDefault();
+    // P18-027：保存途中连按快捷键不重复提交（按钮已由 :disabled 拦截鼠标路径）
+    if (props.submitting) return;
     handleSubmit();
   }
 }
@@ -168,14 +224,22 @@ function handleSubmit() {
     if (field.type === 'number' && typeof value === 'string') {
       value = Number(value);
     }
-    if (field.type === 'json' && typeof value === 'string' && value.trim()) {
-      try {
-        value = JSON.parse(value);
+    if (field.type === 'json' && typeof value === 'string') {
+      if (value.trim()) {
+        try {
+          value = JSON.parse(value);
+          jsonSubmitErrors[field.key] = false;
+        } catch (e) {
+          console.error(e);
+          jsonSubmitErrors[field.key] = true;
+          hasParseError = true;
+        }
+      } else {
+        // P15-1042 修复：json 字段空白（空串/纯空格）提交前归一为 null，
+        // 避免把 '' 当有效数据入库（回读时既非合法 JSON 值也非 null）。
+        // number 字段缺省口径（归 0）属 P12-032 既定行为，此处不改动。
+        value = null;
         jsonSubmitErrors[field.key] = false;
-      } catch (e) {
-        console.error(e);
-        jsonSubmitErrors[field.key] = true;
-        hasParseError = true;
       }
     }
     data[field.key] = value;
@@ -184,12 +248,8 @@ function handleSubmit() {
   emit('submit', data);
 }
 
-onMounted(() => {
-  formDialogEl = document.querySelector('.form-dialog');
-});
-onUnmounted(() => {
-  formDialogEl = null;
-});
+// P14-923 修复：删除原 onMounted/onUnmounted 中的全局 querySelector 逻辑，
+// 聚焦所需节点由模板 ref（formDialogRef）随 v-if 自动维护
 </script>
 
 <style lang="less" scoped>
@@ -252,6 +312,14 @@ onUnmounted(() => {
   padding-left: 2px;
 }
 
+.field-hint {
+  color: @text-secondary;
+  font-size: @font-sm;
+  margin: 2px 0 12px;
+  padding-left: 2px;
+  opacity: 0.7;
+}
+
 .form-footer {
   display: flex;
   align-items: center;
@@ -269,6 +337,11 @@ onUnmounted(() => {
 
 .btn {
   .admin-btn-base(@spacing-4xl);
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
 
   &-primary {
     background: @accent-color;

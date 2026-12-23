@@ -4,10 +4,21 @@
  * 提供敌人属性推导、伤害计算、实例创建等纯函数，不含状态和副作用
  */
 import type { EnemyInstance, EnemyDrop, EnemyData } from './types';
-import type { Stats } from '@/modules/character/types';
+import type { Stats } from '@/modules/character';
 import { generateId } from '@/utils/db-helpers';
 import { defaultRng, type Rng } from '@/utils/rng';
-import { DAMAGE_BASE_COEFFICIENT, ENEMY_LEVEL_SCALE_COEFFICIENT } from '@/config/combat';
+import {
+  DAMAGE_BASE_COEFFICIENT,
+  ENEMY_LEVEL_SCALE_COEFFICIENT,
+  ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT,
+  ENEMY_STAT_STR_COEFFICIENT,
+  ENEMY_STAT_DEX_COEFFICIENT,
+  ENEMY_STAT_CON_COEFFICIENT,
+  ENEMY_STAT_INT_COEFFICIENT,
+  ENEMY_STAT_WIS_COEFFICIENT,
+  ENEMY_STAT_CHA_FIXED,
+  BOSS_SUMMON_REWARD_RATIO
+} from '@/config/combat';
 
 /**
  * 根据模板和等级推导敌人属性统计（含等级缩放）
@@ -38,26 +49,33 @@ export function generateEnemyStats(
   const scaledPhysicalDefense = Math.floor((template.physicalDefense ?? 5) * levelScale);
   const scaledMagicAttack = Math.floor((template.magicAttack ?? 5) * levelScale);
   const scaledMagicDefense = Math.floor((template.magicDefense ?? 5) * levelScale);
+  // P20-003 修复②：damage 区间与其余战斗属性**故意不同权**。
+  // 敌人普攻 = floor(攻击力 × DAMAGE_BASE_COEFFICIENT) + random(damage 区间)，
+  // 区间与攻击力是相加关系；两者同按 levelScale(0.06/级) 全额缩放等于把同一份
+  // 等级收益计费两次（Lv17 Boss 区间 [22,40] → [43,78]，单发期望多 30 点）。
+  // 因此区间只按 ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT(0.03/级) 降权缩放，
+  // 保留"高等级敌人更疼"的成长曲线但消除双份膨胀；HP / 攻防 / 经验金币仍用 levelScale。
+  const damageScale = 1 + (level - 1) * ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT;
   const scaledDamage: [number, number] = [
-    Math.floor(template.damage[0] * levelScale),
-    Math.floor(template.damage[1] * levelScale)
+    Math.floor(template.damage[0] * damageScale),
+    Math.floor(template.damage[1] * damageScale)
   ];
 
-  // 六维属性由缩放后的战斗属性推导：
-  // - str（力量）：物理攻击 × 0.8
-  // - dex（敏捷）：闪避率 × 等级缩放 × 1.5
-  // - con（体质）：最大生命 × 等级缩放 × 0.3
-  // - int（智力）：魔法攻击 × 0.8
-  // - wis（智慧）：魔法防御 × 1.2
-  // - cha（魅力）：固定为 5（敌人不使用魅力属性）
+  // 六维属性由缩放后的战斗属性推导（P14-603 修复：推导系数提取至 @/config/combat）：
+  // - str（力量）：物理攻击 × ENEMY_STAT_STR_COEFFICIENT
+  // - dex（敏捷）：闪避率 × 等级缩放 × ENEMY_STAT_DEX_COEFFICIENT
+  // - con（体质）：最大生命 × 等级缩放 × ENEMY_STAT_CON_COEFFICIENT
+  // - int（智力）：魔法攻击 × ENEMY_STAT_INT_COEFFICIENT
+  // - wis（智慧）：魔法防御 × ENEMY_STAT_WIS_COEFFICIENT
+  // - cha（魅力）：固定为 ENEMY_STAT_CHA_FIXED（敌人不使用魅力属性）
   // P7-018 修复：dex 改为用 levelScale 缩放后的 dodgeChance，与其他属性口径一致
   const stats: Stats = {
-    str: Math.floor(scaledPhysicalAttack * 0.8),
-    dex: Math.floor((template.dodgeChance ?? 5) * levelScale * 1.5),
-    con: Math.floor(template.maxHp * levelScale * 0.3),
-    int: Math.floor(scaledMagicAttack * 0.8),
-    wis: Math.floor(scaledMagicDefense * 1.2),
-    cha: 5
+    str: Math.floor(scaledPhysicalAttack * ENEMY_STAT_STR_COEFFICIENT),
+    dex: Math.floor((template.dodgeChance ?? 5) * levelScale * ENEMY_STAT_DEX_COEFFICIENT),
+    con: Math.floor(template.maxHp * levelScale * ENEMY_STAT_CON_COEFFICIENT),
+    int: Math.floor(scaledMagicAttack * ENEMY_STAT_INT_COEFFICIENT),
+    wis: Math.floor(scaledMagicDefense * ENEMY_STAT_WIS_COEFFICIENT),
+    cha: ENEMY_STAT_CHA_FIXED
   };
 
   const scaledHp = Math.floor(template.maxHp * levelScale);
@@ -146,10 +164,56 @@ export function createEnemyInstance(template: EnemyData, level: number, rng: Rng
     magicAttack: derived.magicAttack,
     magicDefense: derived.magicDefense,
     damage: derived.damage,
+    // P15-712 判定：drops 对普通怪物是"透传但不参与结算"的死字段 ——
+    // useLootHandler.handleLoot 只在 `e.isBoss` 分支消费 drops，
+    // 非 Boss 一律走区域 lootPool roll，即使模板配了 drops 也永不掉落。
+    // 此处保留透传是为了给后台预留扩展位（未来可支持"额外固定掉落"），
+    // 删除它反而会破坏 config_mobs 中已有数据的读取一致性。
     drops: template.drops,
+    // P20-014：由模板直接创建的敌人即"探索内容本体"，来源固定为 native；
+    // Boss 机制召唤/分裂走 useBossMechanics.spawnMinions，另标 summon / split
+    origin: 'native',
   };
 
   return enemy;
+}
+
+/**
+ * 是否为 Boss 机制产出的敌人（P20-014：奖励与任务口径的统一判定入口）
+ *
+ * 覆盖 `summon_minions` / `summon_elite` 召唤物与 `split` 分裂体。判定用 allow-list
+ * （只认 `'summon' | 'split'`）而非"非 native 即召唤物"，这样历史数据/测试夹具里
+ * 未标 `origin` 的实例一律按原生怪处理，不会因缺字段而静默扣发奖励。
+ *
+ * 三处消费口径（缺一不可，改一处就要改齐）：
+ * 1. exp/gold 按 `BOSS_SUMMON_REWARD_RATIO` 折算 —— 见 `calculateVictoryRewards`
+ * 2. 不掉区域掉落 —— 见 `useLootHandler.handleLoot`
+ * 3. 不上报击杀类任务进度与猎人驯服候选 —— 见 `combat/store.ts` 胜利分支
+ *
+ * @see BOSS_SUMMON_REWARD_RATIO
+ */
+export function isMechanicSummon(enemy: EnemyInstance): boolean {
+  return enemy.origin === 'summon' || enemy.origin === 'split';
+}
+
+/**
+ * 汇总一场战斗胜利的经验/金币奖励（P20-014）
+ *
+ * 原生怪全额、机制召唤物按 `BOSS_SUMMON_REWARD_RATIO` 折算（各自向下取整，
+ * 避免"多只召唤物的小数累加"凭空多出 1 点奖励）。
+ *
+ * @param enemies - 本场战斗的敌人实例（胜利时全部已被击败）
+ * @returns 折算后的经验与金币总量
+ */
+export function calculateVictoryRewards(enemies: readonly EnemyInstance[]): { exp: number; gold: number } {
+  let exp = 0;
+  let gold = 0;
+  for (const e of enemies) {
+    const ratio = isMechanicSummon(e) ? BOSS_SUMMON_REWARD_RATIO : 1;
+    exp += Math.floor((e.expReward || 0) * ratio);
+    gold += Math.floor((e.goldReward || 0) * ratio);
+  }
+  return { exp, gold };
 }
 
 /**

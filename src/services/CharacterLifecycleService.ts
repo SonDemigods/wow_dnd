@@ -14,16 +14,26 @@
  *
  * - 服务层是"无状态"的协调者，不持有业务数据，仅聚合跨模块调用
  * - 遵循五层架构：Store 层不直接访问其他模块 DbService，通过本服务收口
- * - 所有 DbService 操作通过 index.ts 公共入口引用，不深入对方 db.ts 内部文件
+ * - 所有 DbService 操作经 @/modules/db 公共聚合入口引用（P17-018：仅数据层叶子，不拉入 Store 层）
  *
  * @module services
  */
-import { skillsDbService } from '@/modules/skill';
-import { inventoryDbService } from '@/modules/inventory';
-import { equipmentDbService } from '@/modules/equipment';
-import { explorationDbService } from '@/modules/exploration';
-import { adventureLogDbService } from '@/modules/log';
-import { questDbService } from '@/modules/quest';
+// P17-018 修复：DbService 改经 @/modules/db 公共聚合入口引用（仅数据层叶子，不拉入
+// Store 层）——原经各模块 index.ts 公共入口会把 Store 层拉入 services 的依赖闭包，
+// 与「Store → services」方向构成目录级值导入互指环
+import {
+  skillsDbService,
+  inventoryDbService,
+  equipmentDbService,
+  explorationDbService,
+  adventureLogDbService,
+  questDbService,
+  // P15-114 修复：补入 map / combat 两个此前遗漏的清理对象（runtime_mapState、runtime_combatLogs）
+  mapDbService,
+  combatDbService,
+  // P19-023：补入商店两张按角色复合键表（runtime_shopItemsByChar、runtime_shopSoldItemsByChar）
+  shopDbService,
+} from '@/modules/db';
 import type { Skill, SkillBar } from '@/modules/skill';
 
 /**
@@ -94,7 +104,7 @@ export class CharacterLifecycleService {
    * 级联删除角色所有关联数据
    *
    * 收口 deleteCharacter 中的跨模块清理：
-   * 并行删除 6 个模块的角色关联数据，确保无孤儿数据残留。
+   * 并行删除 9 个模块的角色关联数据，确保无孤儿数据残留。
    *
    * 删除范围：
    * - skill：char_skills 表
@@ -103,6 +113,9 @@ export class CharacterLifecycleService {
    * - exploration：char_exploration 表
    * - log：runtime_adventureLogs 表
    * - quest：char_quests 表
+   * - map：runtime_mapState 表（P15-114 补充）
+   * - combat：runtime_combatLogs 表（P15-114 补充）
+   * - shop：runtime_shopItemsByChar / runtime_shopSoldItemsByChar 两张复合键表（P19-023 补充）
    *
    * @param characterId - 角色 ID
    *
@@ -125,6 +138,12 @@ export class CharacterLifecycleService {
       explorationDbService.deleteExplorationData(characterId),
       adventureLogDbService.deleteAdventureLog(characterId),
       questDbService.deleteCharacterQuests(characterId),
+      // P15-114 修复：补清理此前遗漏的 runtime_mapState 与 runtime_combatLogs 表
+      mapDbService.clearMapState(characterId),
+      combatDbService.deleteCharacterCombatLogs(characterId),
+      // P19-023 修复：P16-001 把商店两张表改成 [characterId+shopId] 复合键后级联清单未同步，
+      // 商品快照与回购清单永久残留（只删本角色行，无归属公共行不动）
+      shopDbService.deleteCharacterShopData(characterId),
     ]);
     // 汇总失败结果，任一失败则抛出聚合错误（保留全部失败信息便于诊断）
     const failures = results.filter(

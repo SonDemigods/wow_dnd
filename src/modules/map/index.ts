@@ -9,6 +9,7 @@ export type {
   LocationData,
   ZoneStatus,
   ZoneRewards,
+  ZoneCompletionResult,
   MapZone,
   MapStateStorage,
   LocationStorage

@@ -6,7 +6,16 @@
  * @module utils/errorReport
  */
 
-import { generateId } from './db-helpers';
+/**
+ * 生成错误记录 ID（时间戳+随机串，格式同 generateId('err')）
+ *
+ * P17-018 修复：原从 ./db-helpers 引入 generateId，与 db-helpers 的 errorReporter
+ * 引用构成文件级值导入互指环（ESM 初始化顺序隐患）。错误上报是依赖汇聚点，
+ * 必须零依赖，故 ID 生成内联为本模块私有实现。
+ */
+function generateErrorRecordId(): string {
+  return `err_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
+}
 
 /** 错误来源标识 */
 export type ErrorSource = 'vue' | 'unhandledrejection' | 'window.onerror' | 'manual';
@@ -188,7 +197,7 @@ class ErrorReporter {
   private createRecord(error: unknown, source: ErrorSource, context?: Record<string, unknown>): ErrorRecord {
     const err = error instanceof Error ? error : new Error(String(error));
     return {
-      id: generateId('err'),
+      id: generateErrorRecordId(),
       timestamp: Date.now(),
       message: err.message,
       stack: err.stack,

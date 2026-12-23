@@ -133,6 +133,17 @@ export default [
     ],
     rules: strictModuleBoundaryRules,
   },
+  // Node 脚本（不进前端构建的本地小工具，如 scripts/net-relay）：Node 全局 + ESM
+  {
+    files: ['scripts/**/*.mjs'],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: 'module',
+      globals: {
+        ...globals.node,
+      },
+    },
+  },
   // 测试文件豁免：DB 层测试需直接 import db.ts 进行 CRUD 验证（fake-indexeddb）
   // P3-152：测试 mock 中 any 是合理用法（mock 函数、部分字段省略等），
   // 与 src 业务代码的"严禁 any"红线区分对待。降级为 warn 不阻断 lint。

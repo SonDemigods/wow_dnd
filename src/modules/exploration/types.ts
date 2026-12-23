@@ -137,6 +137,14 @@ export interface ExplorationCell {
   monsterId?: string
   /** 是否为隐藏房间（相邻格被探索后自动揭示，含更丰厚的奖励） */
   hidden?: boolean
+  /**
+   * 隐藏房间身份（生成期固化，不随视线揭示清除）
+   *
+   * P19-022：`hidden` 在玩家能踏入之前就被视线清除（applyVision），结算侧按 `hidden`
+   * 判定翻倍永不生效。此字段专用于承载"隐藏房间"身份，供宝箱结算读取奖励倍率，
+   * 视线揭示与存档往返都不清除；旧存档缺失时按普通宝箱处理。
+   */
+  hiddenRoom?: boolean
   /** 四面墙位（迷宫化后存在，旧存档缺失视为全开放） */
   walls?: WallSet
   /** 被视线发现但未到达（阶段一仅声明、不参与逻辑，阶段三接入视线揭示） */
@@ -234,6 +242,26 @@ export interface AreaConfig {
   itemPool: string[]
   /** 区域专属事件模板列表（阶段四）：事件格触发时按 AREA_EVENT_MIX_PROBABILITY 从中选取，为空时走通用事件 */
   areaEvents?: AreaEventTemplate[]
+  /** 区域掉落池（普通怪物掉落用，Boss 使用自身 drops） */
+  lootPool?: AreaLootPool
+}
+
+/**
+ * 区域掉落池
+ *
+ * 由 `buildLootPool` 从全部物品模板中按区域等级筛选并分类构建。
+ * 普通怪物击杀后从此池中按稀有度权重随机掉落。
+ *
+ * @property {number} areaLevel - 区域等级（用于稀有度分段）
+ * @property {string[]} consumables - 消耗品物品 ID 列表
+ * @property {string[]} materials - 材料物品 ID 列表
+ * @property {Partial<Record<string, string[]>>} equipmentByRarity - 按稀有度分组的装备 ID 列表
+ */
+export interface AreaLootPool {
+  areaLevel: number
+  consumables: string[]
+  materials: string[]
+  equipmentByRarity: Partial<Record<string, string[]>>
 }
 
 /**
@@ -277,11 +305,14 @@ export type AreaEventTemplate = (areaLevel: number) => RandomEventResult;
  * @property {string} label - 选项文本（如 "饮下泉水"）
  * @property {string} [icon] - 选项图标（Iconify 格式）
  * @property {{ type: RandomEventEffectType; amount: number }} effect - 选择后产生的效果
+ * @property {{ type: RandomEventEffectType; amount: number }} [cost] - P17-007：选项代价（风险），
+ *   先于 effect 结算（如"献祭生命换取经验"的扣血），代价致死时不再发放收益
  */
 export interface EventChoice {
   label: string;
   icon?: string;
   effect: { type: RandomEventEffectType; amount: number };
+  cost?: { type: RandomEventEffectType; amount: number };
 }
 
 /**
@@ -347,7 +378,7 @@ export interface GridGenerationConfig {
  */
 export interface ExplorationUICallbacks {
   onCellExplored?: (data: { cellType?: string; interactionId?: string }) => void;
-  onBattleTriggered?: (data: { eventData: { monsterId: string; areaLevel: number } }) => void;
+  onBattleTriggered?: (data: { eventData: { monsterId: string; areaLevel: number; lootPool?: AreaLootPool | null } }) => void;
   onItemFound?: (data: { itemId: string; count: number; itemName: string }) => void;
   onTrapTriggered?: (data: { damage: number; trapType: string }) => void;
   onRandomEvent?: (data: { message: string; icon: string }) => void;
@@ -394,5 +425,7 @@ export interface ExplorationStorage {
   bossDefeated: boolean;
   explorationComplete: boolean;
   campUsed: boolean;
+  /** P15-615：区域物品奖励池快照，恢复时复用避免重跑 buildItemPool 导致奖励池漂移（旧档缺字段回退重跑） */
+  itemPool?: string[];
   updatedAt?: number;
 }

@@ -19,4 +19,4 @@ export type {
   ItemFilters,
   SortField,
   SortOrder
-} from '../inventory/types';
+} from '@/modules/inventory';
