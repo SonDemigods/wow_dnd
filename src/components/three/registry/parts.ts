@@ -398,23 +398,52 @@ export const ARCHETYPE_BUILDERS: Record<BodyArchetype, ArchetypeSpec> = {
   },
   // ==================== 元素 / 构造 ====================
   /**
-   * 史莱姆（**当前无任何业务 id 引用**）
+   * 史莱姆（Boss 召唤物 `minionId` 的**缺省兜底 id**）
    *
-   * D0 阶段为"先跑通一个怪物"留下的占位原型。P17-023 把 Boss 召唤物的 `minionId`
-   * 从硬编码 `'slime'` 改成按主题配置（骷髅 / 鱼人 / 小恶魔 / 虚空行者）之后，
-   * `MOBS` / `BOSSES` / 宠物表里已经没有任何一条落到这个原型，它不会进画面。
+   * 业务侧（`useBossMechanics`）三处召唤分支都写成 `minionId ?? 'slime'`，所以只要某条
+   * Boss 机制没显式配 `minionId`，这个原型就会真的上场；当前全部配置都配了真实怪 id，
+   * 故它目前不出画面 —— 但"默认值不可达"是配置巧合，不是结构保证，配方不能停在占位体。
    *
-   * 因此 `styleConsistency` 的水位守卫**刻意不覆盖它** —— 给一个渲染不出来的配方定水位
-   * 等于给自己做假成绩（同 `wall` / `rock` 的排除理由）。要么将来真配一只史莱姆怪再用，
-   * 要么连同 `BodyArchetype` 联合里的那一条一起删掉；在此之前不要拿它充数。
+   * 旧配方 4 件 / 1 种基元（一颗球 + 一颗"发光"核心 + 两只眼睛），且核心用的是
+   * `color: 'emissive'`：该原型没有登记调色板，缺 `emissive` 槽时材质层落到 `#000000`，
+   * 即使上场也是一颗黑色石头。本轮按生物水位重写（≥6 件 / ≥3 基元 / ≥1 金属锚点）：
+   *   - 半透明胶体主体 + 贴地盘（接触阴影）+ 三滴下垂黏液（"它在往下淌"的轮廓语言）；
+   *   - 体内悬浮核与气泡（accent / secondary 两档，不依赖 emissive 槽）；
+   *   - **吞进去的战利品**：两枚金属碎件（`metalness 0.8`），透过胶体读得出层次，
+   *     也是"史莱姆"区别于"一团果冻"的唯一材质锚点。
+   *
+   * 水位由 `test/components/three/styleConsistency.test.ts` 的专职用例钉住
+   * （不走 `resolveEnemyModel`：注册表里没有业务 id 指向它）。
    */
   slime: {
     height: 0.62,
     build: () => [
-      part('sphere', { args: [0.32, 16, 12], position: [0, 0.26, 0], scale: [1.15, 0.8, 1.15], color: 'body', opacity: 0.82 }),
-      part('sphere', { args: [0.14, 12, 10], position: [0, 0.28, 0], color: 'emissive', emissiveIntensity: 0.9 }),
-      part('sphere', { args: [0.05, 6, 6], position: [-0.11, 0.36, 0.26], color: 'accent' }),
-      part('sphere', { args: [0.05, 6, 6], position: [0.11, 0.36, 0.26], color: 'accent' }),
+      // 贴地盘：俯角下给半透明主体一个落点，否则像悬在地上的一张胶皮
+      part('cylinder', { args: [0.34, 0.38, 0.02, 14], position: [0, 0.012, 0], color: 'secondary', opacity: 0.35, roughness: 0.95 }),
+      // 胶体主体：横向摊开的椭球（史莱姆的剪影就是"扁"）
+      part('sphere', { args: [0.32, 18, 14], position: [0, 0.26, 0], scale: [1.18, 0.78, 1.18], color: 'body', opacity: 0.8, roughness: 0.35 }),
+      // 体内悬浮核与三粒气泡：accent / secondary 两档，透出胶体形成层次
+      part('icosahedron', { args: [0.13, 0], position: [0, 0.27, 0], color: 'accent', opacity: 0.9, roughness: 0.5 }),
+      part('sphere', { args: [0.045, 8, 6], position: [-0.14, 0.34, 0.16], color: 'secondary', opacity: 0.7 }),
+      part('sphere', { args: [0.035, 8, 6], position: [0.1, 0.19, -0.2], color: 'secondary', opacity: 0.7 }),
+      part('sphere', { args: [0.028, 8, 6], position: [0.19, 0.3, 0.08], color: 'secondary', opacity: 0.7 }),
+      // 三滴下垂黏液：锥尖朝下、贴地外撇，读得出"边沿在淌"
+      ...Array.from({ length: 3 }, (_, i) => {
+        const a = (i / 3) * Math.PI * 2 + 0.3;
+        return part('cone', {
+          args: [0.07, 0.2, 6],
+          position: [Math.cos(a) * 0.31, 0.1, Math.sin(a) * 0.31],
+          rotation: [Math.PI + Math.sin(a) * 0.18, 0, -Math.cos(a) * 0.18],
+          color: 'body',
+          opacity: 0.72,
+        });
+      }),
+      // 吞进去的战利品：两枚金属碎件，透过胶体读材质层次（本条配方的金属锚点）
+      part('box', { args: [0.11, 0.05, 0.07], position: [-0.16, 0.16, -0.1], rotation: [0.2, 0.6, 0.35], color: 'accent', metalness: 0.8, roughness: 0.35 }),
+      part('icosahedron', { args: [0.06, 0], position: [0.17, 0.2, 0.13], color: 'accent', metalness: 0.8, roughness: 0.4 }),
+      // 两眼：贴在前表面（+Z），比旧版更靠外，侧向也能读出朝向
+      part('sphere', { args: [0.05, 8, 8], position: [-0.12, 0.37, 0.27], color: 'accent' }),
+      part('sphere', { args: [0.05, 8, 8], position: [0.12, 0.37, 0.27], color: 'accent' }),
     ],
   },
   elemental: {

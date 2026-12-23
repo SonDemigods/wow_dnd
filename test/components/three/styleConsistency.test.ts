@@ -15,8 +15,9 @@
  *     生物不看格子道具的水位，看的是"同框能不能一眼分得开"：判据落在判别特征上
  *     （触须朝下 vs 焰尾、有无能量环、有无竖向口缝、头上有没有发光眼），而不是只数件数 ——
  *     单向的件数指标会被"塞八个同色球"刷过去。
- *     `slime` 原型**刻意不覆盖**：`MOBS` / `BOSSES` / 宠物表里没有一条登记在它身上（P17-023
- *     之后 Boss 召唤物全部改成按主题配置的真实怪 id），它渲染不出来，定水位同样是做假成绩。
+ *     `slime` 原型不在 `resolveEnemyModel` 的可达集里（`MOBS` / `BOSSES` / 宠物表都未登记），
+ *     但它同时是 `useBossMechanics` 三处 `minionId ?? 'slime'` 的缺省兜底 —— 某条机制漏配即上场，
+ *     故改由本 describe 末尾的专职用例直接对 `ARCHETYPE_BUILDERS.slime` 定水位。
  *   - 第三个 describe 覆盖**战斗舞台的身份层道具**（`planStageProps` 真正摆出来的火盆 / 残柱 / 碎石）。
  *     这一层的职责与生物不同，判据也换成对应的三件事：火盆要"在发光且是器具"（盆 + 朝上的火苗 +
  *     底色压黑的发光件）、残柱要"只做剪影"（零发光、要歪、要够高）、碎石要"贴地且不抢戏"
@@ -46,6 +47,7 @@ import { COMBAT_STAGE_ENV } from '@/components/three/registry/stylePresets';
 import { planStageProps } from '@/components/three/composables/useCombatStage';
 import { EMISSIVE_MIN_ROUGHNESS, buildMaterial, resolvePartColor } from '@/components/three/primitives/buildProceduralModel';
 import { LOCATIONS } from '@/data/config_locations';
+import { ARCHETYPE_BUILDERS } from '@/components/three/registry/parts';
 import type { ModelEntry, ModelPart } from '@/components/three/registry/model-types';
 
 /** 探索场景里真正会渲染的格子（`empty` 登记为不渲染，故排除） */
@@ -309,6 +311,17 @@ describe('战斗舞台生物原型的水位与判别特征（怨灵 / 虚空行�
       // 压深到 #4a9ae0（150）之后模型窗的色度从 39.6 回到 43、过曝占比从 0.273% 降到 0.114%
       expect(Math.max(r, g, b) - Math.min(r, g, b), `${id} 发光色 ${em} 过浅 —— 真机上会渲成一颗白球`).toBeGreaterThanOrEqual(70);
     }
+  });
+
+  it('史莱姆（Boss 召唤缺省兜底 id）不得退回"一颗球"：≥6 件 / ≥3 基元 / ≥1 金属锚点', () => {
+    // 不走 resolveEnemyModel：注册表里没有业务 id 指向 slime，但 useBossMechanics 的
+    // `minionId ?? 'slime'` 三处缺省会让它在"某条机制忘配 minionId"时真的上场。
+    const all = flatten(ARCHETYPE_BUILDERS.slime.build());
+    expect(all.length, '史莱姆部件数低于生物水位').toBeGreaterThanOrEqual(6);
+    expect(new Set(all.map(p => p.shape)).size, '史莱姆只有一种基元 —— 俯角下就是一颗球').toBeGreaterThanOrEqual(3);
+    expect(all.filter(p => (p.metalness ?? 0) > 0).length, '史莱姆没有金属锚点（吞进去的战利品）').toBeGreaterThanOrEqual(1);
+    // 该原型未登记调色板：写 'emissive' 槽会落到 #000000，即使上场也是黑块
+    expect(all.some(p => p.color === 'emissive'), '史莱姆配方引用了未登记的 emissive 槽').toBe(false);
   });
 
   it('同一怪物池里不得有两个怪共用同一份「原型 + 调色板」（同框要一眼分得开）', () => {
