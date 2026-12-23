@@ -33,7 +33,7 @@ vi.mock('@/modules/data', () => ({
 // Mock APP_VERSION / CURRENT_DATA_VERSION（P15-1051：仪表盘版本卡片展示数据版本，
 // mock 必须补 CURRENT_DATA_VERSION，否则版本行渲染为 v- / vundefined）
 vi.mock('@/config/version', () => ({
-  APP_VERSION: '1.0.0',
+  APP_VERSION: '1.1.0',
   DATA_VERSION: 3,
   CURRENT_DATA_VERSION: 3,
   // P14-703 修复：DB_SCHEMA_VERSION 升级后测试 mock 需包含；
@@ -163,7 +163,7 @@ describe('DashboardPanel 仪表盘面板组件', () => {
       const rows = versionCard.findAll('.version-row');
       expect(rows).toHaveLength(2);
       expect(rows[0].find('.overview-label').text()).toBe('游戏版本');
-      expect(rows[0].find('.version-value').text()).toBe('1.0.0');
+      expect(rows[0].find('.version-value').text()).toBe('1.1.0');
       expect(rows[1].find('.overview-label').text()).toBe('数据版本');
       expect(rows[1].find('.version-value').text()).toBe('v3');
       // 不得再出现备份结构代际 v1.0 冒充数据库版本

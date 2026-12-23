@@ -13,7 +13,7 @@
  *
  */
 /** 应用版本号（语义化版本，与 package.json 同步） */
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 /** 数据格式版本（整数递增，管数据字段演进） */
 export const DATA_VERSION = 1;
 /** 当前代码期望的数据版本（供迁移服务比较存档版本戳） */

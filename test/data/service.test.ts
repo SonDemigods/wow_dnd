@@ -641,7 +641,7 @@ describe('BackupService 数据备份服务', () => {
       expect(backup.timestamp).toBeGreaterThan(0);
       expect(typeof backup.checksum).toBe('string');
       expect(backup.checksum.length).toBeGreaterThan(0);
-      expect(backup.gameVersion).toBe('1.0.0');
+      expect(backup.gameVersion).toBe(APP_VERSION);
       expect(backup.data).toBeDefined();
     });
 

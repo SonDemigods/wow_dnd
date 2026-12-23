@@ -87,12 +87,12 @@ describe('AboutPopup 关于弹窗组件', () => {
       expect(labels).toContain('数据库版本');
     });
 
-    it('应用版本值为 v1.0.0（与 APP_VERSION 同步）', () => {
+    it('应用版本值为 v1.1.0（与 APP_VERSION 同步）', () => {
       const wrapper = mount(AboutPopup, { props: { visible: true } });
       const appVersionRow = wrapper.findAll('.about-row').find(r =>
         r.find('.about-label').text() === '应用版本'
       );
-      expect(appVersionRow?.find('.about-value').text()).toBe('v1.0.0');
+      expect(appVersionRow?.find('.about-value').text()).toBe('v1.1.0');
     });
 
     it('数据版本与数据库版本以 v 前缀展示', () => {
