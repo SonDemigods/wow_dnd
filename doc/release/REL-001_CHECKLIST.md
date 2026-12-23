@@ -17,7 +17,7 @@
 | A5 | 发布说明（面向用户） | 说清可感知变化，每条挂 commit | PASS | `REL-001_RELEASE_NOTES.md` |
 | A6 | 发布内容冻结 | tag / 提交明确，冻结后只接 S1 | PASS | tag `v1.1.0`；规则见 `REL-001.md` §9 |
 | A7 | 已知问题登记 | 不隐藏跳过项 | PASS | 发布单 §7、README「已知限制」 |
-| A8 | 版本号一致性 | tag / package.json / 应用内显示一致 | **FAIL（已登记）** | tag `v1.1.0`，`package.json` 与 `APP_VERSION` 仍为 `1.0.0`；约束为不改产品源码，需研发后续统一 |
+| A8 | 版本号一致性 | tag / package.json / 应用内显示一致 | PASS | tag `v1.1.0`；`package.json` 与 `APP_VERSION` 均为 `1.1.0`，构建产物内可检出 `1.1.0`（`b94e942`） |
 
 ---
 
@@ -26,12 +26,12 @@
 | # | 检查项 | 标准 | 状态 | 证据 / 说明 |
 | --- | --- | --- | --- | --- |
 | B1 | 依赖安装 | `pnpm install --frozen-lockfile` 成功 | PASS | Node 22.23.4 / pnpm 11.17.0 |
-| B2 | 类型检查 + 构建 | `pnpm build` 退出码 0 | PASS | 构建成功，产物 `dist/`；构建耗时约 42s（含 vue-tsc），Vite 阶段 17.55s |
+| B2 | 类型检查 + 构建 | `pnpm build` 退出码 0 | PASS | 版本号统一后构建成功，产物 `dist/`；37.963s（含 vue-tsc），Vite 阶段 17.00s |
 | B3 | ESLint | 0 error | PASS | `pnpm lint`：0 error、131 warning（warning 不阻塞） |
-| B4 | 全量单测 | 0 失败 | PASS | 321 文件 / 8833 用例全部通过；Vitest 1286.57s，实际 21m30.877s |
-| B5 | CI 测试子集 | `scripts/ci.sh` 子集全绿 | PASS | 78 文件 / 1707 用例通过；Vitest 301.16s，整条流水线 6m08.564s（含 install/build/lint） |
+| B4 | 全量单测 | 0 失败 | PASS | `70624ef` 基线：321 文件 / 8833 用例全部通过；`b94e942` 版本号改动复跑受影响组件 3 文件 / 56 用例全部通过 |
+| B5 | CI 测试子集 | `scripts/ci.sh` 子集全绿 | PASS | 78 文件 / 1707 用例通过；Vitest 296.19s，整条流水线 6m03.952s（含 install/build/lint） |
 | B6 | 产物完整性 | ZIP 内含 `index.html`、`assets/`、Draco 解码器 | PASS | `wow_dnd-v1.1.0-dist.zip`：83 个文件、1.3 MB，含 `assets/draco/draco_decoder.wasm` 与 `draco_wasm_wrapper.js` |
-| B7 | 产物校验和 | 记录 SHA-256 | PASS | `8af23aea00062839d372214bc0ab2f5d5be8526a055d87df4fef9d0766f0923d` |
+| B7 | 产物校验和 | 记录 SHA-256 | PASS | `3d19244096c0624a9969015653d2fbbe7eb4c5458ce543e1d736fcd23762a236` |
 | B8 | e2e | 作为发布门禁 | N/A | e2e 辅助函数与现界面脱节，未纳入门禁（已登记） |
 
 ---
@@ -88,8 +88,8 @@
 
 | 项 | 结果 |
 | --- | --- |
-| 全量单测 | 321 文件 / 8833 用例，全部通过；Vitest 1286.57s，实际 21m30.877s |
-| 测试子集 | 78 文件 / 1707 用例，全部通过；Vitest 301.16s；整条 CI 6m08.564s |
-| 构建 | 退出码 0；合并后 main 实测 38.62s（Vite 17.09s）；`dist/` 4.7 MB |
+| 全量单测 | `70624ef`：321 文件 / 8833 用例全部通过；`b94e942` 受影响组件 3 文件 / 56 用例全部通过 |
+| 测试子集 | 78 文件 / 1707 用例，全部通过；Vitest 296.19s；整条 CI 6m03.952s |
+| 构建 | 退出码 0；版本号统一后 main 实测 37.963s（Vite 17.00s）；`dist/` 4.7 MB |
 | ESLint | 0 error / 131 warning |
-| ZIP | 83 个文件 / 1.3 MB / SHA-256 `8af23aea00062839d372214bc0ab2f5d5be8526a055d87df4fef9d0766f0923d` |
+| ZIP | 83 个文件 / 1.3 MB / SHA-256 `3d19244096c0624a9969015653d2fbbe7eb4c5458ce543e1d736fcd23762a236` |
