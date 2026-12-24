@@ -31,10 +31,11 @@
  *   最差值棘轮（P21-056 / N13）：N13 之前全局最差 TTK 是幼龙 @ Lv1 赤岩谷（22 回合），
  *   而 Lv14~17 只需 6~7 回合——同一份面板挂 22 个区域、只靠 6%/级成长造成的两端失衡。
  *   N13 给 Boss 加了 `baseLevel` 面板锚定修正后，幼龙 Lv1 由 22 降到 9、Lv17 由 6 升到 9
- *   （两端比值 3.7 → 约 1.6）；全局最差值同时从 22 降到 13，持有者由幼龙 @ Lv1
- *   变为亡者领主 @ Lv17（高档 Boss 略加厚，正是"高档过扁"的一侧修正）。
+ *   （**Lv1 与 Lv17 同为 9 回合**；全域极差为最大档 Lv7/Lv8 的 11 与最小档 Lv10 的 7，
+ *   即 1.57 倍，改前全域极差为 22/6 ≈ 3.7 倍）；全局最差值同时从 22 降到 13，持有者由
+ *   幼龙 @ Lv1 变为亡者领主 @ Lv17（高档 Boss 略加厚，正是"高档过扁"的一侧修正）。
  *   本文件把"最差值 ≤ 13 且由亡者领主 @ Lv17 持有"钉成棘轮（允许改善、不允许恶化），
- *   并把幼龙两端比值上限一并锁住，防止后续调参把散布失衡带回来。
+ *   并把幼龙全域极差上限一并锁住，防止后续调参把散布失衡带回来。
  *
  *   扫描口径：按 `LOCATIONS` 逐区域取 `levelRange[0]`——这是运行时真实生效的敌人等级
  *   （`buildAreaConfig` 用 levelRange[0] 生成 AreaConfig.level，再由
@@ -575,17 +576,19 @@ describe('不变量 D：含技能伤害的 TTK 带（P21-057）', () => {
  * 等级缩放"：两端 TTK 差 3.7 倍，玩家可感知的难度失衡。
  *
  * N13 之后：Boss 面板按 `baseLevel` 锚定修正（`generateBossStats`），幼龙在 Lv1 由
- * 22 回合降到 9 回合、Lv17 由 6 回合升到 9 回合（两端比值约 1.6）；全局最差值从 22
- * 降到 13，持有者变为亡者领主 @ Lv17（其后是虚空领主 @ Lv17 12、冰霜巨人 @ Lv16 12）。
+ * 22 回合降到 9 回合、Lv17 由 6 回合升到 9 回合（**两端同为 9，比值 1.0**）；全域极差
+ * （最大档 Lv7/Lv8 的 11 / 最小档 Lv10 的 7）约 1.57 倍，改前为 22/6 ≈ 3.7 倍。
+ * 全局最差值从 22 降到 13，持有者变为亡者领主 @ Lv17（其后是虚空领主 @ Lv17 12、
+ * 冰霜巨人 @ Lv16 12）。
  *
- * 故本条棘轮改为：全局最差 TTK ≤ 13、最差值由亡者领主 @ Lv17 持有、幼龙两端比值 ≤ 2.0。
+ * 故本条棘轮改为：全局最差 TTK ≤ 13、最差值由亡者领主 @ Lv17 持有、幼龙全域极差 ≤ 2.0。
  * 允许改善、不允许恶化；若将来收档或改锚点，需重新核定这三条。
  */
 describe('最差值棘轮（P21-056 / N13）', () => {
   /** 当前全局最差 TTK（普攻口径）；改善即调小此值，禁止调大 */
   const WORST_TTK_RATCHET = 13;
 
-  /** 幼龙两端（Lv1 ↔ 最高档）TTK 比值上限；N13 修复时刻实测约 1.6 */
+  /** 幼龙全域极差（最大档 / 最小档）；N13 修复时刻实测 11 / 7 ≈ 1.57 */
   const WHELP_TTK_SPREAD_MAX = 2.0;
 
   const worst = [...results].sort((a, b) => b.ttk - a.ttk)[0];
@@ -603,7 +606,7 @@ describe('最差值棘轮（P21-056 / N13）', () => {
     expect(worst.ttk).toBeLessThanOrEqual(WORST_TTK_RATCHET);
   });
 
-  it('幼龙跨 22 个区域时两端 TTK 之比不超过上限（N13 面板锚定修正的回归锁）', () => {
+  it('幼龙跨 22 个区域时全域极差不超过上限（N13 面板锚定修正的回归锁）', () => {
     const regions = LOCATIONS.filter(l => (l.bosses ?? []).includes('boss_dragon_whelp'));
     expect(regions.length).toBe(22);
     // 扫描集按「敌人 × 等级」去重，22 个区域折算成 12 个不同的 levelRange[0] 档
@@ -612,7 +615,7 @@ describe('最差值棘轮（P21-056 / N13）', () => {
 
     const ttks = results.filter(r => r.enemyId === 'boss_dragon_whelp').map(r => r.ttk);
     expect(ttks.length).toBe(levels.size);
-    // N13 前该比值 ≥ 3（22 / 6）；修复后应显著收窄
+    // N13 前全域极差 ≥ 3（22 / 6）；修复后应显著收窄（实测 11 / 7 ≈ 1.57）
     expect(Math.max(...ttks) / Math.min(...ttks)).toBeLessThanOrEqual(WHELP_TTK_SPREAD_MAX);
     expect(Math.min(...ttks)).toBeGreaterThanOrEqual(BOSS_TTK_MIN_TURNS);
   });

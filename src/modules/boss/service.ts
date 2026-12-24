@@ -25,10 +25,17 @@ import { defaultRng, type Rng } from '@/utils/rng';
  *   levelScale(L) = 1 + (L - 1) × ENEMY_LEVEL_SCALE_COEFFICIENT
  *   k(L, baseLevel) = clamp(levelScale(L) / levelScale(baseLevel), MIN, MAX)
  * 最终属性 = `generateEnemyStats(template, level)` 的常规结果 × k。
+ * **例外（BUG-011）**：普攻随机区间走的是降权曲线 `0.03/级`，因此
+ * `damage = floor(模板 damage × (1 + (L-1) × 0.03) × k)`，而不是 0.06 那条。
  *
  * 语义：`baseLevel` 是面板的标定等级（`BossTemplate.baseLevel`，取该 Boss 出现等级档
  * 区间的中点）。L 低于标定等级 → k < 1（按同一曲线等比下调）；高于 → k > 1。
  * `baseLevel` 缺省时返回 1，保持旧存档/测试夹具的原有口径。
+ *
+ * 非法输入（BUG-010）：`baseLevel` 非有限数 / 非整数 / < 1（含 `NaN`、`null`、`0`、负数），
+ * 或 `level` 非有限数 / < 1 时，一律返回 **1（不做锚定修正）**——既不会把 `NaN` 污染进
+ * 全属性，也不会把非法锚点当成 1 级而让高档 Boss 吃满 1.5 倍上限。配置侧由
+ * `validateBossLevelRanges` 拦住非法值，这里只做运行时的最后一道兜底。
  *
  * @param level - 本次遭遇的运行时等级（区域 `levelRange[0]`）
  * @param baseLevel - Boss 面板的标定等级
@@ -38,9 +45,19 @@ import { defaultRng, type Rng } from '@/utils/rng';
  * @see BOSS_PANEL_SCALE_MAX
  */
 export function resolveBossPanelScale(level: number, baseLevel?: number): number {
-  if (baseLevel === undefined) return 1;
-  const levelScale = 1 + (Math.max(1, level) - 1) * ENEMY_LEVEL_SCALE_COEFFICIENT;
-  const anchorScale = 1 + (Math.max(1, baseLevel) - 1) * ENEMY_LEVEL_SCALE_COEFFICIENT;
+  if (
+    typeof baseLevel !== 'number'
+    || !Number.isFinite(baseLevel)
+    || !Number.isInteger(baseLevel)
+    || baseLevel < 1
+  ) {
+    return 1;
+  }
+  if (typeof level !== 'number' || !Number.isFinite(level) || level < 1) {
+    return 1;
+  }
+  const levelScale = 1 + (level - 1) * ENEMY_LEVEL_SCALE_COEFFICIENT;
+  const anchorScale = 1 + (baseLevel - 1) * ENEMY_LEVEL_SCALE_COEFFICIENT;
   const raw = levelScale / anchorScale;
   return Math.min(BOSS_PANEL_SCALE_MAX, Math.max(BOSS_PANEL_SCALE_MIN, raw));
 }

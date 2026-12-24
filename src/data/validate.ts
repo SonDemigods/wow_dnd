@@ -731,9 +731,13 @@ export function validateBossLevelRanges(): number {
   // 收集每个 Boss 出现过的等级档（运行时敌人等级取 levelRange[0]）
   const tiersById = new Map<string, number[]>();
   for (const loc of LOCATIONS) {
+    // BUG-009：测试夹具可能只提供 id/bosses 的窄化形状，缺 levelRange 的地点不参与本口径
+    // （与同文件 validateBossDropLevels 的 `loc.levelRange?.[1]` 约定一致）
+    const tier = loc.levelRange?.[0];
+    if (tier === undefined) continue;
     for (const bossId of loc.bosses ?? []) {
       const tiers = tiersById.get(bossId) ?? [];
-      tiers.push(loc.levelRange[0]);
+      tiers.push(tier);
       tiersById.set(bossId, tiers);
     }
   }

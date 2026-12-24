@@ -31,7 +31,9 @@ export const ENEMY_LEVEL_SCALE_COEFFICIENT = 0.06;
  * 修正口径（与普通怪同源，不新增第二条成长曲线）：
  *   levelScale(L) = 1 + (L - 1) × ENEMY_LEVEL_SCALE_COEFFICIENT
  *   k(L) = clamp(levelScale(L) / levelScale(baseLevel), 下限, 上限)
- *   最终属性 = 模板属性 × levelScale(L) × k(L)
+ *   HP / 攻防 / 六维 = 模板值 × levelScale(L) × k
+ *   普攻区间 damage  = 模板值 × (1 + (L-1) × ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT) × k
+ *                      （0.03/级 的降权曲线，与普通怪同一条，不随本修正改成 0.06）
  * 其中 baseLevel 是 Boss 面板的标定等级（`BossTemplate.baseLevel`，取该 Boss
  * 出现等级档区间的中点）。k 只表达"这次遭遇比设计等级高/低多少"，成长斜率仍是
  * 普通怪那一条，故低等级不会被削成杂兵、高等级也不会被抬成必败。
@@ -746,7 +748,7 @@ export const PLAYER_SURVIVAL_MIN_TURNS = 3;
  * 与 P21-056 / N13 的关系：幼龙面板由 22 个区域共用，N13 之前 Lv1 区是它的最差档
  * （普攻 22 回合），而 Lv10~Lv17 的 8 档只有 6~7 回合。为让 Lv1 区"更轻松"而下调面板，
  * 会把这些高档继续推向本下限之下——本常量就是那条反向约束的载体。N13（2026-12-24）
- * 已改为按 `baseLevel` 锚定修正面板（见 BOSS_PANEL_SCALE_MIN），两端比值收窄后本常量
+ * 已改为按 `baseLevel` 锚定修正面板（见 BOSS_PANEL_SCALE_MIN），全域极差收窄后本常量
  * 仍是"任何散布/改锚都不得把 Boss 压成 3 回合内速杀"的闸门。
  *
  * @see test/data/balance-invariants.test.ts 不变量 D

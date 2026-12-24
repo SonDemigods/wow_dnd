@@ -27,6 +27,9 @@ import {
  * @param panelScale - 面板锚定修正系数，默认 1（普通怪恒为 1）。
  *   Boss 由 `resolveBossPanelScale` 传入：面板按 `baseLevel` 标定，出现在更高/更低
  *   等级的区域时按同一条等级曲线等比修正（见 `@/config/combat` 的 BOSS_PANEL_SCALE_*）。
+ *   HP/攻防/六维乘 `levelScale × panelScale`；**普攻区间例外**，乘
+ *   `(1 + (L-1) × 0.03) × panelScale`（与普通怪的降权口径一致）。
+ *   非有限值或 ≤ 0 一律按 1 处理，防止 NaN 污染属性表。
  *   **经验/金币不参与本修正**：它们仍只按 levelScale 增长，避免难度校准顺带改动经济。
  * @returns 推导的属性统计与缩放后的生命值、奖励、战斗属性
  */
@@ -50,7 +53,9 @@ export function generateEnemyStats(
   const levelScale = 1 + (level - 1) * ENEMY_LEVEL_SCALE_COEFFICIENT;
   // N13：Boss 面板锚定修正（普通怪 panelScale=1，完全等价于原口径）。
   // 只作用于战斗属性，不作用于 exp/gold（见函数注释）。
-  const effectiveScale = levelScale * panelScale;
+  // BUG-010 兜底：非有限/非正系数一律按 1 处理，避免 NaN 污染整份属性表
+  const safePanelScale = Number.isFinite(panelScale) && panelScale > 0 ? panelScale : 1;
+  const effectiveScale = levelScale * safePanelScale;
 
   // 战斗属性随等级缩放
   const scaledPhysicalAttack = Math.floor((template.physicalAttack ?? 10) * effectiveScale);
@@ -64,7 +69,7 @@ export function generateEnemyStats(
   // 因此区间只按 ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT(0.03/级) 降权缩放，
   // 保留"高等级敌人更疼"的成长曲线但消除双份膨胀；HP / 攻防走等级曲线
   // （N13：Boss 另乘 panelScale），经验金币只用 levelScale。
-  const damageScale = (1 + (level - 1) * ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT) * panelScale;
+  const damageScale = (1 + (level - 1) * ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT) * safePanelScale;
   const scaledDamage: [number, number] = [
     Math.floor(template.damage[0] * damageScale),
     Math.floor(template.damage[1] * damageScale)

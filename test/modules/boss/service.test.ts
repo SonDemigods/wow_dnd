@@ -474,8 +474,9 @@ describe('N13 Boss 面板锚定修正', () => {
     expect(resolveBossPanelScale(1, 20)).toBe(0.5);
     // 锚 1、等级 20：2.14 → 截到 1.5
     expect(resolveBossPanelScale(20, 1)).toBe(1.5);
-    // 非法等级（0/负数）按 1 级处理，不产生负值
-    expect(resolveBossPanelScale(0, 9)).toBe(resolveBossPanelScale(1, 9));
+    // 非法等级（0/负数）按"无锚点"处理（BUG-010：不再当 1 级）
+    expect(resolveBossPanelScale(0, 9)).toBe(1);
+    expect(resolveBossPanelScale(-2, 9)).toBe(1);
   });
 
   it('锚点档的属性与普通怪口径完全一致（同一等级不产生第二套曲线）', () => {
@@ -531,5 +532,34 @@ describe('N13 Boss 面板锚定修正', () => {
     const anchor = createBossInstance(template, 9);
     expect(low.base.maxHp).toBeLessThan(anchor.base.maxHp);
     expect(low.base.maxHp).toBe(generateBossStats(template, 1).maxHp);
+  });
+
+  // -------------------- BUG-010：非法输入的防御 --------------------
+
+  it('非法 baseLevel（NaN / Infinity / 0 / 负数 / 小数 / null）一律按“无锚点”处理', () => {
+    const badValues = [NaN, Infinity, -Infinity, 0, -5, 10.5, null as unknown as number];
+    for (const bad of badValues) {
+      // 关键：既不能返回 NaN，也不能被当成 1 级导致高档吃满 1.5 倍上限
+      expect(resolveBossPanelScale(20, bad), `baseLevel=${String(bad)}`).toBe(1);
+      const template = makeBossTemplate({ baseLevel: bad });
+      expect(generateBossStats(template, 20)).toEqual(generateEnemyStats(template, 20));
+      // 全属性必须仍为有限数
+      const s = generateBossStats(template, 20);
+      expect([s.maxHp, s.physicalAttack, s.physicalDefense, s.magicAttack, s.magicDefense, ...s.damage].every(Number.isFinite)).toBe(true);
+    }
+  });
+
+  it('非法 level（NaN / 0 / 负数）按“无锚点”处理，不产生 NaN', () => {
+    for (const bad of [NaN, 0, -3]) {
+      expect(resolveBossPanelScale(bad, 10)).toBe(1);
+    }
+  });
+
+  it('generateEnemyStats 收到非有限 / 非正 panelScale 时按 1 处理', () => {
+    const template = makeBossTemplate();
+    const plain = generateEnemyStats(template, 7);
+    for (const bad of [NaN, Infinity, 0, -1]) {
+      expect(generateEnemyStats(template, 7, bad)).toEqual(plain);
+    }
   });
 });
