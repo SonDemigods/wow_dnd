@@ -12,24 +12,25 @@ import type { BossTemplate } from '../modules/boss/types';
  * 阶段四升级：类型从 EnemyData[] 改为 BossTemplate[]。
  * EnemyData 已移除 phases/intro 字段，Boss 专属配置由 BossTemplate 独立声明。
  *
- * P20-003 修复④：`baseLevel` 为该 Boss 属性面板标定的基准等级，DEV 校验器要求
- * 其出现的每个区域 `levelRange` 必须覆盖它。仅对"等级档自洽"的 Boss 显式声明；
- * 被程序化散布到跨 20 级多个区域的 Boss（幼龙 / 亡灵骑士 / 巨魔战王 / 恶魔领主 /
- * 暗影刺客）留空，按"任意同区域等级段均可出现"处理，避免为通过校验而大改分布数据。
+ * N13（2026-12-24）：`baseLevel` 从"仅 DEV 校验"升级为**面板标定等级**，运行时生效——
+ * `createBossInstance` 经 `generateBossStats` 计算属性时，会把面板按
+ * `levelScale(区域等级) / levelScale(baseLevel)` 做一次锚定修正（上下限
+ * `BOSS_PANEL_SCALE_MIN/MAX`），解决"一份面板挂 22 个区域"导致的 Lv1 太肉、
+ * Lv14~17 太脆。取值为该 Boss **出现等级档区间的中点**（`round((最小档 + 最大档) / 2)`），
+ * 使两端相对标定等级的偏离最小；DEV 校验器 `validateBossLevelRanges` 与
+ * `test/data/mobs_bosses_expansion.test.ts` 共同守住"全量声明 + 等于中点"。
  *
- * P21-055 复核（2026-11-24）：留空集**不是遗漏而是数据事实**——幼龙 22 区（Lv1~20）、
- * 亡灵骑士 7 区（Lv4~20）、巨魔战王 8 区（Lv4~17）、恶魔领主 7 区（Lv10~20）、
- * 暗影刺客 4 区（Lv7~17），任何单一基准等级都会让其余区域全部判越级；且 `baseLevel`
- * 在 `src` 无属性缩放读路径（运行时敌人等级取 `levelRange[0]`），补声明不改变任何数值。
- * 该豁免集现由 `test/data/mobs_bosses_expansion.test.ts` 的三道闸守护：
- * 未声明者必须恰等于这五个 id、每个豁免者必须确实跨 ≥2 个等级档起点、
- * 声明者必须全部被所在区域覆盖。新增 Boss 漏声明会直接失败，豁免集也不得私自扩大。
+ * 历史说明（P21-055 / P21-056）：上一轮曾因 `baseLevel` 无属性缩放读路径而把
+ * 幼龙 / 亡灵骑士 / 巨魔战王 / 恶魔领主 / 暗影刺客留空并登记 N13；本轮补读路径后
+ * 五个 id 一并声明，豁免集与"补声明不改变数值"的前提同时作废。
  *
  * @type {BossTemplate[]}
  */
 export const BOSSES: BossTemplate[] = [
   {
     id: 'boss_dragon_whelp',
+    // N13：出现等级档 1/5/7/8/10/11/12/13/14/15/16/17 → 中点 9
+    baseLevel: 9,
     name: '幼龙',
     icon: 'game-icons:wyvern',
     maxHp: 180,
@@ -59,7 +60,8 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_abyss_guard',
-    baseLevel: 17,
+    // N13：出现等级档 14/16/17 → 中点 16（锚定修正后 Lv14 档 8→7 回合、Lv17 档 7→8 回合）
+    baseLevel: 16,
     name: '深渊卫士',
     icon: 'game-icons:daemon-skull',
     maxHp: 200,
@@ -89,7 +91,8 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_frost_wyrm',
-    baseLevel: 17,
+    // N13：出现等级档 14/15/17 → 中点 16
+    baseLevel: 16,
     name: '冰霜巨龙',
     icon: 'game-icons:frozen-orb',
     maxHp: 200,
@@ -119,6 +122,8 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_undead_knight',
+    // N13：出现等级档 4/5/6/7/13/15/17 → 中点 11
+    baseLevel: 11,
     name: '亡灵骑士',
     icon: 'game-icons:black-knight-helm',
     maxHp: 140,
@@ -148,7 +153,8 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_lich',
-    baseLevel: 17,
+    // N13：出现等级档 13/14/15/17 → 中点 15
+    baseLevel: 15,
     name: '亡灵大法师',
     icon: 'game-icons:skull-mask',
     maxHp: 190,
@@ -182,7 +188,8 @@ export const BOSSES: BossTemplate[] = [
     id: 'boss_frost_giant',
     // P20-003 修复④：面板 maxHp220/物攻50/damage[20,38] 标定在 Lv16（雷暴山巅档），
     // 原被挂在 Lv5-10 的镜湖谷，属低级区必败遭遇，已从该区域移出
-    baseLevel: 16,
+    // N13：出现等级档 12/16 → 中点 14（锚定修正后 Lv12 档 14→11 回合、Lv16 档 10→12 回合）
+    baseLevel: 14,
     name: '冰霜巨人',
     icon: 'game-icons:giant',
     maxHp: 220,
@@ -213,7 +220,8 @@ export const BOSSES: BossTemplate[] = [
   // ========== P3-167 新增：Lv1-5 区间 ==========
   {
     id: 'boss_hogger',
-    baseLevel: 5,
+    // N13：出现等级档 1/5 → 中点 3
+    baseLevel: 3,
     name: '兽王',
     icon: 'game-icons:orc-head',
     maxHp: 100,
@@ -243,7 +251,8 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_murloc_chieftain',
-    baseLevel: 5,
+    // N13：仅出现在 Lv1 档 → 中点 1（单档 Boss 的锚定修正恒为 1，数值不变）
+    baseLevel: 1,
     name: '蛙人酋长',
     icon: 'game-icons:fish-monster',
     maxHp: 110,
@@ -274,6 +283,8 @@ export const BOSSES: BossTemplate[] = [
   // ========== P3-167 新增：Lv6-10 区间 ==========
   {
     id: 'boss_troll_warlord',
+    // N13：出现等级档 4/5/6/8/10/11/13 → 中点 9
+    baseLevel: 9,
     name: '巨魔战王',
     icon: 'game-icons:troll',
     maxHp: 140,
@@ -303,7 +314,8 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_naga_seawitch',
-    baseLevel: 9,
+    // N13：出现等级档 5/7/8 → 中点 7（原声明 9 超出其最高出现档，已随语义收口）
+    baseLevel: 7,
     name: '海妖女巫',
     icon: 'game-icons:mermaid',
     maxHp: 145,
@@ -334,7 +346,8 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_centaur_khan',
-    baseLevel: 10,
+    // N13：出现等级档 5/7/8/10 → 中点 8
+    baseLevel: 8,
     name: '半人马可汗',
     icon: 'game-icons:centaur',
     maxHp: 150,
@@ -365,6 +378,8 @@ export const BOSSES: BossTemplate[] = [
   // ========== P3-167 新增：Lv11-15 区间 ==========
   {
     id: 'boss_demon_lord',
+    // N13：出现等级档 10/12/13/14/15 → 中点 13
+    baseLevel: 13,
     name: '恶魔领主',
     icon: 'game-icons:daemon-skull',
     maxHp: 190,
@@ -395,7 +410,8 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_rock_lord',
-    baseLevel: 13,
+    // N13：出现等级档 10/11/12/13 → 中点 12
+    baseLevel: 12,
     name: '岩石之王',
     icon: 'game-icons:mountains',
     maxHp: 200,
@@ -431,6 +447,8 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_shadow_assassin',
+    // N13：出现等级档 7/10/11/13 → 中点 10
+    baseLevel: 10,
     name: '暗影刺客',
     icon: 'game-icons:hooded-assassin',
     maxHp: 170,
@@ -462,7 +480,8 @@ export const BOSSES: BossTemplate[] = [
   // ========== P3-167 新增：Lv16-20 区间 ==========
   {
     id: 'boss_death_lord',
-    baseLevel: 17,
+    // N13：出现等级档 13/14/15/16/17 → 中点 15
+    baseLevel: 15,
     name: '亡者领主',
     icon: 'game-icons:skull-mask',
     maxHp: 290,
@@ -494,7 +513,8 @@ export const BOSSES: BossTemplate[] = [
   },
   {
     id: 'boss_void_lord',
-    baseLevel: 18,
+    // N13：出现等级档 15/16/17 → 中点 16（原声明 18 超出其最高出现档）
+    baseLevel: 16,
     name: '虚空领主',
     icon: 'game-icons:floating-tentacles',
     maxHp: 310,

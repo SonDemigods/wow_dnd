@@ -45,6 +45,9 @@ P3 共 29 项，已随第一至第十三批全部移出本文件。最后一批�
 
 ## 潜在缺陷（当前不可达，登记不修）
 
+> **N13 已于 2026-12-24 修复**（`baseLevel` 面板锚定 + 存档字段回填），明细见
+> [fixed_20261224092420.md](./fixed_20261224092420.md)；本表其余项仍为不可达登记。
+
 | # | 位置 | 说明 |
 |---|------|------|
 | N1 | `effects/handlers/index.ts:28-55` | `thorn` 有枚举 / 中文名 / 图标 / 增益分类但未注册 handler，仅靠 `pipeline.ts:232-241` 旁路生效；`src/data` 无任何条目产出 `type:'thorn'`（`druid_thorns` 是直伤技能）。属已登记长线课题。 |
@@ -59,7 +62,7 @@ P3 共 29 项，已随第一至第十三批全部移出本文件。最后一批�
 | N10 | `item/descriptors.ts describeSetProgress` | 部件行槽位名取 `SLOT_CONFIG`（「主手」「副手」），装备面板槽位网格自持「主手武器」「副手武器」。现网 39 套全为 `armor_set`（5 件护甲），两侧护甲槽名一致，武器套尚不存在 ⇒ 不构成现网缺陷。 |
 | N11 | `effects/handlers/dot.ts:12-32` | DOT `onTick` 直接返回 `effect.value × BURN_DAMAGE_MULTIPLIER`，不进伤害管线 ⇒ 一切加成型词条（`bonus_*_percent` / 攻击倍率 / 套装 passive 修正）对 `poison` / `burn` 跳伤害一律无效。就第十二批 P21-044 而言，萨满「烈焰震击」的 `burn`（`config_skills.ts:1830-1840`）拿不到「魔法伤害 +12%」，改文案后描述对 DOT 仍是过度承诺。修它要先定「DOT 是否该吃加成」的全局数值口径（牵制全部 13 职业），属长线。第十二批归档第五节。 |
 | N12 | `useBossMechanics.ts:325` | `debuff_aura` 的 `String(params?.debuffType ?? 'attack_down')` 对 `debuffType: ''` 会把空串直接当 `EffectType` 用（原 engine 侧写入点是 `||`，空串回落默认；该差异随第十二批删除写入点后只剩这一处）。现网 `config_bosses.ts` 4 处 `debuff_aura` 全为 `'attack_down'` ⇒ 不可达；要收口应并入 P21-043 那类参数白名单闸，第十二批不另加。 |
-| N13 | `map/service.ts:86` + `enemy/service.ts generateEnemyStats` | **散布 Boss 无等级缩放**：同一份模板面板被多个区域共用，运行时敌人等级只取区域 `levelRange[0]`。实测幼龙（22 区 / Lv1~20，一份 `maxHp:180 / 物攻:35`）在 Lv1 赤岩谷要玩家打 22 回合、在 Lv14~Lv17 只有 6~7 回合，两端差 3.7 倍；亡灵骑士 / 巨魔战王 / 恶魔领主 / 暗影刺客同构（跨度 10~19 级）。`baseLevel` 本可用于按基准等级重标定面板，但它在 `src` 无属性缩放读路径。根治需给散布 Boss 加「按区域等级重标定」或改分档多份模板，牵制 `generateEnemyStats` 缩放系数与全部区域配置，属引擎级长线。P21-055 / 056 的「不采纳」结论均以此为前提，第十三批已用棘轮 + 事实钉定把它变成可见约束。第十三批归档第五节。 |
+| N13 | `map/service.ts:86` + `enemy/service.ts generateEnemyStats` | **已修（N13，2026-12-24，见 [fixed_20261224092420.md](./fixed_20261224092420.md)）**：原登记为散布 Boss 无等级缩放——同一份模板面板被多个区域共用，运行时敌人等级只取区域 `levelRange[0]`。实测幼龙（22 区 / Lv1~20，一份 `maxHp:180 / 物攻:35`）在 Lv1 赤岩谷要玩家打 22 回合、在 Lv14~Lv17 只有 6~7 回合，两端差 3.7 倍；亡灵骑士 / 巨魔战王 / 恶魔领主 / 暗影刺客同构（跨度 10~19 级）。`baseLevel` 本可用于按基准等级重标定面板，但它在 `src` 无属性缩放读路径。根治需给散布 Boss 加「按区域等级重标定」或改分档多份模板，牵制 `generateEnemyStats` 缩放系数与全部区域配置，属引擎级长线。P21-055 / 056 的「不采纳」结论均以此为前提，第十三批已用棘轮 + 事实钉定把它变成可见约束。第十三批归档第五节。 |
 
 ---
 

@@ -2,7 +2,7 @@
  * @fileoverview P20 轮新增数据校验器的单元测试
  * @description
  *   覆盖 `src/data/validate.ts` 中随 P20 修复新增的校验器：
- *   - `validateBossLevelRanges()`：Boss 的 `baseLevel` 必须被其出现区域的 `levelRange` 覆盖
+ *   - `validateBossLevelRanges()`：Boss 的 `baseLevel` 必须声明且等于其出现等级档中点（N13 口径）
  *   - `validateBossMechanicCombos()`：同一阶段同时配 `stun_player` + `damage_shield` 时告警
  *   - `validateEnemyHealSkills()`：敌方治疗量以 `effect.value` 为权威（P20-033①）
  *   - `validateNumericBands()`：collect 可完成性 / 阶段×技能总倍率 / 高危小怪技能池（P20-036）
@@ -136,67 +136,75 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('validateBossLevelRanges（Boss 基准等级 vs 区域等级段）', () => {
-  it('baseLevel 落在区域 levelRange 内时计数且不报错', async () => {
+describe('validateBossLevelRanges（Boss 面板标定等级，N13 口径）', () => {
+  it('baseLevel 等于出现等级档中点时计数且不报错', async () => {
     const { validateBossLevelRanges } = await loadValidate(
       [makeLocation('loc_mid', [10, 14], ['boss_mid'])],
-      [makeBoss('boss_mid', { baseLevel: 12 })]
+      [makeBoss('boss_mid', { baseLevel: 10 })]
     );
 
     expect(validateBossLevelRanges()).toBe(1);
-    expect(loggedText(errorSpy)).not.toContain('基准等级');
+    expect(loggedText(errorSpy)).not.toContain('baseLevel');
   });
 
-  it('baseLevel 等于 levelRange 两端（边界值）均视为覆盖', async () => {
+  it('跨多个等级档时按「最小档 + 最大档」的中点校验，两个区域各计 1 对', async () => {
     const { validateBossLevelRanges } = await loadValidate(
       [
-        makeLocation('loc_low_edge', [10, 14], ['boss_at_min']),
-        makeLocation('loc_high_edge', [10, 14], ['boss_at_max'])
+        makeLocation('loc_low', [5, 10], ['boss_spread']),
+        makeLocation('loc_high', [15, 20], ['boss_spread'])
       ],
-      [makeBoss('boss_at_min', { baseLevel: 10 }), makeBoss('boss_at_max', { baseLevel: 14 })]
+      [makeBoss('boss_spread', { baseLevel: 10 })]
     );
 
     expect(validateBossLevelRanges()).toBe(2);
-    expect(loggedText(errorSpy)).not.toContain('基准等级');
+    expect(loggedText(errorSpy)).not.toContain('baseLevel');
   });
 
-  it('Boss 越级出现在低级区域时报错且不计入通过数（P20-003 修复④的回归锁）', async () => {
+  it('baseLevel 与出现档中点不一致时报错且不计入通过数', async () => {
     const { validateBossLevelRanges } = await loadValidate(
-      // 冰霜巨人式配置：基准 16 级的 Boss 挂进 Lv5-10 区域
-      [makeLocation('loc_low', [5, 10], ['boss_strong'])],
-      [makeBoss('boss_strong', { baseLevel: 16 })]
+      [
+        makeLocation('loc_low', [1, 5], ['boss_stale']),
+        makeLocation('loc_high', [17, 20], ['boss_stale'])
+      ],
+      // 档位 1 与 17 → 中点 9；声明 17 会把低等级区削得过狠（或反过来把高档抬得过高）
+      [makeBoss('boss_stale', { baseLevel: 17 })]
     );
 
     expect(validateBossLevelRanges()).toBe(0);
     const errorText = loggedText(errorSpy);
-    expect(errorText).toContain('boss_strong');
-    expect(errorText).toContain('基准等级 16');
-    expect(errorText).toContain('loc_low');
-    expect(errorText).toContain('[5, 10]');
+    expect(errorText).toContain('boss_stale');
+    expect(errorText).toContain('baseLevel 17');
+    expect(errorText).toContain('中点 9');
   });
 
-  it('同一 Boss 出现在多个区域时逐个配对校验（一处越级即报错）', async () => {
-    const { validateBossLevelRanges } = await loadValidate(
-      [
-        makeLocation('loc_home', [15, 20], ['boss_multi']),
-        makeLocation('loc_intruder', [1, 5], ['boss_multi'])
-      ],
-      [makeBoss('boss_multi', { baseLevel: 17 })]
-    );
-
-    // 通过数只统计合规配对：loc_home 覆盖 17，loc_intruder 不覆盖
-    expect(validateBossLevelRanges()).toBe(1);
-    expect(loggedText(errorSpy)).toContain('loc_intruder');
-  });
-
-  it('未声明 baseLevel 的 Boss 不参与校验、也不计入通过数（缺省语义）', async () => {
+  it('出现在区域里的 Boss 缺声明 baseLevel 时报错（N13 要消灭的静默不缩放缺口）', async () => {
     const { validateBossLevelRanges } = await loadValidate(
       [makeLocation('loc_any', [1, 5], ['boss_unspecified'])],
       [makeBoss('boss_unspecified')]
     );
 
     expect(validateBossLevelRanges()).toBe(0);
-    expect(loggedText(errorSpy)).not.toContain('基准等级');
+    expect(loggedText(errorSpy)).toContain('未声明 baseLevel');
+  });
+
+  it('baseLevel 不是正整数时报错', async () => {
+    const { validateBossLevelRanges } = await loadValidate(
+      [makeLocation('loc_mid', [10, 14], ['boss_bad'])],
+      [makeBoss('boss_bad', { baseLevel: 10.5 })]
+    );
+
+    expect(validateBossLevelRanges()).toBe(0);
+    expect(loggedText(errorSpy)).toContain('不是正整数');
+  });
+
+  it('未被任何区域引用的 Boss 不参与本校验（交给引用完整性校验）', async () => {
+    const { validateBossLevelRanges } = await loadValidate(
+      [makeLocation('loc_mid', [10, 14], ['boss_used'])],
+      [makeBoss('boss_used', { baseLevel: 10 }), makeBoss('boss_unused')]
+    );
+
+    expect(validateBossLevelRanges()).toBe(1);
+    expect(loggedText(errorSpy)).not.toContain('boss_unused');
   });
 });
 

@@ -57,5 +57,7 @@ export const DB_SCHEMA_VERSION = 3;
  * 升版记录：
  * - 1：回填 config_equipment_items 的 effects / capabilities / subtype / grip /
  *   occupies / classRestriction / setId（P18-001 修复后，老存档行需一次性回填）
+ * - 2：回填 config_bosses 的 baseLevel（N13：该列此前从未随种子入库，老存档 Boss 行
+ *   整列缺失会让面板锚定修正静默退回 1，等于修复对老档不生效）
  */
-export const SEED_FIELD_BACKFILL_VERSION = 1;
+export const SEED_FIELD_BACKFILL_VERSION = 2;

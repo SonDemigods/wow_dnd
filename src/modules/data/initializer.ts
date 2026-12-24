@@ -77,6 +77,14 @@ function getSeedFieldBackfillSpecs(): readonly SeedFieldBackfillSpec[] {
       table: db.config_equipment_items,
       seedRows: () => [...EQUIPMENT_ITEMS, ...SET_PARTS],
       fields: ['effects', 'capabilities', 'subtype', 'grip', 'occupies', 'classRestriction', 'setId']
+    },
+    {
+      // N13：config_bosses 长期只补种不写 baseLevel（initBosses 曾漏该列），
+      // 而 P15-912 起既有行不覆盖 ⇒ 老存档的 Boss 行整列缺失，锚定修正会静默退回 1。
+      // 现网 16 个 Boss 全部声明了 baseLevel，按白名单回填即可自愈；后台改过的值不覆盖。
+      table: db.config_bosses,
+      seedRows: () => BOSSES,
+      fields: ['baseLevel']
     }
   ];
 }
@@ -509,7 +517,10 @@ export class DataInitializer {
       intro: boss.intro || undefined,
       // P12-001 修复：补充遗漏的 attackType 和 drops 字段
       attackType: boss.attackType || undefined,
-      drops: boss.drops || undefined
+      drops: boss.drops || undefined,
+      // N13：baseLevel 是运行时面板锚定等级，必须一并入库；
+      // 历史存档行由 backfillSeedFields 按白名单补齐（见 getSeedFieldBackfillSpecs）
+      baseLevel: boss.baseLevel
     }));
     // P15-912 修复：改用幂等补种（存在即跳过），补种重跑不覆盖后台已编辑的 Boss
     await this.seedMissingRows(db.config_bosses, bossData);

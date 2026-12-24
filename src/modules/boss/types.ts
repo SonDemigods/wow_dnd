@@ -314,19 +314,23 @@ export interface BossTemplate extends EnemyData {
   phases?: BossPhase[];
   intro?: BossIntro;
   /**
-   * Boss 基准等级（P20-003 修复④）
+   * Boss 面板标定等级（N13，2026-12-24 起运行时生效）
    *
    * 语义：该 Boss 的**属性面板按哪一级标定**——即 `maxHp`/`damage`/`physicalAttack`
    * 等模板数值设计时对应的玩家等级。运行时等级仍由所在区域 `levelRange[0]` 决定
-   * （`buildAreaConfig` → `triggerBattle` → `createBossInstance(template, level)`），
-   * 本字段只用于 DEV 校验：出现在某区域时，该区域 `levelRange` 必须覆盖本字段，
-   * 否则等于让玩家在其标定等级之外遭遇该 Boss（如冰霜巨人挂进 Lv5-10 的镜湖谷，
-   * 第 20 轮审查复算为"Lv5 玩家需 36 回合击杀、自身仅能扛 7 回合"的必败遭遇）。
+   * （`buildAreaConfig` → `triggerBattle` → `createBossInstance(template, level)`）。
    *
-   * 缺省（undefined）语义：**不参与校验，回退为"所在区域 levelRange[1]"**，
-   * 即视为"任意同区域等级段均可出现"。这样 16 个 Boss 中那些被程序化散布到
-   * 跨越 20 级多个区域的（如幼龙同时出现在 Lv1-5 与 Lv17-20）不必强行改造数据，
-   * 只让等级档确实自洽的 Boss 显式声明基准等级、纳入硬校验。
+   * 读路径：`createBossInstance` → `generateBossStats` → `resolveBossPanelScale(level, baseLevel)`，
+   * 把面板按 `levelScale(level) / levelScale(baseLevel)` 做锚定修正（上下限见
+   * `BOSS_PANEL_SCALE_MIN/MAX`），成长斜率仍是普通怪那条 6%/级曲线。这样一份面板
+   * 挂多个等级档时，低等级区不会出现"Lv1 打 22 回合"、高等级区也不会"6 回合速杀"。
+   *
+   * 取值口径：该 Boss 出现等级档区间的中点 `round((最小 levelRange[0] + 最大 levelRange[0]) / 2)`，
+   * 由 DEV 校验器 `validateBossLevelRanges` 与 `mobs_bosses_expansion.test.ts` 守护。
+   * 缺省（undefined）在运行时按修正系数 1 处理（等价旧口径），仅用于测试夹具与
+   * 尚未回填 baseLevel 的历史存档行；现网配置必须声明。
+   *
+   * 奖励（exp/gold）不参与本修正，仍只按 levelScale 增长。
    */
   baseLevel?: number;
 }

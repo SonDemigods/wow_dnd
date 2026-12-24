@@ -4,7 +4,7 @@
  *              以及 wrapAsBossInstance 包装函数的同引用与字段恢复特性
  */
 import { describe, it, expect } from 'vitest';
-import { createBossInstance, wrapAsBossInstance } from '@/modules/boss/service';
+import { createBossInstance, wrapAsBossInstance, generateBossStats, resolveBossPanelScale } from '@/modules/boss/service';
 import { BOSS_DROP_TABLE, generateEnemyStats } from '@/modules/enemy/service';
 import type { BossTemplate, BossInstance, BossRuntimeState, BossEnemyInstance } from '@/modules/boss/types';
 import type { EnemyInstance } from '@/modules/enemy/types';
@@ -426,5 +426,110 @@ describe('wrapAsBossInstance', () => {
       expect(boss.phases).toEqual([]);
       expect(boss.phases.length).toBe(0);
     });
+  });
+});
+
+// ============================================================================
+// N13：Boss 面板锚定修正（baseLevel）
+// ============================================================================
+
+/**
+ * 口径（与 `@/config/combat` 的注释一致）：
+ *   levelScale(L) = 1 + (L - 1) × 0.06
+ *   k(L, baseLevel) = clamp(levelScale(L) / levelScale(baseLevel), 0.5, 1.5)
+ *   属性 = generateEnemyStats(...) 的常规结果 × k
+ *
+ * 这些用例锁三件事：
+ * 1. 锚点档（L === baseLevel）与普通怪口径完全一致（k=1，不产生额外偏移）；
+ * 2. 不同等级下属性随同一条 0.06 曲线增长，且边界（Lv1 / Lv20）不越出上下限；
+ * 3. 奖励不吃锚定修正，避免难度校准顺带改动经济。
+ */
+describe('N13 Boss 面板锚定修正', () => {
+  it('baseLevel 缺省时修正系数为 1（旧夹具/旧存档口径不变）', () => {
+    expect(resolveBossPanelScale(1)).toBe(1);
+    expect(resolveBossPanelScale(20)).toBe(1);
+  });
+
+  it('等级等于标定等级时修正系数恰为 1', () => {
+    for (const base of [1, 5, 9, 12, 17, 20]) {
+      expect(resolveBossPanelScale(base, base)).toBe(1);
+    }
+  });
+
+  it('低于/高于标定等级时按同一条 0.06 曲线等比修正', () => {
+    // 锚 9：Lv1 = 1/1.48；Lv17 = 1.96/1.48
+    expect(resolveBossPanelScale(1, 9)).toBeCloseTo(1 / 1.48, 6);
+    expect(resolveBossPanelScale(17, 9)).toBeCloseTo(1.96 / 1.48, 6);
+    // 单调性：等级越高系数越大
+    let prev = 0;
+    for (let level = 1; level <= 20; level++) {
+      const k = resolveBossPanelScale(level, 9);
+      expect(k).toBeGreaterThanOrEqual(prev);
+      prev = k;
+    }
+  });
+
+  it('极端等级差被上下限截断（0.5 ~ 1.5）', () => {
+    // 锚 20、等级 1：1 / 2.14 ≈ 0.467 → 截到 0.5
+    expect(resolveBossPanelScale(1, 20)).toBe(0.5);
+    // 锚 1、等级 20：2.14 → 截到 1.5
+    expect(resolveBossPanelScale(20, 1)).toBe(1.5);
+    // 非法等级（0/负数）按 1 级处理，不产生负值
+    expect(resolveBossPanelScale(0, 9)).toBe(resolveBossPanelScale(1, 9));
+  });
+
+  it('锚点档的属性与普通怪口径完全一致（同一等级不产生第二套曲线）', () => {
+    const template = makeBossTemplate({ baseLevel: 10, maxHp: 1000, physicalAttack: 50 });
+    const bossStats = generateBossStats(template, 10);
+    const mobCaliber = generateEnemyStats(template, 10);
+    expect(bossStats).toEqual(mobCaliber);
+  });
+
+  it('低等级档面板被等比下调，高等级档等比上调，且 HP 随等级单调不减', () => {
+    const template = makeBossTemplate({ baseLevel: 9, maxHp: 1000 });
+    const at1 = generateBossStats(template, 1);
+    const at9 = generateBossStats(template, 9);
+    const at17 = generateBossStats(template, 17);
+    // Lv1 = 面板 × 1.0 × (1/1.48)；Lv9 = 面板 × 1.48 × 1；Lv17 = 面板 × 1.96 × (1.96/1.48)
+    expect(at1.maxHp).toBe(Math.floor(1000 * (1 / 1.48)));
+    expect(at9.maxHp).toBe(1480);
+    expect(at17.maxHp).toBe(Math.floor(1000 * 1.96 * (1.96 / 1.48)));
+    expect(at1.maxHp).toBeLessThan(at9.maxHp);
+    expect(at9.maxHp).toBeLessThan(at17.maxHp);
+    // 六维与战斗属性同口径：str 由缩放后物攻推导
+    expect(at1.stats.str).toBe(Math.floor(at1.physicalAttack * 0.8));
+    expect(at1.stats.con).toBe(Math.floor(1000 * (1 / 1.48) * 0.3));
+  });
+
+  it('Lv1 与 Lv20 边界属性均为正整数且不越出上下限', () => {
+    const template = makeBossTemplate({ baseLevel: 1 });
+    for (const level of [1, 20]) {
+      const s = generateBossStats(template, level);
+      expect(s.maxHp).toBeGreaterThan(0);
+      expect(s.physicalAttack).toBeGreaterThan(0);
+      expect(s.physicalDefense).toBeGreaterThan(0);
+      expect(s.damage[0]).toBeGreaterThan(0);
+      expect(s.damage[0]).toBeLessThanOrEqual(s.damage[1]);
+      expect(Number.isInteger(s.maxHp)).toBe(true);
+      expect(s.stats.cha).toBe(5);
+    }
+  });
+
+  it('奖励不参与锚定修正（仍只按 levelScale 增长）', () => {
+    const template = makeBossTemplate({ baseLevel: 9, xp: 100, gold: 50 });
+    const plain = generateEnemyStats(template, 1);
+    const anchored = generateBossStats(template, 1);
+    expect(anchored.expReward).toBe(plain.expReward);
+    expect(anchored.goldReward).toBe(plain.goldReward);
+    // 而战斗属性确实被下调了
+    expect(anchored.maxHp).toBeLessThan(plain.maxHp);
+  });
+
+  it('createBossInstance 走锚定修正（同一模板在标定档与低档的 HP 不同）', () => {
+    const template = makeBossTemplate({ baseLevel: 9 });
+    const low = createBossInstance(template, 1);
+    const anchor = createBossInstance(template, 9);
+    expect(low.base.maxHp).toBeLessThan(anchor.base.maxHp);
+    expect(low.base.maxHp).toBe(generateBossStats(template, 1).maxHp);
   });
 });

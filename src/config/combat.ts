@@ -21,6 +21,41 @@
  */
 export const ENEMY_LEVEL_SCALE_COEFFICIENT = 0.06;
 
+/**
+ * Boss 面板锚定修正的下限（N13）
+ *
+ * 散布 Boss 的模板面板是"一份面板挂多个等级档"，运行时等级取区域 `levelRange[0]`。
+ * 仅靠 `ENEMY_LEVEL_SCALE_COEFFICIENT`（6%/级）成长时，低等级档的 Boss 相对玩家
+ * 强度过高（Lv1 幼龙要 22 回合），高等级档又过扁（Lv14~17 只需 6~7 回合）。
+ *
+ * 修正口径（与普通怪同源，不新增第二条成长曲线）：
+ *   levelScale(L) = 1 + (L - 1) × ENEMY_LEVEL_SCALE_COEFFICIENT
+ *   k(L) = clamp(levelScale(L) / levelScale(baseLevel), 下限, 上限)
+ *   最终属性 = 模板属性 × levelScale(L) × k(L)
+ * 其中 baseLevel 是 Boss 面板的标定等级（`BossTemplate.baseLevel`，取该 Boss
+ * 出现等级档区间的中点）。k 只表达"这次遭遇比设计等级高/低多少"，成长斜率仍是
+ * 普通怪那一条，故低等级不会被削成杂兵、高等级也不会被抬成必败。
+ *
+ * 下限 0.5：出现在远低于标定等级的区域时，面板不得低于其标定值的一半——
+ * 再低会让 Boss 的阶段机制（转阶段 + 机制节奏）失去意义，等同普通怪。
+ *
+ * @see BOSS_PANEL_SCALE_MAX
+ * @see src/modules/boss/service.ts resolveBossPanelScale
+ */
+export const BOSS_PANEL_SCALE_MIN = 0.5;
+
+/**
+ * Boss 面板锚定修正的上限（N13）
+ *
+ * 出现在高于标定等级的区域时最多放大到标定面板的 1.5 倍。
+ * 现网最高值为幼龙 Lv17（k≈1.32）、亡灵骑士 Lv17（k≈1.23），远未触顶；
+ * 上限的作用是拦住"后续把 Boss 散布到远超标定等级的区域"这类配置漂移——
+ * 超过 1.5 倍时单发技能与普攻会突破 `ENEMY_TTK_MAX_TURNS` / 生存下限周边带。
+ *
+ * @see BOSS_PANEL_SCALE_MIN
+ */
+export const BOSS_PANEL_SCALE_MAX = 1.5;
+
 // ==================== 敌人六维属性推导参数 ====================
 
 // P14-603 修复：generateEnemyStats 中六维属性推导系数从硬编码提取为配置常量，
@@ -708,9 +743,11 @@ export const PLAYER_SURVIVAL_MIN_TURNS = 3;
  * 降级成血厚的普通怪。现网 Boss 遭遇的最扁记录是 4 回合（亡灵骑士 @ Lv17 寒冰荒原，
  * 含技能交替口径），故下限取 3——低于 3 即说明面板被削到阶段机制失效的量级。
  *
- * 与 P21-056 的关系：幼龙面板由 22 个区域共用，Lv1 区是它的最差档（普攻 22 回合），
- * 而 Lv10~Lv17 的 8 档只有 6~7 回合。为让 Lv1 区"更轻松"而下调面板，会把这些高档
- * 继续推向本下限之下——本常量就是那条反向约束的载体。
+ * 与 P21-056 / N13 的关系：幼龙面板由 22 个区域共用，N13 之前 Lv1 区是它的最差档
+ * （普攻 22 回合），而 Lv10~Lv17 的 8 档只有 6~7 回合。为让 Lv1 区"更轻松"而下调面板，
+ * 会把这些高档继续推向本下限之下——本常量就是那条反向约束的载体。N13（2026-12-24）
+ * 已改为按 `baseLevel` 锚定修正面板（见 BOSS_PANEL_SCALE_MIN），两端比值收窄后本常量
+ * 仍是"任何散布/改锚都不得把 Boss 压成 3 回合内速杀"的闸门。
  *
  * @see test/data/balance-invariants.test.ts 不变量 D
  */

@@ -10,15 +10,62 @@
 import type { BossInstance, BossTemplate, BossRuntimeState, BossEnemyInstance } from './types';
 import type { EnemyInstance, EnemyDrop } from '@/modules/enemy';
 import { generateEnemyStats, BOSS_DROP_TABLE } from '@/modules/enemy';
+import { BOSS_PANEL_SCALE_MAX, BOSS_PANEL_SCALE_MIN, ENEMY_LEVEL_SCALE_COEFFICIENT } from '@/config/combat';
 import { generateId } from '@/utils/db-helpers';
 import { defaultRng, type Rng } from '@/utils/rng';
+
+/**
+ * Boss 面板锚定修正系数（N13）
+ *
+ * 散布 Boss 的模板面板只有一份，却按区域等级（运行时取 `levelRange[0]`）出现在
+ * 多个等级档。仅靠 `ENEMY_LEVEL_SCALE_COEFFICIENT`（6%/级）成长时，同一份面板在
+ * 低等级档相对玩家过强（Lv1 幼龙要 22 回合）、高等级档过扁（Lv14~17 只需 6~7 回合）。
+ *
+ * 公式（成长斜率与普通怪同源，只加一个"相对标定等级"的修正）：
+ *   levelScale(L) = 1 + (L - 1) × ENEMY_LEVEL_SCALE_COEFFICIENT
+ *   k(L, baseLevel) = clamp(levelScale(L) / levelScale(baseLevel), MIN, MAX)
+ * 最终属性 = `generateEnemyStats(template, level)` 的常规结果 × k。
+ *
+ * 语义：`baseLevel` 是面板的标定等级（`BossTemplate.baseLevel`，取该 Boss 出现等级档
+ * 区间的中点）。L 低于标定等级 → k < 1（按同一曲线等比下调）；高于 → k > 1。
+ * `baseLevel` 缺省时返回 1，保持旧存档/测试夹具的原有口径。
+ *
+ * @param level - 本次遭遇的运行时等级（区域 `levelRange[0]`）
+ * @param baseLevel - Boss 面板的标定等级
+ * @returns 面板锚定修正系数，落在 [BOSS_PANEL_SCALE_MIN, BOSS_PANEL_SCALE_MAX]
+ *
+ * @see BOSS_PANEL_SCALE_MIN
+ * @see BOSS_PANEL_SCALE_MAX
+ */
+export function resolveBossPanelScale(level: number, baseLevel?: number): number {
+  if (baseLevel === undefined) return 1;
+  const levelScale = 1 + (Math.max(1, level) - 1) * ENEMY_LEVEL_SCALE_COEFFICIENT;
+  const anchorScale = 1 + (Math.max(1, baseLevel) - 1) * ENEMY_LEVEL_SCALE_COEFFICIENT;
+  const raw = levelScale / anchorScale;
+  return Math.min(BOSS_PANEL_SCALE_MAX, Math.max(BOSS_PANEL_SCALE_MIN, raw));
+}
+
+/**
+ * 按 Boss 模板与等级推导战斗属性（含面板锚定修正，N13）
+ *
+ * 与普通怪共用 `generateEnemyStats`（同一套 0.06/0.03 系数），只额外传入
+ * `resolveBossPanelScale` 的结果。`BossTemplate.baseLevel` 是唯一锚点来源。
+ *
+ * @param template - Boss 模板
+ * @param level - 运行时等级（区域 `levelRange[0]`）
+ * @returns 与 `generateEnemyStats` 同形的属性结果
+ */
+export function generateBossStats(template: BossTemplate, level: number) {
+  return generateEnemyStats(template, level, resolveBossPanelScale(level, template.baseLevel));
+}
 
 /**
  * 创建完整的 Boss 实例（纯函数，不涉及 DB 和状态存储）
  *
  * 创建流程：
  * 1. 生成唯一 ID（时间戳 + 随机数，复用 generateId 工具函数）
- * 2. 调用 generateEnemyStats 进行等级缩放，获取战斗属性（hp/stats/攻击/防御/奖励）
+ * 2. 调用 generateBossStats 进行等级缩放（含 N13 的 baseLevel 面板锚定修正）
+ *    获取战斗属性（hp/stats/攻击/防御/奖励）
  * 3. 注入 BOSS_DROP_TABLE 通用掉落（8 种药水，概率 15%-60%）
  * 4. 构造组合式 BossInstance：base（EnemyInstance）+ runtime（空）+ phases + intro
  *
@@ -31,7 +78,8 @@ export function createBossInstance(template: BossTemplate, level: number, rng: R
   // 生成唯一实例 ID（阶段十二：收敛到 generateId，支持注入确定性 RNG）
   const id = generateId('boss', rng);
   // 等级缩放：计算当前等级下的 HP、战斗属性、经验/金币奖励
-  const derived = generateEnemyStats(template, level);
+  // N13：Boss 额外按 baseLevel 做面板锚定修正（普通怪口径不变）
+  const derived = generateBossStats(template, level);
 
   // Boss 掉落：模板配置的 drops + 通用掉落表（药水等）
   const drops: EnemyDrop[] = [

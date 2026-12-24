@@ -28,10 +28,13 @@
  *   `ENEMY_TTK_MAX_TURNS` 只挡"打不死"，不挡"一回合秒"，后者会让 Boss 的阶段机制
  *   （转阶段 + 机制节奏）来不及触发。
  *
- *   最差值棘轮（P21-056）：全局最差 TTK 的当前持有者是幼龙 @ Lv1 赤岩谷（22 回合），
- *   距上限 30 尚有 8 回合余量，**未违反不变量 A**；本文件把该最差值钉成棘轮
- *   （允许改善、不允许恶化），并记录"幼龙面板由 22 个区域共用"这一约束——单独下调
- *   幼龙面板会把 Lv10~Lv17 的 8 档（普攻 TTK 已 6~7 回合）推向不变量 D 的下限之下。
+ *   最差值棘轮（P21-056 / N13）：N13 之前全局最差 TTK 是幼龙 @ Lv1 赤岩谷（22 回合），
+ *   而 Lv14~17 只需 6~7 回合——同一份面板挂 22 个区域、只靠 6%/级成长造成的两端失衡。
+ *   N13 给 Boss 加了 `baseLevel` 面板锚定修正后，幼龙 Lv1 由 22 降到 9、Lv17 由 6 升到 9
+ *   （两端比值 3.7 → 约 1.6）；全局最差值同时从 22 降到 13，持有者由幼龙 @ Lv1
+ *   变为亡者领主 @ Lv17（高档 Boss 略加厚，正是"高档过扁"的一侧修正）。
+ *   本文件把"最差值 ≤ 13 且由亡者领主 @ Lv17 持有"钉成棘轮（允许改善、不允许恶化），
+ *   并把幼龙两端比值上限一并锁住，防止后续调参把散布失衡带回来。
  *
  *   扫描口径：按 `LOCATIONS` 逐区域取 `levelRange[0]`——这是运行时真实生效的敌人等级
  *   （`buildAreaConfig` 用 levelRange[0] 生成 AreaConfig.level，再由
@@ -46,6 +49,7 @@ import { BOSSES } from '@/data/config_bosses';
 import { EQUIPMENT_ITEMS } from '@/data/config_equipment_items';
 import { CLASS_ABILITIES } from '@/data/config_skills';
 import { generateEnemyStats } from '@/modules/enemy/service';
+import { generateBossStats } from '@/modules/boss/service';
 import { calculateSkillDamage } from '@/modules/skill/service';
 import { playerDamageRandomRange } from '@/modules/combat/effects';
 import {
@@ -67,6 +71,7 @@ import {
   PLAYER_SURVIVAL_MIN_TURNS
 } from '@/config/combat';
 import type { EnemyData } from '@/modules/enemy/types';
+import type { BossTemplate } from '@/modules/boss/types';
 import type { Stats } from '@/modules/character';
 
 // ============================================================================
@@ -268,11 +273,19 @@ interface EncounterResult extends Encounter {
   playerMaxHp: number;
 }
 
-/** 复算单条遭遇：双方 TTK 与生存回合 */
+/**
+ * 复算单条遭遇：双方 TTK 与生存回合
+ *
+ * N13：Boss 走 `generateBossStats`（含 `baseLevel` 面板锚定修正），普通怪仍走
+ * `generateEnemyStats`——两者的成长斜率同为 0.06/0.03，差别只有 Boss 的锚定系数。
+ */
 function evaluate(encounter: Encounter): EncounterResult {
   const level = encounter.level;
   const player = playerModelAt(level);
-  const strike = enemyStrike(generateEnemyStats(encounter.template, level), encounter.template.attackType);
+  const scaled = encounter.template.isBoss
+    ? generateBossStats(encounter.template as BossTemplate, level)
+    : generateEnemyStats(encounter.template, level);
+  const strike = enemyStrike(scaled, encounter.template.attackType);
   const playerDamage = playerStrike(player).final(strike.scaled.physicalDefense);
   const enemyDamage = strike.final(player);
   const enemyMaxHp = strike.scaled.maxHp;
@@ -485,9 +498,11 @@ function alternatingDamage(level: number, enemyPhysicalDefense: number): number 
   return (strike + skill) / 2;
 }
 
-/** 交替口径的击杀回合数（敌人防御按同一次等级缩放后的真实值） */
+/** 交替口径的击杀回合数（敌人防御按同一次等级缩放后的真实值，Boss 含锚定修正） */
 function alternatingTtk(r: EncounterResult): number {
-  const defense = generateEnemyStats(r.template, r.level).physicalDefense;
+  const defense = r.template.isBoss
+    ? generateBossStats(r.template as BossTemplate, r.level).physicalDefense
+    : generateEnemyStats(r.template, r.level).physicalDefense;
   return Math.ceil(r.enemyMaxHp / alternatingDamage(r.level, defense));
 }
 
@@ -548,26 +563,30 @@ describe('不变量 D：含技能伤害的 TTK 带（P21-057）', () => {
 });
 
 // ============================================================================
-// 最差值棘轮（P21-056）
+// 最差值棘轮（P21-056 / N13）
 // ============================================================================
 
 /**
  * P21-056 的核定结论与这条棘轮的定位：
  *
- * 幼龙面板（maxHp 180 / 物攻 35 / damage[15,30]）在 Lv1 赤岩谷是 246 条扫描的最差值，
- * TTK=22、玩家可承受 26 次普攻 ⇒ **两项不变量都通过**（上限 30 / 下限 3），
- * 属于"曲线偏陡"而非"配置错误"。计入技能后（交替口径）TTK 降到 16，余量反而更大。
+ * N13 之前：幼龙面板（maxHp 180 / 物攻 35 / damage[15,30]）在 Lv1 赤岩谷是 246 条扫描的
+ * 最差值，TTK=22；同一份面板挂 22 个区域（去重后 12 档），Lv14~17 只需 6~7 回合。
+ * 两端都满足 P21-056 当时的不变量（≤30 / ≥3），但它正是 N13 登记的"散布 Boss 无
+ * 等级缩放"：两端 TTK 差 3.7 倍，玩家可感知的难度失衡。
  *
- * 而"降幼龙面板"这个方向不能做：幼龙被 **22 个区域**共用（档跨 Lv1~Lv20，去重后
- * 12 个遭遇档），其中 Lv10~Lv17 的 8 档普攻 TTK 只有 6~7 回合，已经贴近不变量 D 的下限。
- * 把面板压到 Lv1 区"更轻松"，等于把高档区推到阶段机制来不及触发的速杀量级。
- * 真正对症的修法是散布 Boss 按区域等级缩放（或收档），属引擎级长线，见本轮 N 表。
+ * N13 之后：Boss 面板按 `baseLevel` 锚定修正（`generateBossStats`），幼龙在 Lv1 由
+ * 22 回合降到 9 回合、Lv17 由 6 回合升到 9 回合（两端比值约 1.6）；全局最差值从 22
+ * 降到 13，持有者变为亡者领主 @ Lv17（其后是虚空领主 @ Lv17 12、冰霜巨人 @ Lv16 12）。
  *
- * 故本条只做棘轮：全局最差 TTK 允许改善、不允许恶化，并钉住"最差值由谁持有"。
+ * 故本条棘轮改为：全局最差 TTK ≤ 13、最差值由亡者领主 @ Lv17 持有、幼龙两端比值 ≤ 2.0。
+ * 允许改善、不允许恶化；若将来收档或改锚点，需重新核定这三条。
  */
-describe('最差值棘轮（P21-056）', () => {
+describe('最差值棘轮（P21-056 / N13）', () => {
   /** 当前全局最差 TTK（普攻口径）；改善即调小此值，禁止调大 */
-  const WORST_TTK_RATCHET = 22;
+  const WORST_TTK_RATCHET = 13;
+
+  /** 幼龙两端（Lv1 ↔ 最高档）TTK 比值上限；N13 修复时刻实测约 1.6 */
+  const WHELP_TTK_SPREAD_MAX = 2.0;
 
   const worst = [...results].sort((a, b) => b.ttk - a.ttk)[0];
 
@@ -578,13 +597,13 @@ describe('最差值棘轮（P21-056）', () => {
     expect(violations, '较已标定最差值恶化').toEqual([]);
   });
 
-  it('最差值确由幼龙 @ Lv1 持有（换人持有说明散布或面板被改动，需重新核定）', () => {
-    expect(worst.enemyId).toBe('boss_dragon_whelp');
-    expect(worst.level).toBe(1);
+  it('最差值确由亡者领主 @ Lv17 持有（换人持有说明散布或面板被改动，需重新核定）', () => {
+    expect(worst.enemyId).toBe('boss_death_lord');
+    expect(worst.level).toBe(17);
     expect(worst.ttk).toBeLessThanOrEqual(WORST_TTK_RATCHET);
   });
 
-  it('幼龙面板由 22 个区域共用，Lv1 与高档区的 TTK 差不得被单方面调面板掩盖', () => {
+  it('幼龙跨 22 个区域时两端 TTK 之比不超过上限（N13 面板锚定修正的回归锁）', () => {
     const regions = LOCATIONS.filter(l => (l.bosses ?? []).includes('boss_dragon_whelp'));
     expect(regions.length).toBe(22);
     // 扫描集按「敌人 × 等级」去重，22 个区域折算成 12 个不同的 levelRange[0] 档
@@ -593,8 +612,8 @@ describe('最差值棘轮（P21-056）', () => {
 
     const ttks = results.filter(r => r.enemyId === 'boss_dragon_whelp').map(r => r.ttk);
     expect(ttks.length).toBe(levels.size);
-    // 同一份面板挂 Lv1~Lv20：两端 TTK 之比就是"散布 Boss 无等级缩放"的代价，记为可观测事实
-    expect(Math.max(...ttks) / Math.min(...ttks)).toBeGreaterThanOrEqual(3);
+    // N13 前该比值 ≥ 3（22 / 6）；修复后应显著收窄
+    expect(Math.max(...ttks) / Math.min(...ttks)).toBeLessThanOrEqual(WHELP_TTK_SPREAD_MAX);
     expect(Math.min(...ttks)).toBeGreaterThanOrEqual(BOSS_TTK_MIN_TURNS);
   });
 });

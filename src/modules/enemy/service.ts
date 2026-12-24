@@ -24,11 +24,16 @@ import {
  * 根据模板和等级推导敌人属性统计（含等级缩放）
  * @param template - 敌人模板数据
  * @param level - 敌人等级
+ * @param panelScale - 面板锚定修正系数，默认 1（普通怪恒为 1）。
+ *   Boss 由 `resolveBossPanelScale` 传入：面板按 `baseLevel` 标定，出现在更高/更低
+ *   等级的区域时按同一条等级曲线等比修正（见 `@/config/combat` 的 BOSS_PANEL_SCALE_*）。
+ *   **经验/金币不参与本修正**：它们仍只按 levelScale 增长，避免难度校准顺带改动经济。
  * @returns 推导的属性统计与缩放后的生命值、奖励、战斗属性
  */
 export function generateEnemyStats(
   template: EnemyData,
-  level: number
+  level: number,
+  panelScale = 1
 ): {
   stats: Stats;
   hp: number;
@@ -43,19 +48,23 @@ export function generateEnemyStats(
 } {
   // 等级缩放系数：每级 +6%，level=1 时为 1.0，level=20 时为 2.14
   const levelScale = 1 + (level - 1) * ENEMY_LEVEL_SCALE_COEFFICIENT;
+  // N13：Boss 面板锚定修正（普通怪 panelScale=1，完全等价于原口径）。
+  // 只作用于战斗属性，不作用于 exp/gold（见函数注释）。
+  const effectiveScale = levelScale * panelScale;
 
   // 战斗属性随等级缩放
-  const scaledPhysicalAttack = Math.floor((template.physicalAttack ?? 10) * levelScale);
-  const scaledPhysicalDefense = Math.floor((template.physicalDefense ?? 5) * levelScale);
-  const scaledMagicAttack = Math.floor((template.magicAttack ?? 5) * levelScale);
-  const scaledMagicDefense = Math.floor((template.magicDefense ?? 5) * levelScale);
+  const scaledPhysicalAttack = Math.floor((template.physicalAttack ?? 10) * effectiveScale);
+  const scaledPhysicalDefense = Math.floor((template.physicalDefense ?? 5) * effectiveScale);
+  const scaledMagicAttack = Math.floor((template.magicAttack ?? 5) * effectiveScale);
+  const scaledMagicDefense = Math.floor((template.magicDefense ?? 5) * effectiveScale);
   // P20-003 修复②：damage 区间与其余战斗属性**故意不同权**。
   // 敌人普攻 = floor(攻击力 × DAMAGE_BASE_COEFFICIENT) + random(damage 区间)，
   // 区间与攻击力是相加关系；两者同按 levelScale(0.06/级) 全额缩放等于把同一份
   // 等级收益计费两次（Lv17 Boss 区间 [22,40] → [43,78]，单发期望多 30 点）。
   // 因此区间只按 ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT(0.03/级) 降权缩放，
-  // 保留"高等级敌人更疼"的成长曲线但消除双份膨胀；HP / 攻防 / 经验金币仍用 levelScale。
-  const damageScale = 1 + (level - 1) * ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT;
+  // 保留"高等级敌人更疼"的成长曲线但消除双份膨胀；HP / 攻防走等级曲线
+  // （N13：Boss 另乘 panelScale），经验金币只用 levelScale。
+  const damageScale = (1 + (level - 1) * ENEMY_DAMAGE_RANGE_SCALE_COEFFICIENT) * panelScale;
   const scaledDamage: [number, number] = [
     Math.floor(template.damage[0] * damageScale),
     Math.floor(template.damage[1] * damageScale)
@@ -68,17 +77,19 @@ export function generateEnemyStats(
   // - int（智力）：魔法攻击 × ENEMY_STAT_INT_COEFFICIENT
   // - wis（智慧）：魔法防御 × ENEMY_STAT_WIS_COEFFICIENT
   // - cha（魅力）：固定为 ENEMY_STAT_CHA_FIXED（敌人不使用魅力属性）
-  // P7-018 修复：dex 改为用 levelScale 缩放后的 dodgeChance，与其他属性口径一致
+  // P7-018 修复：dex 改为用等级缩放后的 dodgeChance，与其他属性口径一致
+  // N13：以上六维统一走 effectiveScale（等级曲线 × Boss 面板锚定修正）
   const stats: Stats = {
     str: Math.floor(scaledPhysicalAttack * ENEMY_STAT_STR_COEFFICIENT),
-    dex: Math.floor((template.dodgeChance ?? 5) * levelScale * ENEMY_STAT_DEX_COEFFICIENT),
-    con: Math.floor(template.maxHp * levelScale * ENEMY_STAT_CON_COEFFICIENT),
+    dex: Math.floor((template.dodgeChance ?? 5) * effectiveScale * ENEMY_STAT_DEX_COEFFICIENT),
+    con: Math.floor(template.maxHp * effectiveScale * ENEMY_STAT_CON_COEFFICIENT),
     int: Math.floor(scaledMagicAttack * ENEMY_STAT_INT_COEFFICIENT),
     wis: Math.floor(scaledMagicDefense * ENEMY_STAT_WIS_COEFFICIENT),
     cha: ENEMY_STAT_CHA_FIXED
   };
 
-  const scaledHp = Math.floor(template.maxHp * levelScale);
+  const scaledHp = Math.floor(template.maxHp * effectiveScale);
+  // 奖励口径不变（N13）：只按 levelScale，不吃 Boss 面板锚定修正
   const expReward = Math.floor(template.xp * levelScale);
   const goldReward = Math.floor(template.gold * levelScale);
 

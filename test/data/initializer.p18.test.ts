@@ -57,7 +57,7 @@ const { mockSeedData } = vi.hoisted(() => ({
     SET_PARTS: [] as unknown[],
     MOBS: [{ id: 'mob_p18', name: '怪物', dangerLevel: '安全' }],
     BOSSES: [
-      { id: 'boss_p18', name: 'Boss', icon: 'i', maxHp: 100, damage: [10, 20], xp: 50, gold: 25, dangerLevel: '危险' },
+      { id: 'boss_p18', name: 'Boss', icon: 'i', maxHp: 100, damage: [10, 20], xp: 50, gold: 25, dangerLevel: '危险', baseLevel: 12 },
     ],
     CONTINENTS: [{ id: 'cont_p18', name: '大陆', type: 'continent', position: 'west', color: '#000', icon: 'i', description: '' }],
     LOCATIONS: [{ id: 'loc_p18', name: '地点', type: 'location', continent: 'cont_p18' }],
@@ -132,6 +132,13 @@ async function writeStrippedEquipmentRow(patch: Record<string, unknown> = {}): P
   } as never);
 }
 
+/** 模拟老存档的 Boss 行：行在、baseLevel 列缺（initBosses 在 N13 之前从不落该列） */
+async function writeStrippedBossRow(): Promise<void> {
+  const row = (await db.config_bosses.get('boss_p18')) as unknown as Record<string, unknown>;
+  delete row.baseLevel;
+  await db.config_bosses.put(row as never);
+}
+
 describe('P18-015 种子字段级补齐', () => {
   let initializer: DataInitializer;
 
@@ -161,6 +168,23 @@ describe('P18-015 种子字段级补齐', () => {
     // 补齐版本随完成而推进
     const flag = await db.runtime_gameState.get('data_initialized');
     expect(flag?.seedFieldBackfillVersion).toBe(SEED_FIELD_BACKFILL_VERSION);
+  });
+
+  it('N13：config_bosses 的 baseLevel 随种子入库，并为缺列老行回填', async () => {
+    // Arrange：首次初始化 —— 新库的 Boss 行必须直接带上 baseLevel
+    await initializer.initializeData();
+    expect((await db.config_bosses.get('boss_p18'))?.baseLevel).toBe(12);
+
+    // 模拟 N13 之前的老存档：行在、baseLevel 列缺
+    await writeStrippedBossRow();
+    expect((await db.config_bosses.get('boss_p18'))?.baseLevel).toBeUndefined();
+    await markBackfillStale();
+
+    // Act
+    await initializer.initializeData();
+
+    // Assert：老行按白名单补齐 baseLevel（否则锚定修正对老档静默失效）
+    expect((await db.config_bosses.get('boss_p18'))?.baseLevel).toBe(12);
   });
 
   it('列已存在（后台改过值）时不被种子值覆盖', async () => {

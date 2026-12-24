@@ -707,48 +707,74 @@ export function validateQuestLocationRefs(): number {
 }
 
 /**
- * 校验 Boss 基准等级与所在区域等级段的匹配（P20-003 修复④）
+ * 校验 Boss 面板标定等级（`baseLevel`）与其散布区间的匹配（N13 重写，2026-12-24）
  *
- * 缺陷：Boss 模板没有"面板按几级标定"的声明，`bosses` 数组又是程序化散布的，
- * 导致 `boss_frost_giant`（maxHp 220 / damage[20,38] / 物攻 50）能挂进 Lv5-10 的镜湖谷。
- * 按 `test/data/balance-invariants.test.ts` 的玩家口径复算（修复前的数值口径）：
- * 穿同档装备的 Lv5 玩家需 24 回合击杀、自身可扛 21 回合；玩家装备未跟上时
- * （裸装 Lv5，pAtk 43 / HP 200）退化为 42 回合击杀、仅扛 5 回合
- * ——即"打不死、扛不住"的不可胜遭遇被静默配置出来。
+ * 旧口径（P20-003 修复④）：`baseLevel` 只用于校验，要求"出现区域的 levelRange 必须覆盖它"，
+ * 目的是拦住"高等级面板挂进低级区"的必败遭遇。但该口径无法解决**同一份面板被散布到
+ * 22 个区域**的问题——幼龙在 Lv1 区要玩家打 22 回合、Lv14~17 只需 6~7 回合，
+ * 两端都不是"越级配置"能描述的。N13 把 `baseLevel` 升级为运行时面板锚点
+ * （`createBossInstance` → `generateBossStats` → `resolveBossPanelScale`），
+ * 旧"区域必须覆盖 baseLevel"随之失去意义（出现在低于标定等级的区域是**预期行为**，
+ * 由锚定修正等比下调面板）。
  *
- * 校验规则：
- * - Boss 声明了 `baseLevel` → 其出现的**每个**区域 `levelRange` 必须覆盖该等级，否则报错
- * - Boss 未声明 `baseLevel` → 按"回退为所在区域 levelRange[1]"处理，即视为任意同区域
- *   等级段均可出现，不参与本校验（见 BossTemplate.baseLevel 的缺省语义说明）
+ * 新口径（本函数校验）：
+ * - 凡是出现在区域里的 Boss **必须**声明 `baseLevel`（漏声明会让该 Boss 退回旧口径，
+ *   即"静默不缩放"，正是 N13 要消灭的缺口）；
+ * - `baseLevel` 必须是正整数，且 **等于该 Boss 出现等级档区间的中点**
+ *   `round((最小 levelRange[0] + 最大 levelRange[0]) / 2)`——取中点使两端相对标定等级的
+ *   偏离最小，两端 TTK 最接近；
+ * - 未被任何区域引用的 Boss 不参与本校验（引用完整性由 `validateLocationData` 负责）。
  *
- * @returns 校验通过的「区域 × Boss」配对数量；若存在越级配置，会在控制台输出错误日志
+ * @returns 校验通过的「区域 × Boss」配对数量；违例会输出错误日志
  */
 export function validateBossLevelRanges(): number {
-  const baseLevelById = new Map(BOSSES.map(b => [b.id, b.baseLevel]));
-  const errors: string[] = [];
-  let validCount = 0;
-
+  // 收集每个 Boss 出现过的等级档（运行时敌人等级取 levelRange[0]）
+  const tiersById = new Map<string, number[]>();
   for (const loc of LOCATIONS) {
     for (const bossId of loc.bosses ?? []) {
-      const baseLevel = baseLevelById.get(bossId);
-      // 未声明基准等级：回退到所在区域 levelRange[1]，恒成立，跳过
-      if (baseLevel === undefined) continue;
-      const [minLevel, maxLevel] = loc.levelRange;
-      if (baseLevel < minLevel || baseLevel > maxLevel) {
-        errors.push(
-          `Boss ${bossId} 的基准等级 ${baseLevel} 不在地点 ${loc.id} (${loc.name}) 的 levelRange [${minLevel}, ${maxLevel}] 内`
-        );
-      } else {
-        validCount++;
-      }
+      const tiers = tiersById.get(bossId) ?? [];
+      tiers.push(loc.levelRange[0]);
+      tiersById.set(bossId, tiers);
     }
   }
 
+  const errors: string[] = [];
+  let validCount = 0;
+
+  for (const boss of BOSSES) {
+    const tiers = tiersById.get(boss.id);
+    // 未被任何区域引用：交给引用完整性校验，不在此重复报错
+    if (!tiers || tiers.length === 0) continue;
+
+    const minTier = Math.min(...tiers);
+    const maxTier = Math.max(...tiers);
+    const expected = Math.round((minTier + maxTier) / 2);
+    const baseLevel = boss.baseLevel;
+
+    if (baseLevel === undefined) {
+      errors.push(
+        `Boss ${boss.id} 未声明 baseLevel（出现等级档 ${minTier}~${maxTier}，应为 ${expected}）`
+      );
+      continue;
+    }
+    if (!Number.isInteger(baseLevel) || baseLevel < 1) {
+      errors.push(`Boss ${boss.id} 的 baseLevel ${baseLevel} 不是正整数`);
+      continue;
+    }
+    if (baseLevel !== expected) {
+      errors.push(
+        `Boss ${boss.id} 的 baseLevel ${baseLevel} 与出现等级档中点 ${expected}（${minTier}~${maxTier}）不一致`
+      );
+      continue;
+    }
+    validCount += tiers.length;
+  }
+
   if (errors.length > 0) {
-    console.error(`[数据校验] Boss 越级配置存在 ${errors.length} 处:`);
+    console.error(`[数据校验] Boss 面板标定等级存在 ${errors.length} 处问题:`);
     errors.forEach(e => console.error(`  - ${e}`));
   } else {
-    console.log(`[数据校验] Boss 基准等级校验通过：${validCount} 处「区域 × Boss」配对的 levelRange 均覆盖 baseLevel`);
+    console.log(`[数据校验] Boss 面板标定等级校验通过：${validCount} 处「区域 × Boss」配对均声明且等于出现档中点`);
   }
   return validCount;
 }

@@ -19,7 +19,13 @@ export type {
 
 export { BossDbService, bossDbService } from './db';
 
-export { createBossInstance, wrapAsBossInstance, isBossEnemyInstance } from './service';
+export {
+  createBossInstance,
+  generateBossStats,
+  resolveBossPanelScale,
+  wrapAsBossInstance,
+  isBossEnemyInstance
+} from './service';
 
 export {
   executeBossMechanic,
