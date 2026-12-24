@@ -5,7 +5,7 @@
 # - 实际步骤统一收敛在 scripts/ci.sh：install -> build -> lint -> 测试子集，
 #   避免平台 YAML 与本地脚本两套口径漂移。
 # - 若仓库未启用 Gitee Go，可在任意 CI 中直接执行 `bash scripts/ci.sh`。
-# - 全量单测实测约 21 分钟，未放进每次推送；发布前须单独跑 `pnpm test`。
+# - 全量单测实测约 23 分钟，未放进每次推送；发布前须单独跑 `pnpm test`。
 version: 1.0
 name: wow-dnd-ci
 displayName: wow_dnd 最小发布流水线

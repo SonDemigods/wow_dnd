@@ -202,8 +202,8 @@ pnpm lint:fix
 
 ### 测试与 CI
 
-- 全量单测 **321 个文件、8833 个用例**，在本机（Node 22 / 无 GPU 的 jsdom 环境）**单次约 21 分钟**（本轮实测 1286.57 秒，其中用例执行仅 61.83 秒，其余是 jsdom 环境与模块导入开销）；耗时主要来自 `test/components/` 与 `test/modules/` 的大量环境初始化。
-- 因此仓库提供 **最小 CI**：[`scripts/ci.sh`](scripts/ci.sh) 串行执行 `install → build → lint → 测试子集`，测试子集优先覆盖纯逻辑与发布关键面（`test/modules/net`、`test/scripts`、`test/utils`、`test/config`、`test/data`），实测 78 个文件 / 1707 个用例、整条流水线约 6 分钟（Vitest 子集 296.19s）。全量测试仍应在发布前本地或夜间流水线执行，不能用工位子集替代放行结论。
+- 全量单测 **321 个文件、8844 个用例**，在本机（Node 22 / 无 GPU 的 jsdom 环境）**单次约 23 分钟**（本轮实测 1396.30 秒，其中用例执行仅 61.83 秒，其余是 jsdom 环境与模块导入开销）；耗时主要来自 `test/components/` 与 `test/modules/` 的大量环境初始化。
+- 因此仓库提供 **最小 CI**：[`scripts/ci.sh`](scripts/ci.sh) 串行执行 `install → build → lint → 测试子集`，测试子集优先覆盖纯逻辑与发布关键面（`test/modules/net`、`test/scripts`、`test/utils`、`test/config`、`test/data`），实测 78 个文件 / 1706 个用例、整条流水线约 14 分钟（Vitest 子集 705.41s）。全量测试仍应在发布前本地或夜间流水线执行，不能用工位子集替代放行结论。
 - Gitee Go 流水线配置见 [`.workflow/ci.yml`](.workflow/ci.yml)；若仓库未启用 Gitee Go，可直接在任意 CI 中执行 `bash scripts/ci.sh`（需自行安装 Node 20+ 与 pnpm）。
 - Playwright 配置与 `test/e2e/` 用例仍在仓库中，但**当前 e2e 辅助函数与现界面入口脱节**（`.add-character` → `.menu-btn-start`），且没有 npm 脚本；本轮不把 e2e 作为发布门禁，详见「已知限制」。
 
@@ -612,9 +612,10 @@ modules/<模块名>/
 
 ### 工程与测试
 
-- **全量测试耗时**：321 个测试文件、8833 个用例，单次全量在无 GPU 的 jsdom 环境实测约 21 分钟（1286.57 秒）；CI 只跑关键子集，全量需在发布前另行执行。
+- **全量测试耗时**：321 个测试文件、8844 个用例，单次全量在无 GPU 的 jsdom 环境实测约 23 分钟（1396.30 秒）；CI 只跑关键子集，全量需在发布前另行执行。
 - **E2E 与现界面脱节**：`test/e2e/helpers.ts` 仍按旧入口 `.add-character` 编写，当前入口是 `.menu-btn-start` → `CharacterSelectPopup`；5 条 e2e 用例会在第一步卡住，且没有 npm 脚本，本轮不作为发布门禁。
-- **本轮范围外**：附魔/分解、Boss 缩放、联机协议 v3、外部 glb 资产均不在 v1.1.0 范围内。
+- **Boss 难度手感待真人验收**：N13 后全域 Boss TTK 落在 5~13 回合；幼龙 Lv1 由 22 降到 9 回合，幅度较大，需试玩确认是否偏轻松。
+- **本轮范围外**：附魔/分解、Boss 单档多面板方案、联机协议 v3、外部 glb 资产均不在 v1.1.0 范围内。
 
 ---
 
