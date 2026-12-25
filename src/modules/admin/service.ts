@@ -17,6 +17,13 @@ import { errorHandler } from '@/services';
 import { DEFAULT_DATA_MAP } from './defaultData';
 import { checkReferences, formatReferenceWarning } from './referenceGraph';
 import { coerceNumberFields } from './schema';
+import {
+  auditCapabilityWiring,
+  validateDeconstructRule,
+  validateEnchantDefinition,
+} from '@/modules/enchant/service';
+import { CAPABILITY_REGISTRY } from '@/modules/item/capabilityRegistry';
+import type { Item } from '@/modules/item/types';
 
 /**
  * P4-002 修复：admin 可写表白名单
@@ -44,6 +51,68 @@ function assertWritable(tableName: string): void {
  */
 function toRecord<T>(data: T): Record<string, unknown> {
   return data as Record<string, unknown>;
+}
+
+// ==================== 配置类业务校验（N-01 / REQ-013-2/3） ====================
+
+/** 附魔条目配置表（按 dbTable 分派校验） */
+const ENCHANT_DEFINITION_TABLE = 'config_enchant_definitions';
+
+/** 分解规则配置表（按 dbTable 分派校验） */
+const DECONSTRUCT_RULE_TABLE = 'config_deconstruct_rules';
+
+/** 需要"拒绝写入"级校验的配置表集合 */
+const VALIDATED_TABLES = new Set([ENCHANT_DEFINITION_TABLE, DECONSTRUCT_RULE_TABLE]);
+
+/**
+ * 校验用物品模板表
+ *
+ * 与启动校验器同口径（`config_items` + `config_equipment_items`，后者含套装部件），
+ * 只取库内实时数据——后台刚改过物品时校验必须按新数据判定。
+ */
+async function loadValidationItemMap(): Promise<Map<string, Item>> {
+  const [items, equipment] = await Promise.all([
+    adminDbService.getAll<Item>('config_items'),
+    adminDbService.getAll<Item>('config_equipment_items'),
+  ]);
+  const map = new Map<string, Item>();
+  for (const row of [...items, ...equipment]) {
+    if (row && typeof (row as { id?: unknown }).id === 'string') {
+      map.set((row as { id: string }).id, row);
+    }
+  }
+  return map;
+}
+
+/**
+ * 保存前业务校验（N-01）
+ *
+ * `config_enchant_definitions` → `validateEnchantDefinition`；
+ * `config_deconstruct_rules` → `validateDeconstructRule`；
+ * 其余表不经过本层（返回空数组）。
+ *
+ * @param tableName - Dexie 表名
+ * @param record - 待写入的完整记录（更新时须传入"库内旧值 + 补丁"的合并结果）
+ * @param presetItems - 可选的物品表（批量导入时复用一次查询结果）
+ * @returns 中文错误列表，空数组 = 通过
+ */
+async function validateConfigRecord(
+  tableName: string,
+  record: Record<string, unknown>,
+  presetItems?: ReadonlyMap<string, Item>,
+): Promise<string[]> {
+  if (!VALIDATED_TABLES.has(tableName)) return [];
+  const items = presetItems ?? await loadValidationItemMap();
+  if (tableName === ENCHANT_DEFINITION_TABLE) {
+    return validateEnchantDefinition(record, items);
+  }
+  return validateDeconstructRule(record, items);
+}
+
+/** 校验失败原因（中文、可直接展示给运营） */
+function formatValidationReason(tableName: string, errors: readonly string[]): string {
+  const label = tableName === ENCHANT_DEFINITION_TABLE ? '附魔条目' : '分解规则';
+  return `${label}校验未通过，已拒绝写入：${errors.join('；')}`;
 }
 
 /**
@@ -106,6 +175,11 @@ export class AdminService {
       if (!coerced.ok) {
         return { success: false, error: coerced.reason };
       }
+      // N-01：配置类业务校验（附魔条目 / 分解规则），不通过即拒绝写入
+      const errors = await validateConfigRecord(tableName, coerced.record);
+      if (errors.length > 0) {
+        return { success: false, error: formatValidationReason(tableName, errors) };
+      }
       const id = await adminDbService.add(tableName as keyof GameDatabaseSchema, coerced.record, key);
       return { success: true, data: id };
     } catch (error) {
@@ -121,6 +195,19 @@ export class AdminService {
       const coerced = coerceNumberFields(tableName, toRecord(data));
       if (!coerced.ok) {
         return { success: false, error: coerced.reason };
+      }
+      // N-01：更新是增量补丁，必须与库内旧值合并成"写入后的完整行"再校验，
+      // 否则只改 successRate 的行会因缺 id/凭据等字段被误判
+      if (VALIDATED_TABLES.has(tableName)) {
+        const existing = await adminDbService.getById<Record<string, unknown>>(
+          tableName as keyof GameDatabaseSchema,
+          id,
+        );
+        const merged: Record<string, unknown> = { ...(existing ?? {}), ...coerced.record, id };
+        const errors = await validateConfigRecord(tableName, merged);
+        if (errors.length > 0) {
+          return { success: false, error: formatValidationReason(tableName, errors) };
+        }
       }
       await adminDbService.update(tableName as keyof GameDatabaseSchema, id, coerced.record);
       return { success: true };
@@ -205,6 +292,22 @@ export class AdminService {
     return { tableCounts: counts };
   }
 
+  // ==================== 能力接线告警（REQ-013-4 / G5） ====================
+
+  /**
+   * 扫描库内装备模板的"配置了不生效"
+   *
+   * 声明了 `enchantable` / `deconstructable` 却没有对应处理器时返回中文告警，
+   * 供后台在进入配置管理时展示（toast / 控制台），不只依赖启动期的 console 输出。
+   */
+  async getCapabilityWiringWarnings(): Promise<string[]> {
+    const [equipment, classEquipment] = await Promise.all([
+      adminDbService.getAll<Item>('config_equipment_items'),
+      adminDbService.getAll<Item>('config_class_equipment'),
+    ]);
+    return auditCapabilityWiring([...equipment, ...classEquipment], CAPABILITY_REGISTRY);
+  }
+
   // ==================== 重置默认值 ====================
 
   /**
@@ -261,6 +364,10 @@ export class AdminService {
       // 阶段一：事务前逐条校验并归一化，收集全部行级错误（行号从 1 开始）
       const errors: AdminBulkAddRowError[] = [];
       const normalized: Record<string, unknown>[] = [];
+      // N-01：配置类表逐行走业务校验；物品表只查一次，避免逐行重复读库
+      const validationItems = VALIDATED_TABLES.has(tableName)
+        ? await loadValidationItemMap()
+        : undefined;
       for (let index = 0; index < records.length; index++) {
         const rawKey = records[index][primaryKey];
         const key = typeof rawKey === 'number'
@@ -279,6 +386,12 @@ export class AdminService {
         const coerced = coerceNumberFields(tableName, record);
         if (!coerced.ok) {
           errors.push({ row: index + 1, reason: coerced.reason });
+          continue;
+        }
+        // N-01：配置类业务校验，越界行整批拒绝、不落库
+        const rowErrors = await validateConfigRecord(tableName, coerced.record, validationItems);
+        if (rowErrors.length > 0) {
+          errors.push({ row: index + 1, reason: formatValidationReason(tableName, rowErrors) });
           continue;
         }
         normalized.push(coerced.record);

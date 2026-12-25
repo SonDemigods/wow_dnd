@@ -616,3 +616,165 @@ describe('AdminService - 后台管理服务层（fake-indexeddb 真实 CRUD）',
     });
   });
 });
+
+// ==================== N-01：配置类校验拒绝写入（REQ-013-2/3） ====================
+
+describe('AdminService - N-01 配置类校验拒绝写入', () => {
+  // 本 describe 位于外层 describe 之外，需自备清理：涉及物品模板与两张 C3 配置表
+  beforeEach(async () => {
+    const tables = [
+      'config_items',
+      'config_equipment_items',
+      'config_class_equipment',
+      'config_enchant_definitions',
+      'config_deconstruct_rules',
+    ];
+    await Promise.all(
+      tables.map(name => db.table<Record<string, unknown>, string>(name as keyof GameDatabaseSchema).clear()),
+    );
+  });
+
+  /** 校验所需的物品模板：凭据 / 合法产物 / 禁止产物 */
+  async function seedValidationItems(): Promise<void> {
+    const items = db.table<Record<string, unknown>, string>('config_items' as keyof GameDatabaseSchema);
+    await items.bulkPut([
+      { id: 'enchant_scroll_minor', name: '次级附魔卷轴', kind: 'consumable', subtype: 'scroll', rarity: 'common', value: 40, icon: 'game-icons:scroll', description: '' },
+      { id: 'crystal_shard', name: '碎晶砂', kind: 'material', rarity: 'common', value: 1, icon: 'game-icons:crystal-shine', description: '' },
+      { id: 'void_crystal', name: '虚空水晶', kind: 'material', rarity: 'epic', value: 100, icon: 'game-icons:crystal-cluster', description: '' },
+    ]);
+  }
+
+  /** 合法附魔条目（可被子用例覆盖单字段） */
+  function makeEnchantDef(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      id: 'ench_n01',
+      name: 'N-01 测试附魔',
+      icon: 'game-icons:sharp-smile',
+      description: '',
+      credentialItemId: 'enchant_scroll_minor',
+      goldCost: 20,
+      successRate: 90,
+      minRarity: 'common',
+      minLevel: 0,
+      statBonuses: { str: 2 },
+      combatModifiers: [],
+      enabled: true,
+      updatedAt: 1,
+      ...overrides,
+    };
+  }
+
+  /** 合法分解规则（common 档、单材料） */
+  function makeRule(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      id: 'common',
+      returnRatio: 30,
+      materials: [{ itemId: 'crystal_shard', value: 1 }],
+      enabled: true,
+      ...overrides,
+    };
+  }
+
+  it('successRate=101 → 拒绝写入，库内不新增该行', async () => {
+    await seedValidationItems();
+
+    const result = await adminService.add('config_enchant_definitions', makeEnchantDef({ successRate: 101 }), 'ench_n01');
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('成功率');
+    expect(await adminService.getById('config_enchant_definitions', 'ench_n01')).toBeUndefined();
+  });
+
+  it("combatModifiers[].stat='crit' → 拒绝写入，库内不新增该行", async () => {
+    await seedValidationItems();
+
+    const result = await adminService.add(
+      'config_enchant_definitions',
+      makeEnchantDef({ combatModifiers: [{ stat: 'crit', value: 0.05 }] }),
+      'ench_n01',
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('不是引擎已接线的属性键');
+    expect(await adminService.getById('config_enchant_definitions', 'ench_n01')).toBeUndefined();
+  });
+
+  it('分解产物为 void_crystal → 拒绝写入，库内不新增该行', async () => {
+    await seedValidationItems();
+
+    const result = await adminService.add(
+      'config_deconstruct_rules',
+      makeRule({ materials: [{ itemId: 'void_crystal', value: 100 }] }),
+      'common',
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('禁止清单');
+    expect(await adminService.getById('config_deconstruct_rules', 'common')).toBeUndefined();
+  });
+
+  it('returnRatio=101 → 拒绝写入，库内不新增该行', async () => {
+    await seedValidationItems();
+
+    const result = await adminService.add('config_deconstruct_rules', makeRule({ returnRatio: 101 }), 'common');
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('返还比例');
+    expect(await adminService.getById('config_deconstruct_rules', 'common')).toBeUndefined();
+  });
+
+  it('update：只改 successRate=101 时按"旧值 + 补丁"整体校验并拒绝，库内保留旧值', async () => {
+    await seedValidationItems();
+    const added = await adminService.add('config_enchant_definitions', makeEnchantDef(), 'ench_n01');
+    expect(added.success).toBe(true);
+
+    const result = await adminService.update('config_enchant_definitions', 'ench_n01', { successRate: 101 });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('成功率');
+    const stored = await adminService.getById<{ successRate: number }>('config_enchant_definitions', 'ench_n01');
+    expect(stored!.successRate).toBe(90);
+  });
+
+  it('合法附魔条目与合法分解规则可正常写入（校验不误伤）', async () => {
+    await seedValidationItems();
+
+    const enchantResult = await adminService.add('config_enchant_definitions', makeEnchantDef(), 'ench_n01');
+    const ruleResult = await adminService.add('config_deconstruct_rules', makeRule(), 'common');
+    expect(enchantResult.success).toBe(true);
+    expect(ruleResult.success).toBe(true);
+    expect(await adminService.getById('config_enchant_definitions', 'ench_n01')).toBeTruthy();
+    expect(await adminService.getById('config_deconstruct_rules', 'common')).toBeTruthy();
+  });
+
+  it('bulkAdd：非法行被逐行拒绝并整批不落库', async () => {
+    await seedValidationItems();
+
+    const result = await adminService.bulkAdd('config_enchant_definitions', [
+      makeEnchantDef({ id: 'ench_ok' }),
+      makeEnchantDef({ id: 'ench_bad', successRate: 101 }),
+    ]);
+
+    expect(result.success).toBe(false);
+    expect(result.errors?.[0]).toMatchObject({ row: 2 });
+    expect(result.errors?.[0].reason).toContain('成功率');
+    expect(await adminService.count('config_enchant_definitions')).toBe(0);
+  });
+
+  it('能力接线告警：装备声明了能力且处理器已注册时返回空列表', async () => {
+    const equipment = db.table<Record<string, unknown>, string>('config_equipment_items' as keyof GameDatabaseSchema);
+    await equipment.put({
+      id: 'eq_n01',
+      name: 'N-01 测试剑',
+      kind: 'equipment',
+      subtype: 'sword',
+      rarity: 'common',
+      capabilities: ['enchantable', 'deconstructable'],
+      icon: 'broadsword',
+      value: 10,
+    });
+
+    const warnings = await adminService.getCapabilityWiringWarnings();
+    expect(warnings).toEqual([]);
+  });
+});

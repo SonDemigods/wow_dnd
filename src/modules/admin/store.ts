@@ -84,6 +84,14 @@ export const useAdminStore = defineStore('admin', () => {
   /** 当前编辑的记录 */
   const editingRecord = ref<Record<string, unknown> | null>(null);
 
+  /**
+   * 最近一次保存失败的中文原因（N-01）
+   *
+   * 配置类校验（附魔条目 / 分解规则）会返回可直接展示的原因，
+   * UI 据此提示具体缺项，不再回落成"保存失败，请检查数据"。
+   */
+  const lastSaveError = ref<string | null>(null);
+
   /** 搜索关键词 */
   const searchKeyword = ref('');
 
@@ -215,6 +223,7 @@ export const useAdminStore = defineStore('admin', () => {
   async function saveRecord(tableName: string, data: Record<string, unknown>): Promise<boolean> {
     const isEdit = formConfig.value.mode === 'edit';
     let result: { success: boolean; error?: string };
+    lastSaveError.value = null;
 
     if (isEdit) {
       // P7-023 修复：运行时校验 id 非空非空字符串，避免误写
@@ -239,6 +248,8 @@ export const useAdminStore = defineStore('admin', () => {
       await loadTableData();
       return true;
     }
+    // N-01：把校验器给出的中文原因留给 UI 展示
+    lastSaveError.value = result.error ?? null;
     return false;
   }
 
@@ -447,6 +458,9 @@ export const useAdminStore = defineStore('admin', () => {
     referenceClasses,
     referenceLocations,
     referenceContinents,
+
+    // 最近一次保存失败原因（N-01）
+    lastSaveError,
 
     // 计算属性
     currentTableMeta,

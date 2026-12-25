@@ -406,6 +406,25 @@ describe('useAdminStore - 后台管理 Store', () => {
       expect(result).toBe(false);
       expect(store.formConfig.visible).toBe(true);
     });
+
+    // N-01：配置类校验的中文原因必须留给 UI，不能只返回 false
+    it('N-01：校验失败时 lastSaveError 保存中文原因，成功时清空', async () => {
+      vi.mocked(adminService.add).mockResolvedValueOnce({
+        success: false,
+        error: '附魔条目校验未通过，已拒绝写入：成功率必须是 0~100 的整数',
+      });
+
+      const store = useAdminStore();
+      store.openCreateForm('新建');
+
+      expect(await store.saveRecord('config_enchant_definitions', { id: 'ench_x' })).toBe(false);
+      expect(store.lastSaveError).toContain('成功率必须是 0~100 的整数');
+
+      vi.mocked(adminService.add).mockResolvedValueOnce({ success: true, data: 'ench_ok' });
+      vi.mocked(adminService.getPagedData).mockResolvedValueOnce({ data: [], total: 0 });
+      expect(await store.saveRecord('config_enchant_definitions', { id: 'ench_ok' })).toBe(true);
+      expect(store.lastSaveError).toBeNull();
+    });
   });
 
   // -------------------- Actions: deleteRecord --------------------

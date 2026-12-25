@@ -423,6 +423,21 @@ onMounted(async () => {
   } catch (err) {
     console.error('[ConfigManager] loadReferenceData 失败:', err);
   }
+  // C3 / REQ-013-4（G5）：能力接线告警在后台可见，不只依赖启动期 console
+  try {
+    const { adminService } = await import('@/modules/admin');
+    const warnings = await adminService.getCapabilityWiringWarnings();
+    if (warnings.length > 0) {
+      console.warn('[ConfigManager] 能力接线告警：', warnings);
+      useToast().show({
+        message: `能力接线告警 ${warnings.length} 条：${warnings[0]}`,
+        type: 'warning',
+        duration: 6000,
+      });
+    }
+  } catch (err) {
+    console.warn('[ConfigManager] 能力接线告警检查失败:', err);
+  }
 });
 </script>
 

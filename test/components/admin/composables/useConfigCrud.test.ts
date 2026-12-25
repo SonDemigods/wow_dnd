@@ -15,6 +15,7 @@ import { computed } from 'vue';
 import { createStubPinia } from '../../../utils/setup';
 import { useAdminStore } from '@/modules/admin';
 import { useConfigCrud } from '@/components/admin/composables/useConfigCrud';
+import { useToast } from '@/composables/useToast';
 
 // Mock checkReferences 避免 DB 查询
 vi.mock('@/modules/admin/referenceGraph', () => ({
@@ -146,6 +147,19 @@ describe('useConfigCrud 配置表 CRUD composable', () => {
 
       expect(store.saveRecord).toHaveBeenCalledTimes(1);
       expect(store.saveRecord).toHaveBeenCalledWith('config_skills', payload);
+    });
+
+    // N-01：配置类校验的中文原因要出现在 toast 里，而不是通用兜底文案
+    it('保存失败时优先展示 store.lastSaveError 的中文原因', async () => {
+      const store = useAdminStore();
+      const toast = useToast();
+      const { handleFormSubmit } = useConfigCrud({ currentDbTable: computed(() => 'config_enchant_definitions') });
+      vi.mocked(store.saveRecord).mockResolvedValueOnce(false);
+      store.lastSaveError = '附魔条目校验未通过，已拒绝写入：成功率必须是 0~100 的整数';
+
+      await handleFormSubmit({ id: 'ench_x' });
+
+      expect(toast.message.value).toContain('成功率必须是 0~100 的整数');
     });
 
     it('currentDbTable 变化时使用最新值', async () => {

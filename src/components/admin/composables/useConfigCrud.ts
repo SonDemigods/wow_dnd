@@ -126,7 +126,12 @@ export function useConfigCrud(deps: UseConfigCrudDeps): UseConfigCrudReturn {
     try {
       const success = await store.saveRecord(deps.currentDbTable.value, data);
       if (!success) {
-        useToast().show({ message: '保存失败，请检查数据', type: 'danger', duration: 3000 });
+        // N-01：配置类校验会回传可直接展示的中文原因，优先展示它
+        useToast().show({
+          message: store.lastSaveError || '保存失败，请检查数据',
+          type: 'danger',
+          duration: 5000,
+        });
       }
     } catch (e) {
       console.error('[useConfigCrud] 保存记录失败:', e);
