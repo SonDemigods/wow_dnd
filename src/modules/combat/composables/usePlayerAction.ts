@@ -273,11 +273,12 @@ export function usePlayerAction(
     // T1-2：并入天赋 stat_modifier（暴击率/暴击伤害等，与被动同口径）
     // P17-004 修复：并入套装被动修正（crit_chance / bonus_magic_damage_percent），
     // 与 usePlayerSkill 三条技能路径口径一致，普攻不再漏套装暴击/元素加成
+    // C3 / DD §5.3：附魔词条固定在末尾（套装之后），顺序与面板一致
     const statModifiers = [
       ...passive.getStatModifiers(target.id),
       ...(ctx.talent.statModifiers ?? []),
-      ...(ctx.equipment?.enchantModifiers ?? []),
       ...setBonusHooks?.getPassiveStatModifiers() ?? [],
+      ...(ctx.equipment?.enchantModifiers ?? []),
     ];
 
     // P17-025：普攻伤害类型按职业明示（法系 magical / 其余 physical），

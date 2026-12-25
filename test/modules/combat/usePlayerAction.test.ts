@@ -45,6 +45,10 @@ import type { ICombatContext } from '@/modules/combat/combatContext';
 import type { EnemyInstance } from '@/modules/enemy/types';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { DEFEND_DEFENSE_BONUS, DEFEND_DURATION_TURNS } from '@/config/combat';
+import {
+  flattenStatModifierGroups,
+  playerStatModifierGroups,
+} from '@/modules/combat/composables/helpers/playerStatModifiers';
 
 // ==================== Mock 模块 ====================
 
@@ -2566,5 +2570,58 @@ describe('usePlayerAction - 玩家行动 Composable', () => {
       // counterDamage 为 0，不调用 character.takeDamage
       expect(characterMock.takeDamage).not.toHaveBeenCalled();
     });
+  });
+});
+
+// ==================== C3：附魔词条进战斗结算（T-10） ====================
+
+describe('C3 / T-10：附魔词条原样进入结算，且与面板同源', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    characterMock.hp = 100;
+    characterMock.attackType = undefined;
+    pipeResultMock.finalDamage = 20;
+    pipeResultMock.absorbed = 0;
+    rollDodgeMock.mockReturnValue(false);
+    rollPlayerCritMock.mockReturnValue({ isCrit: false, multiplier: 1 });
+    enemyStoreMock.takeDamage.mockReturnValue(false);
+    enemyStoreMock.getEnemyById.mockReturnValue(null);
+  });
+
+  it('面板拼平列表 = 结算词条；crit_chance 保持 0~1 小数（不二次 ×100）', () => {
+    const enemy = makeEnemy({ id: 'e1', name: '史莱姆' });
+    const state = makeStateMock({ target: enemy, alive: [enemy] });
+    enemyStoreMock.getEnemyById.mockReturnValue(enemy);
+    const enchantModifiers = [{ stat: 'crit_chance', value: 0.05 }];
+    const ctx = makeMockCtx({ equipment: { enchantModifiers } } as never);
+
+    const action = usePlayerAction(
+      state,
+      makeLogMock(),
+      ctx,
+      makeInitiativeMock(),
+      vi.fn(),
+      makePassiveMock(),
+      makeBossMock(),
+    );
+    action.playerAttack();
+
+    const passed = rollPlayerCritMock.mock.calls[0][2] as Array<{ stat: string; value: number }>;
+    expect(passed).toContainEqual({ stat: 'crit_chance', value: 0.05 });
+
+    const panel = flattenStatModifierGroups(playerStatModifierGroups({
+      passives: [],
+      talents: [],
+      sets: [],
+      enchants: enchantModifiers,
+      condition: { hpRatio: 1, mpRatio: 1 },
+    }));
+    expect(passed).toEqual(panel);
+
+    // 单点换算：结算侧与面板侧都是 0.05（= 5 个百分点），没有被放大成 5
+    const critPoints = passed
+      .filter(entry => entry.stat === 'crit_chance')
+      .reduce((sum, entry) => sum + entry.value, 0);
+    expect(critPoints * 100).toBe(5);
   });
 });

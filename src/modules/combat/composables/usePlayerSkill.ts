@@ -345,11 +345,12 @@ export function usePlayerSkill(
           // P3-146：读取 stat_modifier 类被动，按目标独立评估含 target_hp 条件的被动（如斩杀本能）
           // P14-307：融合套装 passive 修正（crit_chance / bonus_magic_damage_percent）
           // T1-2：并入天赋 stat_modifier（暴击率/暴击伤害等，与被动同口径）
+          // C3 / DD §5.3：附魔词条固定在末尾（套装之后），顺序与面板一致
           const statModifiers = [
             ...passive.getStatModifiers(e.id),
             ...(ctx.talent.statModifiers ?? []),
-      ...(ctx.equipment?.enchantModifiers ?? []),
             ...setBonusHooks?.getPassiveStatModifiers() ?? [],
+            ...(ctx.equipment?.enchantModifiers ?? []),
           ];
           // AOE 惩罚在管线前应用，与攻防修正独立计算
           const aoeBaseDamage = Math.round(result.damage * PLAYER_AOE_DAMAGE_PENALTY);
@@ -496,11 +497,12 @@ export function usePlayerSkill(
         // P3-146：读取 stat_modifier 类被动（传 target.id 支持 target_hp 条件评估）
         // P14-307：融合套装 passive 修正（crit_chance / bonus_magic_damage_percent）
         // T1-2：并入天赋 stat_modifier（暴击率/暴击伤害等，与被动同口径）
+        // C3 / DD §5.3：附魔词条固定在末尾（套装之后），顺序与面板一致
         const statModifiers = [
           ...passive.getStatModifiers(target.id),
           ...(ctx.talent.statModifiers ?? []),
-      ...(ctx.equipment?.enchantModifiers ?? []),
           ...setBonusHooks?.getPassiveStatModifiers() ?? [],
+          ...(ctx.equipment?.enchantModifiers ?? []),
         ];
 
         const pipeResult = processDamagePipeline(
@@ -782,11 +784,12 @@ export function usePlayerSkill(
       const isManaRestore = result.type === 'mana_restore';
       // P14-307：治疗判定融合套装 passive 修正（crit_chance）
       // T1-2：并入天赋 stat_modifier（暴击率/暴击伤害等，与被动同口径）
+      // C3 / DD §5.3：附魔词条固定在末尾（套装之后），顺序与面板一致
       const statModifiers = [
         ...passive.getStatModifiers(),
         ...(ctx.talent.statModifiers ?? []),
-      ...(ctx.equipment?.enchantModifiers ?? []),
         ...setBonusHooks?.getPassiveStatModifiers() ?? [],
+        ...(ctx.equipment?.enchantModifiers ?? []),
       ];
       // P14-307 / P21-005 / P21-059：治疗乘区三源合计（面板 healBonus + 套装 heal
       // 加性小数 + heal_bonus_multiplier 词条），式子收在 resolvePlayerHealBonusPercent

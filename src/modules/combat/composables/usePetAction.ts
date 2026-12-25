@@ -428,6 +428,8 @@ export function usePetAction(
     // ② 取整口径对齐玩家的「先合区取整 → 乘暴击 → 再取整」，
     // 原单次 floor 使宠物伤害整体略高 0~1 点。
     const isCrit = rollCritical(critChance / 100);
+    // C3 / DD §5.3：主人被动 + 套装（ownerStatModifiers 注入）→ 天赋 → 附魔，
+    // 附魔词条固定在末尾，与面板拼平顺序的末位一致
     const critStatModifiers: ReadonlyArray<StatModifierEntry> = [
       ...(ownerStatModifiers?.(target.id) ?? []),
       ...(ctx.talent.statModifiers ?? []),

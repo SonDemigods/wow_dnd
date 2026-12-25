@@ -142,11 +142,12 @@ export function usePlayerItem(
         // T1-2：并入天赋 stat_modifier（暴击率/暴击伤害等，与被动同口径）
         // P17-004 修复：并入套装被动修正（crit_chance / bonus_magic_damage_percent），
         // 与技能/普攻口径一致，物品伤害不再漏套装暴击/元素加成
+        // C3 / DD §5.3：附魔词条固定在末尾（套装之后），顺序与面板一致
         const statModifiers = [
           ...passive.getStatModifiers(target.id),
           ...(ctx.talent.statModifiers ?? []),
-      ...(ctx.equipment?.enchantModifiers ?? []),
           ...setBonusHooks?.getPassiveStatModifiers() ?? [],
+          ...(ctx.equipment?.enchantModifiers ?? []),
         ];
 
         const pipeResult = processDamagePipeline(
