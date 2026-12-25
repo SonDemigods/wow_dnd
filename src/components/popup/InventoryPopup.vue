@@ -89,6 +89,19 @@
                 <span class="bonus-value">{{ item.value > 0 ? '+' : '' }}{{ item.value }}</span>
               </div>
             </div>
+            <div v-if="selectedEnchantRows.length" class="enchant-info">
+              <div class="enchant-title">
+                附魔：{{ selectedEntry.item.enchant?.name }}
+              </div>
+              <div
+                v-for="(row, idx) in selectedEnchantRows"
+                :key="`ench-${idx}`"
+                class="enchant-item"
+              >
+                <span class="enchant-name">{{ row.label }}</span>
+                <span class="enchant-value">{{ row.valueText }}</span>
+              </div>
+            </div>
             <div v-if="selectedEffects.length" class="effect-list">
               <div v-for="(eff, i) in selectedEffects" :key="i" class="effect-info">
                 <EffectTag :type="eff.type" />
@@ -109,6 +122,13 @@
                 @click="equipItem(selectedEntry.item.itemId)"
               >
                 {{ isEquipped(selectedEntry.item.itemId) ? '卸下' : '装备' }}
+              </button>
+              <button
+                v-if="canDeconstructSelected"
+                class="action-btn deconstruct"
+                @click="openDeconstruct"
+              >
+                分解
               </button>
               <!-- P15-301 修复：任务物品不提供丢弃入口，仅提示不可丢弃 -->
               <button
@@ -168,6 +188,36 @@
       </div>
     </div>
   </BasePopup>
+
+  <!-- C3 分解二次确认：必须先展示产物清单，玩家确认后才创建快照并移除装备 -->
+  <BasePopup
+    :visible="showDeconstruct"
+    title="分解装备"
+    max-width="380px"
+    @close="cancelDeconstruct"
+  >
+    <div class="deconstruct-content">
+      <p class="deconstruct-hint">
+        分解「{{ selectedEntry?.info?.name }}」后装备将消失，获得：
+      </p>
+      <ul class="deconstruct-yields">
+        <li v-for="entry in deconstructPreview" :key="entry.itemId">
+          {{ entry.name }} ×{{ entry.count }}
+        </li>
+      </ul>
+      <p v-if="selectedEntry?.item.enchant" class="deconstruct-warning">
+        该装备上的附魔「{{ selectedEntry.item.enchant.name }}」会一并消失。
+      </p>
+      <div class="deconstruct-actions">
+        <button class="action-btn cancel" :disabled="deconstructBusy" @click="cancelDeconstruct">
+          取消
+        </button>
+        <button class="action-btn confirm" :disabled="deconstructBusy" @click="confirmDeconstruct">
+          {{ deconstructBusy ? '分解中…' : '确认分解' }}
+        </button>
+      </div>
+    </div>
+  </BasePopup>
 </template>
 
 <script setup lang="ts">
@@ -188,8 +238,11 @@ import { COMMON_ICONS } from '@/config/icons';
 import { useInventoryStore } from '@/modules/inventory';
 // P7-032 修复：缓存 store 引用，避免 computed 内重复 useInventoryStore() 调用
 const inventoryStore = useInventoryStore();
+const enchantStore = useEnchantStore();
 import { useCharacterStore } from '@/modules/character';
 import { useEquipmentStore } from '@/modules/equipment';
+// C3：分解入口 + 附魔展示（三处共用 descriptors 单一出口）
+import { useEnchantStore, describeEnchantRows, generateInstanceId } from '@/modules/enchant';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { useToast } from '@/composables/useToast';
 import { errorHandler } from '@/services/ErrorHandler';
@@ -357,6 +410,71 @@ const selectedEffects = computed<ItemEffect[]>(() => {
   if (info.kind === 'equipment') return info.effects ?? [];
   return [];
 });
+
+/** 选中条目在背包中的槽位（C3：附魔/分解都按槽位，itemId 不唯一） */
+const selectedIndex = computed(() => {
+  const entry = selectedEntry.value?.item;
+  if (!entry) return -1;
+  return inventoryStore.inventory.indexOf(entry);
+});
+
+/** 选中装备的附魔词条行（REQ-018-3：与其它两处共用 describeEnchantRows） */
+const selectedEnchantRows = computed(() => describeEnchantRows(selectedEntry.value?.item.enchant));
+
+/** 是否显示分解入口：装备声明 deconstructable 且未被穿戴 */
+const canDeconstructSelected = computed(() => {
+  const info = selectedEntry.value?.info;
+  if (!info || info.kind !== 'equipment') return false;
+  if (!info.capabilities.includes('deconstructable')) return false;
+  if (selectedIndex.value < 0) return false;
+  return !enchantStore.isEquipped(selectedEntry.value!.item);
+});
+
+/** 分解确认弹窗状态 */
+const showDeconstruct = ref(false);
+const deconstructPreview = ref<Array<{ itemId: string; count: number; name: string }>>([]);
+const deconstructBusy = ref(false);
+
+function openDeconstruct(): void {
+  if (selectedIndex.value < 0) return;
+  const preview = enchantStore.previewDeconstructAt(selectedIndex.value);
+  deconstructPreview.value = (preview?.yields ?? []).map(entry => ({
+    ...entry,
+    name: inventoryStore.getItemInfo(entry.itemId)?.name ?? entry.itemId,
+  }));
+  showDeconstruct.value = true;
+}
+
+function cancelDeconstruct(): void {
+  if (deconstructBusy.value) return;
+  showDeconstruct.value = false;
+  deconstructPreview.value = [];
+}
+
+async function confirmDeconstruct(): Promise<void> {
+  if (deconstructBusy.value || selectedIndex.value < 0) return;
+  deconstructBusy.value = true;
+  try {
+    const result = await enchantStore.deconstructByIndex(selectedIndex.value);
+    if (result.ok) {
+      toast.show({
+        message: `分解成功，获得 ${result.yields.length} 种材料`,
+        type: 'success',
+      });
+      await loadInventory();
+      selectedEntry.value = null;
+      showDeconstruct.value = false;
+    } else {
+      toast.show({ message: result.message, type: 'warning' });
+    }
+  } catch (e) {
+    errorHandler.report(e);
+    toast.show({ message: '分解失败，请重试', type: 'danger' });
+  } finally {
+    deconstructBusy.value = false;
+    deconstructPreview.value = [];
+  }
+}
 
 const emptySlots = computed(() => {
   return Math.max(0, maxSlots - filteredItems.value.length);
@@ -552,7 +670,18 @@ async function doEquip(item: EquipmentItem, slot: EquipmentSlot) {
   equipInFlight = true;
   // P11-602 修复：用 try/finally 确保弹窗状态始终被清理
   try {
-    const result = await equipmentStore.equipItem(slot, item);
+    // C3：按背包槽位取件，并把实例 + 附魔快照一起带进装备槽
+    const entry = selectedEntry.value?.item.itemId === item.id
+      ? selectedEntry.value.item
+      : inventoryStore.inventory.find(e => e.itemId === item.id);
+    const index = entry ? inventoryStore.inventory.indexOf(entry) : -1;
+    const instance = entry
+      ? { instanceId: entry.instanceId ?? generateInstanceId(), enchant: entry.enchant ?? null }
+      : undefined;
+    const result = await equipmentStore.equipItem(slot, item, {
+      index: index >= 0 ? index : undefined,
+      instance,
+    });
     if (result.success) {
       // 装备槽填充动画（如果角色面板打开）
       // P3 TS-13 修复：使用 instanceof 守卫收窄 HTMLElement 类型，替代 as 断言
@@ -959,6 +1088,76 @@ onUnmounted(() => {
 .action-btn.drop {
   background: linear-gradient(135deg, #ff4444, #cc0000);
   color: @popup-text-color;
+}
+
+/* C3：分解入口与二次确认 */
+.action-btn.deconstruct {
+  background: linear-gradient(135deg, #b07d3a, #7a4f1d);
+  color: @popup-text-color;
+}
+
+.enchant-info {
+  margin-top: @spacing-lg;
+  padding: @spacing-md;
+  border: @border-sm;
+  border-radius: @radius-sm;
+  background: rgba(155, 89, 182, 0.12);
+}
+
+.enchant-title {
+  color: #d7a6e8;
+  font-weight: @font-weight-bold;
+  margin-bottom: @spacing-xs;
+}
+
+.enchant-item {
+  display: flex;
+  justify-content: space-between;
+  color: #cbb3d6;
+  font-size: @font-sm;
+}
+
+.deconstruct-content {
+  .flex-col();
+  gap: @spacing-md;
+}
+
+.deconstruct-hint,
+.deconstruct-warning {
+  margin: 0;
+  color: #ccc;
+  font-size: @font-base;
+}
+
+.deconstruct-warning {
+  color: #e0a35c;
+}
+
+.deconstruct-yields {
+  margin: 0;
+  padding-left: @spacing-xl;
+  color: @popup-text-color;
+}
+
+.deconstruct-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: @spacing-md;
+}
+
+.action-btn.cancel {
+  background: @white-10;
+  color: #ccc;
+}
+
+.action-btn.confirm {
+  background: linear-gradient(135deg, #b07d3a, #7a4f1d);
+  color: @popup-text-color;
+}
+
+.action-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 /* P15-301：任务物品无丢弃入口，改为文字提示 */

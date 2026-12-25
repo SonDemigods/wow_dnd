@@ -84,11 +84,18 @@ const mocks = vi.hoisted(() => ({
     level: 1,
   },
   inventoryStore: {
+    inventory: [] as Array<{ itemId: string; count: number; instanceId?: string; enchant?: unknown }>,
     addItem: vi.fn(() => 1),
     removeItem: vi.fn(() => 1),
     flushPersist: vi.fn().mockResolvedValue(undefined),
     getItemInfo: vi.fn(() => null as Item | null),
     getAllItems: vi.fn(() => [] as Item[]),
+    // C3：按槽位出售 / 整表提交
+    getEntryAt: vi.fn((index: number) => mocks.inventoryStore.inventory[index] ?? null),
+    commitItems: vi.fn(async (next: Array<{ itemId: string; count: number }>) => {
+      mocks.inventoryStore.inventory = [...next];
+      return true;
+    }),
   },
   logStore: {
     addLogEntry: vi.fn(),
@@ -215,6 +222,8 @@ describe('useShopStore - 商店 Store', () => {
     mocks.inventoryStore.removeItem.mockReturnValue(1);
     mocks.inventoryStore.getItemInfo.mockReturnValue(null);
     mocks.inventoryStore.getAllItems.mockReturnValue([]);
+    mocks.inventoryStore.inventory = [];
+    mocks.inventoryStore.commitItems.mockClear();
     // 重置 db service 默认返回值（确保 once-mock 不受前次测试残留影响）
     vi.mocked(shopDbService.getAllShopConfigs).mockResolvedValue([]);
     vi.mocked(shopDbService.getCurrentShopId).mockResolvedValue(null);
@@ -1566,6 +1575,95 @@ describe('useShopStore - 商店 Store', () => {
       expect(result).toBe(true);
       // 防御守卫触发后 innerMap 仍存在（但为空），saveSoldItems 以空数组持久化
       expect(shopDbService.saveSoldItems).toHaveBeenCalledWith('general_goods', [], 'char_1');
+    });
+  });
+
+  // -------------------- C3：按槽位出售（附魔溢价 / 回购分行） --------------------
+  describe('sellItemByIndex（C3 / REQ-011）', () => {
+    function makeEnchant(defId: string, costPaid = 100) {
+      return {
+        defId,
+        name: `附魔-${defId}`,
+        icon: 'game-icons:test',
+        stats: { str: 2 },
+        modifiers: [],
+        defFingerprint: `${defId}@1`,
+        appliedAt: 1,
+        costPaid,
+      };
+    }
+
+    beforeEach(() => {
+      mocks.inventoryStore.getItemInfo.mockReturnValue(makeItem({
+        id: 'sword_1',
+        name: '铁剑',
+        kind: 'equipment',
+        type: 'weapon',
+        capabilities: ['describable', 'equippable', 'sellable', 'enchantable', 'deconstructable'],
+      } as Partial<Item>));
+      vi.mocked(computeSellPrice).mockReturnValue(25);
+    });
+
+    it('出售价 = 基础售价 + round(实付成本 × 30%)，并按实例写入回购行', async () => {
+      const store = useShopStore();
+      vi.mocked(shopDbService.getShopConfig).mockResolvedValue(makeShopConfig());
+      vi.mocked(shopDbService.getShopItems).mockResolvedValue([]);
+      await store.openShop('general_goods');
+      mocks.inventoryStore.inventory = [
+        { itemId: 'sword_1', count: 1, instanceId: 'i-1', enchant: makeEnchant('ench_sharp_1') },
+      ];
+
+      const result = await store.sellItemByIndex(0);
+
+      expect(result).toBe(true);
+      expect(mocks.characterStore.gainGold).toHaveBeenCalledWith(55);
+      expect(mocks.inventoryStore.commitItems).toHaveBeenCalledTimes(1);
+      const soldMap = store.soldItems.get('general_goods')!;
+      expect(soldMap.size).toBe(1);
+      const soldEntry = Array.from(soldMap.values())[0] as SoldItemEntry;
+      expect(soldEntry).toMatchObject({ itemId: 'sword_1', price: 55, instanceId: 'i-1' });
+      expect(soldEntry.enchant?.defId).toBe('ench_sharp_1');
+    });
+
+    it('同 itemId 不同附魔 → 回购分行，不静默合并（REQ-011-4）', async () => {
+      const store = useShopStore();
+      vi.mocked(shopDbService.getShopConfig).mockResolvedValue(makeShopConfig());
+      vi.mocked(shopDbService.getShopItems).mockResolvedValue([]);
+      await store.openShop('general_goods');
+      mocks.inventoryStore.inventory = [
+        { itemId: 'sword_1', count: 1, instanceId: 'i-1', enchant: makeEnchant('ench_sharp_1') },
+        { itemId: 'sword_1', count: 1, instanceId: 'i-2', enchant: makeEnchant('ench_guard_1') },
+      ];
+
+      await store.sellItemByIndex(0);
+      await store.sellItemByIndex(0);
+
+      expect(store.soldItems.get('general_goods')!.size).toBe(2);
+    });
+
+    it('回购按行键还原同一实例与附魔，一次只买 1 件', async () => {
+      const store = useShopStore();
+      vi.mocked(shopDbService.getShopConfig).mockResolvedValue(makeShopConfig());
+      vi.mocked(shopDbService.getShopItems).mockResolvedValue([]);
+      await store.openShop('general_goods');
+      mocks.inventoryStore.inventory = [
+        { itemId: 'sword_1', count: 1, instanceId: 'i-1', enchant: makeEnchant('ench_sharp_1') },
+      ];
+      await store.sellItemByIndex(0);
+      const soldKey = Array.from(store.soldItems.get('general_goods')!.keys())[0];
+      store.$patch({
+        currentItems: [{ itemId: 'sword_1', price: 55, quantity: 1, soldKey }],
+      });
+
+      const result = await store.buyItem('sword_1', 5, soldKey);
+
+      expect(result).toBe(true);
+      expect(mocks.inventoryStore.addItem).toHaveBeenCalledWith(
+        'sword_1',
+        1,
+        { instance: expect.objectContaining({ instanceId: 'i-1' }) },
+      );
+      expect(store.soldItems.get('general_goods')).toBeUndefined();
     });
   });
 });

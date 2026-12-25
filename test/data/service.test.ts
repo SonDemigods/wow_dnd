@@ -150,6 +150,9 @@ const { mockSeedData } = vi.hoisted(() => {
       CLASS_EQUIPMENT: classSpecificItems,
       CLASS_TALENT_TREES: classTalentTrees,
       SET_DEFINITIONS: itemSets,
+      // C3：附魔 / 分解配置表（DES-003 / DES-004）
+      ENCHANT_DEFINITIONS: [{ id: 'ench_test_1', name: '测试附魔' }],
+      DECONSTRUCT_RULES: [{ id: 'common', returnRatio: 30, materials: [], enabled: true }],
       SET_PARTS: [], // P9-017：initializer 合并 SET_PARTS 到装备表，mock 需提供空数组
       MAX_LEVEL: 60,
     },

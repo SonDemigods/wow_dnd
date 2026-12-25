@@ -183,11 +183,13 @@ const showManaBar = computed(() => !ResourceSystemFactory.replacesMana(character
  */
 const passives = ref<PassiveSkill[]>([]);
 
-/** 词条分组（被动 / 天赋 / 套装）：与战斗结算共用 playerStatModifiers 的构造函数 */
+/** 词条分组（被动 / 天赋 / 套装 / 附魔）：与战斗结算共用 playerStatModifiers 的构造函数 */
 const statModifierGroups = computed(() => playerStatModifierGroups({
   passives: passives.value,
   talents: talentStore.effectSummary.statModifiers,
   sets: equipmentStore.activeSetBonuses,
+  // C3：附魔词条第四来源，面板与战斗结算同源
+  enchants: equipmentStore.equippedEnchantModifiers,
   condition: {
     hpRatio: characterStore.maxHp > 0 ? characterStore.hp / characterStore.maxHp : 0,
     mpRatio: characterStore.maxMana > 0 ? characterStore.mana / characterStore.maxMana : 0,
@@ -244,6 +246,7 @@ const critTooltip = computed(() => {
     ['被动', extractCritChancePoints(g.passive)],
     ['天赋', extractCritChancePoints(g.talent)],
     ['套装', extractCritChancePoints(g.set)],
+    ['附魔', extractCritChancePoints(g.enchant)],
   ]);
 });
 
@@ -253,6 +256,7 @@ const dodgeTooltip = computed(() => {
     ['被动', extractDodgeChancePoints(g.passive)],
     ['天赋', extractDodgeChancePoints(g.talent)],
     ['套装', extractDodgeChancePoints(g.set)],
+    ['附魔', extractDodgeChancePoints(g.enchant)],
   ]);
 });
 
@@ -263,6 +267,7 @@ const healTooltip = computed(() => {
     ['被动', extractHealBonusPoints(g.passive)],
     ['天赋', extractHealBonusPoints(g.talent)],
     ['套装', setAggregates.value.healBonus * 100],
+    ['附魔', extractHealBonusPoints(g.enchant)],
   ]);
 });
 

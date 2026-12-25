@@ -265,19 +265,19 @@ describe('getCapability 能力处理器查询', () => {
     expect(getCapability(item, 'tradable')).toBeUndefined();
   });
 
-  it('enchantable 声明了但未注册处理器 → 返回 undefined', () => {
+  it('enchantable 已接线 → 返回处理器', () => {
     const item = makeEquipment();
     expect(hasCapability(item, 'enchantable')).toBe(true);
-    // C1 阶段 enchantable 处理器未注册（plan.md §3.3：未来按需注册）
-    expect(getCapability(item, 'enchantable')).toBeUndefined();
+    // C3：附魔处理器已注册（DES-008）
+    expect(getCapability(item, 'enchantable')).toBeDefined();
   });
 
-  it('deconstructable 声明了但未注册处理器 → 返回 undefined', () => {
+  it('deconstructable 已接线 → 返回处理器', () => {
     const item = makeEquipment({
       capabilities: ['describable', 'equippable', 'deconstructable', 'sellable'],
     });
     expect(hasCapability(item, 'deconstructable')).toBe(true);
-    expect(getCapability(item, 'deconstructable')).toBeUndefined();
+    expect(getCapability(item, 'deconstructable')).toBeDefined();
   });
 });
 
@@ -313,12 +313,15 @@ describe('CAPABILITY_REGISTRY 注册表完整性', () => {
     expect(typeof CAPABILITY_REGISTRY.setMember?.getSetId).toBe('function');
   });
 
-  it('deconstructable 处理器未注册（C1 占位，未来按需注册）', () => {
-    expect(CAPABILITY_REGISTRY.deconstructable).toBeUndefined();
+  it('deconstructable 处理器已注册（C3 / DES-008）', () => {
+    expect(CAPABILITY_REGISTRY.deconstructable).toBeDefined();
+    expect(typeof CAPABILITY_REGISTRY.deconstructable?.canDeconstruct).toBe('function');
+    expect(typeof CAPABILITY_REGISTRY.deconstructable?.deconstruct).toBe('function');
   });
 
-  it('enchantable 处理器未注册（C1 占位，C3 实现附魔时注册）', () => {
-    expect(CAPABILITY_REGISTRY.enchantable).toBeUndefined();
+  it('enchantable 处理器已注册（C3 / DES-008）', () => {
+    expect(CAPABILITY_REGISTRY.enchantable).toBeDefined();
+    expect(typeof CAPABILITY_REGISTRY.enchantable?.canEnchant).toBe('function');
   });
 });
 
@@ -494,12 +497,12 @@ describe('CapabilityHandler 类型映射（编译期类型安全）', () => {
     expect(_typeCheck).toBeUndefined();
   });
 
-  it('enchantable → undefined（C1 未注册处理器）', () => {
+  it('enchantable → EnchantableHandler（C3 已注册）', () => {
     const item = makeEquipment();
     const h = getCapability(item, 'enchantable');
-    // CapabilityHandler<'enchantable'> 类型存在，但 C1 未注册实例 → 运行期为 undefined
     const _typeCheck: CapabilityHandler<'enchantable'> | undefined = h;
-    expect(_typeCheck).toBeUndefined();
+    expect(_typeCheck).toBeDefined();
+    expect(typeof _typeCheck?.canEnchant).toBe('function');
   });
 });
 

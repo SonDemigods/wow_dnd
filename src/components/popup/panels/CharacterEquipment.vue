@@ -68,6 +68,8 @@
           <div class="detail-info">
             <h4 :class="selectedSlot.equipment.rarity">{{ selectedSlot.equipment.name }}</h4>
             <span :class="['detail-rarity', selectedSlot.equipment.rarity]">{{ getRarityName(selectedSlot.equipment.rarity) }}</span>
+            <!-- C3：装备槽详情必须展示附魔（REQ-018-2） -->
+            <span v-if="selectedEnchant" class="detail-enchant">附魔：{{ selectedEnchant.name }}</span>
           </div>
         </div>
         <p class="detail-desc">{{ selectedSlot.equipment.description }}</p>
@@ -75,6 +77,12 @@
           <div v-for="(value, stat) in selectedSlot.equipment.bonus" :key="stat" class="stat-item">
             <span class="stat-name">{{ getStatName(stat as keyof Stats) }}</span>
             <span class="stat-value">+{{ value }}</span>
+          </div>
+        </div>
+        <div v-if="selectedEnchantRows.length" class="detail-stats enchant-stats">
+          <div v-for="(row, idx) in selectedEnchantRows" :key="`ench-${idx}`" class="stat-item">
+            <span class="stat-name">{{ row.label }}</span>
+            <span class="stat-value">{{ row.valueText }}</span>
           </div>
         </div>
         <div v-if="selectedSlot.equipment.levelRequirement" class="detail-requirement">
@@ -100,6 +108,8 @@
  */
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useEquipmentStore } from '@/modules/equipment';
+// C3：装备槽详情展示附魔（与背包/商店共用同一文案出口）
+import { describeEnchantRows } from '@/modules/enchant';
 import { useCharacterStore } from '@/modules/character';
 import { eventBus, GameEvents } from '@/modules/bus';
 import { useToast } from '@/composables/useToast';
@@ -148,6 +158,13 @@ const selectedSlot = computed<SlotInfo | null>(() => {
   if (!key) return null;
   return [...weaponSlots.value, ...armorSlots.value].find(s => s.key === key) ?? null;
 });
+
+/** C3：选中槽位的附魔快照与展示行 */
+const selectedEnchant = computed(() => {
+  const key = selectedSlotKey.value;
+  return key ? equipmentStore.equipment[key]?.instance?.enchant ?? null : null;
+});
+const selectedEnchantRows = computed(() => describeEnchantRows(selectedEnchant.value));
 
 /**
  * P21-037：套装进度展示行（`item/descriptors.describeSetProgress` 是本面板的唯一文本出口）
@@ -376,6 +393,10 @@ onUnmounted(() => {
 .detail-rarity.rare { color: #0070dd; }
 .detail-rarity.epic { color: #a335ee; }
 .detail-rarity.legendary { color: #ff8000; }
+/* C3：附魔展示（槽位详情） */
+.detail-enchant { font-size: @font-sm; color: #d7a6e8; }
+.enchant-stats { margin-top: @spacing-xs; }
+.enchant-stats .stat-value { color: #d7a6e8; }
 
 .detail-desc { color: #aaa; font-size: @font-base; margin: @spacing-md 0; }
 

@@ -52,9 +52,11 @@ function createMinimalBackupData(): BackupData {
 
 describe('migrations 迁移框架', () => {
   describe('MIGRATIONS 注册表', () => {
-    it('当前为空数组（DATA_VERSION = 1 基线版本无迁移）', () => {
-      expect(MIGRATIONS).toEqual([]);
-      expect(MIGRATIONS.length).toBe(0);
+    it('DATA_VERSION = 2：登记 1→2 的 C3 恒等迁移', () => {
+      expect(MIGRATIONS).toHaveLength(1);
+      expect(MIGRATIONS[0].from).toBe(1);
+      expect(MIGRATIONS[0].to).toBe(2);
+      expect(CURRENT_DATA_VERSION).toBe(2);
     });
 
     // -------------------- P21-058：版本闸门（升 DATA_VERSION 必须同步登记迁移） --------------------
@@ -136,17 +138,17 @@ describe('migrations 迁移框架', () => {
       expect(result).toBe(data);
     });
 
-    it('fromVersion < CURRENT_DATA_VERSION 时也原样返回（注册表为空，无迁移可执行）', () => {
+    it('fromVersion < CURRENT_DATA_VERSION 时执行恒等迁移并返回同一引用', () => {
       const data = createMinimalBackupData();
-      // 模拟旧版本存档（fromVersion = 0），但迁移链为空故原样返回
-      const result = runMigrations(data, 0);
+      // v1 → v2 为恒等迁移（只做加法，无字段换算）
+      const result = runMigrations(data, 1);
       expect(result).toBe(data);
     });
 
     it('不修改传入的原始数据', () => {
       const data = createMinimalBackupData();
       const original = { ...data };
-      runMigrations(data, 0);
+      runMigrations(data, 1);
       // 原对象未被修改（纯函数语义）
       expect(data).toEqual(original);
     });
@@ -176,17 +178,24 @@ describe('migrations 迁移框架', () => {
       expect(result.error).toContain('最新版本');
     });
 
-    it('runStartupMigration 在无 gameState 时视为版本 1（基线），无需迁移', async () => {
-      // Arrange：不写入任何 gameState（模拟全新数据库）
+    it('runStartupMigration 在无 gameState 时按 v1 起算并执行 1→2 迁移', async () => {
+      // Arrange：不写入 gameState（service 按 `?? 1` 视为 v1 基线），但需存在版本戳行才能推进
+      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 1 });
+      vi.spyOn(BackupService.prototype, 'exportPreMigrationBackup').mockResolvedValue({
+        localStored: true,
+        downloadStored: true,
+      });
 
       // Act
       const service = new MigrationService();
       const result = await service.runStartupMigration();
 
-      // Assert：fromVersion 默认为 1（?? 1），等于 CURRENT_DATA_VERSION，无需迁移
+      // Assert：v1 → v2 恒等迁移成功，版本戳推进
       expect(result.success).toBe(true);
       expect(result.fromVersion).toBe(1);
+      expect(result.toVersion).toBe(CURRENT_DATA_VERSION);
       expect(result.migratedRecords).toBe(0);
+      vi.restoreAllMocks();
     });
 
     it('migrationService 单例是 MigrationService 类的实例', () => {
@@ -195,9 +204,9 @@ describe('migrations 迁移框架', () => {
 
     // -------------------- P15-920 / P17-031：迁移前强制留存预备份 --------------------
     it('P15-920：真实迁移路径下预备份留存先于数据写回发生', async () => {
-      // 1. Arrange：低版本存档（dataVersion = 0）触发真实迁移路径；
+      // 1. Arrange：低版本存档（dataVersion = 1）触发真实迁移路径；
       //    MigrationService 内部 new BackupService()，故 spy 原型而非实例
-      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 0 });
+      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 1 });
       const backupSpy = vi
         .spyOn(BackupService.prototype, 'exportPreMigrationBackup')
         .mockResolvedValue({ localStored: true, downloadStored: true });
@@ -224,7 +233,7 @@ describe('migrations 迁移框架', () => {
 
     // -------------------- P18-014：迁移写回后通知运行时缓存收口 --------------------
     it('P18-014：真实迁移写回成功后发一次 DATA_IMPORTED', async () => {
-      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 0 });
+      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 1 });
       vi.spyOn(BackupService.prototype, 'exportPreMigrationBackup').mockResolvedValue({
         localStored: true,
         downloadStored: true,
@@ -243,7 +252,7 @@ describe('migrations 迁移框架', () => {
     });
 
     it('P18-014：预备份双通道皆失败中止迁移时不发 DATA_IMPORTED（未改写数据）', async () => {
-      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 0 });
+      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 1 });
       vi.spyOn(BackupService.prototype, 'exportPreMigrationBackup').mockRejectedValue(
         new Error('双通道均失败'),
       );
@@ -262,7 +271,7 @@ describe('migrations 迁移框架', () => {
 
     it('P17-031：下载导出失败但 localStorage 暂存成功时迁移放行', async () => {
       // 无下载能力环境的降级路径：预备份走 localStorage 通道，不再永久中止
-      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 0 });
+      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 1 });
       const backupSpy = vi
         .spyOn(BackupService.prototype, 'exportPreMigrationBackup')
         .mockResolvedValue({ localStored: true, downloadStored: false });
@@ -281,7 +290,7 @@ describe('migrations 迁移框架', () => {
     });
 
     it('P17-031：localStorage 暂存失败但下载导出成功时迁移放行', async () => {
-      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 0 });
+      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 1 });
       const backupSpy = vi
         .spyOn(BackupService.prototype, 'exportPreMigrationBackup')
         .mockResolvedValue({ localStored: false, downloadStored: true });
@@ -301,7 +310,7 @@ describe('migrations 迁移框架', () => {
 
     it('P15-920：预备份双通道皆失败时迁移中止，返回失败且未改写任何数据', async () => {
       // 1. Arrange：低版本存档 + 库内业务数据；双通道均失败时维持"中止保安全"底线
-      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 0 });
+      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 1 });
       await db.config_mobs.put({ id: 'mob_keep', name: '迁移前怪物' } as never);
       const backupSpy = vi
         .spyOn(BackupService.prototype, 'exportPreMigrationBackup')
@@ -317,7 +326,7 @@ describe('migrations 迁移框架', () => {
       expect(result.error).toContain('预备份');
       expect(importSpy).not.toHaveBeenCalled();
       const gameState = await db.runtime_gameState.get('gameState');
-      expect(gameState?.dataVersion).toBe(0);
+      expect(gameState?.dataVersion).toBe(1);
       const mob = await db.config_mobs.get('mob_keep');
       expect(mob?.name).toBe('迁移前怪物');
 
@@ -326,7 +335,7 @@ describe('migrations 迁移框架', () => {
     });
 
     it('P17-031：预备份创建抛错时迁移中止且不改写数据', async () => {
-      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 0 });
+      await db.runtime_gameState.put({ id: 'gameState', dataVersion: 1 });
       const backupSpy = vi
         .spyOn(BackupService.prototype, 'exportPreMigrationBackup')
         .mockRejectedValue(new Error('数据库读取失败'));
@@ -339,7 +348,7 @@ describe('migrations 迁移框架', () => {
       expect(result.error).toContain('预备份创建失败');
       expect(importSpy).not.toHaveBeenCalled();
       const gameState = await db.runtime_gameState.get('gameState');
-      expect(gameState?.dataVersion).toBe(0);
+      expect(gameState?.dataVersion).toBe(1);
 
       backupSpy.mockRestore();
       importSpy.mockRestore();

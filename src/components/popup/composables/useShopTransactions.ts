@@ -180,13 +180,14 @@ export function useShopTransactions(options: UseShopTransactionsOptions) {
   // ==================== 买卖操作 ====================
 
   /** 购买当前选中商品，成功后重置选中并触发金币闪烁 */
-  async function handleBuy(itemId: string): Promise<void> {
+  async function handleBuy(itemId: string, soldKey?: string): Promise<void> {
     if (isBusy.value) return;
     isBusy.value = true;
     eventBus.emit(GameEvents.UI_CLICK, { source: 'shop_buy' });
     // P7-005 修复：try/catch 防止 Dexie 操作异常导致 unhandled rejection
     try {
-      const result = await shopStore.buyItem(itemId, buyQuantity.value);
+      // C3：回购行按行键定位，避免同 itemId 不同附魔买错行
+      const result = await shopStore.buyItem(itemId, buyQuantity.value, soldKey);
       if (result) {
         onTransactionSuccess?.();
         selectedBuyEntry.value = null;
@@ -212,7 +213,14 @@ export function useShopTransactions(options: UseShopTransactionsOptions) {
     eventBus.emit(GameEvents.UI_CLICK, { source: 'shop_sell' });
     // P7-005 修复：try/catch 防止 Dexie 操作异常导致 unhandled rejection
     try {
-      const result = await shopStore.sellItem(itemId, sellQuantity.value);
+      // C3：装备按槽位出售（附魔溢价 + 实例化回购）；其余物品沿用 itemId 语义
+      const selected = selectedSellEntry.value;
+      const equipmentIndex = selected?.info?.kind === 'equipment'
+        ? inventoryStore.inventory.indexOf(selected.item)
+        : -1;
+      const result = equipmentIndex >= 0
+        ? await shopStore.sellItemByIndex(equipmentIndex)
+        : await shopStore.sellItem(itemId, sellQuantity.value);
       if (result) {
         onTransactionSuccess?.();
         selectedSellEntry.value = null;

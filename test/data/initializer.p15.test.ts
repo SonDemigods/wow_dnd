@@ -50,6 +50,9 @@ const { mockSeedData } = vi.hoisted(() => ({
     CLASS_PASSIVES: [{ id: 'passive_p15', classId: 'class_p15', trigger: 'on_attack', name: '被动' }],
     CLASS_TALENT_TREES: [{ id: 'talent_p15', classId: 'class_p15', name: '天赋树' }],
     SET_DEFINITIONS: [{ id: 'set_p15', classRestriction: 'class_p15', name: '套装' }],
+    // C3：附魔 / 分解配置表
+    ENCHANT_DEFINITIONS: [{ id: 'ench_p15', name: '测试附魔' }],
+    DECONSTRUCT_RULES: [{ id: 'common', returnRatio: 30, materials: [], enabled: true }],
     MAX_LEVEL: 60,
   },
 }));

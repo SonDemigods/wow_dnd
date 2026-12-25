@@ -92,9 +92,9 @@ describe('data/backup 子模块独立测试', () => {
   });
 
   describe('TABLES_TO_BACKUP 配置完整性', () => {
-    it('包含全部 15 个数组形状配置表', () => {
-      // P6-200 修复：从 10 个表扩展到 15 个（新增 questDefinitions/classEquipment/classPassives/classTalents/setDefinitions）
-      expect(TABLES_TO_BACKUP.length).toBe(15);
+    it('包含全部 17 个数组形状配置表（C3 新增附魔/分解 2 张）', () => {
+      // P6-200：10 → 15；C3 / DES-005：15 → 17（enchantDefinitions / deconstructRules）
+      expect(TABLES_TO_BACKUP.length).toBe(17);
     });
 
     it('每项包含 field / table / storeName 三个字段', () => {

@@ -22,10 +22,18 @@
           >
             出售
           </button>
+          <!-- C3：附魔入口仅铁匠铺出现（REQ-007-1） -->
+          <button
+            v-if="isEnchantTabVisible"
+            :class="['tab-btn', { active: currentTab === 'enchant' }]"
+            @click="switchTab('enchant')"
+          >
+            附魔
+          </button>
         </div>
 
         <!-- 分类筛选 -->
-        <div class="category-tabs">
+        <div v-if="currentTab !== 'enchant'" class="category-tabs">
           <button
             v-for="cat in categories"
             :key="cat.id"
@@ -46,7 +54,9 @@
           >
             <ItemIcon :icon="entry.icon" :rarity="entry.quality" size="md" />
             <div class="card-info">
-              <div class="card-name">{{ entry.name }}</div>
+              <div class="card-name">
+                {{ entry.name }}<span v-if="entry.enchant" class="enchant-tag">·{{ entry.enchant.name }}</span>
+              </div>
               <div class="card-desc">{{ entry.description }}</div>
               <div v-if="entry.quantity > 0" class="card-quantity">库存: {{ entry.quantity }}</div>
             </div>
@@ -55,7 +65,7 @@
         </div>
 
         <!-- 出售标签：背包物品列表 -->
-        <div v-else class="item-list">
+        <div v-else-if="currentTab === 'sell'" class="item-list">
           <div
             v-for="(entry, index) in displaySellItems"
             :key="entry.item.itemId"
@@ -72,12 +82,38 @@
           </div>
         </div>
 
+        <!-- C3 附魔标签：可附魔装备列表 -->
+        <div v-else class="item-list">
+          <div
+            v-for="entry in enchantStore.enchantableEntries"
+            :key="`${entry.index}-${entry.instanceId ?? entry.item.id}`"
+            :class="['item-card', entry.item.rarity, { selected: selectedEnchantIndex === entry.index }]"
+            @click="selectEnchantItem(entry.index)"
+          >
+            <ItemIcon :icon="entry.item.icon" :rarity="entry.item.rarity" size="md" />
+            <div class="card-info">
+              <div class="card-name">
+                {{ entry.item.name }}<span v-if="entry.enchant" class="enchant-tag">·{{ entry.enchant.name }}</span>
+              </div>
+              <div class="card-desc">{{ entry.item.description }}</div>
+            </div>
+            <div class="card-price">{{ entry.enchant ? '已附魔' : '未附魔' }}</div>
+          </div>
+          <EmptyState
+            v-if="enchantStore.enchantableEntries.length === 0"
+            icon="anvil"
+            text="背包中没有可附魔的装备"
+          />
+        </div>
+
         <!-- 物品详情面板 -->
         <div class="item-detail">
           <!-- 购买详情 -->
           <template v-if="currentTab === 'buy' && selectedBuyEntry">
             <div class="detail-header">
-              <h3 :class="selectedBuyEntry.quality">{{ selectedBuyEntry.name }}</h3>
+              <h3 :class="selectedBuyEntry.quality">
+                {{ selectedBuyEntry.name }}<span v-if="selectedBuyEntry.enchant" class="enchant-tag">·{{ selectedBuyEntry.enchant.name }}</span>
+              </h3>
               <span class="quality-badge">{{ getRarityName(selectedBuyEntry.quality) }}</span>
             </div>
             <p class="detail-desc">{{ selectedBuyEntry.description }}</p>
@@ -104,7 +140,7 @@
               <button
                 class="action-btn buy"
                 :disabled="!canAffordBuy()"
-                @click="handleBuy(selectedBuyEntry.itemId)"
+                @click="handleBuy(selectedBuyEntry.itemId, selectedBuyEntry.soldKey)"
               >
                 <BaseIcon :name="COMMON_ICONS.gold" gradient="gold" :size="14" /> 购买 ×{{ buyQuantity }}（{{ totalBuyPrice }}）
               </button>
@@ -149,6 +185,40 @@
             </div>
           </template>
 
+          <!-- C3 附魔详情 -->
+          <template v-else-if="currentTab === 'enchant' && selectedEnchantEntry">
+            <div class="detail-header">
+              <h3 :class="selectedEnchantEntry.item.rarity">{{ selectedEnchantEntry.item.name }}</h3>
+              <span class="quality-badge">{{ getRarityName(selectedEnchantEntry.item.rarity) }}</span>
+            </div>
+            <p class="detail-desc">{{ selectedEnchantEntry.item.description }}</p>
+            <div class="detail-info">
+              <span v-if="selectedEnchantEntry.enchant">当前附魔: {{ selectedEnchantEntry.enchant.name }}</span>
+              <span v-else>当前附魔: 无</span>
+              <span>持有凭据: {{ selectedEnchantCredentialCount }}</span>
+            </div>
+            <div class="enchant-options">
+              <button
+                v-for="def in availableEnchantDefs"
+                :key="def.id"
+                class="enchant-option"
+                :disabled="enchantBusy"
+                @click="doEnchant(def)"
+              >
+                <span class="enchant-option-name">{{ def.name }}</span>
+                <span class="enchant-option-meta">
+                  {{ def.successRate }}% ｜ {{ credentialName(def) }} ×1 ｜ {{ def.goldCost }} 金币
+                </span>
+              </button>
+              <p v-if="availableEnchantDefs.length === 0" class="enchant-empty">
+                该装备没有满足门槛的附魔条目
+              </p>
+            </div>
+            <p v-if="pendingReplaceDefId" class="enchant-warning">
+              该装备已有附魔，继续将覆盖原附魔且不返还材料。再次点击同一附魔以确认替换。
+            </p>
+          </template>
+
           <EmptyState v-else icon="chest" text="点击物品查看详情" />
         </div>
       </div>
@@ -181,6 +251,10 @@ import EmptyState from '@/components/common/EmptyState.vue';
 // P3-163：抽离交易逻辑与金币闪烁动画为独立 Composable
 import { useShopTransactions, type SellItemEntry } from './composables/useShopTransactions';
 import { useGoldFlash } from './composables/useGoldFlash';
+// C3：铁匠铺附魔入口（REQ-007-1：仅 weapon_shop 出现）
+import { useEnchantStore } from '@/modules/enchant';
+import type { EnchantDefinition } from '@/modules/enchant';
+import { useToast } from '@/composables/useToast';
 
 defineProps<{
   visible: boolean;
@@ -210,8 +284,8 @@ const {
 
 // ==================== 标签与分类 ====================
 
-const currentTab = ref<'buy' | 'sell'>('buy');
-function switchTab(tab: 'buy' | 'sell') {
+const currentTab = ref<'buy' | 'sell' | 'enchant'>('buy');
+function switchTab(tab: 'buy' | 'sell' | 'enchant') {
   currentTab.value = tab;
   eventBus.emit(GameEvents.UI_CLICK, { source: 'shop_tab' });
 }
@@ -224,6 +298,59 @@ function selectShopCategory(catId: string) {
 
 const currentShopId = computed(() => shopStore.currentShopId || '');
 const shopName = computed(() => shopStore.getShopConfig(currentShopId.value)?.name || '商店');
+
+// ==================== C3：铁匠铺附魔 ====================
+
+const enchantStore = useEnchantStore();
+const toast = useToast();
+const isEnchantTabVisible = computed(() => currentShopId.value === 'weapon_shop');
+const selectedEnchantIndex = ref<number | null>(null);
+const selectedEnchantEntry = computed(() =>
+  selectedEnchantIndex.value === null ? null : enchantStore.enchantableEntries.find(e => e.index === selectedEnchantIndex.value) ?? null,
+);
+const availableEnchantDefs = computed<EnchantDefinition[]>(() =>
+  selectedEnchantIndex.value === null ? [] : enchantStore.availableDefinitions(selectedEnchantIndex.value),
+);
+/** 二次确认：替换已有附魔必须先确认（REQ-006-4 / REQ-015-3） */
+const pendingReplaceDefId = ref<string | null>(null);
+const enchantBusy = ref(false);
+
+const selectedEnchantCredentialCount = computed(() => {
+  const def = availableEnchantDefs.value[0];
+  return def ? enchantStore.countItem(def.credentialItemId) : 0;
+});
+
+function selectEnchantItem(index: number): void {
+  selectedEnchantIndex.value = index;
+  pendingReplaceDefId.value = null;
+}
+
+function credentialName(def: EnchantDefinition): string {
+  return inventoryStore.getItemInfo(def.credentialItemId)?.name ?? def.credentialItemId;
+}
+
+async function doEnchant(def: EnchantDefinition): Promise<void> {
+  if (selectedEnchantIndex.value === null || enchantBusy.value) return;
+  if (selectedEnchantEntry.value?.enchant && pendingReplaceDefId.value !== def.id) {
+    // 已有附魔：第一次点击只进入确认态，不执行任何写操作
+    pendingReplaceDefId.value = def.id;
+    return;
+  }
+  enchantBusy.value = true;
+  try {
+    const result = await enchantStore.enchantByIndex(selectedEnchantIndex.value, def.id);
+    pendingReplaceDefId.value = null;
+    if (result.ok) {
+      triggerGoldFlash();
+      toast.show({ message: `附魔成功：${def.name}`, type: 'success' });
+      await inventoryStore.loadInventory();
+    } else {
+      toast.show({ message: result.message, type: 'warning' });
+    }
+  } finally {
+    enchantBusy.value = false;
+  }
+}
 
 // ==================== 辅助函数（P3.3：从 Item 判别联合提取展示数据） ====================
 
@@ -270,7 +397,8 @@ const displayShopItems = computed<ShopDisplayItem[]>(() => {
       : itemInfo.kind === 'equipment' ? itemInfo.effects
       : undefined;
     return {
-      id: itemInfo.id,
+      // C3：回购行可能同 itemId 多行，id 必须带行键保证 v-for key 唯一
+      id: `${itemInfo.id}-${shopItem.soldKey ?? ''}`,
       itemId: shopItem.itemId,
       name: itemInfo.name,
       kind: itemInfo.kind,
@@ -281,6 +409,8 @@ const displayShopItems = computed<ShopDisplayItem[]>(() => {
       price: shopItem.price,
       quantity: shopItem.quantity,
       effects,
+      soldKey: shopItem.soldKey,
+      enchant: shopItem.enchant ?? null,
     } as ShopDisplayItem;
   }).filter((item): item is ShopDisplayItem => item !== null);
 
@@ -340,7 +470,13 @@ async function loadShopItems() {
   }
 }
 
-onMounted(loadShopItems);
+onMounted(() => {
+  loadShopItems();
+  // C3：附魔配置按需加载（幂等，失败不阻塞商店主流程）
+  enchantStore.loadConfig().catch(err => {
+    console.warn('[ShopPopup] 附魔配置加载失败:', err);
+  });
+});
 
 // P10-035 修复：组件卸载时设置标记，阻止异步加载继续操作已卸载的组件
 onUnmounted(() => {
@@ -645,5 +781,59 @@ watch(currentTab, resetSelection);
   background: linear-gradient(135deg, #ff9800, #f57c00);
 }
 
+/* C3：附魔面板 */
+.enchant-tag {
+  color: #d7a6e8;
+  font-size: @font-sm;
+}
+
+.enchant-options {
+  display: flex;
+  flex-direction: column;
+  gap: @spacing-sm;
+  margin-top: @spacing-lg;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.enchant-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: @spacing-md;
+  background: rgba(155, 89, 182, 0.12);
+  border: 1px solid rgba(155, 89, 182, 0.35);
+  border-radius: @radius-sm;
+  color: #ddd;
+  cursor: pointer;
+  transition: background @transition-quick;
+}
+
+.enchant-option:hover:not(:disabled) {
+  background: rgba(155, 89, 182, 0.24);
+}
+
+.enchant-option:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.enchant-option-name {
+  color: #e2c2f0;
+  font-weight: @font-weight-bold;
+}
+
+.enchant-option-meta {
+  font-size: @font-sm;
+  color: #aaa;
+}
+
+.enchant-empty,
+.enchant-warning {
+  margin: 0;
+  font-size: @font-sm;
+  color: #e0a35c;
+}
 
 </style>
