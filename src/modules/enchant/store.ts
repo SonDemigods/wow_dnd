@@ -198,7 +198,9 @@ export const useEnchantStore = defineStore('enchant', () => {
       return { ok: false, code: check.code ?? 'E_ENCHANT_NOT_ALLOWED', message: check.message };
     }
 
-    const key = entry.instanceId ?? `idx:${index}`;
+    // 防连点键固定在背包槽位：附魔成功会现场分配 instanceId，
+    // 若用实例 ID 做键，第二笔会因实例已变化而绕过守卫
+    const key = `slot:${index}`;
     if (pendingKeys.value.has(key)) {
       return { ok: false, code: 'E_OPERATION_IN_PROGRESS', message: messageFor('E_OPERATION_IN_PROGRESS') };
     }
@@ -320,7 +322,8 @@ export const useEnchantStore = defineStore('enchant', () => {
       return { ok: false, code: 'E_DECONSTRUCT_NOT_ALLOWED', message: messageFor('E_DECONSTRUCT_NOT_ALLOWED') };
     }
 
-    const key = entry.instanceId ?? `idx:${index}`;
+    // 与附魔同口径：防连点键固定背包槽位
+    const key = `slot:${index}`;
     if (pendingKeys.value.has(key)) {
       return { ok: false, code: 'E_OPERATION_IN_PROGRESS', message: messageFor('E_OPERATION_IN_PROGRESS') };
     }
@@ -435,8 +438,7 @@ export const useEnchantStore = defineStore('enchant', () => {
 
   /** 判断操作键是否进行中（UI 禁用按钮） */
   function isPending(index: number): boolean {
-    const entry = inventoryStore.getEntryAt(index);
-    return pendingKeys.value.has(entry?.instanceId ?? `idx:${index}`);
+    return pendingKeys.value.has(`slot:${index}`);
   }
 
   return {

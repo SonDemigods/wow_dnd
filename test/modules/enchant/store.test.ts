@@ -168,6 +168,37 @@ describe('附魔执行（DES-010）', () => {
     expect(inventoryStoreMock.inventory[1].count).toBe(1);
     expect(inventoryStoreMock.inventory[0].enchant).toBeUndefined();
   });
+
+  it('T-35 防连点：首笔未结算时第二次提交 → E_OPERATION_IN_PROGRESS，只消耗一套资源', async () => {
+    reset([{ itemId: sword.id, count: 1 }, { itemId: scroll.id, count: 2 }]);
+    const store = makeStore();
+    // 两笔在同一同步轮发起，第二笔命中 in-flight 守卫
+    const [first, second] = await Promise.all([
+      store.enchantByIndex(0, defMinor.id),
+      store.enchantByIndex(0, defMinor.id),
+    ]);
+
+    expect(first.ok).toBe(true);
+    expect(second).toMatchObject({ ok: false, code: 'E_OPERATION_IN_PROGRESS' });
+    expect(inventoryStoreMock.commitItems).toHaveBeenCalledTimes(1);
+    expect(inventoryStoreMock.inventory[1].count).toBe(1);
+    expect(characterStoreMock.gold).toBe(10000 - defMinor.goldCost);
+  });
+
+  it('T-06 凭据仅 1 份时连续 3 次提交 → 只有第 1 次成功，凭据 -1、金币 -G', async () => {
+    reset([{ itemId: sword.id, count: 1 }, { itemId: scroll.id, count: 1 }]);
+    const store = makeStore();
+    const results: Awaited<ReturnType<typeof store.enchantByIndex>>[] = [];
+    for (let i = 0; i < 3; i++) {
+      results.push(await store.enchantByIndex(0, defMinor.id));
+    }
+
+    expect(results[0].ok).toBe(true);
+    expect(results[1]).toMatchObject({ ok: false, code: 'E_ENCHANT_MATERIAL_MISSING' });
+    expect(results[2]).toMatchObject({ ok: false, code: 'E_ENCHANT_MATERIAL_MISSING' });
+    expect(inventoryStoreMock.inventory.find(i => i.itemId === scroll.id)).toBeUndefined();
+    expect(characterStoreMock.gold).toBe(10000 - defMinor.goldCost);
+  });
 });
 
 describe('分解执行（DES-011）', () => {

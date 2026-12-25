@@ -59,12 +59,17 @@ const inventoryInitMock = vi.fn().mockResolvedValue(undefined);
 const inventoryAddItemMock = vi.fn();
 const inventoryRemoveItemMock = vi.fn();
 const inventoryFlushPersistMock = vi.fn().mockResolvedValue(undefined);
+// C3：装备按槽位/实例取件的新回调
+const inventoryRemoveItemByIndexMock = vi.fn();
+const inventoryRemoveItemByInstanceMock = vi.fn();
 vi.mock('@/modules/inventory/store', () => ({
   useInventoryStore: () => ({
     initialize: inventoryInitMock,
     addItem: inventoryAddItemMock,
     removeItem: inventoryRemoveItemMock,
     flushPersist: inventoryFlushPersistMock,
+    removeItemByIndex: inventoryRemoveItemByIndexMock,
+    removeItemByInstance: inventoryRemoveItemByInstanceMock,
     inventory: [],
   }),
   setInventoryExternalCallbacks: hoisted.setInventoryExternalCallbacksMock,
@@ -303,7 +308,14 @@ describe('GameBootstrap 游戏初始化编排服务', () => {
       expect(injectIdx).toBeGreaterThan(inventoryIdx);
       expect(injectIdx).toBeLessThan(equipmentIdx);
       // 注入的是 inventory store 的 addItem / removeItem / flushPersist（DB-1/DB-2 修复）
-      expect(hoisted.setInventoryCallbacksMock).toHaveBeenCalledWith(inventoryAddItemMock, inventoryRemoveItemMock, inventoryFlushPersistMock);
+      // C3：追加按槽位/实例取件回调，避免实例化后按 itemId 扣错件
+      expect(hoisted.setInventoryCallbacksMock).toHaveBeenCalledWith(
+        inventoryAddItemMock,
+        inventoryRemoveItemMock,
+        inventoryFlushPersistMock,
+        inventoryRemoveItemByIndexMock,
+        inventoryRemoveItemByInstanceMock,
+      );
     });
 
     it('在 inventory 初始化后、equipment 初始化前注入 Boss 创建回调（阶段四，P3-128 仍保持层间有序）', async () => {

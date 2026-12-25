@@ -525,7 +525,12 @@ describe('InventoryPopup 背包弹窗组件', () => {
 
       // Assert：第二次点击被 in-flight 守卫忽略，equipItem 仅执行一次（只扣一件）
       expect(equipmentStore.equipItem).toHaveBeenCalledTimes(1);
-      expect(equipmentStore.equipItem).toHaveBeenCalledWith('chest', chestItem);
+      // C3：装备按槽位取件，第三个参数带背包下标与实例身份（instanceId 为随机 UUID）
+      const firstCall = vi.mocked(equipmentStore.equipItem).mock.calls[0];
+      expect(firstCall[0]).toBe('chest');
+      expect(firstCall[1]).toBe(chestItem);
+      expect(firstCall[2]).toMatchObject({ index: 0 });
+      expect(firstCall[2]?.instance?.instanceId).toBeTruthy();
 
       // 结算首次装备，复位标志后再次点击应可正常发起（守卫不误伤后续操作）
       resolveEquip?.({ success: true });

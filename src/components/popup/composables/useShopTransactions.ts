@@ -186,8 +186,11 @@ export function useShopTransactions(options: UseShopTransactionsOptions) {
     eventBus.emit(GameEvents.UI_CLICK, { source: 'shop_buy' });
     // P7-005 修复：try/catch 防止 Dexie 操作异常导致 unhandled rejection
     try {
-      // C3：回购行按行键定位，避免同 itemId 不同附魔买错行
-      const result = await shopStore.buyItem(itemId, buyQuantity.value, soldKey);
+      // C3：回购行按行键定位，避免同 itemId 不同附魔买错行；
+      // 生成商品没有行键，保持历史两参调用形状
+      const result = soldKey
+        ? await shopStore.buyItem(itemId, buyQuantity.value, soldKey)
+        : await shopStore.buyItem(itemId, buyQuantity.value);
       if (result) {
         onTransactionSuccess?.();
         selectedBuyEntry.value = null;

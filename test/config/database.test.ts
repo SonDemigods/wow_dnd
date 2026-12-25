@@ -45,13 +45,14 @@ describe('DB_SERVICE_CONFIG 重试配置', () => {
 describe('BACKUP_CONFIG 备份配置', () => {
   // P15-910 契约变更：BackupData 结构历经 P6-200/P7-001/P9-060/P10-002/P14-703 多轮变更后
   // backupVersion 由恒定的 v1.0 升版至 v1.5，代际标识需与实际结构一致
-  it('backupVersion 为 v1.5（BackupData 当前结构代际）', () => {
-    expect(BACKUP_CONFIG.backupVersion).toBe('v1.5');
+  // C3 变更：备份新增附魔定义/分解规则两张配置表，代际升至 v1.6
+  it('backupVersion 为 v1.6（BackupData 当前结构代际）', () => {
+    expect(BACKUP_CONFIG.backupVersion).toBe('v1.6');
   });
 
   // P15-910 契约变更：升版不得误伤存量备份，历史代际 v1.0 / v1.1 保留在白名单内
-  it('supportedVersions 含当前代际与历史代际 v1.0 / v1.1', () => {
-    expect(BACKUP_CONFIG.supportedVersions).toEqual(['v1.0', 'v1.1', 'v1.5']);
+  it('supportedVersions 含当前代际与历史代际 v1.0 / v1.1 / v1.5', () => {
+    expect(BACKUP_CONFIG.supportedVersions).toEqual(['v1.0', 'v1.1', 'v1.5', 'v1.6']);
   });
 
   it('supportedVersions 非空且包含当前 backupVersion', () => {

@@ -55,7 +55,7 @@
             <ItemIcon :icon="entry.icon" :rarity="entry.quality" size="md" />
             <div class="card-info">
               <div class="card-name">
-                {{ entry.name }}<span v-if="entry.enchant" class="enchant-tag">·{{ entry.enchant.name }}</span>
+                <span :class="{ 'enchant-tag': entry.enchant }">{{ formatEnchantedName(entry.name, entry.enchant) }}</span>
               </div>
               <div class="card-desc">{{ entry.description }}</div>
               <div v-if="entry.quantity > 0" class="card-quantity">库存: {{ entry.quantity }}</div>
@@ -93,7 +93,7 @@
             <ItemIcon :icon="entry.item.icon" :rarity="entry.item.rarity" size="md" />
             <div class="card-info">
               <div class="card-name">
-                {{ entry.item.name }}<span v-if="entry.enchant" class="enchant-tag">·{{ entry.enchant.name }}</span>
+                <span :class="{ 'enchant-tag': entry.enchant }">{{ formatEnchantedName(entry.item.name, entry.enchant) }}</span>
               </div>
               <div class="card-desc">{{ entry.item.description }}</div>
             </div>
@@ -112,7 +112,7 @@
           <template v-if="currentTab === 'buy' && selectedBuyEntry">
             <div class="detail-header">
               <h3 :class="selectedBuyEntry.quality">
-                {{ selectedBuyEntry.name }}<span v-if="selectedBuyEntry.enchant" class="enchant-tag">·{{ selectedBuyEntry.enchant.name }}</span>
+                <span :class="{ 'enchant-tag': selectedBuyEntry.enchant }">{{ formatEnchantedName(selectedBuyEntry.name, selectedBuyEntry.enchant) }}</span>
               </h3>
               <span class="quality-badge">{{ getRarityName(selectedBuyEntry.quality) }}</span>
             </div>
@@ -252,7 +252,7 @@ import EmptyState from '@/components/common/EmptyState.vue';
 import { useShopTransactions, type SellItemEntry } from './composables/useShopTransactions';
 import { useGoldFlash } from './composables/useGoldFlash';
 // C3：铁匠铺附魔入口（REQ-007-1：仅 weapon_shop 出现）
-import { useEnchantStore } from '@/modules/enchant';
+import { useEnchantStore, formatEnchantedName } from '@/modules/enchant';
 import type { EnchantDefinition } from '@/modules/enchant';
 import { useToast } from '@/composables/useToast';
 
@@ -473,7 +473,8 @@ async function loadShopItems() {
 onMounted(() => {
   loadShopItems();
   // C3：附魔配置按需加载（幂等，失败不阻塞商店主流程）
-  enchantStore.loadConfig().catch(err => {
+  // 用 Promise.resolve 包裹，保证配置加载异常/未装配时也不会把商店主流程带崩
+  Promise.resolve(enchantStore.loadConfig()).catch(err => {
     console.warn('[ShopPopup] 附魔配置加载失败:', err);
   });
 });

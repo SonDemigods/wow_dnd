@@ -37,8 +37,8 @@ describe('config/version 版本号统一源', () => {
       expect(DATA_VERSION).toBeGreaterThan(0);
     });
 
-    it('当前基线版本为 1', () => {
-      expect(DATA_VERSION).toBe(1);
+    it('当前基线版本为 2（C3 新增附魔凭据与 crystal_shard 模板行）', () => {
+      expect(DATA_VERSION).toBe(2);
     });
   });
 
@@ -54,11 +54,12 @@ describe('config/version 版本号统一源', () => {
       expect(DB_SCHEMA_VERSION).toBeGreaterThan(0);
     });
 
-    it('当前基线版本为 3（GameDatabase 构造函数使用此常量调用 version()）', () => {
+    it('当前基线版本为 4（C3 新增附魔定义/分解规则两张配置表）', () => {
       // P14-703 修复：runtime_combatLogs 主键由 combatId 改为 battleLogId，
       // 索引变更需升 Dexie schema 版本，故基线由 1 升至 2。
       // P16-001 修复：商店运行时表改复合主键需新增表搬迁删除旧表，基线升至 3。
-      expect(DB_SCHEMA_VERSION).toBe(3);
+      // C3 变更：新增 config_enchant_definitions / config_deconstruct_rules，基线升至 4。
+      expect(DB_SCHEMA_VERSION).toBe(4);
     });
   });
 });

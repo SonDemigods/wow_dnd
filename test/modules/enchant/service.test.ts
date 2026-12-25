@@ -2,6 +2,7 @@
  * @fileoverview C3 附魔 / 分解纯函数测试（DD §12.1 的公式、判据与校验器方向）
  */
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
 import type { Item } from '@/modules/inventory';
 import type { EquipmentItem } from '@/modules/equipment';
 import { EQUIPMENT_ITEMS } from '@/data/config_equipment_items';
@@ -28,6 +29,7 @@ import {
   validateEnchantPvpBudget,
 } from '@/modules/enchant/service';
 import type { DeconstructRule, EnchantDefinition, EnchantInstance } from '@/modules/enchant/types';
+import { describeEnchantRows, formatEnchantedName, getEnchantedIcon } from '@/modules/enchant/descriptors';
 import { MAX_ENCHANT_STAT_PER_DEF } from '@/modules/enchant/config';
 
 const ALL_ITEMS = [...LOOT_ITEMS, ...EQUIPMENT_ITEMS, ...SET_PARTS] as Item[];
@@ -268,5 +270,49 @@ describe('PvP 附魔预算（REQ-004-4 / REQ-018-5）', () => {
     expect(validateEnchantPvpBudget(defs)).toEqual([]);
     expect(8 * 4).toBeGreaterThan(30);
     expect(7 * MAX_ENCHANT_STAT_PER_DEF).toBeLessThanOrEqual(30);
+  });
+});
+
+describe('T-42 三处展示同源（REQ-020）', () => {
+  it('同一实例的复合名/词条行/图标在不同消费点取值相等', () => {
+    const enchant = makeEnchant();
+    const item = equip('iron_sword');
+    const expectedName = `${item.name}·${enchant.name}`;
+
+    // 背包 / 槽位 / 商店三处对同一实例的复合名必须完全一致
+    expect(formatEnchantedName(item.name, enchant)).toBe(expectedName);
+    expect(formatEnchantedName(item.name, enchant)).toBe(expectedName);
+    expect(formatEnchantedName(item.name, enchant)).toBe(expectedName);
+
+    // 词条行数组由同一函数产出，两次调用逐项相等，且条数 = 六维 + 战斗词条
+    const rows = describeEnchantRows(enchant);
+    expect(describeEnchantRows(enchant)).toEqual(rows);
+    expect(rows).toHaveLength(Object.keys(enchant.stats).length + enchant.modifiers.length);
+    expect(rows.every(row => row.kind === 'enchant' && row.label.length > 0)).toBe(true);
+
+    // 图标：基础图标取物品，角标取附魔快照
+    expect(getEnchantedIcon(item as unknown as Item, enchant)).toEqual({
+      baseIcon: item.icon,
+      badgeIcon: enchant.icon,
+    });
+
+    // 未附魔时退化为基础名 / 空行 / 无角标
+    expect(formatEnchantedName(item.name, null)).toBe(item.name);
+    expect(describeEnchantRows(null)).toEqual([]);
+    expect(getEnchantedIcon(item as unknown as Item, null).badgeIcon).toBeNull();
+  });
+
+  it('背包 / 槽位 / 商店三个消费组件都从同一描述器模块取文案', () => {
+    const consumers = [
+      '../../../src/components/popup/InventoryPopup.vue',
+      '../../../src/components/popup/panels/CharacterEquipment.vue',
+      '../../../src/components/popup/ShopPopup.vue',
+    ];
+    for (const relative of consumers) {
+      const source = readFileSync(new URL(relative, import.meta.url), 'utf8');
+      expect(source).toMatch(/describeEnchantRows|formatEnchantedName/);
+      // 禁止各处自行拼接附魔名（否则三处文案会漂移）
+      expect(source).not.toMatch(/·\{\{\s*\w+(\.\w+)*\.enchant\.name\s*\}\}/);
+    }
   });
 });
