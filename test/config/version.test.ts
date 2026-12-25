@@ -16,8 +16,8 @@ import { APP_VERSION, DATA_VERSION, CURRENT_DATA_VERSION, DB_SCHEMA_VERSION } fr
 
 describe('config/version 版本号统一源', () => {
   describe('APP_VERSION 应用版本号', () => {
-    it('为语义化版本字符串 1.1.0', () => {
-      expect(APP_VERSION).toBe('1.1.0');
+    it('为语义化版本字符串 1.2.0', () => {
+      expect(APP_VERSION).toBe('1.2.0');
     });
 
     it('与 package.json 的 version 字段同步', () => {

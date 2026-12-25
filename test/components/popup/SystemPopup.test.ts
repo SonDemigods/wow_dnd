@@ -103,11 +103,11 @@ describe('SystemPopup 系统弹窗组件', () => {
       expect(labels).toContain('数据库');
     });
 
-    it('应用版本值为 1.1.0（与 APP_VERSION 同步）', () => {
+    it('应用版本值为 1.2.0（与 APP_VERSION 同步）', () => {
       const wrapper = mount(SystemPopup, { props: { visible: true } });
       const rows = wrapper.findAll('.info-row');
       const appVersionRow = rows.find(r => r.find('.info-label').text() === '应用');
-      expect(appVersionRow?.find('.info-value').text()).toBe('1.1.0');
+      expect(appVersionRow?.find('.info-value').text()).toBe('1.2.0');
     });
 
     it('数据版本与数据库版本以 v 前缀展示', () => {
