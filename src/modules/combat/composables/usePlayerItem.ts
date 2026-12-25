@@ -145,6 +145,7 @@ export function usePlayerItem(
         const statModifiers = [
           ...passive.getStatModifiers(target.id),
           ...(ctx.talent.statModifiers ?? []),
+      ...(ctx.equipment?.enchantModifiers ?? []),
           ...setBonusHooks?.getPassiveStatModifiers() ?? [],
         ];
 

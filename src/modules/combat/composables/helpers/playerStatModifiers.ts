@@ -224,6 +224,8 @@ export interface PlayerStatModifierSources {
   readonly talents: readonly StatModifierEntry[];
   /** 已激活的套装进度（`equipmentStore.activeSetBonuses`） */
   readonly sets: ReadonlyArray<SetProgress>;
+  /** C3：已穿戴装备的附魔词条（`equipmentStore.equippedEnchantModifiers`） */
+  readonly enchants?: readonly StatModifierEntry[];
   /** 被动条件求值快照 */
   readonly condition: PassiveConditionSnapshot;
 }
@@ -242,6 +244,8 @@ export interface PlayerStatModifierGroups {
   readonly talent: StatModifierEntry[];
   /** 已穿套装词条 */
   readonly set: StatModifierEntry[];
+  /** C3：已穿戴附魔词条（第四来源，没有附魔时为空数组） */
+  readonly enchant: StatModifierEntry[];
 }
 
 /**
@@ -258,6 +262,8 @@ export function playerStatModifierGroups(sources: PlayerStatModifierSources): Pl
     passive: passiveStatModifiers(sources.passives, condition => evaluatePassiveCondition(condition, sources.condition)),
     talent: [...sources.talents],
     set: setPassiveStatModifiers(setPassiveModifiers(sources.sets)),
+    // C3：附魔词条是快照，不参与条件求值，直接透传（已由 extractEnchantModifiers 裁剪）
+    enchant: sources.enchants ? [...sources.enchants] : [],
   };
 }
 
@@ -270,7 +276,7 @@ export function playerStatModifierGroups(sources: PlayerStatModifierSources): Pl
  * 展示侧需要拼平时必须走本函数，不要在调用处重写顺序。
  */
 export function flattenStatModifierGroups(groups: PlayerStatModifierGroups): StatModifierEntry[] {
-  return [...groups.passive, ...groups.talent, ...groups.set];
+  return [...groups.passive, ...groups.talent, ...groups.set, ...(groups.enchant ?? [])];
 }
 
 /**

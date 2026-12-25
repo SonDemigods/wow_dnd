@@ -45,6 +45,33 @@ import { errorHandler } from '@/services';
 import { errorReporter } from '@/utils/errorReport';
 import { useGameStore } from '@/modules/game';
 import { hasCapability } from '@/modules/item';
+import {
+  computeEnchantedSellPrice,
+  soldEntryKey,
+} from '@/modules/enchant';
+import type { EnchantInstance } from '@/modules/enchant';
+
+/**
+ * 回购行键（C3）
+ *
+ * 基础键 = itemId + 附魔指纹；带实例 ID 时再追加，保证两件同名同附魔但实例不同的
+ * 装备不会被合并成一行（否则回购会把同一 instanceId 复制成两件）。
+ */
+function soldRowKey(entry: {
+  itemId: string;
+  instanceId?: string;
+  enchant?: EnchantInstance | null;
+}): string {
+  // 未附魔且无实例：沿用历史的 itemId 键，保证老存档/老测试语义不变
+  if (!hasInstanceIdentity(entry)) return entry.itemId;
+  const base = soldEntryKey(entry.itemId, entry.enchant);
+  return entry.instanceId ? `${base}#${entry.instanceId}` : base;
+}
+
+/** 判断条目是否带实例身份（C3，装备出售走槽位路径） */
+function hasInstanceIdentity(entry: { instanceId?: string; enchant?: EnchantInstance | null }): boolean {
+  return Boolean(entry.instanceId || entry.enchant);
+}
 
 /** Store 层 toast 回调（P17-018：由 GameBootstrap 装配层注入） */
 let storeToast: ((options: ToastOptions) => void) | null = null;
@@ -195,7 +222,15 @@ export const useShopStore = defineStore('shop', () => {
     if (!shopId) return [...generatedItems];
     const soldMap = soldItems.value.get(shopId);
     const sold: ShopItem[] = soldMap
-      ? Array.from(soldMap.values()).map(e => ({ itemId: e.itemId, price: e.price, quantity: e.quantity }))
+      ? Array.from(soldMap.entries()).map(([soldKey, e]) => ({
+          itemId: e.itemId,
+          price: e.price,
+          quantity: e.quantity,
+          // C3：回购行按 itemId + 附魔指纹 + 实例分行（REQ-011-4）
+          soldKey,
+          enchant: e.enchant ?? null,
+          instanceId: e.instanceId,
+        }))
       : [];
 
     const soldIds = new Set(sold.map(s => s.itemId));
@@ -367,7 +402,8 @@ export const useShopStore = defineStore('shop', () => {
       for (const record of allSoldItems) {
         const innerMap = new Map<string, SoldItemEntry>();
         for (const entry of record.soldItems) {
-          innerMap.set(entry.itemId, { ...entry });
+          // C3：按 itemId + 附魔指纹 + 实例重建行键，避免同名不同附魔被折叠
+          innerMap.set(soldRowKey(entry), { ...entry });
         }
         nextSoldItems.set(record.shopId, innerMap);
       }
@@ -477,13 +513,15 @@ export const useShopStore = defineStore('shop', () => {
    * @param quantity - 购买数量，默认 1
    * @returns 是否购买成功
    */
-  async function buyItem(itemId: string, quantity: number = 1): Promise<boolean> {
+  async function buyItem(itemId: string, quantity: number = 1, soldKey?: string): Promise<boolean> {
     if (!currentShopId.value || quantity <= 0) return false;
 
     const shopId = currentShopId.value;
 
-    // 查找商品（可能在回购列表或生成商品中）
-    const shopItem = currentItems.value.find(item => item.itemId === itemId);
+    // 查找商品（C3：回购行必须按行键定位，同 itemId 可能有多条附魔状态）
+    const shopItem = soldKey
+      ? currentItems.value.find(item => item.soldKey === soldKey)
+      : currentItems.value.find(item => item.itemId === itemId);
     if (!shopItem) return false;
 
     // P14-601 修复：库存校验移到限购校验之后，允许限购部分购买
@@ -491,7 +529,18 @@ export const useShopStore = defineStore('shop', () => {
 
     // 判断是否为回购物品（回购物品不限制购买次数，其可购买次数由 quantity 自然限制）
     const soldMap = soldItems.value.get(shopId);
-    const isBuyback = soldMap?.has(itemId) ?? false;
+    // C3：优先用传入行键；未传时按 itemId 找第一条回购行（兼容旧 UI）
+    const resolvedSoldKey = shopItem.soldKey
+      ?? soldKey
+      ?? (soldMap
+        ? Array.from(soldMap.entries()).find(([, entry]) => entry.itemId === itemId)?.[0]
+        : undefined);
+    const isBuyback = resolvedSoldKey !== undefined && (soldMap?.has(resolvedSoldKey) ?? false);
+    const buybackEntry = resolvedSoldKey ? soldMap?.get(resolvedSoldKey) : undefined;
+    // 带实例的回购行一次只能买 1 件（否则会把同一 instanceId 复制成多件）
+    if (isBuyback && buybackEntry && hasInstanceIdentity(buybackEntry)) {
+      quantity = 1;
+    }
 
     // BIZ-21: 校验购买次数上限（仅对生成商品，回购物品不限制）
     if (!isBuyback && shopItem.maxPurchaseCount !== undefined) {
@@ -533,9 +582,17 @@ export const useShopStore = defineStore('shop', () => {
     const spent = await characterStore.spendGold(totalPrice);
     if (!spent) return false;
 
-    // 2. 添加物品到背包
+    // 2. 添加物品到背包（C3：回购带实例/附魔时按原实例还原）
     const inventoryStore = useInventoryStore();
-    const added = inventoryStore.addItem(itemId, quantity);
+    const instance = isBuyback && buybackEntry && hasInstanceIdentity(buybackEntry)
+      ? {
+          instanceId: buybackEntry.instanceId ?? '',
+          enchant: buybackEntry.enchant ?? null,
+        }
+      : undefined;
+    const added = instance
+      ? inventoryStore.addItem(itemId, quantity, { instance })
+      : inventoryStore.addItem(itemId, quantity);
     if (added < quantity) {
       // P2-1：背包空间不足，按未添加比例返还金币（避免部分成功时白嫖）
       const unitPrice = shopItem.price;
@@ -561,16 +618,16 @@ export const useShopStore = defineStore('shop', () => {
     let generated: ShopItem[] | null = null;
 
     try {
-      if (isBuyback && soldMap) {
-        // 从回购列表中扣减（前置条件 isBuyback 已保证 soldMap 中存在该 itemId）
+      if (isBuyback && soldMap && resolvedSoldKey) {
+        // 从回购列表中扣减（C3：按行键，不能用 itemId 折叠多附魔行）
         _replaceSoldItems(newMap => {
           const innerMap = newMap.get(shopId);
           if (!innerMap) return;
-          const entry = innerMap.get(itemId);
+          const entry = innerMap.get(resolvedSoldKey);
           if (!entry) return;
           entry.quantity -= quantity;
           if (entry.quantity <= 0) {
-            innerMap.delete(itemId);
+            innerMap.delete(resolvedSoldKey);
           }
           if (innerMap.size === 0) {
             newMap.delete(shopId);
@@ -750,6 +807,13 @@ export const useShopStore = defineStore('shop', () => {
     if (!hasCapability(itemTemplate, 'sellable')) return false;
 
     // 2. 计算售价（复用已获取的 itemTemplate，避免重复查询）
+    // C3：带附魔/实例身份的装备必须按槽位出售，走溢价 + 保留实例的回购路径
+    if (itemTemplate.kind === 'equipment') {
+      const identityIndex = inventoryStore.inventory.findIndex(
+        entry => entry.itemId === itemId && hasInstanceIdentity(entry),
+      );
+      if (identityIndex >= 0) return sellItemByIndex(identityIndex);
+    }
     const unitPrice = computeSellPrice(itemTemplate);
     if (unitPrice <= 0) return false;
 
@@ -769,7 +833,9 @@ export const useShopStore = defineStore('shop', () => {
     // P15-511 修复：回购列表容量校验，防止 soldItems 无界增长。
     // 在改动任何状态（背包/金币/回购列表）之前拦截，无需回滚。
     const currentSoldMap = soldItems.value.get(shopId);
-    const existingSoldEntry = currentSoldMap?.get(itemId);
+    // C3：未附魔普通物品沿用 itemId 键（历史语义）；附魔/实例装备走 sellItemByIndex
+    const soldKey = itemId;
+    const existingSoldEntry = currentSoldMap?.get(soldKey);
     if (!existingSoldEntry && (currentSoldMap?.size ?? 0) >= SHOP_SOLD_ITEMS_MAX_ENTRIES) {
       showToast({
         message: '商店回购栏已满，暂时无法收购更多种类的物品',
@@ -833,11 +899,11 @@ export const useShopStore = defineStore('shop', () => {
         innerMap = new Map();
         newMap.set(shopId, innerMap);
       }
-      const existing = innerMap.get(itemId);
+      const existing = innerMap.get(soldKey);
       if (existing) {
         existing.quantity += actualQuantity;
       } else {
-        innerMap.set(itemId, { itemId, price: unitPrice, quantity: actualQuantity });
+        innerMap.set(soldKey, { itemId, price: unitPrice, quantity: actualQuantity });
       }
     });
 
@@ -861,12 +927,12 @@ export const useShopStore = defineStore('shop', () => {
       _replaceSoldItems(newMap => {
         const innerMap = newMap.get(shopId);
         if (!innerMap) return;
-        const entry = innerMap.get(itemId);
+        const entry = innerMap.get(soldKey);
         if (!entry) return;
         if (entry.quantity > actualQuantity) {
           entry.quantity -= actualQuantity;
         } else {
-          innerMap.delete(itemId);
+          innerMap.delete(soldKey);
         }
         if (innerMap.size === 0) {
           newMap.delete(shopId);
@@ -915,6 +981,130 @@ export const useShopStore = defineStore('shop', () => {
       icon: 'game-icons:two-coins'
     });
 
+    return true;
+  }
+
+  // ==================== Action：按槽位出售（C3） ====================
+
+  /**
+   * 按背包槽位出售（C3 / REQ-011-1 / DQ-009）
+   *
+   * 为什么必须按槽位：附魔装备的 itemId 不唯一，按 itemId 出售无法确定卖的是哪一件、
+   * 也无法计算各自的溢价。本方法一次只卖 1 件，移除与回购写入都绑定该槽位的实例。
+   *
+   * @param index - 背包槽位
+   * @returns 是否出售成功
+   */
+  async function sellItemByIndex(index: number): Promise<boolean> {
+    if (!currentShopId.value) return false;
+    const shopId = currentShopId.value;
+    const inventoryStore = useInventoryStore();
+    const entry = inventoryStore.getEntryAt(index);
+    if (!entry) return false;
+
+    const itemTemplate = inventoryStore.getItemInfo(entry.itemId);
+    if (!itemTemplate || !hasCapability(itemTemplate, 'sellable')) return false;
+
+    const sellShopConfig = getShopConfig(shopId);
+    if (sellShopConfig && !shopBuysCategory(sellShopConfig, itemTemplate)) {
+      showToast({ message: `${sellShopConfig.name} 不收购该物品`, type: 'warning', duration: 3000 });
+      return false;
+    }
+
+    // DQ-009 B：基础售价 + 实付成本 × 固定比例，只加一项，不另算公式
+    const basePrice = computeSellPrice(itemTemplate);
+    const unitPrice = computeEnchantedSellPrice(basePrice, entry.enchant ?? null);
+    if (unitPrice <= 0) return false;
+
+    const rowKey = soldRowKey(entry);
+    const currentSoldMap = soldItems.value.get(shopId);
+    const existingSoldEntry = currentSoldMap?.get(rowKey);
+    if (!existingSoldEntry && (currentSoldMap?.size ?? 0) >= SHOP_SOLD_ITEMS_MAX_ENTRIES) {
+      showToast({ message: '商店回购栏已满，暂时无法收购更多种类的物品', type: 'warning', duration: 3000 });
+      return false;
+    }
+    if ((existingSoldEntry?.quantity ?? 0) + 1 > SHOP_SOLD_ITEM_MAX_QUANTITY) {
+      showToast({
+        message: `该物品回购数量已达上限（${SHOP_SOLD_ITEM_MAX_QUANTITY}）`,
+        type: 'warning',
+        duration: 3000,
+      });
+      return false;
+    }
+
+    // 原子收口：内存算好最终数组再整表提交
+    const before = inventoryStore.inventory.map(item => ({ ...item }));
+    const next = before.filter((_, i) => i !== index);
+    if (!(await inventoryStore.commitItems(next))) return false;
+    await inventoryStore.flushPersist();
+
+    const characterStore = useCharacterStore();
+    try {
+      await characterStore.gainGold(unitPrice);
+    } catch (err) {
+      errorReporter.report(err, 'manual', { context: '按槽位出售添加金币失败，已回滚背包', shopId, index });
+      await inventoryStore.commitItems(before);
+      await inventoryStore.flushPersist();
+      showToast({ message: '出售失败，已恢复物品', type: 'danger', duration: 3000 });
+      return false;
+    }
+
+    // 回购行：带实例与附魔，键含实例 ID，绝不与同名其它装备合并
+    _replaceSoldItems(newMap => {
+      let innerMap = newMap.get(shopId);
+      if (!innerMap) {
+        innerMap = new Map();
+        newMap.set(shopId, innerMap);
+      }
+      const existing = innerMap.get(rowKey);
+      if (existing) {
+        existing.quantity += 1;
+      } else {
+        innerMap.set(rowKey, {
+          itemId: entry.itemId,
+          price: unitPrice,
+          quantity: 1,
+          instanceId: entry.instanceId,
+          enchant: entry.enchant ?? null,
+        });
+      }
+    });
+
+    try {
+      const updatedSoldMap = soldItems.value.get(shopId);
+      await shopDbService.saveSoldItems(
+        shopId,
+        updatedSoldMap ? Array.from(updatedSoldMap.values()) : [],
+        _currentCharacterId(),
+      );
+      const currentGenerated = await shopDbService.getShopItems(shopId, _currentCharacterId());
+      currentItems.value = mergeItems(currentGenerated || []);
+    } catch (err) {
+      errorReporter.report(err, 'manual', { context: '按槽位出售持久化回购列表失败，已回滚', shopId, index });
+      // 回滚回购行、金币、背包
+      _replaceSoldItems(newMap => {
+        const innerMap = newMap.get(shopId);
+        const entrySold = innerMap?.get(rowKey);
+        if (!innerMap || !entrySold) return;
+        if (entrySold.quantity > 1) entrySold.quantity -= 1;
+        else innerMap.delete(rowKey);
+        if (innerMap.size === 0) newMap.delete(shopId);
+      });
+      await characterStore.spendGold(unitPrice);
+      await inventoryStore.commitItems(before);
+      await inventoryStore.flushPersist();
+      showToast({ message: '出售失败，已恢复物品和金币', type: 'danger', duration: 3000 });
+      return false;
+    }
+
+    eventBus.emit(GameEvents.SHOP_TRANSACTION, { shopId, itemId: entry.itemId, quantity: 1, sellPrice: unitPrice });
+    await useLogStore().addLogEntry({
+      id: generateLogId(),
+      timestamp: Date.now(),
+      type: 'shop',
+      message: `出售了：${itemTemplate.name}${entry.enchant ? `（附魔：${entry.enchant.name}）` : ''}，获得 ${unitPrice} 金币`,
+      icon: 'game-icons:two-coins',
+    });
     return true;
   }
 
@@ -1043,6 +1233,7 @@ export const useShopStore = defineStore('shop', () => {
     openShop,       // 打开商店 → 加载/生成商品，emit SHOP_OPENED
     buyItem,        // 购买物品 → 扣金币 → 加背包 → 减库存，emit SHOP_TRANSACTION
     sellItem,       // 出售物品 → 减背包 → 加金币 → 进回购，emit SHOP_TRANSACTION
+    sellItemByIndex, // C3：按槽位出售（附魔溢价 + 实例化回购）
     closeShop,      // 关闭商店 → 清空状态，emit SHOP_CLOSED
     refreshShop,    // 刷新商品 → 按刷新周期加载/重新生成，合并回购
 

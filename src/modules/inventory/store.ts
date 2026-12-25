@@ -58,9 +58,13 @@ export const useInventoryStore = defineStore('inventory', () => {
     addItem: items.addItem,
     removeItem: items.removeItem,
     removeItemByIndex: items.removeItemByIndex,
+    removeItemByInstance: items.removeItemByInstance,
     dropItemByIndex: items.dropItemByIndex,
     dropItemsByIndices: items.dropItemsByIndices,
     organizeInventory: items.organizeInventory,
+    // C3：按槽位读取 / 整表提交（附魔、分解、出售的原子性收口）
+    getEntryAt: items.getEntryAt,
+    commitItems: items.commitItems,
 
     // 物品使用
     useItem: effect.useItem,

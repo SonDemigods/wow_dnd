@@ -348,6 +348,7 @@ export function usePlayerSkill(
           const statModifiers = [
             ...passive.getStatModifiers(e.id),
             ...(ctx.talent.statModifiers ?? []),
+      ...(ctx.equipment?.enchantModifiers ?? []),
             ...setBonusHooks?.getPassiveStatModifiers() ?? [],
           ];
           // AOE 惩罚在管线前应用，与攻防修正独立计算
@@ -498,6 +499,7 @@ export function usePlayerSkill(
         const statModifiers = [
           ...passive.getStatModifiers(target.id),
           ...(ctx.talent.statModifiers ?? []),
+      ...(ctx.equipment?.enchantModifiers ?? []),
           ...setBonusHooks?.getPassiveStatModifiers() ?? [],
         ];
 
@@ -783,6 +785,7 @@ export function usePlayerSkill(
       const statModifiers = [
         ...passive.getStatModifiers(),
         ...(ctx.talent.statModifiers ?? []),
+      ...(ctx.equipment?.enchantModifiers ?? []),
         ...setBonusHooks?.getPassiveStatModifiers() ?? [],
       ];
       // P14-307 / P21-005 / P21-059：治疗乘区三源合计（面板 healBonus + 套装 heal

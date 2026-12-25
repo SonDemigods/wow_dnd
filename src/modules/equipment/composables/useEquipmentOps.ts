@@ -8,11 +8,13 @@ import { useLogStore } from '@/modules/log';
 import { generateLogId } from '@/modules/log';
 import { errorReporter } from '@/utils/errorReport';
 import {
-  validateSlot, computeEquipBonus, checkEquipWearable,
+  validateSlot, computeEquipBonusWithEnchant, checkEquipWearable,
   SLOT_CONFIG, isSlotLockedByTwoHanded,
 } from '../service';
 import type { EquipmentState } from './useEquipmentState';
 import type { EquipResult, EquipmentItem, EquipmentSlot, EquippedItem } from '../types';
+import type { EquipmentInstanceMeta } from '@/modules/enchant/types';
+import { ensureInstanceId } from '@/modules/enchant/service';
 
 /** P21-036：构造穿戴失败结果（reason 为可直接展示给玩家的中文原因） */
 function rejectEquip(reason: string): EquipResult {
@@ -22,10 +24,24 @@ function rejectEquip(reason: string): EquipResult {
 export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<typeof import('./useSetBonus').useSetBonus>) {
   const { equipment, currentCharacterId, persist, persistError, getInventoryCallbacks } = state;
 
+  /**
+   * 从背包精确取回一件"刚被卸下"的装备（C3）
+   *
+   * 优先按实例 ID 定位；旧档无实例时退回 itemId 语义（与 C3 之前行为一致）。
+   */
+  function takeBackFromInventory(target: EquippedItem | null): void {
+    if (!target) return;
+    const cb = getInventoryCallbacks();
+    const byInstance = cb.removeItemByInstance();
+    const instanceId = target.instance?.instanceId;
+    if (instanceId && byInstance && byInstance(instanceId) > 0) return;
+    cb.removeItem()?.(target.item.id, 1);
+  }
+
   async function removeBonusesFromSlot(slot: EquipmentSlot): Promise<void> {
     const eq = equipment.value[slot];
     if (!eq) return;
-    const bonus = computeEquipBonus(eq.item);
+    const bonus = computeEquipBonusWithEnchant(eq.item, eq.instance?.enchant);
     if (Object.keys(bonus).length > 0) {
       await useCharacterStore().removeBonus(bonus);
     }
@@ -34,7 +50,8 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
   async function applyBonusForSlot(slot: EquipmentSlot): Promise<void> {
     const eq = equipment.value[slot];
     if (!eq) return;
-    const bonus = computeEquipBonus(eq.item);
+    // C3：装备 + 附魔合并后进 bonusStats，附魔不得绕过白名单单写一条路径
+    const bonus = computeEquipBonusWithEnchant(eq.item, eq.instance?.enchant);
     if (Object.keys(bonus).length > 0) {
       await useCharacterStore().applyBonus(bonus);
     }
@@ -58,7 +75,11 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
 
     // P18-022 修复：卸下装备只是把同一件装备从装备槽搬回背包，不是新增来源，
     // 传 skipCollectNotify 阻止其推进收集类任务进度（否则可零成本穿卸无限刷收集）
-    const added = cb.addItem()!(equippedItem.item.id, 1, { skipCollectNotify: true });
+    const added = cb.addItem()!(equippedItem.item.id, 1, {
+      skipCollectNotify: true,
+      // C3：实例与附魔随件回包；老档无实例时保持旧调用形状
+      ...(equippedItem.instance ? { instance: equippedItem.instance } : {}),
+    });
     if (added <= 0) {
       equipment.value[slot] = equippedItem;
       try {
@@ -74,7 +95,11 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
     return equippedItem;
   }
 
-  async function equipItem(slot: EquipmentSlot, item: EquipmentItem): Promise<EquipResult> {
+  async function equipItem(
+    slot: EquipmentSlot,
+    item: EquipmentItem,
+    opts?: { index?: number; instance?: EquipmentInstanceMeta | null }
+  ): Promise<EquipResult> {
     if (!currentCharacterId.value) return rejectEquip('尚未选择角色，无法装备');
     if (!validateSlot(item, slot)) return rejectEquip(`「${item.name}」无法装备到${SLOT_CONFIG[slot].name}`);
     if (slot === 'weapon2' && isSlotLockedByTwoHanded(equipment.value, 'weapon2')) {
@@ -99,7 +124,24 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
       console.warn('[EquipmentStore] inventoryRemoveItemCallback 未注入，无法装备物品。');
       return rejectEquip('装备功能尚未就绪，请稍后重试');
     }
-    const removed = cb.removeItem()!(item.id, 1);
+
+    // C3 / DES-002：实例随装备一起进槽位；老档条目无实例时惰性分配
+    const taken = new Set<string>();
+    for (const eq of Object.values(equipment.value)) {
+      if (eq?.instance?.instanceId) taken.add(eq.instance.instanceId);
+    }
+    const instance: EquipmentInstanceMeta | null = opts?.instance
+      ? {
+          instanceId: ensureInstanceId(opts.instance.instanceId, taken),
+          enchant: opts.instance.enchant ?? null,
+        }
+      : null;
+
+    // 按槽位取出（附魔装备 itemId 不唯一）；无索引时退回 itemId 语义
+    const removeByIndex = cb.removeItemByIndex();
+    const removed = opts?.index !== undefined && removeByIndex
+      ? removeByIndex(opts.index)
+      : cb.removeItem()!(item.id, 1);
     if (removed <= 0) return rejectEquip(`背包中已没有「${item.name}」`);
 
     let previousEquipped: EquippedItem | null = null;
@@ -114,11 +156,11 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
     } catch (e) {
       console.error('[EquipmentStore] equipItem 卸下旧装备失败，回滚已移除的物品:', e);
       // P18-022：回滚入包同样不计入收集进度
-      if (cb.addItem()) cb.addItem()!(item.id, 1, { skipCollectNotify: true });
+      if (cb.addItem()) cb.addItem()!(item.id, 1, { skipCollectNotify: true, ...(instance ? { instance } : {}) });
       // P9-029 修复：若 previousEquipped 已被卸下（doUnequip 成功但后续 weapon2 卸下失败），
       // 需重新装备 previousEquipped 到原槽位并恢复 bonus
       if (previousEquipped) {
-        if (cb.removeItem()) cb.removeItem()!(previousEquipped.item.id, 1);
+        takeBackFromInventory(previousEquipped);
         equipment.value[slot] = previousEquipped;
         try { await applyBonusForSlot(slot); } catch (rollbackErr) {
           console.error('[EquipmentStore] equipItem 回滚旧装备 bonus 失败:', rollbackErr);
@@ -126,7 +168,7 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
       }
       // P10-003 修复：若有 weapon2 被卸下，也恢复
       if (unequippedWeapon2) {
-        if (cb.removeItem()) cb.removeItem()!(unequippedWeapon2.item.id, 1);
+        takeBackFromInventory(unequippedWeapon2);
         equipment.value.weapon2 = unequippedWeapon2;
         try { await applyBonusForSlot('weapon2'); } catch (rollbackErr) {
           console.error('[EquipmentStore] equipItem 回滚 weapon2 bonus 失败:', rollbackErr);
@@ -137,10 +179,12 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
       return rejectEquip('装备失败（旧装备未能卸下），已回滚，请重试');
     }
 
-    equipment.value[slot] = { item, equippedAt: Date.now() };
+    equipment.value[slot] = instance
+      ? { item, equippedAt: Date.now(), instance }
+      : { item, equippedAt: Date.now() };
 
     try {
-      const newBonus = computeEquipBonus(item);
+      const newBonus = computeEquipBonusWithEnchant(item, instance?.enchant);
       if (Object.keys(newBonus).length > 0) {
         await characterStore.applyBonus(newBonus);
       }
@@ -148,9 +192,9 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
       console.error('[EquipmentStore] equipItem applyBonus 失败，回滚装备状态:', e);
       equipment.value[slot] = null;
       // P18-022：回滚入包同样不计入收集进度
-      if (cb.addItem()) cb.addItem()!(item.id, 1, { skipCollectNotify: true });
+      if (cb.addItem()) cb.addItem()!(item.id, 1, { skipCollectNotify: true, ...(instance ? { instance } : {}) });
       if (previousEquipped) {
-        if (cb.removeItem()) cb.removeItem()!(previousEquipped.item.id, 1);
+        takeBackFromInventory(previousEquipped);
         equipment.value[slot] = previousEquipped;
         try { await applyBonusForSlot(slot); } catch (rollbackErr) {
           console.error('[EquipmentStore] equipItem 回滚旧装备 bonus 失败:', rollbackErr);
@@ -158,7 +202,7 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
       }
       // P10-003 修复：恢复 weapon2
       if (unequippedWeapon2) {
-        if (cb.removeItem()) cb.removeItem()!(unequippedWeapon2.item.id, 1);
+        takeBackFromInventory(unequippedWeapon2);
         equipment.value.weapon2 = unequippedWeapon2;
         try { await applyBonusForSlot('weapon2'); } catch (rollbackErr) {
           console.error('[EquipmentStore] equipItem 回滚 weapon2 bonus 失败:', rollbackErr);
@@ -178,16 +222,16 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
         context: '套装重算失败，已回滚装备状态', characterId: currentCharacterId.value,
       });
       try {
-        const newBonus = computeEquipBonus(item);
+        const newBonus = computeEquipBonusWithEnchant(item, instance?.enchant);
         if (Object.keys(newBonus).length > 0) await useCharacterStore().removeBonus(newBonus);
       } catch (rollbackErr) {
         console.error('[EquipmentStore] equipItem 回滚新装备 bonus 失败:', rollbackErr);
       }
       equipment.value[slot] = null;
       // P18-022：回滚入包同样不计入收集进度
-      if (cb.addItem()) cb.addItem()!(item.id, 1, { skipCollectNotify: true });
+      if (cb.addItem()) cb.addItem()!(item.id, 1, { skipCollectNotify: true, ...(instance ? { instance } : {}) });
       if (previousEquipped) {
-        if (cb.removeItem()) cb.removeItem()!(previousEquipped.item.id, 1);
+        takeBackFromInventory(previousEquipped);
         equipment.value[slot] = previousEquipped;
         try { await applyBonusForSlot(slot); } catch (rollbackErr) {
           console.error('[EquipmentStore] equipItem 回滚旧装备 bonus 失败:', rollbackErr);
@@ -195,7 +239,7 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
       }
       // P10-003 修复：恢复 weapon2
       if (unequippedWeapon2) {
-        if (cb.removeItem()) cb.removeItem()!(unequippedWeapon2.item.id, 1);
+        takeBackFromInventory(unequippedWeapon2);
         equipment.value.weapon2 = unequippedWeapon2;
         try { await applyBonusForSlot('weapon2'); } catch (rollbackErr) {
           console.error('[EquipmentStore] equipItem 回滚 weapon2 bonus 失败:', rollbackErr);
@@ -216,16 +260,16 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
         context: '装备持久化失败，已回滚装备和背包状态', characterId: currentCharacterId.value,
       });
       try {
-        const newBonus = computeEquipBonus(item);
+        const newBonus = computeEquipBonusWithEnchant(item, instance?.enchant);
         if (Object.keys(newBonus).length > 0) await useCharacterStore().removeBonus(newBonus);
       } catch (rollbackErr) {
         console.error('[EquipmentStore] equipItem 回滚新装备 bonus 失败:', rollbackErr);
       }
       equipment.value[slot] = null;
       // P18-022：回滚入包同样不计入收集进度
-      if (cb.addItem()) cb.addItem()!(item.id, 1, { skipCollectNotify: true });
+      if (cb.addItem()) cb.addItem()!(item.id, 1, { skipCollectNotify: true, ...(instance ? { instance } : {}) });
       if (previousEquipped) {
-        if (cb.removeItem()) cb.removeItem()!(previousEquipped.item.id, 1);
+        takeBackFromInventory(previousEquipped);
         equipment.value[slot] = previousEquipped;
         try { await applyBonusForSlot(slot); } catch (rollbackErr) {
           console.error('[EquipmentStore] equipItem 回滚旧装备 bonus 失败:', rollbackErr);
@@ -233,7 +277,7 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
       }
       // P10-003 修复：恢复 weapon2
       if (unequippedWeapon2) {
-        if (cb.removeItem()) cb.removeItem()!(unequippedWeapon2.item.id, 1);
+        takeBackFromInventory(unequippedWeapon2);
         equipment.value.weapon2 = unequippedWeapon2;
         try { await applyBonusForSlot('weapon2'); } catch (rollbackErr) {
           console.error('[EquipmentStore] equipItem 回滚 weapon2 bonus 失败:', rollbackErr);
@@ -273,7 +317,7 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
         context: '套装重算失败（卸下装备），尝试回滚装备状态', characterId: currentCharacterId.value,
       });
       const cb = getInventoryCallbacks();
-      if (cb.removeItem()) cb.removeItem()!(equippedItem.item.id, 1);
+      takeBackFromInventory(equippedItem);
       equipment.value[slot] = equippedItem;
       try { await applyBonusForSlot(slot); } catch (rollbackErr) {
         console.error('[EquipmentStore] unequipItem 回滚装备 bonus 失败:', rollbackErr);
@@ -292,7 +336,7 @@ export function useEquipmentOps(state: EquipmentState, setBonus: ReturnType<type
         context: '装备持久化失败，已回滚装备状态', characterId: currentCharacterId.value,
       });
       const cb = getInventoryCallbacks();
-      if (cb.removeItem()) cb.removeItem()!(equippedItem.item.id, 1);
+      takeBackFromInventory(equippedItem);
       equipment.value[slot] = equippedItem;
       try { await applyBonusForSlot(slot); } catch (rollbackErr) {
         console.error('[EquipmentStore] unequipItem 回滚装备 bonus 失败:', rollbackErr);

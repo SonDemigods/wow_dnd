@@ -45,6 +45,8 @@ export const useEquipmentStore = defineStore('equipment', () => {
     weaponSlots: state.weaponSlots,
     armorSlots: state.armorSlots,
     activeSetBonuses: state.activeSetBonuses,
+    // C3：附魔战斗词条第四来源
+    equippedEnchantModifiers: state.equippedEnchantModifiers,
 
     // 生命周期
     initialize,

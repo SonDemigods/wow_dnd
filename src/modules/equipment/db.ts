@@ -34,7 +34,7 @@
  * | 内部工具 | `mapTemplateToEquipmentItem`, `getDefaultEquipment` | - |
  */
 import { db as gameDb, dbService } from '@/modules/data';
-import type { EquipmentTemplateStorage, EquipmentItem, EquipmentSlot, AppliedSetBonus } from './types';
+import type { EquipmentTemplateStorage, EquipmentItem, EquipmentSlot, AppliedSetBonus, EquipmentStorage } from './types';
 import type { EquipmentSubtype, WeaponGrip, ArmorSubtype } from '@/modules/item';
 import { createEmptySlotMap } from './service';
 import { deriveSlots, deriveGrip, SUBTYPE_OCCUPIES, isWeaponSubtype } from './slotRegistry';
@@ -268,11 +268,13 @@ export class EquipmentDbService {
    * @param characterId - 角色 ID
    * @param equipment - 装备 ID 映射（Record<槽位, 装备ID | null>）
    * @param appliedSetBonuses - 当前已施加的套装加成快照（缺省不落该字段）
+   * @param equipmentInstances - 槽位实例映射（C3，缺省不落该字段，老档保持无字段）
    */
   async saveEquipment(
     characterId: string,
     equipment: Record<EquipmentSlot, string | null>,
-    appliedSetBonuses?: AppliedSetBonus[]
+    appliedSetBonuses?: AppliedSetBonus[],
+    equipmentInstances?: EquipmentStorage['equipmentInstances']
   ): Promise<void> {
     await dbService.withRetry(async () => {
       // 写库前必须剥掉 Vue 响应式包装：本方法是 Dexie 直调，不走 `BaseDbService.save`
@@ -285,8 +287,27 @@ export class EquipmentDbService {
         characterId,
         equipment,
         updatedAt: Date.now(),
-        ...(appliedSetBonuses ? { appliedSetBonuses } : {})
+        ...(appliedSetBonuses ? { appliedSetBonuses } : {}),
+        // C3：有实例数据才落字段，未附魔老档不新增空对象
+        ...(equipmentInstances ? { equipmentInstances } : {})
       }));
+    });
+  }
+
+  /**
+   * 读取槽位实例映射（C3 / DES-002）
+   *
+   * @param characterId - 角色 ID
+   * @returns 槽位 → 实例（无记录/老档缺字段返回空对象，调用方按"全部未附魔"处理）
+   */
+  async getEquipmentInstances(
+    characterId: string
+  ): Promise<NonNullable<EquipmentStorage['equipmentInstances']>> {
+    return dbService.withRetry(async () => {
+      const data = await gameDb.char_equipment.get(characterId);
+      const instances = data?.equipmentInstances;
+      if (!instances || typeof instances !== 'object') return {};
+      return toRawData(instances) as NonNullable<EquipmentStorage['equipmentInstances']>;
     });
   }
 

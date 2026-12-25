@@ -138,14 +138,21 @@ export interface UnequipIntent {
 /**
  * 附魔规格（enchantable.enchant 入参）
  *
- * C1 占位定义。C3 实现附魔卷轴镶嵌时按真实附魔数据结构扩展。
+ * C3 落地：`definition` 为附魔条目快照，`context` 为角色语境；
+ * 同时保留 C1 的 `type`/`value` 以便旧调用方类型闭合。
  *
- * @property type - 附魔类型标识
- * @property value - 附魔数值（数值类型为 number，属性加成为 Partial<Stats>）
+ * @property defId - 附魔条目 ID（C3）
+ * @property definition - 附魔条目（C3，缺省时按 undefined 处理）
+ * @property context - 角色语境（C3：凭据数量/金币/是否穿戴）
+ * @property type - 附魔类型标识（C1 占位）
+ * @property value - 附魔数值（C1 占位）
  */
 export interface EnchantSpec {
-  type: string;
-  value: number | Partial<Stats>;
+  defId?: string;
+  definition?: import('@/modules/enchant/types').EnchantDefinition;
+  context?: import('@/modules/enchant/types').EnchantContext;
+  type?: string;
+  value?: number | Partial<Stats>;
 }
 
 // ============================================================================
@@ -198,19 +205,22 @@ export interface EquippableHandler {
 }
 
 /**
- * 可分解能力处理器
+ * 可分解能力处理器（C3 已接线）
  *
- * C1 占位：未来按需注册（plan.md §3.3）。
+ * 判据与产出统一委托 `@/modules/enchant/service`；处理器只做能力分发入口，
+ * 不另写公式（DES-008）。
  */
 export interface DeconstructableHandler {
-  canDeconstruct(item: Item): CapabilityCheckResult;
+  canDeconstruct(
+    item: Item,
+    rule?: import('@/modules/enchant/types').DeconstructRule | null,
+    ctx?: import('@/modules/enchant/types').DeconstructContext,
+  ): CapabilityCheckResult;
   deconstruct(item: Item): MaterialItem[];
 }
 
 /**
- * 可附魔能力处理器
- *
- * C1 占位：C3 实现附魔卷轴镶嵌时注册。
+ * 可附魔能力处理器（C3 已接线）
  */
 export interface EnchantableHandler {
   canEnchant(item: Item, enchant: EnchantSpec): CapabilityCheckResult;

@@ -27,6 +27,7 @@
  */
 import type { EquipmentItem, EquipmentSlot, EquippedItem } from './types';
 import type { Stats } from '@/modules/character';
+import type { EnchantInstance } from '@/modules/enchant/types';
 import { validateSubtypeSlot } from './slotRegistry';
 
 // ==================== 槽位基础设施（P3.1：从 slotRegistry re-export） ====================
@@ -106,6 +107,64 @@ export function computeEquipBonus(itemTemplate: EquipmentItem): Partial<Stats> {
     bonus[statKey] = itemTemplate.bonus[statKey] ?? 0;
   }
   return bonus;
+}
+
+/**
+ * 按六维白名单裁剪属性对象（附魔与装备共用的唯一裁剪入口）
+ *
+ * NFR-C3-007：附魔加成不得绕过 `computeEquipBonus` 的六维白名单口径直接写
+ * `char_data.bonusStats`。任何进入 bonusStats 的属性都必须先过本函数。
+ *
+ * @param stats - 待裁剪的属性对象（可含非法键）
+ * @returns 只含六维键的新对象
+ */
+export function clampToStatWhitelist(stats: Partial<Stats> | undefined | null): Partial<Stats> {
+  if (!stats) return {};
+  const result: Partial<Stats> = {};
+  for (const key of Object.keys(stats)) {
+    if (!EQUIPMENT_BONUS_STAT_KEY_SET.has(key)) continue;
+    const statKey = key as keyof Stats;
+    const value = stats[statKey];
+    if (typeof value === 'number' && value !== 0) result[statKey] = value;
+  }
+  return result;
+}
+
+/**
+ * 计算附魔提供的六维加成（快照值，仅白名单键）
+ *
+ * @param enchant - 附魔快照；null/undefined 返回空对象
+ * @returns 六维加成
+ */
+export function computeEnchantStatBonus(enchant: EnchantInstance | null | undefined): Partial<Stats> {
+  if (!enchant) return {};
+  return clampToStatWhitelist(enchant.stats);
+}
+
+/**
+ * 装备 + 附魔的六维加成（唯一合并口径，DD §5.3）
+ *
+ * 必须是"逐键相加"而非对象展开：`{...bonus, ...enchant.stats}` 会让同键被覆盖，
+ * 面板与 bonusStats 两侧同时算错（REQ-004-1：基础 str:5 + 附魔 str:3 = +8）。
+ *
+ * @param item - 装备模板
+ * @param enchant - 附魔快照（通常来自 `equipped.instance?.enchant`）
+ * @returns 合并后的六维加成
+ */
+export function computeEquipBonusWithEnchant(
+  item: EquipmentItem,
+  enchant: EnchantInstance | null | undefined,
+): Partial<Stats> {
+  const merged: Partial<Stats> = { ...computeEquipBonus(item) };
+  const extra = computeEnchantStatBonus(enchant);
+  for (const key of EQUIPMENT_BONUS_STAT_KEYS) {
+    const value = extra[key];
+    if (typeof value === 'number' && value !== 0) {
+      merged[key] = (merged[key] ?? 0) + value;
+    }
+  }
+  // 最后再裁一次：任何路径都不可能把非六维键带进 bonusStats
+  return clampToStatWhitelist(merged);
 }
 
 // ==================== 可装备性检查（P20-032① 已删除） ====================

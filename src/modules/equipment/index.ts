@@ -67,7 +67,13 @@ export { checkEquipWearable } from './service';
 export type { WearableContext, WearableRejection } from './service';
 
 // N6：装备属性加成的唯一入口（联机面板复算按槽位重算装备 Σ 时复用，禁止外部另写一份累加）
-export { computeEquipBonus } from './service';
+// C3：computeEquipBonusWithEnchant 为"装备 + 附魔"的唯一合并口径（DQ-003 A）
+export {
+  computeEquipBonus,
+  computeEquipBonusWithEnchant,
+  computeEnchantStatBonus,
+  clampToStatWhitelist,
+} from './service';
 
 export { useEquipmentStore, setInventoryCallbacks, clearInventoryCallbacks } from './store';
 

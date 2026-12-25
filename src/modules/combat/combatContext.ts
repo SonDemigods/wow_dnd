@@ -39,6 +39,7 @@ import type { DruidForm } from '@/modules/combat/forms';
 import { useEquipmentStore } from '@/modules/equipment';
 import type { SetProgress } from '@/modules/equipment/setService';
 import type { DamageType } from '@/modules/combat/effects/types';
+import type { StatModifierEntry } from '@/modules/combat/effects/pipeline';
 import { TALENT_DAMAGE_MULTIPLIER_MAX } from '@/config/combat';
 import type { ProcEffect } from '@/modules/character/talents/types';
 
@@ -177,6 +178,8 @@ export interface ICombatQuery {
   equipment: {
     /** 当前激活的套装进度（含 activeTiers 触发效果） */
     readonly activeSetBonuses: SetProgress[];
+    /** C3：已穿戴装备的附魔战斗词条（第四来源） */
+    readonly enchantModifiers: StatModifierEntry[];
   };
 }
 
@@ -410,6 +413,16 @@ export function createCombatContext(): ICombatContext {
           return equipmentStoreRef.activeSetBonuses;
         } catch (err) {
           console.warn('[CombatContext] equipment store 不可用，套装触发效果降级为空:', err);
+          return [];
+        }
+      },
+      // C3：附魔词条第四来源。store/附魔未就绪时降级为空，不影响战斗主流程
+      get enchantModifiers() {
+        try {
+          equipmentStoreRef ??= useEquipmentStore();
+          return equipmentStoreRef.equippedEnchantModifiers;
+        } catch (err) {
+          console.warn('[CombatContext] equipment store 不可用，附魔词条降级为空:', err);
           return [];
         }
       },

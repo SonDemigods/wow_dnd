@@ -20,28 +20,44 @@ import {
   getEquipmentBySlot,
   ALL_EQUIPMENT_SLOTS,
   EQUIPMENT_BONUS_STAT_KEYS,
+  computeEquipBonusWithEnchant,
 } from '../service';
 import { getAllSetProgresses } from '../setService';
-import type { AddItemToInventoryCallback, RemoveItemFromInventoryCallback } from './callbacks';
+import { extractEnchantModifiers } from '@/modules/enchant/service';
+import type { StatModifierEntry } from '@/modules/combat/effects/pipeline';
+import type {
+  AddItemToInventoryCallback,
+  RemoveItemFromInventoryCallback,
+  RemoveItemByIndexFromInventoryCallback,
+  RemoveItemByInstanceFromInventoryCallback,
+} from './callbacks';
 
 /** 物品入/出背包回调引用（模块级单例） */
 let inventoryAddItemCallback: AddItemToInventoryCallback | null = null;
 let inventoryRemoveItemCallback: RemoveItemFromInventoryCallback | null = null;
+let inventoryRemoveItemByIndexCallback: RemoveItemByIndexFromInventoryCallback | null = null;
+let inventoryRemoveItemByInstanceCallback: RemoveItemByInstanceFromInventoryCallback | null = null;
 let inventoryFlushPersistCallback: (() => Promise<void>) | null = null;
 
 export function setInventoryCallbacks(
   addCallback: AddItemToInventoryCallback | null,
   removeCallback: RemoveItemFromInventoryCallback | null,
-  flushPersistCallback: (() => Promise<void>) | null = null
+  flushPersistCallback: (() => Promise<void>) | null = null,
+  removeByIndexCallback: RemoveItemByIndexFromInventoryCallback | null = null,
+  removeByInstanceCallback: RemoveItemByInstanceFromInventoryCallback | null = null
 ): void {
   inventoryAddItemCallback = addCallback;
   inventoryRemoveItemCallback = removeCallback;
   inventoryFlushPersistCallback = flushPersistCallback;
+  inventoryRemoveItemByIndexCallback = removeByIndexCallback;
+  inventoryRemoveItemByInstanceCallback = removeByInstanceCallback;
 }
 
 export function clearInventoryCallbacks(): void {
   inventoryAddItemCallback = null;
   inventoryRemoveItemCallback = null;
+  inventoryRemoveItemByIndexCallback = null;
+  inventoryRemoveItemByInstanceCallback = null;
   inventoryFlushPersistCallback = null;
 }
 
@@ -50,6 +66,8 @@ export function getInventoryCallbacks() {
   return {
     addItem: () => inventoryAddItemCallback,
     removeItem: () => inventoryRemoveItemCallback,
+    removeItemByIndex: () => inventoryRemoveItemByIndexCallback,
+    removeItemByInstance: () => inventoryRemoveItemByInstanceCallback,
     flushPersist: () => inventoryFlushPersistCallback,
   };
 }
@@ -87,6 +105,13 @@ export function useEquipmentState() {
   const isLoading = ref(false);
   const appliedSetBonuses = ref<AppliedSetBonus[]>([]);
   /**
+   * 本库是否已存在槽位实例字段（C3）
+   *
+   * 一旦写过实例，就要在卸下/换装时把空槽也写成 null，否则上一次的附魔
+   * 会残留在 char_equipment.equipmentInstances 里，下次读档挂到新装备上。
+   */
+  const hasPersistedInstances = ref(false);
+  /**
    * 本次读档是否拿到了落库的套装加成快照（P19-016）
    *
    * true  → 读档走「按快照 diff」的自愈路径（配置档位数值被改后双向回退/补齐）；
@@ -98,15 +123,15 @@ export function useEquipmentState() {
   const totalStats = computed<Stats>(() => {
     const stats: Stats = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
     Object.values(equipment.value).forEach(equippedItem => {
-      if (equippedItem && equippedItem.item.bonus) {
-        const bonus = equippedItem.item.bonus;
-        Object.keys(bonus).forEach(key => {
-          if (BONUS_STAT_KEY_SET.has(key as keyof Stats)) {
-            const statKey = key as keyof Stats;
-            stats[statKey] += bonus[statKey] || 0;
-          }
-        });
-      }
+      if (!equippedItem) return;
+      // C3：装备 + 附魔的唯一合并口径（DQ-003 A，逐键相加）
+      const bonus = computeEquipBonusWithEnchant(equippedItem.item, equippedItem.instance?.enchant);
+      Object.keys(bonus).forEach(key => {
+        if (BONUS_STAT_KEY_SET.has(key as keyof Stats)) {
+          const statKey = key as keyof Stats;
+          stats[statKey] += bonus[statKey] || 0;
+        }
+      });
     });
     // P14-310 修复：累加套装 stat 加成（appliedSetBonuses），与 effectiveStats 口径一致
     appliedSetBonuses.value.forEach(b => {
@@ -115,6 +140,22 @@ export function useEquipmentState() {
       }
     });
     return stats;
+  });
+
+  /**
+   * 已穿戴装备的附魔战斗词条（第四来源）
+   *
+   * 每个槽位按实例快照提取，非法 key 由 `extractEnchantModifiers` 裁剪；
+   * 战斗侧只需把它拼到玩家词条组末尾，不得再按 itemId 反查配置。
+   */
+  const equippedEnchantModifiers = computed<StatModifierEntry[]>(() => {
+    const entries: StatModifierEntry[] = [];
+    for (const slot of ALL_EQUIPMENT_SLOTS) {
+      const enchant = equipment.value[slot]?.instance?.enchant;
+      if (!enchant) continue;
+      entries.push(...extractEnchantModifiers(enchant).modifiers);
+    }
+    return entries;
   });
 
   const equippedCount = computed(() => Object.values(equipment.value).filter(Boolean).length);
@@ -144,7 +185,29 @@ export function useEquipmentState() {
       for (const slot of ALL_EQUIPMENT_SLOTS) {
         idMap[slot] = equipment.value[slot]?.item.id ?? null;
       }
-      await equipmentDbService.saveEquipment(currentCharacterId.value, idMap, appliedSetBonuses.value);
+      // C3：实例映射随装备一起落库；空槽写 null，清除上一次的残留附魔
+      const instanceMap: NonNullable<Parameters<typeof equipmentDbService.saveEquipment>[3]> = {};
+      let hasInstance = false;
+      for (const slot of ALL_EQUIPMENT_SLOTS) {
+        const instance = equipment.value[slot]?.instance;
+        instanceMap[slot] = instance ?? null;
+        if (instance) hasInstance = true;
+      }
+      if (hasInstance || hasPersistedInstances.value) {
+        await equipmentDbService.saveEquipment(
+          currentCharacterId.value,
+          idMap,
+          appliedSetBonuses.value,
+          instanceMap,
+        );
+        hasPersistedInstances.value = hasInstance;
+      } else {
+        await equipmentDbService.saveEquipment(
+          currentCharacterId.value,
+          idMap,
+          appliedSetBonuses.value,
+        );
+      }
       persistError.value = null;
       // P15-200 修复：装备写入成功后校验 char_data.bonusStats 与内存 bonusStats 一致性。
       // 装备属性经 characterStore.applyBonus 内部 persistCharacter 落盘，而该方法吞掉写库异常；
@@ -195,6 +258,9 @@ export function useEquipmentState() {
       equipmentTemplates.value = map;
 
       const idMap = await equipmentDbService.getEquipment(characterId);
+      // C3：槽位实例映射（老档无该字段返回 {}，按未附魔处理，不在读档时凭空生成实例）
+      const savedInstances = (await equipmentDbService.getEquipmentInstances?.(characterId)) ?? {};
+      hasPersistedInstances.value = Object.keys(savedInstances).length > 0;
       const resolved: Record<EquipmentSlot, EquippedItem | null> = getDefaultEquipment();
       // P15-211 修复：收集"存档有槽位记录但 config_equipment_items 模板缺失"的槽位。
       // 后台删改装备条目会让角色存档指向已不存在的 ID，原实现静默丢弃该槽位，
@@ -213,9 +279,13 @@ export function useEquipmentState() {
         // 把别的槽位的穿戴时间一起改了。
         if (template) {
           const previous = equipment.value[slot];
+          // C3：只挂载已落库的实例；老档无实例时保持旧形状，
+          // 实例在"首次附魔 / 首次穿戴"时惰性分配（DD §6.2），不在读档时凭空生成
+          const savedInstance = savedInstances[slot];
           resolved[slot] = {
             item: template,
             equippedAt: previous?.item.id === itemId ? previous.equippedAt : Date.now(),
+            ...(savedInstance ? { instance: savedInstance } : {}),
           };
         } else {
           missingTemplates.push({ slot, itemId });
@@ -304,6 +374,8 @@ export function useEquipmentState() {
     hasSavedSetBaseline,
     // 计算属性
     totalStats, equippedCount, slotList, weaponSlots, armorSlots, activeSetBonuses,
+    // C3：附魔战斗词条（第四来源）与槽位实例查询
+    equippedEnchantModifiers,
     // 持久化
     persist,
     // 初始化 & 重置

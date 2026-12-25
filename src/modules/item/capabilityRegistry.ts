@@ -35,7 +35,11 @@ import type {
   EquippableHandler,
   SellableHandler,
   SetMemberHandler,
+  DeconstructableHandler,
+  EnchantableHandler,
 } from './capabilityTypes';
+// C3：附魔 / 分解判据的唯一实现（本文件只做能力分发适配，不复制公式）
+import { canDeconstruct, canEnchant } from '@/modules/enchant/service';
 
 // ============================================================================
 // 占位处理器（类型闭合 + 未来扩展点，业务逻辑走 service 层）
@@ -128,6 +132,50 @@ const defaultSetMemberHandler: SetMemberHandler = {
 };
 
 // ============================================================================
+// C3：附魔 / 分解处理器（判据委托 enchant/service，禁止在此重写）
+// ============================================================================
+
+/**
+ * 附魔处理器
+ *
+ * `canEnchant` 直接调用 `@/modules/enchant/service` 的唯一判据；
+ * `enchant` 保持"返回新物品"的占位语义——真实写入走 `useEnchantStore.enchantByIndex`
+ * （需要持久化、扣材料、回滚，不是纯函数能承担的）。
+ */
+const defaultEnchantableHandler: EnchantableHandler = {
+  canEnchant(item: Item, spec): CapabilityCheckResult {
+    const check = canEnchant(item, spec.definition ?? null, spec.context ?? {
+      characterId: null,
+      isEquipped: false,
+      credentialCount: 0,
+      gold: 0,
+    });
+    return { ok: check.ok, reason: check.message };
+  },
+  enchant(item: Item, _spec): Item {
+    return item;
+  },
+};
+
+/**
+ * 分解处理器
+ *
+ * `canDeconstruct` 支持两种调用口径：
+ * - 不传 rule（物品级能力检查）→ 只判 kind / 能力声明 / 任务物品 / 穿戴；
+ * - 传 rule → 追加"规则存在且启用"判定。
+ * 真实产物由 `useEnchantStore.deconstructByIndex` 按配置计算，处理器不返回假产物。
+ */
+const defaultDeconstructableHandler: DeconstructableHandler = {
+  canDeconstruct(item: Item, rule, ctx): CapabilityCheckResult {
+    const check = canDeconstruct(item, rule, ctx ?? { isEquipped: false });
+    return { ok: check.ok, reason: check.message };
+  },
+  deconstruct(_item: Item) {
+    return [];
+  },
+};
+
+// ============================================================================
 // 能力处理器注册表
 // ============================================================================
 
@@ -166,8 +214,9 @@ export const CAPABILITY_REGISTRY: CapabilityRegistry = {
   equippable: defaultEquippableHandler,
   sellable: defaultSellableHandler,
   setMember: defaultSetMemberHandler,
-  // deconstructable / enchantable：功能未实现，暂不注册处理器
-  // hasCapability 返回 true（配置层已声明），getCapability 返回 undefined（处理器未注册）
+  // C3：附魔 / 分解已接线（DES-008），不得再退回"未注册"状态
+  deconstructable: defaultDeconstructableHandler,
+  enchantable: defaultEnchantableHandler,
 };
 
 // ============================================================================

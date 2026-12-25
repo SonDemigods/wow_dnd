@@ -104,7 +104,14 @@ export class GameBootstrapService {
     // ==================== Layer 1.5：注入所有回调（同步） ====================
     // 注入背包回调到装备模块（A1/G1 修复：回调注入替代 equipment → inventory 静态依赖）
     // DB-1/DB-2 修复：同时注入 flushPersist，供装备 persist 失败回滚时等待背包持久化完成
-    setInventoryCallbacks(inventoryStore.addItem, inventoryStore.removeItem, inventoryStore.flushPersist);
+    setInventoryCallbacks(
+      inventoryStore.addItem,
+      inventoryStore.removeItem,
+      inventoryStore.flushPersist,
+      // C3：附魔装备按槽位/实例取出，itemId 在实例化后不唯一
+      inventoryStore.removeItemByIndex,
+      inventoryStore.removeItemByInstance,
+    );
 
     // ARCH-2 修复：注入 inventory ↔ quest 双向回调以切断循环依赖
     // - quest 模块在 acceptQuest（计算 collect 初始进度）和 _grantQuestRewards（发放物品奖励）时

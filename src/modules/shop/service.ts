@@ -15,14 +15,14 @@ import type { Item } from '@/modules/inventory';
 import type { ShopConfig, ShopItem, ShopType } from './types';
 import type { Character } from '@/modules/character';
 import {
-  RARITY_PRICE_MULTIPLIER,
-  RARITY_SELL_DISCOUNT,
   SHOP_ITEM_COUNT_MIN,
   SHOP_ITEM_COUNT_MAX,
   SHOP_ITEM_QUANTITY_MIN,
   SHOP_ITEM_QUANTITY_MAX,
   SHOP_RARITY_PURCHASE_LIMIT,
-  SHOP_LEVEL_OVERBUY_SLACK
+  SHOP_LEVEL_OVERBUY_SLACK,
+  computeRarityBuyPrice,
+  computeRaritySellPrice
 } from '@/config/inventory';
 import { defaultRng, type Rng } from '@/utils/rng';
 import { isWeaponSubtype } from '@/modules/equipment';
@@ -114,13 +114,8 @@ export function shopBuysCategory(shopConfig: ShopConfig, itemTemplate: Item): bo
  * @returns 计算后的整数价格
  */
 export function calculatePrice(itemTemplate: Item, isBuyPrice = true): number {
-  const baseValue = itemTemplate.value || 0;
-  const rarityMultiplier = getRarityMultiplier(itemTemplate.rarity);
-  const buyPrice = Math.round(baseValue * rarityMultiplier);
-  if (isBuyPrice) return buyPrice;
-
-  const sellDiscount = getSellDiscount(itemTemplate.rarity);
-  return Math.round(buyPrice * sellDiscount);
+  if (isBuyPrice) return computeRarityBuyPrice(itemTemplate.value, itemTemplate.rarity);
+  return computeRaritySellPrice(itemTemplate.value, itemTemplate.rarity);
 }
 
 /**
@@ -148,34 +143,6 @@ export function computeSellPrice(itemTemplate: Item): number {
  */
 export function canAffordItem(character: Character, price: number): boolean {
   return (character.gold ?? 0) >= price;
-}
-
-/**
- * 根据稀有度返回购买价格倍率
- *
- * 倍率来源于 `config/inventory.ts` 的 `RARITY_PRICE_MULTIPLIER`，
- * 平衡性调整只需修改 config，service 层无硬编码。
- *
- * @param rarity - 稀有度字符串（common / uncommon / rare / epic / legendary）
- * @returns 对应的倍率，未识别的稀有度返回 1.0 作为容错
- */
-function getRarityMultiplier(rarity: string): number {
-  const multipliers = RARITY_PRICE_MULTIPLIER as Record<string, number>;
-  return multipliers[rarity] ?? 1.0;
-}
-
-/**
- * 根据稀有度返回出售折扣率
- *
- * 折扣来源于 `config/inventory.ts` 的 `RARITY_SELL_DISCOUNT`，
- * 稀有度越高折扣越低，避免玩家靠出售稀有装备套利。
- *
- * @param rarity - 稀有度字符串（common / uncommon / rare / epic / legendary）
- * @returns 对应的折扣率，未识别的稀有度返回 0.5 作为容错
- */
-function getSellDiscount(rarity: string): number {
-  const discounts = RARITY_SELL_DISCOUNT as Record<string, number>;
-  return discounts[rarity] ?? 0.5;
 }
 
 /**

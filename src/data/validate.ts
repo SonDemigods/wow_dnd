@@ -31,6 +31,15 @@ import {
 import { COLLECT_TARGET_MAX_BOSS_BATTLES, ENEMY_SKILL_PHASE_MULTIPLIER_MAX, ENEMY_SKILL_COEFFICIENT_DEFAULT, ENEMY_SKILL_COEFFICIENT_MAX, BOSS_ENRAGE_ATTACK_MULTIPLIER_DEFAULT } from '@/config/combat';
 import { BOSS_MECHANIC_TYPES } from '@/modules/boss/types';
 import { TALENT_EFFECT_TYPES } from '@/modules/character/talents/types';
+// C3 / DES-007：附魔与分解配置的三条校验（条目 / 规则 / 能力接线）
+import {
+  auditCapabilityWiring,
+  validateDeconstructRule,
+  validateEnchantDefinition,
+} from '@/modules/enchant/service';
+import { CAPABILITY_REGISTRY } from '@/modules/item/capabilityRegistry';
+import { ENCHANT_DEFINITIONS } from './config_enchant_definitions';
+import { DECONSTRUCT_RULES } from './config_deconstruct_rules';
 
 /**
  * 校验所有地点的 enemies/bosses ID 是否存在于 MOBS/BOSSES 数据集
@@ -1386,10 +1395,66 @@ export function validateSpecialActionSkillCost(): number {
   return validCount;
 }
 
+/**
+ * C3：附魔条目 / 分解规则 / 能力接线三条校验（DES-007）
+ *
+ * 1) 每条附魔：凭据存在且为消耗品、属性白名单、单属性 ≤ 4、成功率 0~100、
+ *    词条 key 必须在引擎消费表内；
+ * 2) 每条分解规则：产物为 material 且 rarity ≤ rare、禁清单、表内价值 = 实时售价、
+ *    实际返还比例与收益红线逐条枚举同稀有度装备验证；
+ * 3) 能力接线：声明 enchantable / deconstructable 的装备必须有处理器
+ *    （P20-032 复盘：配置了不生效必须可见）。
+ *
+ * @returns 校验通过的附魔条目 + 分解规则条数
+ */
+export function validateEnchantAndDeconstruct(): number {
+  // 单测会按需 mock 物品表为空做隔离；空物品表时无法判定凭据/产物引用，直接跳过
+  if (LOOT_ITEMS.length === 0) return 0;
+  const items = new Map<string, (typeof LOOT_ITEMS)[number]>();
+  for (const item of [...LOOT_ITEMS, ...EQUIPMENT_ITEMS, ...SET_PARTS]) {
+    items.set(item.id, item as (typeof LOOT_ITEMS)[number]);
+  }
+
+  const errors: string[] = [];
+  const seenDefIds = new Set<string>();
+  for (const def of ENCHANT_DEFINITIONS) {
+    if (seenDefIds.has(def.id)) errors.push(`附魔 ID 重复：${def.id}`);
+    seenDefIds.add(def.id);
+    errors.push(...validateEnchantDefinition(def, items).map(e => `附魔 ${def.id}：${e}`));
+  }
+
+  const seenRarities = new Set<string>();
+  for (const rule of DECONSTRUCT_RULES) {
+    if (seenRarities.has(rule.id)) errors.push(`分解规则稀有度重复：${rule.id}`);
+    seenRarities.add(rule.id);
+    errors.push(...validateDeconstructRule(rule, items).map(e => `分解规则 ${rule.id}：${e}`));
+  }
+
+  const wiringWarnings = auditCapabilityWiring(
+    [...EQUIPMENT_ITEMS, ...SET_PARTS, ...CLASS_EQUIPMENT] as never[],
+    CAPABILITY_REGISTRY,
+  );
+
+  if (errors.length > 0) {
+    console.error(`[数据校验] 附魔/分解配置存在 ${errors.length} 处问题：`);
+    errors.forEach(e => console.error(`  - ${e}`));
+  }
+  if (wiringWarnings.length > 0) {
+    console.error(`[数据校验] 能力接线告警 ${wiringWarnings.length} 条：`);
+    wiringWarnings.forEach(w => console.error(`  - ${w}`));
+  }
+  if (errors.length === 0 && wiringWarnings.length === 0) {
+    console.log(
+      `[数据校验] 附魔/分解配置校验通过：${ENCHANT_DEFINITIONS.length} 条附魔、`
+      + `${DECONSTRUCT_RULES.length} 条分解规则、能力接线完整`,
+    );
+  }
+  return ENCHANT_DEFINITIONS.length + DECONSTRUCT_RULES.length;
+}
+
 // 开发环境自动执行校验（生产环境构建时 import.meta.env.DEV 为 false，整段会被 tree-shaking）
 if (import.meta.env.DEV) {
-  validateLocationData();
-  validateQuestData();
+  validateLocationData();  validateQuestData();
   validateItemSets();
   validateBossPhasesOrder();
   validateItemSetReferences();
@@ -1418,4 +1483,6 @@ if (import.meta.env.DEV) {
   validateBossMechanicTypes();
   // P21-046：同阶段同类型重复机制告警
   validateBossMechanicUniqueness();
+  // C3：附魔条目 / 分解规则 / 能力接线（DES-007）
+  validateEnchantAndDeconstruct();
 }

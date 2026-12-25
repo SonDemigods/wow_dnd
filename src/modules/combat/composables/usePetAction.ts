@@ -431,6 +431,7 @@ export function usePetAction(
     const critStatModifiers: ReadonlyArray<StatModifierEntry> = [
       ...(ownerStatModifiers?.(target.id) ?? []),
       ...(ctx.talent.statModifiers ?? []),
+      ...(ctx.equipment?.enchantModifiers ?? []),
     ];
     const critMultiplier = resolveCritMultiplier(isCrit, critStatModifiers);
     const preCritDamage = Math.floor(pipeResult.finalDamage * combinedMult);
