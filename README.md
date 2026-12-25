@@ -141,7 +141,7 @@ node scripts/net-relay/server.mjs --port 5360 --host 0.0.0.0 --room ABCD12
 - **附魔**：铁匠铺「附魔」页签，选装备 → 选条目 → 确认三步完成；3 档卷轴、5 条附魔条目；失败只消耗 1 份材料；已有附魔覆盖前二次确认、旧附魔不返还
 - **分解**：背包装备详情新增「分解」；5 档返还比例 30/40/45/55/65%，只产出 `rarity ≤ rare` 材料；已附魔件可分解但二次确认点明附魔损失
 - **实例级数据**：同模板装备各自持有 `instanceId` 与附魔快照，面板、背包展示、售价互不影响；卸下/替换/换角色/刷新不残留、不翻倍
-- **版本线**：`DB_SCHEMA_VERSION 3→4`（新增 `config_enchant_definitions`、`config_deconstruct_rules`）、`DATA_VERSION 1→2`、`SEED_FIELD_BACKFILL_VERSION 2→3`、备份 `backupVersion v1.6`
+- **版本线**：`DB_SCHEMA_VERSION 3→4`（新增 `config_enchant_definitions`、`config_deconstruct_rules`；从 v1.0 升级按 1→2→3→4 逐级）、`DATA_VERSION 1→2`、`SEED_FIELD_BACKFILL_VERSION 2→3`、备份 `backupVersion v1.6`
 - **旧档兼容**：缺实例字段按「未附魔」处理，老档首启自动补种与回填；旧备份 v1.0/v1.1/v1.5 仍可导入
 - **已知缺口**：批量分解 store 已实现且有单测，但**多选 UI 入口未提供**（P2 已接受，本次只能逐件分解）
 - 附魔入口只在铁匠铺（`weapon_shop`），防具商行不提供附魔；分解入口在背包详情；已穿戴装备需先卸下

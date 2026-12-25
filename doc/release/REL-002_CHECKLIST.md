@@ -43,7 +43,7 @@
 
 | # | 检查项 | 标准 | 状态 | 证据 / 说明 |
 | --- | --- | --- | --- | --- |
-| C1 | schema 升级 | v3→v4 真升级可走通 | PASS | `test/data/db_upgrade_v3_v4.test.ts`、`5ac1246` |
+| C1 | schema 升级 | v1.0 的 schema 1→4 全链可走通，含 v3→v4 夹具 | PASS | `test/data/db_upgrade_v3_v4.test.ts`、`5ac1246`；C3 设计已登记逐级版本 |
 | C2 | 数据版本 | `DATA_VERSION 1→2` 补种、迁移登记 | PASS | `ed4a0af`；Migration 1→2 恒等迁移 |
 | C3 | 字段回填 | `SEED_FIELD_BACKFILL_VERSION 2→3` 只补缺 | PASS | `deconstructable` / `baseLevel` 回填；老档夹具 T-29/T-30 |
 | C4 | 备份格式 | `backupVersion v1.6`，旧版可导入 | PASS | `v1.0 / v1.1 / v1.5 / v1.6` |
