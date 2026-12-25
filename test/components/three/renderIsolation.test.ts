@@ -141,6 +141,10 @@ function collectStaticThreeRefs(files: string[]): Array<Violation & { target: st
 }
 
 describe('3D 依赖隔离：2D 侧不依赖渲染层（清单 6.4）', () => {
+  // 全仓库源码扫描是 IO + 逐文件解析，随源码文件增长已逼近默认 5s 上限，
+  // 这里给扫描类用例统一放宽（纯超时阈值，不放宽任何断言）
+  const SCAN_TIMEOUT = 30_000;
+
   it('扫描集合非空（守卫不能扫一个空集合自证通过）', () => {
     expect(THREE_SOURCES.length).toBeGreaterThan(10);
     expect(NON_3D_SOURCES.length).toBeGreaterThan(100);
@@ -158,7 +162,7 @@ describe('3D 依赖隔离：2D 侧不依赖渲染层（清单 6.4）', () => {
       }
     }
     expect(offenders).toEqual([]);
-  });
+  }, SCAN_TIMEOUT);
 
   it('2D 侧对渲染层的静态 import 只在两个白名单入口内', () => {
     const refs = collectStaticThreeRefs(NON_3D_SOURCES);
@@ -171,7 +175,7 @@ describe('3D 依赖隔离：2D 侧不依赖渲染层（清单 6.4）', () => {
       .filter(v => !ALLOWED_3D_IMPORTS.includes(v.target))
       .map(v => `${rel(v.file)} → ${v.spec} (${v.kind})`);
     expect(outside).toEqual([]);
-  });
+  }, SCAN_TIMEOUT);
 
   it('渲染层场景 .vue 在 2D 侧只以动态 import 出现（首屏新增 0KB 的静态判据）', () => {
     const staticSceneRefs: string[] = [];
@@ -189,7 +193,7 @@ describe('3D 依赖隔离：2D 侧不依赖渲染层（清单 6.4）', () => {
     for (const entry of SCENE_ENTRIES) {
       expect(dynamicSceneRefs.has(entry), `场景入口 ${entry} 应至少被一处动态引入`).toBe(true);
     }
-  });
+  }, SCAN_TIMEOUT);
 
   it('业务层（src/modules/**）对渲染层零依赖', () => {
     const moduleFiles = NON_3D_SOURCES.filter(p => isUnder(p, join(SRC_ROOT, 'modules')));
@@ -203,7 +207,7 @@ describe('3D 依赖隔离：2D 侧不依赖渲染层（清单 6.4）', () => {
         ).toBe(false);
       }
     }
-  });
+  }, SCAN_TIMEOUT);
 
   it('2D 侧任何文件都不得直接引入 three / @tresjs（含动态 import）', () => {
     const offenders: string[] = [];
