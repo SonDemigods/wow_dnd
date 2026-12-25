@@ -1,11 +1,11 @@
 /**
  * @fileoverview 迁移注册表与运行入口
  * @description
- *   迁移注册表按版本顺序排列，当前为空（DATA_VERSION = 1 为基线版本）。
+ *   迁移注册表按版本顺序排列（v1 为版本基线，C3 起登记 1→2 恒等迁移）。
  *   未来版本变更时，在此数组追加 Migration 文件导出。
  *
  *   runMigrations 将备份数据从 fromVersion 逐步迁移到 CURRENT_DATA_VERSION。
- *   当前无迁移，直接原样返回。
+ *   恒等迁移只满足版本闸门与补种，不改写既有字段。
  *
  * @module data/migrations
  */
