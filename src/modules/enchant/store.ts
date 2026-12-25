@@ -109,7 +109,7 @@ export const useEnchantStore = defineStore('enchant', () => {
   const definitions = ref<EnchantDefinition[]>([]);
   const deconstructRules = ref<DeconstructRule[]>([]);
   const isLoaded = ref(false);
-  /** 进行中的操作键（instanceId 或 idx:<n>），防连点 */
+  /** 进行中的操作键（`${characterId}:${index}`），防连点 */
   const pendingKeys = ref<Set<string>>(new Set());
 
   const definitionMap = computed(() => new Map(definitions.value.map(def => [def.id, def])));
@@ -149,16 +149,19 @@ export const useEnchantStore = defineStore('enchant', () => {
     return taken;
   }
 
-  /** 条目是否正被穿戴（优先实例 ID，老档退回 itemId） */
+  /**
+   * 条目是否正被穿戴（只认实例 ID，不再按 itemId 兜底）
+   *
+   * BUG-001：旧实现“条目无 instanceId 时退回 itemId 比对”会把老档（槽位无 instance、
+   * 背包无 instance）里的同名第二件误判为已穿戴，导致附魔/分解被 E_ITEM_EQUIPPED 拒绝。
+   * 穿戴链路本身是「从背包取件后移入槽位」（`equipItem` 先 `removeItem`），
+   * 因此背包里剩下的同 itemId 条目必然是另一件；没有 instanceId 就无法证明是同一件，
+   * 一律按“未穿戴”处理。
+   */
   function isEquipped(entry: InventoryItem): boolean {
+    if (!entry.instanceId) return false;
     for (const slot of ALL_EQUIPMENT_SLOTS) {
-      const equipped = equipmentStore.equipment[slot];
-      if (!equipped) continue;
-      if (entry.instanceId) {
-        if (equipped.instance?.instanceId === entry.instanceId) return true;
-      } else if (equipped.item.id === entry.itemId) {
-        return true;
-      }
+      if (equipmentStore.equipment[slot]?.instance?.instanceId === entry.instanceId) return true;
     }
     return false;
   }
@@ -199,8 +202,9 @@ export const useEnchantStore = defineStore('enchant', () => {
     }
 
     // 防连点键固定在背包槽位：附魔成功会现场分配 instanceId，
-    // 若用实例 ID 做键，第二笔会因实例已变化而绕过守卫
-    const key = `slot:${index}`;
+    // 若用实例 ID 做键，第二笔会因实例已变化而绕过守卫。
+    // BUG-004：键必须以当前角色为前缀（DD §5.7、REQ-015-3），切角色后互不影响。
+    const key = `${characterId}:${index}`;
     if (pendingKeys.value.has(key)) {
       return { ok: false, code: 'E_OPERATION_IN_PROGRESS', message: messageFor('E_OPERATION_IN_PROGRESS') };
     }
@@ -322,8 +326,8 @@ export const useEnchantStore = defineStore('enchant', () => {
       return { ok: false, code: 'E_DECONSTRUCT_NOT_ALLOWED', message: messageFor('E_DECONSTRUCT_NOT_ALLOWED') };
     }
 
-    // 与附魔同口径：防连点键固定背包槽位
-    const key = `slot:${index}`;
+    // 与附魔同口径：防连点键固定背包槽位，且以当前角色为前缀（BUG-004 / DD §5.7）
+    const key = `${characterId}:${index}`;
     if (pendingKeys.value.has(key)) {
       return { ok: false, code: 'E_OPERATION_IN_PROGRESS', message: messageFor('E_OPERATION_IN_PROGRESS') };
     }
@@ -436,9 +440,13 @@ export const useEnchantStore = defineStore('enchant', () => {
     );
   }
 
-  /** 判断操作键是否进行中（UI 禁用按钮） */
+  /**
+   * 判断操作键是否进行中（UI 禁用按钮）
+   *
+   * 与执行侧同键：`${characterId}:${index}`（BUG-004 / DD §5.7）。
+   */
   function isPending(index: number): boolean {
-    return pendingKeys.value.has(`slot:${index}`);
+    return pendingKeys.value.has(`${characterStore.currentCharacterId}:${index}`);
   }
 
   return {

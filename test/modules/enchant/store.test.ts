@@ -266,3 +266,74 @@ describe('分解执行（DES-011）', () => {
     expect(await store.deconstructByIndex(0)).toMatchObject({ code: 'E_DECONSTRUCT_RULE_MISSING' });
   });
 });
+
+describe('BUG-001：老档无实例的同名装备不得误判为已穿戴', () => {
+  beforeEach(() => {
+    inventoryStoreMock.itemTemplates = new Map([...LOOT_ITEMS, ...EQUIPMENT_ITEMS].map(i => [i.id, i as Item]));
+  });
+
+  it('槽位老档无 instance + 背包同名装备 → 附魔放行（不再 E_ITEM_EQUIPPED）', async () => {
+    reset([{ itemId: sword.id, count: 1 }, { itemId: scroll.id, count: 1 }]);
+    // 老档：已穿戴但槽位没有 instance 字段
+    equipmentStoreMock.equipment.weapon1 = { item: sword, equippedAt: 1 };
+    const store = makeStore();
+
+    const result = await store.enchantByIndex(0, defMinor.id);
+
+    expect(result.ok).toBe(true);
+    expect(inventoryStoreMock.inventory[0].enchant?.defId).toBe(defMinor.id);
+  });
+
+  it('槽位老档无 instance + 背包同名装备 → 分解放行', async () => {
+    reset([{ itemId: rareSword.id, count: 1 }]);
+    equipmentStoreMock.equipment.weapon1 = { item: rareSword, equippedAt: 1 };
+    const store = makeStore();
+
+    const result = await store.deconstructByIndex(0);
+
+    expect(result.ok).toBe(true);
+    expect(inventoryStoreMock.inventory.find(i => i.itemId === rareSword.id)).toBeUndefined();
+  });
+
+  it('槽位已有实例但背包条目无实例（同名）→ 仍是两件，放行', async () => {
+    reset([{ itemId: sword.id, count: 1 }, { itemId: scroll.id, count: 1 }]);
+    equipmentStoreMock.equipment.weapon1 = {
+      item: sword,
+      equippedAt: 1,
+      instance: { instanceId: 'i-equipped', enchant: null },
+    };
+    const store = makeStore();
+
+    expect(await store.enchantByIndex(0, defMinor.id)).toMatchObject({ ok: true });
+  });
+});
+
+describe('BUG-004：进行中键以 characterId 为前缀（DD §5.7）', () => {
+  beforeEach(() => {
+    inventoryStoreMock.itemTemplates = new Map([...LOOT_ITEMS, ...EQUIPMENT_ITEMS].map(i => [i.id, i as Item]));
+  });
+
+  it('同角色同槽位进行中 → isPending 命中；切角色后不再命中同一键', async () => {
+    reset([{ itemId: sword.id, count: 1 }, { itemId: scroll.id, count: 2 }]);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    inventoryStoreMock.commitItems.mockImplementationOnce(async (next: InventoryItem[]) => {
+      await gate;
+      inventoryStoreMock.inventory = next.map(item => ({ ...item }));
+      return true;
+    });
+    const store = makeStore();
+
+    const first = store.enchantByIndex(0, defMinor.id);
+    expect(store.isPending(0)).toBe(true);
+    // 切到另一角色：同一背包下标不是同一操作键
+    characterStoreMock.currentCharacterId = 'char-2';
+    expect(store.isPending(0)).toBe(false);
+    characterStoreMock.currentCharacterId = 'char-1';
+    expect(store.isPending(0)).toBe(true);
+
+    release();
+    expect((await first).ok).toBe(true);
+    expect(store.isPending(0)).toBe(false);
+  });
+});
