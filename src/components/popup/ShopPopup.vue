@@ -195,15 +195,18 @@
             <div class="detail-info">
               <span v-if="selectedEnchantEntry.enchant">当前附魔: {{ selectedEnchantEntry.enchant.name }}</span>
               <span v-else>当前附魔: 无</span>
-              <span>持有凭据: {{ selectedEnchantCredentialCount }}</span>
+              <!-- BUG-003：持有凭据按“当前选中的附魔条目”统计，不再固定取第一条 -->
+              <span v-if="selectedEnchantDef">
+                持有凭据: {{ selectedEnchantCredentialCount }}（{{ credentialName(selectedEnchantDef) }}）
+              </span>
             </div>
             <div class="enchant-options">
               <button
                 v-for="def in availableEnchantDefs"
                 :key="def.id"
-                class="enchant-option"
+                :class="['enchant-option', { selected: selectedEnchantDef?.id === def.id }]"
                 :disabled="enchantBusy"
-                @click="doEnchant(def)"
+                @click="selectEnchantDef(def)"
               >
                 <span class="enchant-option-name">{{ def.name }}</span>
                 <span class="enchant-option-meta">
@@ -215,8 +218,13 @@
               </p>
             </div>
             <p v-if="pendingReplaceDefId" class="enchant-warning">
-              该装备已有附魔，继续将覆盖原附魔且不返还材料。再次点击同一附魔以确认替换。
+              该装备已有附魔，继续将覆盖原附魔且不返还材料。再次点击「确认附魔」以确认替换。
             </p>
+            <div v-if="selectedEnchantDef" class="enchant-submit-row">
+              <button class="enchant-submit" :disabled="enchantBusy" @click="doEnchant(selectedEnchantDef)">
+                确认附魔：{{ selectedEnchantDef.name }}（成功率 {{ selectedEnchantDef.successRate }}%）
+              </button>
+            </div>
           </template>
 
           <EmptyState v-else icon="chest" text="点击物品查看详情" />
@@ -314,15 +322,30 @@ const availableEnchantDefs = computed<EnchantDefinition[]>(() =>
 /** 二次确认：替换已有附魔必须先确认（REQ-006-4 / REQ-015-3） */
 const pendingReplaceDefId = ref<string | null>(null);
 const enchantBusy = ref(false);
+/** BUG-003：当前选中的附魔条目（持有凭据 / 消耗 / 成功率都按它展示） */
+const selectedEnchantDefId = ref<string | null>(null);
+
+const selectedEnchantDef = computed<EnchantDefinition | null>(() => {
+  const defs = availableEnchantDefs.value;
+  if (defs.length === 0) return null;
+  return defs.find(def => def.id === selectedEnchantDefId.value) ?? defs[0];
+});
 
 const selectedEnchantCredentialCount = computed(() => {
-  const def = availableEnchantDefs.value[0];
+  const def = selectedEnchantDef.value;
   return def ? enchantStore.countItem(def.credentialItemId) : 0;
 });
 
 function selectEnchantItem(index: number): void {
   selectedEnchantIndex.value = index;
   pendingReplaceDefId.value = null;
+  selectedEnchantDefId.value = null;
+}
+
+function selectEnchantDef(def: EnchantDefinition): void {
+  selectedEnchantDefId.value = def.id;
+  // 换了目标附魔就要重新确认覆盖，避免「确认 A 却提交 B」
+  if (pendingReplaceDefId.value !== def.id) pendingReplaceDefId.value = null;
 }
 
 function credentialName(def: EnchantDefinition): string {
@@ -813,6 +836,36 @@ watch(currentTab, resetSelection);
 
 .enchant-option:hover:not(:disabled) {
   background: rgba(155, 89, 182, 0.24);
+}
+
+.enchant-option.selected {
+  background: rgba(155, 89, 182, 0.28);
+  border-color: rgba(226, 194, 240, 0.75);
+}
+
+.enchant-submit-row {
+  margin-top: @spacing-md;
+}
+
+.enchant-submit {
+  width: 100%;
+  padding: @spacing-sm @spacing-md;
+  background: rgba(155, 89, 182, 0.35);
+  border: 1px solid rgba(226, 194, 240, 0.6);
+  border-radius: @radius-sm;
+  color: #f0e0f8;
+  font-weight: @font-weight-bold;
+  cursor: pointer;
+  transition: background @transition-quick;
+}
+
+.enchant-submit:hover:not(:disabled) {
+  background: rgba(155, 89, 182, 0.5);
+}
+
+.enchant-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .enchant-option:disabled {
