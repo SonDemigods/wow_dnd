@@ -147,13 +147,34 @@ export function useEquipmentState() {
    *
    * 每个槽位按实例快照提取，非法 key 由 `extractEnchantModifiers` 裁剪；
    * 战斗侧只需把它拼到玩家词条组末尾，不得再按 itemId 反查配置。
+   *
+   * BUG-005 / NFR-C3-005：裁剪不得静默——每个「defId + 非法 key」只上报一次，
+   * 避免 computed 重算把错误日志刷满，同时保证脏快照一定可见。
    */
+  const reportedDroppedEnchantModifiers = new Set<string>();
   const equippedEnchantModifiers = computed<StatModifierEntry[]>(() => {
     const entries: StatModifierEntry[] = [];
     for (const slot of ALL_EQUIPMENT_SLOTS) {
       const enchant = equipment.value[slot]?.instance?.enchant;
       if (!enchant) continue;
-      entries.push(...extractEnchantModifiers(enchant).modifiers);
+      const { modifiers, dropped } = extractEnchantModifiers(enchant);
+      entries.push(...modifiers);
+      for (const stat of dropped) {
+        const reportKey = `${slot}:${enchant.defId}:${stat}`;
+        if (reportedDroppedEnchantModifiers.has(reportKey)) continue;
+        reportedDroppedEnchantModifiers.add(reportKey);
+        errorReporter.report(
+          new Error(`附魔快照含非法战斗词条「${stat}」，已裁剪`),
+          'manual',
+          {
+            context: '附魔词条白名单裁剪（NFR-C3-005）',
+            characterId: currentCharacterId.value,
+            slot,
+            defId: enchant.defId,
+            stat,
+          },
+        );
+      }
     }
     return entries;
   });

@@ -1252,3 +1252,119 @@ describe('useEquipmentStore - 装备 Store', () => {
     });
   });
 });
+
+describe('C3 实例与附魔（BUG-005 / T-11 / T-18）', () => {
+  const ZERO_STATS = { str: 0, dex: 0, con: 0, int: 0, wis: 0, cha: 0 };
+
+  const makeEnchant = () => ({
+    defId: 'ench_sharp_1',
+    name: '锐利 I',
+    icon: 'game-icons:sharp',
+    stats: { str: 3 },
+    modifiers: [{ stat: 'crit_chance', value: 0.05 }],
+    defFingerprint: 'ench_sharp_1@0',
+    appliedAt: 1,
+    costPaid: 10,
+  });
+
+  beforeEach(() => {
+    createTestPinia();
+    vi.clearAllMocks();
+    mocks.characterStore.level = 10;
+    mocks.characterStore.classId = 'warrior';
+    mocks.characterStore.applyBonus.mockReset();
+    mocks.characterStore.applyBonus.mockResolvedValue(undefined);
+    mocks.characterStore.removeBonus.mockReset();
+    mocks.characterStore.removeBonus.mockResolvedValue(undefined);
+    mocks.characterStore.bonusStats = {};
+    mocks.characterStore.persistCharacter.mockReset();
+    mocks.characterStore.persistCharacter.mockResolvedValue(undefined);
+    mocks.characterDb.getCharacterData.mockReset();
+    mocks.characterDb.getCharacterData.mockResolvedValue({ bonusStats: {} });
+    mocks.inventoryCallbacks.removeItem.mockReturnValue(1);
+    mocks.gameStore.currentCharacterId = 'char-1';
+    setInventoryCallbacks(mocks.inventoryCallbacks.addItem, mocks.inventoryCallbacks.removeItem);
+  });
+
+  afterEach(() => {
+    clearInventoryCallbacks();
+  });
+
+  it('BUG-005：脏快照非法词条被裁剪并上报，computed 重算不重复上报（NFR-C3-005）', () => {
+    const store = useEquipmentStore();
+    const reportSpy = vi.spyOn(errorReporter, 'report').mockImplementation(() => {});
+    store.$patch({
+      equipment: buildEquipment({
+        weapon1: {
+          item: makeWeapon(),
+          equippedAt: 1,
+          instance: {
+            instanceId: 'i-bad',
+            enchant: {
+              ...makeEnchant(),
+              modifiers: [
+                { stat: 'crit_chance', value: 0.05 },
+                { stat: 'not_registered_stat', value: 1 },
+              ],
+            },
+          },
+        },
+      }),
+    });
+
+    expect(store.equippedEnchantModifiers).toEqual([{ stat: 'crit_chance', value: 0.05 }]);
+    expect(reportSpy).toHaveBeenCalledTimes(1);
+    expect(reportSpy.mock.calls[0][0]).toBeInstanceOf(Error);
+    expect(reportSpy.mock.calls[0][2]).toMatchObject({
+      context: expect.stringContaining('NFR-C3-005'),
+      slot: 'weapon1',
+      defId: 'ench_sharp_1',
+      stat: 'not_registered_stat',
+    });
+
+    // 再次求值（同一脏快照）不得刷屏
+    void store.equippedEnchantModifiers;
+    expect(reportSpy).toHaveBeenCalledTimes(1);
+    reportSpy.mockRestore();
+  });
+
+  it('T-11：穿戴→卸下循环 5 次，totalStats 每轮回到同一值（无累加/负值）', async () => {
+    const store = useEquipmentStore();
+    const weapon = makeWeapon({ bonus: { str: 5 } });
+    const instance = { instanceId: 'i-11', enchant: makeEnchant() };
+
+    for (let i = 0; i < 5; i++) {
+      const equipped = await store.equipItem('weapon1', weapon, { instance });
+      expect(equipped.success).toBe(true);
+      expect(store.totalStats).toEqual({ ...ZERO_STATS, str: 8 });
+
+      await store.unequipItem('weapon1');
+      expect(store.totalStats).toEqual(ZERO_STATS);
+    }
+
+    // 施加与撤销成对且同值：净变化为 0
+    const applied = mocks.characterStore.applyBonus.mock.calls.map(call => call[0]);
+    const removed = mocks.characterStore.removeBonus.mock.calls.map(call => call[0]);
+    expect(applied).toHaveLength(5);
+    expect(removed).toEqual(applied);
+  });
+
+  it('T-18：已附魔装备卸下后，回包条目仍带同一 instanceId 与 enchant 快照', async () => {
+    const store = useEquipmentStore();
+    const weapon = makeWeapon();
+    const enchant = makeEnchant();
+    const instance = { instanceId: 'i-18', enchant };
+
+    await store.equipItem('weapon1', weapon, { instance });
+    expect(store.equipment.weapon1?.instance).toEqual(instance);
+
+    mocks.inventoryCallbacks.addItem.mockClear();
+    await store.unequipItem('weapon1');
+
+    expect(mocks.inventoryCallbacks.addItem).toHaveBeenCalledWith(weapon.id, 1, {
+      skipCollectNotify: true,
+      instance,
+    });
+    expect(store.equipment.weapon1).toBeNull();
+  });
+});
