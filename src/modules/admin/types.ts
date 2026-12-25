@@ -101,7 +101,10 @@ export type ConfigTableName =
   | 'shops'
   | 'classPassives'
   | 'classTalents'
-  | 'setDefinitions';
+  | 'setDefinitions'
+  // C3：附魔条目 / 分解规则（DES-009，数值未定档，必须可后台调参）
+  | 'enchantDefinitions'
+  | 'deconstructRules';
 
 /**
  * 配置表元信息接口
@@ -209,4 +212,7 @@ export const CONFIG_TABLES: ConfigTableMeta[] = [
   { key: 'classPassives', label: '职业被动', description: '职业被动技能配置', dbTable: 'config_class_passives' },
   { key: 'classTalents', label: '职业天赋', description: '职业天赋树配置', dbTable: 'config_class_talents' },
   { key: 'setDefinitions', label: '职业套装', description: '套装规则配置', dbTable: 'config_set_definitions' },
+  // -------- C3 附魔 / 分解（2026-12-25 补入，数值待定档） --------
+  { key: 'enchantDefinitions', label: '附魔条目', description: '附魔成功率/费用/加成/凭据（DES-009 数值待定档）', dbTable: 'config_enchant_definitions' },
+  { key: 'deconstructRules', label: '分解规则', description: '按稀有度的分解返还比例与产物映射（CR-002）', dbTable: 'config_deconstruct_rules' },
 ];

@@ -502,6 +502,55 @@ const HEALING_SCROLLS: ConsumableItemDraft[] = [
 // 材料类物品
 // ============================================================================
 
+/**
+ * 附魔凭据（C3 / REQ-002，DQ-006 B+A）
+ *
+ * 三档凭据与 `config_enchant_definitions` 的档位一一对应，`subtype='scroll'`，
+ * 因此既有卷轴商店（`scroll_shop`）会按分类自动进货，无需改商店配置。
+ * 能力组合不含 `enchantable`（凭据本身不可附魔）。
+ */
+const ENCHANT_SCROLLS: ConsumableItemDraft[] = [
+  {
+    id: 'enchant_scroll_minor',
+    name: '附魔卷轴·初级',
+    icon: 'game-icons:scroll-quill',
+    subtype: 'scroll',
+    rarity: 'common',
+    level: 1,
+    description: '铁匠铺常备的初级附魔凭据，可承载一道低阶附魔。附魔时消耗 1 份。',
+    value: 40,
+    effects: [],
+    useMode: 'instant',
+    template: 'enchant_scroll_minor'
+  },
+  {
+    id: 'enchant_scroll_major',
+    name: '附魔卷轴·中级',
+    icon: 'game-icons:scroll-quill',
+    subtype: 'scroll',
+    rarity: 'rare',
+    level: 5,
+    description: '由资深附魔师誊抄的中级凭据，可承载一道中阶附魔。附魔时消耗 1 份。',
+    value: 100,
+    effects: [],
+    useMode: 'instant',
+    template: 'enchant_scroll_major'
+  },
+  {
+    id: 'enchant_scroll_supreme',
+    name: '附魔卷轴·高级',
+    icon: 'game-icons:scroll-quill',
+    subtype: 'scroll',
+    rarity: 'epic',
+    level: 7,
+    description: '流传于大师之间的高级附魔凭据，可承载一道高阶附魔。附魔时消耗 1 份。',
+    value: 300,
+    effects: [],
+    useMode: 'instant',
+    template: 'enchant_scroll_supreme'
+  }
+];
+
 /** 基础材料 */
 const BASIC_MATERIALS: MaterialItemDraft[] = [
   {
@@ -513,6 +562,17 @@ const BASIC_MATERIALS: MaterialItemDraft[] = [
     description: '漂浮在奥法学院魔法回路中的奥术能量凝结而成的闪光粉尘，指尖触碰时会发出微弱的共鸣，是附魔与炼金术中最基础却也最不可或缺的神秘材料',
     value: 15,
     template: 'magic_dust'
+  },
+  {
+    // CR-002 唯一新增材料：common/uncommon 档分解产物（value 1，买卖价均 1）
+    id: 'crystal_shard',
+    name: '碎晶砂',
+    icon: 'game-icons:crystal-shine',
+    rarity: 'common',
+    level: 1,
+    description: '装备分解后残留的细碎晶体，常见于铁匠铺的废料堆中，是最低阶的附魔与锻造辅料。',
+    value: 1,
+    template: 'crystal_shard'
   }
 ];
 
@@ -691,6 +751,8 @@ export const LOOT_ITEMS: Item[] = [
   // 卷轴类
   ...OFFENSIVE_SCROLLS.map(finalizeConsumable),
   ...HEALING_SCROLLS.map(finalizeConsumable),
+  // C3：附魔凭据三档（REQ-002）
+  ...ENCHANT_SCROLLS.map(finalizeConsumable),
 
   // 材料类
   ...BASIC_MATERIALS.map(finalizeMaterial),

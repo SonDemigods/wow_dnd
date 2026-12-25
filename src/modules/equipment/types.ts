@@ -89,6 +89,16 @@ export interface EquipmentDataStorage {
   characterId: string;
   equipment: Record<import('../item/types').EquipmentSlot, string | null>;
   updatedAt: number;
+  /**
+   * 槽位实例映射（C3 / DES-002）：`instanceId` + 附魔快照
+   *
+   * 老档缺字段 = 全部槽位未附魔，天然兼容；`equipment` 映射语义保持不变，
+   * 仍是模板查找的权威键。
+   */
+  equipmentInstances?: Partial<Record<
+    import('../item/types').EquipmentSlot,
+    import('@/modules/enchant/types').EquipmentInstanceMeta | null
+  >>;
 }
 
 /**
@@ -238,4 +248,13 @@ export interface EquipmentStorage {
   equipment: Record<import('../item/types').EquipmentSlot, string | null>;
   updatedAt?: number;
   appliedSetBonuses?: AppliedSetBonus[];
+  /**
+   * 槽位实例映射（C3 / DES-002，可选）
+   *
+   * 与 `InventoryItem.instanceId/enchant` 同源；卸下时随件回包，不得丢在槽位。
+   */
+  equipmentInstances?: Partial<Record<
+    import('../item/types').EquipmentSlot,
+    import('@/modules/enchant/types').EquipmentInstanceMeta | null
+  >>;
 }

@@ -31,6 +31,8 @@ const SET_MEMBER_CAPABILITIES: Capability[] = [
   'sellable',
   'enchantable',
   'setMember',
+  // C3 / REQ-008-1：套装部件同样显式声明可分解
+  'deconstructable',
 ];
 
 /**

@@ -189,6 +189,10 @@ export interface BackupData {
   classPassives?: PassiveSkill[];
   classTalents?: TalentTree[];
   setDefinitions?: ItemSet[];
+  /** C3：附魔条目配置表（缺省 = 旧备份，导入侧跳过） */
+  enchantDefinitions?: import('@/modules/enchant/types').EnchantDefinitionStorage[];
+  /** C3：分解规则配置表（缺省 = 旧备份，导入侧跳过） */
+  deconstructRules?: import('@/modules/enchant/types').DeconstructRuleStorage[];
 }
 
 // ============================================================================

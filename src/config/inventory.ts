@@ -42,6 +42,36 @@ export const RARITY_PRICE_MULTIPLIER: Record<ItemRarity, number> = {
   legendary: 50
 };
 
+/**
+ * 按稀有度计算物品的商店购买价
+ *
+ * 公式：`round(value × RARITY_PRICE_MULTIPLIER)`。
+ * 抽取为纯函数供商店与配置校验器共用，避免两侧各写一份倍率口径
+ * （CR-002：分解比例必须按 `computeSellPrice` 折算，校验器需要同一公式）。
+ *
+ * @param value - 物品 `value` 字段
+ * @param rarity - 稀有度
+ * @returns 购买价（整数）
+ */
+export function computeRarityBuyPrice(value: number, rarity: ItemRarity): number {
+  return Math.round((value || 0) * (RARITY_PRICE_MULTIPLIER[rarity] ?? 1));
+}
+
+/**
+ * 按稀有度计算物品的商店出售价
+ *
+ * 公式：`round(购买价 × RARITY_SELL_DISCOUNT)`，与
+ * `shop/service.ts` 的 `computeSellPrice` 完全同源。
+ *
+ * @param value - 物品 `value` 字段
+ * @param rarity - 稀有度
+ * @returns 出售价（整数）
+ */
+export function computeRaritySellPrice(value: number, rarity: ItemRarity): number {
+  const buyPrice = computeRarityBuyPrice(value, rarity);
+  return Math.round(buyPrice * (RARITY_SELL_DISCOUNT[rarity] ?? 0.5));
+}
+
 // ==================== 商店商品生成参数（P14-604 修复：魔法数字提取为配置常量） ====================
 
 /**

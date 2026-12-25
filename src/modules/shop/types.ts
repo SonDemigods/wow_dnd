@@ -81,6 +81,17 @@ export interface ShopItem {
   maxPurchaseCount?: number;
   /** 已购买次数（运行时维护），达到 maxPurchaseCount 时阻止购买。随商品列表持久化。 */
   purchasedCount?: number;
+  /**
+   * 回购行键（C3 / REQ-011-4）：`itemId#附魔指纹`
+   *
+   * 仅回购行走此字段；生成商品为 undefined。同 itemId 不同附魔必须分行，
+   * 购买时按本键定位具体那一行，避免买错附魔状态。
+   */
+  soldKey?: string;
+  /** 回购行的附魔快照（用于还原实例与展示） */
+  enchant?: import('@/modules/enchant/types').EnchantInstance | null;
+  /** 回购行的实例 ID（用于还原背包条目） */
+  instanceId?: string;
 }
 
 /**
@@ -120,6 +131,10 @@ export interface ShopDisplayItem {
   price: number;
   quantity: number;
   effects?: ItemEffect[];
+  /** C3：回购行键（同 itemId 多附魔行时用于精确定位） */
+  soldKey?: string;
+  /** C3：回购行附魔快照（展示「装备名·附魔名」） */
+  enchant?: import('@/modules/enchant/types').EnchantInstance | null;
 }
 
 // ============================================================================
@@ -189,4 +204,8 @@ export interface SoldItemEntry {
   itemId: string;
   price: number;
   quantity: number;
+  /** C3：出售时的装备实例 ID（回购还原用，未附魔也保留） */
+  instanceId?: string;
+  /** C3：出售时的附魔快照（DQ-009 B：回购保留附魔） */
+  enchant?: import('@/modules/enchant/types').EnchantInstance | null;
 }

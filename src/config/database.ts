@@ -45,13 +45,15 @@ export const DB_SERVICE_CONFIG: DBServiceConfig = {
  * - v1.2~v1.4：P6-200 补齐 5 张配置表、P7-001 补 runtime_shopSoldItems、
  *   P9-060 adventureLog 改数组、P10-002 char_quests 改数组（历史上未落盘版本号）
  * - v1.5：P14-703 runtime_combatLogs 主键改 battleLogId 后的当前结构（本次落盘）
+ * - v1.6：C3 新增 config_enchant_definitions / config_deconstruct_rules 两张备份表，
+ *   `char_inventory` / `char_equipment` 内联附魔实例字段（DES-005）
  *
- * supportedVersions 保留历史代际 v1.0 / v1.1：导入侧对缺表/空表是"不动目标表"
+ * supportedVersions 保留历史代际 v1.0 / v1.1 / v1.5 / v1.6：导入侧对缺表/空表是"不动目标表"
  * 的宽松语义（P15-900），旧代际备份仍可安全导入，升版不得误伤存量备份。
  * 真正的数据字段迁移判定不以 backupVersion 为依据，而以备份内
  * gameState.dataVersion 与 CURRENT_DATA_VERSION 的比较为准（P15-904 / P14-704）。
  */
 export const BACKUP_CONFIG: BackupConfig = {
-  backupVersion: 'v1.5',
-  supportedVersions: ['v1.0', 'v1.1', 'v1.5']
+  backupVersion: 'v1.6',
+  supportedVersions: ['v1.0', 'v1.1', 'v1.5', 'v1.6']
 };

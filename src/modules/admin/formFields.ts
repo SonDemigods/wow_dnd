@@ -266,4 +266,40 @@ export const formFieldsMap: Record<ConfigTableName, FormField[]> = {
     { key: 'parts', label: '部件清单', type: 'json', placeholder: '[{"slot":"helm","subtype":"cloth_helm"}]' },
     { key: 'bonusTiers', label: '奖励档位', type: 'json', placeholder: '[{"requiredPieces":2,"bonuses":[...]}]' },
   ],
+  // C3：附魔条目（DES-009）。数值全部为待定档参数，后台可直接调，无需改代码。
+  enchantDefinitions: [
+    { key: 'id', label: 'ID', type: 'text', required: true, placeholder: '唯一标识，如 ench_sharp_1' },
+    { key: 'name', label: '名称', type: 'text', required: true, placeholder: '如 锋锐 I' },
+    { key: 'icon', label: '图标', type: 'text', placeholder: 'game-icons:xxx' },
+    { key: 'description', label: '描述', type: 'textarea' },
+    { key: 'credentialItemId', label: '凭据物品ID', type: 'text', required: true, placeholder: '如 enchant_scroll_minor' },
+    { key: 'goldCost', label: '金币消耗', type: 'number' },
+    { key: 'successRate', label: '成功率(%)', type: 'number' },
+    { key: 'minRarity', label: '稀有度门槛', type: 'select', options: [
+      { value: 'common', label: '普通 (common)' },
+      { value: 'uncommon', label: '优秀 (uncommon)' },
+      { value: 'rare', label: '稀有 (rare)' },
+      { value: 'epic', label: '史诗 (epic)' },
+      { value: 'legendary', label: '传说 (legendary)' },
+    ] },
+    { key: 'minLevel', label: '等级门槛', type: 'number' },
+    { key: 'statBonuses', label: '六维加成', type: 'json', placeholder: '{"str":2}' },
+    // 战斗词条只能用引擎已接线的 key，保存前由 validateEnchantDefinition 二次校验
+    { key: 'combatModifiers', label: '战斗词条', type: 'json', placeholder: '[{"stat":"crit_chance","value":0.02}]' },
+    { key: 'enabled', label: '启用', type: 'switch' },
+    { key: 'updatedAt', label: '版本戳', type: 'number' },
+  ],
+  // C3：分解规则（CR-002）。materials[].value 是材料可实现售价，校验器会对齐实时价格。
+  deconstructRules: [
+    { key: 'id', label: '稀有度', type: 'select', required: true, options: [
+      { value: 'common', label: '普通 (common)' },
+      { value: 'uncommon', label: '优秀 (uncommon)' },
+      { value: 'rare', label: '稀有 (rare)' },
+      { value: 'epic', label: '史诗 (epic)' },
+      { value: 'legendary', label: '传说 (legendary)' },
+    ] },
+    { key: 'returnRatio', label: '返还比例(%)', type: 'number' },
+    { key: 'materials', label: '产物映射', type: 'json', placeholder: '[{"itemId":"crystal_shard","value":1}]' },
+    { key: 'enabled', label: '启用', type: 'switch' },
+  ],
 };

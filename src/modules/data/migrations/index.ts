@@ -12,14 +12,17 @@
 import type { BackupData } from '../types';
 import type { Migration } from './types';
 import { CURRENT_DATA_VERSION } from '@/config/version';
+import { migration_001_c3_equipment_instances } from './001_c3_equipment_instances';
 
 /**
  * 迁移注册表（按版本顺序排列）
  *
- * 当前为空，DATA_VERSION = 1 为基线版本。
- * 未来版本变更时，在此数组追加 Migration 文件导出。
+ * - v1：版本基线；
+ * - 1→2：C3 装备实例/附魔字段与配置表（恒等迁移，仅满足版本闸门）。
  */
-export const MIGRATIONS: readonly Migration[] = [];
+export const MIGRATIONS: readonly Migration[] = [
+  migration_001_c3_equipment_instances,
+];
 
 /**
  * 迁移注册表结构门禁（P21-058）

@@ -27,6 +27,8 @@ const CLASS_EQUIPMENT_CAPABILITIES: Capability[] = [
   'equippable',
   'sellable',
   'enchantable',
+  // C3 / REQ-008-1：职业专属装备显式声明可分解
+  'deconstructable',
 ];
 
 /**
@@ -41,6 +43,7 @@ const CLASS_SET_MEMBER_CAPABILITIES: Capability[] = [
   'setMember',
   'sellable',
   'enchantable',
+  'deconstructable',
 ];
 
 /**

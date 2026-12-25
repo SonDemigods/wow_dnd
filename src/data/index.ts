@@ -54,6 +54,10 @@ export type { MountTier, MountDirection, MountOption, MountTierMeta } from './co
 // 导出物品和战利品数据
 export { LOOT_ITEMS } from './config_items';
 
+// C3：附魔条目与分解规则种子（DES-003 / DES-004）
+export { ENCHANT_DEFINITIONS } from './config_enchant_definitions';
+export { DECONSTRUCT_RULES } from './config_deconstruct_rules';
+
 // 导出装备数据
 export { EQUIPMENT_ITEMS } from './config_equipment_items';
 

@@ -498,6 +498,9 @@ export class ImportService implements IImportService {
           db.config_class_passives,
           db.config_class_talents,
           db.config_set_definitions,
+          // C3：附魔条目 / 分解规则配置表（DES-005，TABLES_TO_BACKUP 驱动导入）
+          db.config_enchant_definitions,
+          db.config_deconstruct_rules,
           db.runtime_mapState,
           db.runtime_shopItemsByChar,
           // P7-001 修复：补齐回购表到导入事务（P16-001 起为复合主键表）

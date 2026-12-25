@@ -383,6 +383,13 @@ export type Item =
 export interface EquippedItem {
   item: EquipmentItem;
   equippedAt: number;
+  /**
+   * 装备实例（C3 / DES-002）
+   *
+   * 缺失/为 null 表示未附魔或老档无实例数据；消费方一律
+   * `item.instance?.enchant ?? null`，不得假设存在。
+   */
+  instance?: import('@/modules/enchant/types').EquipmentInstanceMeta | null;
 }
 
 /**

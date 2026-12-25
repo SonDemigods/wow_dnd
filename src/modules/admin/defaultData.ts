@@ -24,6 +24,9 @@ import { SHOPS } from '@/data/config_shops';
 import { CLASS_PASSIVES } from '@/data/config_class_passives';
 import { CLASS_TALENT_TREES } from '@/data/config_class_talents';
 import { SET_DEFINITIONS } from '@/data/config_set_definitions';
+// C3：附魔 / 分解配置默认值
+import { ENCHANT_DEFINITIONS } from '@/data/config_enchant_definitions';
+import { DECONSTRUCT_RULES } from '@/data/config_deconstruct_rules';
 
 /** 技能默认数据：从 CLASS_ABILITIES + MONSTER_ABILITIES 展平 */
 function buildDefaultSkills(): Record<string, unknown>[] {
@@ -79,4 +82,7 @@ export const DEFAULT_DATA_MAP: Record<string, () => Record<string, unknown>[]> =
   config_class_passives: () => CLASS_PASSIVES as unknown as Record<string, unknown>[],
   config_class_talents: () => CLASS_TALENT_TREES as unknown as Record<string, unknown>[],
   config_set_definitions: () => SET_DEFINITIONS as unknown as Record<string, unknown>[],
+  // C3：附魔条目 / 分解规则（与 initializer 补种口径一致，DES-009）
+  config_enchant_definitions: () => ENCHANT_DEFINITIONS as unknown as Record<string, unknown>[],
+  config_deconstruct_rules: () => DECONSTRUCT_RULES as unknown as Record<string, unknown>[],
 };

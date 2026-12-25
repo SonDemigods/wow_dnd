@@ -116,4 +116,18 @@ export const tableColumns: Record<ConfigTableName, TableColumn[]> = {
     { key: 'classRestriction', label: '职业限制' },
     { key: 'parts', label: '部件数' },
   ],
+  enchantDefinitions: [
+    { key: 'id', label: 'ID', width: '180px' },
+    { key: 'name', label: '名称' },
+    { key: 'credentialItemId', label: '凭据' },
+    { key: 'goldCost', label: '金币' },
+    { key: 'successRate', label: '成功率%' },
+    { key: 'minRarity', label: '门槛' },
+  ],
+  deconstructRules: [
+    { key: 'id', label: '稀有度', width: '120px' },
+    { key: 'returnRatio', label: '返还%' },
+    { key: 'materials', label: '产物' },
+    { key: 'enabled', label: '启用' },
+  ],
 };

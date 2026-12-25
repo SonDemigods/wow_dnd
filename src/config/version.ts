@@ -15,7 +15,7 @@
 /** 应用版本号（语义化版本，与 package.json 同步） */
 export const APP_VERSION = '1.1.0';
 /** 数据格式版本（整数递增，管数据字段演进） */
-export const DATA_VERSION = 1;
+export const DATA_VERSION = 2;
 /** 当前代码期望的数据版本（供迁移服务比较存档版本戳） */
 export const CURRENT_DATA_VERSION = DATA_VERSION;
 /**
@@ -31,8 +31,10 @@ export const CURRENT_DATA_VERSION = DATA_VERSION;
  * - 2：runtime_combatLogs 主键改 battleLogId（P14-703）
  * - 3：商店运行时表按角色隔离，新增 runtime_shopItemsByChar /
  *      runtime_shopSoldItemsByChar 复合主键表并搬迁删除旧表（P16-001）
+ * - 4：C3 附魔/分解新增两张配置表 config_enchant_definitions /
+ *      config_deconstruct_rules（DES-003/004/005；Dexie 不可降级）
  */
-export const DB_SCHEMA_VERSION = 3;
+export const DB_SCHEMA_VERSION = 4;
 /**
  * 种子字段补齐版本（P18-015）
  *
@@ -59,5 +61,7 @@ export const DB_SCHEMA_VERSION = 3;
  *   occupies / classRestriction / setId（P18-001 修复后，老存档行需一次性回填）
  * - 2：回填 config_bosses 的 baseLevel（N13：该列此前从未随种子入库，老存档 Boss 行
  *   整列缺失会让面板锚定修正静默退回 1，等于修复对老档不生效）
+ * - 3：C3：回填 config_equipment_items / config_class_equipment 的 capabilities
+ *   （新增 deconstructable 声明；后台改过的能力数组不覆盖）
  */
-export const SEED_FIELD_BACKFILL_VERSION = 2;
+export const SEED_FIELD_BACKFILL_VERSION = 3;

@@ -146,6 +146,10 @@ export enum GameEvents {
 
   // ==================== 物品 ====================
   ITEM_DROPPED = 'item_dropped',
+  /** C3：附魔完成（成功/失败均已扣凭据，payload 标明） */
+  ENCHANT_COMPLETED = 'enchant_completed',
+  /** C3：分解完成 */
+  DECONSTRUCT_COMPLETED = 'deconstruct_completed',
   /**
    * 背包已满提示（P2-42：替代 Store/Composable 中直接调用 useToast 的副作用）
    * 由战斗掉落、商店购买等场景发射，UI 层监听后显示 toast 提示
@@ -293,6 +297,20 @@ export interface GameEventPayloadMap {
   [GameEvents.CONFIRM_CONFIRMED]: { action: string };
   [GameEvents.CONFIRM_CANCELED]: { action: string };
   [GameEvents.ITEM_DROPPED]: { itemId: string };
+  [GameEvents.ENCHANT_COMPLETED]: {
+    characterId: string;
+    itemId: string;
+    defId: string;
+    success: boolean;
+    goldCost: number;
+    credentialItemId: string;
+  };
+  [GameEvents.DECONSTRUCT_COMPLETED]: {
+    characterId: string;
+    itemId: string;
+    yields: Array<{ itemId: string; count: number }>;
+    lostEnchantDefId?: string;
+  };
   /**
    * 背包已满提示（P2-42）
    * - itemName：物品名称（用于 toast 显示）

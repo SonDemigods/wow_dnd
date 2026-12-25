@@ -64,6 +64,19 @@ export interface RarityConfig {
 export interface InventoryItem {
   itemId: string;
   count: number;
+  /**
+   * 装备实例标识（C3 / DQ-010 C，只对 kind='equipment' 写入）
+   *
+   * 同 itemId 的两件装备靠它区分；老档缺字段视为"无实例标识"，
+   * 首次附魔/穿戴时惰性分配（DES-006）。
+   */
+  instanceId?: string;
+  /**
+   * 附魔快照（与 instanceId 成对，只对装备写入）
+   *
+   * null / undefined 均表示未附魔；读档不做按配置重算（DQ-005 A 快照语义）。
+   */
+  enchant?: import('@/modules/enchant/types').EnchantInstance | null;
 }
 
 /**
@@ -109,6 +122,12 @@ export interface ItemFilters {
  */
 export interface AddItemOptions {
   skipCollectNotify?: boolean;
+  /**
+   * 装备实例（C3）：卸下装备回包、回购还原时携带同一 instanceId + 附魔快照
+   *
+   * 只在不可堆叠的装备入包时生效；携带实例的条目独立占 1 格，不参与堆叠合并。
+   */
+  instance?: import('@/modules/enchant/types').EquipmentInstanceMeta | null;
 }
 
 // ==================== 存储格式定义 ====================
@@ -241,6 +260,6 @@ export interface ItemStorage {
  */
 export interface InventoryStorage {
   characterId: string;
-  items: Array<{ itemId: string; count: number }>;
+  items: InventoryItem[];
   updatedAt?: number;
 }

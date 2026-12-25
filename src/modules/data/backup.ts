@@ -23,6 +23,7 @@ import type { ShopConfig, ShopItemsStorage, ShopSoldItemsStorage } from '../shop
 import type { SkillTemplateStorage } from '../skill/types';
 import type { CombatLogStorage } from '../combat/types';
 import type { QuestDefinitionStorage } from '../quest/types';
+import type { EnchantDefinitionStorage, DeconstructRuleStorage } from '@/modules/enchant';
 import { BACKUP_CONFIG } from '@/config/database';
 import { APP_VERSION } from '@/config/version';
 import { downloadBlob } from '@/utils/fileDownload';
@@ -60,7 +61,10 @@ type ArrayBackupField =
   | 'classEquipment'
   | 'classPassives'
   | 'classTalents'
-  | 'setDefinitions';
+  | 'setDefinitions'
+  // C3：附魔条目 / 分解规则配置表（DES-005）
+  | 'enchantDefinitions'
+  | 'deconstructRules';
 
 const TABLES_TO_BACKUP: ReadonlyArray<{
   /** BackupData 中对应的字段名 */
@@ -86,6 +90,9 @@ const TABLES_TO_BACKUP: ReadonlyArray<{
   { field: 'classPassives', table: 'config_class_passives', storeName: 'config_class_passives' },
   { field: 'classTalents', table: 'config_class_talents', storeName: 'config_class_talents' },
   { field: 'setDefinitions', table: 'config_set_definitions', storeName: 'config_set_definitions' },
+  // C3：新增两张配置表，缺表即跳过（旧备份仍可导入，P15-900）
+  { field: 'enchantDefinitions', table: 'config_enchant_definitions', storeName: 'config_enchant_definitions' },
+  { field: 'deconstructRules', table: 'config_deconstruct_rules', storeName: 'config_deconstruct_rules' },
 ];
 
 // TABLES_TO_BACKUP 在 backup.ts 与 importer.ts 间共享：通过下方 export 暴露给 importer 使用。
@@ -329,7 +336,8 @@ export class BackupService implements IBackupService {
       itemsRecords, equipmentItemsRecords, mobsRecords, bossesRecords, skillTemplatesRecords,
       // P6-200 修复：补齐遗漏的配置表读取
       questDefinitionsRecords, classEquipmentRecords, classPassivesRecords,
-      classTalentsRecords, setDefinitionsRecords
+      classTalentsRecords, setDefinitionsRecords,
+      enchantDefinitionsRecords, deconstructRulesRecords
     ] = await Promise.all([
       // 角色表（Record 形状，以 characterId 为键）
       db.char_data.toArray(),
@@ -364,6 +372,9 @@ export class BackupService implements IBackupService {
       getTable<PassiveSkill>(db, 'config_class_passives').toArray(),
       getTable<TalentTree>(db, 'config_class_talents').toArray(),
       getTable<ItemSet>(db, 'config_set_definitions').toArray(),
+      // C3：附魔条目 / 分解规则配置表
+      getTable<EnchantDefinitionStorage>(db, 'config_enchant_definitions').toArray(),
+      getTable<DeconstructRuleStorage>(db, 'config_deconstruct_rules').toArray(),
     ]);
 
     // P10-002 修复：char_quests 是复合主键 [characterId+questId] 多行表，不能用 toCharacterRecord 折叠
@@ -434,6 +445,8 @@ export class BackupService implements IBackupService {
       classPassives: classPassivesRecords,
       classTalents: classTalentsRecords,
       setDefinitions: setDefinitionsRecords,
+      enchantDefinitions: enchantDefinitionsRecords,
+      deconstructRules: deconstructRulesRecords,
     };
   }
 

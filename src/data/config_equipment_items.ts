@@ -24,6 +24,8 @@ const EQUIPMENT_CAPABILITIES: Capability[] = [
   'equippable',
   'sellable',
   'enchantable',
+  // C3 / REQ-008-1：配置层显式声明可分解（禁止 kind==='equipment' 派生）
+  'deconstructable',
 ];
 
 /**
@@ -39,6 +41,7 @@ const STAFF_CAPABILITIES: Capability[] = [
   'usable',
   'sellable',
   'enchantable',
+  'deconstructable',
 ];
 
 // ============================================================================

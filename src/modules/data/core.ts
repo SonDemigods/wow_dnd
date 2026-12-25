@@ -9,16 +9,17 @@
  */
 import Dexie, { Table } from 'dexie';
 import { DATABASE_CONFIG, DB_SERVICE_CONFIG } from '@/config/database';
-import { APP_VERSION, DATA_VERSION, DB_SCHEMA_VERSION } from '@/config/version';
+import { APP_VERSION, DATA_VERSION } from '@/config/version';
 // P2-80 修复：类型直接从 data/types 导入，避免经 config/database.ts 再导出
 import type { DBServiceConfig } from '@/modules/data/types';
 
 // ==================== 各模块 Storage 类型导入 ====================
 import type { FactionStorage, RaceStorage, ClassStorage, CharacterDataStorage, PassiveSkill } from '@/modules/character';
 import type { TalentTree } from '@/modules/character/talents';
-import type { ItemStorage, InventoryStorage } from '@/modules/inventory';
+import type { ItemStorage, InventoryDataStorage } from '@/modules/inventory';
 import type { EquipmentTemplateStorage, EquipmentStorage, EquipmentItem } from '@/modules/equipment';
 import type { ItemSet } from '@/modules/equipment';
+import type { EnchantDefinitionStorage, DeconstructRuleStorage } from '@/modules/enchant';
 import type { EnemyStorage } from '@/modules/enemy';
 import type { BossStorage } from '@/modules/boss';
 import type { LocationStorage, MapStateStorage } from '@/modules/map';
@@ -92,6 +93,9 @@ export interface GameDatabaseSchema {
   config_skills: Table<SkillTemplateStorage, string>;
   config_locations: Table<LocationStorage, string>;
   config_shops: Table<ShopConfig, string>;
+  // C3：附魔条目与分解规则配置表（DES-003 / DES-004）
+  config_enchant_definitions: Table<EnchantDefinitionStorage, string>;
+  config_deconstruct_rules: Table<DeconstructRuleStorage, string>;
   // 以下为 DATA-4：职业专属数据持久化表（供 admin 后台编辑）
   config_class_equipment: Table<EquipmentItem, string>;
   config_class_passives: Table<PassiveSkill, string>;
@@ -100,7 +104,7 @@ export interface GameDatabaseSchema {
 
   // ==================== 角色表（char_*）====================
   char_data: Table<CharacterDataStorage, string>;
-  char_inventory: Table<InventoryStorage, string>;
+  char_inventory: Table<InventoryDataStorage, string>;
   char_equipment: Table<EquipmentStorage, string>;
   char_skills: Table<SkillsData, string>;
   char_quests: Table<CharQuestStorage, string>;
@@ -134,6 +138,9 @@ export class GameDatabase extends Dexie {
   config_skills!: Table<SkillTemplateStorage, string>;
   config_locations!: Table<LocationStorage, string>;
   config_shops!: Table<ShopConfig, string>;
+  // C3：附魔条目与分解规则配置表（DES-003 / DES-004）
+  config_enchant_definitions!: Table<EnchantDefinitionStorage, string>;
+  config_deconstruct_rules!: Table<DeconstructRuleStorage, string>;
   // DATA-4：职业专属数据持久化表（供 admin 后台编辑）
   config_class_equipment!: Table<EquipmentItem, string>;
   config_class_passives!: Table<PassiveSkill, string>;
@@ -142,7 +149,7 @@ export class GameDatabase extends Dexie {
 
   // ==================== 角色表（char_*）====================
   char_data!: Table<CharacterDataStorage, string>;
-  char_inventory!: Table<InventoryStorage, string>;
+  char_inventory!: Table<InventoryDataStorage, string>;
   char_equipment!: Table<EquipmentStorage, string>;
   char_skills!: Table<SkillsData, string>;
   char_quests!: Table<CharQuestStorage, string>;
@@ -242,7 +249,7 @@ export class GameDatabase extends Dexie {
      * 缺失时回落 '' 行，保留 P15-513 "旧公共行可读" 语义，而首次写入即按当前
      * 角色另存副本（copy-on-write），不再互相覆盖。
      */
-    this.version(DB_SCHEMA_VERSION).stores({
+    this.version(3).stores({
       runtime_shopItemsByChar: '[characterId+shopId], characterId',
       runtime_shopSoldItemsByChar: '[characterId+shopId], characterId',
       // 旧表数据已在 upgrade 中搬迁，删除避免残留过期行
@@ -262,6 +269,22 @@ export class GameDatabase extends Dexie {
       };
       await migrateRows('runtime_shopItems', 'runtime_shopItemsByChar');
       await migrateRows('runtime_shopSoldItems', 'runtime_shopSoldItemsByChar');
+    });
+
+    /**
+     * 版本 4：C3 附魔 / 分解新增两张配置表（DES-003 / DES-004 / DES-005）
+     *
+     * 只声明新增表；既有表沿用 version(1)~(3) 的声明，不得改写。
+     * Dexie 对已有 v3 库执行 upgrade 时只建空表，老档不用人工操作；
+     * 空表由 initializer 的幂等补种填充（DATA_VERSION = 2）。
+     *
+     * 注意：上面的 v3 声明刻意使用字面量 3 而非 DB_SCHEMA_VERSION，
+     * 与 version(2) 同因（P15-901）：常量升到 4 后，若沿用常量会让 v3 声明消失，
+     * 已升到 v3 的库会因版本链断裂报错。
+     */
+    this.version(4).stores({
+      config_enchant_definitions: 'id, minRarity, enabled',
+      config_deconstruct_rules: 'id, enabled',
     });
 
     /**

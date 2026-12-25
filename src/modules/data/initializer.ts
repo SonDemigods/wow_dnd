@@ -40,7 +40,10 @@ import {
   CLASS_PASSIVES,
   CLASS_TALENT_TREES,
   SET_DEFINITIONS,
-  SET_PARTS
+  SET_PARTS,
+  // C3：附魔条目 / 分解规则种子（DES-003 / DES-004）
+  ENCHANT_DEFINITIONS,
+  DECONSTRUCT_RULES
 } from '@/data';
 
 // P8-020 修复：模块级互斥锁，防止并发重复初始化
@@ -85,6 +88,14 @@ function getSeedFieldBackfillSpecs(): readonly SeedFieldBackfillSpec[] {
       table: db.config_bosses,
       seedRows: () => BOSSES,
       fields: ['baseLevel']
+    },
+    {
+      // C3 / DES-014：config_class_equipment 此前没有补齐规格，
+      // 老行永远拿不到新增的 deconstructable 能力标签。
+      // 只补 capabilities 列（后台改过的能力数组不覆盖，因为列存在即跳过）。
+      table: db.config_class_equipment,
+      seedRows: () => CLASS_EQUIPMENT,
+      fields: ['capabilities']
     }
   ];
 }
@@ -210,6 +221,9 @@ export class DataInitializer {
           db.config_class_passives,
           db.config_class_talents,
           db.config_set_definitions,
+          // C3：附魔条目 / 分解规则配置表
+          db.config_enchant_definitions,
+          db.config_deconstruct_rules,
           db.runtime_gameState,
           // P21-026 同族卫生（同 P9-063）：初始化路径不读写 runtime_mapState，
           // 列入事务表只是白拿一张写锁，会无故阻塞地图侧的并发写库
@@ -438,6 +452,9 @@ export class DataInitializer {
     await this.initClassPassives();
     await this.initClassTalents();
     await this.initItemSets();
+    // C3：附魔条目与分解规则（DES-003 / DES-004）
+    await this.initEnchantDefinitions();
+    await this.initDeconstructRules();
   }
 
   /**
@@ -622,6 +639,22 @@ export class DataInitializer {
   }
 
   /**
+   * 初始化附魔条目配置（C3 / DES-003）
+   *
+   * 幂等补种：存在即跳过，不覆盖后台已调整的成功率/价格/门槛。
+   */
+  private async initEnchantDefinitions(): Promise<void> {
+    await this.initTable(db.config_enchant_definitions, ENCHANT_DEFINITIONS);
+  }
+
+  /**
+   * 初始化分解规则配置（C3 / DES-004，CR-002 档位映射）
+   */
+  private async initDeconstructRules(): Promise<void> {
+    await this.initTable(db.config_deconstruct_rules, DECONSTRUCT_RULES);
+  }
+
+  /**
    * 重置数据初始化标志
    *
    * 调用此方法后，下次启动时会重新初始化数据
@@ -660,6 +693,9 @@ export class DataInitializer {
           db.config_class_passives,
           db.config_class_talents,
           db.config_set_definitions,
+          // C3：附魔条目 / 分解规则配置表
+          db.config_enchant_definitions,
+          db.config_deconstruct_rules,
           db.runtime_gameState,
           // P9-063 修复：移除事务中未使用的 runtime_mapState（reinitializeData 不读写该表）
         ],
@@ -680,6 +716,8 @@ export class DataInitializer {
           await db.config_class_passives.clear();
           await db.config_class_talents.clear();
           await db.config_set_definitions.clear();
+          await db.config_enchant_definitions.clear();
+          await db.config_deconstruct_rules.clear();
 
           // P9-059 修复：复用公共 initAllConfigTables 方法，消除重复初始化逻辑
           await this.initAllConfigTables();
