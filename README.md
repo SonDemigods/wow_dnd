@@ -2,12 +2,14 @@
 
 一款基于西方魔幻世界观的回合制地下城冒险 Web 游戏。扮演冒险者深入地下城，在回合制战斗中运用技能与策略击败敌人，探索未知区域，完成任务，收集装备，书写属于你的冒险传奇。
 
-纯前端应用，所有游戏数据存储在浏览器 IndexedDB 中，单人模式无需任何服务器，打开即玩。v1.1.0 在单机玩法之上提供两套可选能力：
+纯前端应用，所有游戏数据存储在浏览器 IndexedDB 中，单人模式无需任何服务器，打开即玩。v1.2.0 是**从 v1.0 起的累计发布**，在单机玩法之上提供：
 
 - **全实时 3D 表现**：探索场景、战斗舞台与角色/宠物预览可选 3D 档（three.js + TresJS 程序化低模），2D 档永久保留为降级路径。
 - **浏览器点对点联机**：基于 WebRTC DataChannel 的协作副本（2~4 人）、1v1 对战与只读观战，无游戏服务端；信令走连接码人工复制粘贴，另附一个可选的零依赖本地信令小工具 `scripts/net-relay`。
+- **N13 Boss 等级缩放**：16 个散布 Boss 按出现等级档中点锚定，全域 TTK 落在 5~13 回合。
+- **C3 附魔 / 分解**：铁匠铺附魔页签 + 背包分解入口，实例级装备、快照词条、5 档材料返还与旧档兼容。
 
-> 本轮发布版本：**v1.1.0（REL-001）**。dev 已就绪，main 合并与 tag 由用户执行；发布单、面向用户的发布说明、检查表与回滚方案见 [`doc/release/`](doc/release/)。
+> 本轮发布版本：**v1.2.0（REL-002，累计发布）**。v1.1.0 从未部署，已被 v1.2.0 覆盖，不再单独发布。dev 已就绪，main 合并与 tag 由用户执行；发布单、发布说明、检查表与回滚方案见 [`doc/release/`](doc/release/)。
 
 ---
 
@@ -79,7 +81,7 @@
 - 数据导入/导出（JSON/CSV）、单表重置默认值、引用完整性检查
 - 仪表盘：数据统计概览、全局备份/恢复/重置
 
-### 3D 场景与模型（可选渲染档，v1.1.0）
+### 3D 场景与模型（可选渲染档，v1.2.0 累计）
 
 - 系统设置 →「画面渲染」可选 **自动 / 2D / 3D**，画质可选 **高 / 中 / 低**；设备不支持 WebGL2 时自动回退 2D，2D 是永久保留的降级档
 - 两条档位共用同一套 Store 与数值结算路径，3D 只替换表现层，不改变玩法结果
@@ -89,7 +91,7 @@
 - 加载与降级：3D 代码与 `vendor-three` 独立分包懒加载，首屏不加载 three；Draco 解码器随包本地化（不走 CDN）；加载占位、失败重试与「切回 2D」出口统一为 `Scene3DStatus`
 - 性能口径：目标为集显笔记本 ≥30fps；开发机独显实测探索满图与 3 敌战斗三档均 ≥30fps，集显真机项仍待人工验收（见 [`3D_REAL_DEVICE_CHECKLIST.md`](doc/project/3D_REAL_DEVICE_CHECKLIST.md)）
 
-### 联机：协作副本 / 对战 / 观战（可选，v1.1.0）
+### 联机：协作副本 / 对战 / 观战（可选，v1.2.0 累计）
 
 - **协作副本**：2~4 人（房主 + 至多 3 名队友），共享探索网格与回合制战斗；房主浏览器运行现有单机引擎，队友只发送意图并接收事件流与快照
 - **对战（1v1）**：固定 2 名选手，没有探索网格；胜负只记战绩，不发经验、金币与掉落；固定禁用消耗品；房主侧对客侧面板做复算校验，改面板数字会被拒
@@ -126,6 +128,25 @@ node scripts/net-relay/server.mjs --port 5360 --host 0.0.0.0 --room ABCD12
 - 中继只在内存登记，**重启即失效**；会议号 30 分钟空闲回收，最多 64 个会议号，单个连接码上限 64KB，请求体上限 96KB
 - 页面若跑在 HTTPS 下，HTTP 中继会被浏览器按混合内容拦截；需要把中继放到 HTTPS 反向代理之后（脚本本身不提供 TLS）
 - 局域网场景不要求公网；公网跨对称 NAT 仍建议自建 TURN，而不是把中继当作数据中继（它只搬运信令）
+
+### N13：Boss 等级缩放（v1.2.0）
+
+- 16 个散布 Boss 的属性面板按 `baseLevel`（出现等级档中点）锚定：`k = clamp(levelScale(L) / levelScale(baseLevel), 0.5, 1.5)`，运行时遭遇等级仍是区域等级
+- 幼龙 Lv1 由 22 回合降到 9 回合、Lv17 由 6 回合升到 9 回合；全域 Boss TTK 落在 **5~13 回合**
+- 老存档首次启动做一次 `baseLevel` 幂等回填（`SEED_FIELD_BACKFILL_VERSION 1→2`），只补缺、不覆盖后台改值
+- Boss 阶段、召唤、护盾、狂暴与奖励口径不变；手感仍需真人试玩验收
+
+### C3：附魔 / 分解（v1.2.0）
+
+- **附魔**：铁匠铺「附魔」页签，选装备 → 选条目 → 确认三步完成；3 档卷轴、5 条附魔条目；失败只消耗 1 份材料；已有附魔覆盖前二次确认、旧附魔不返还
+- **分解**：背包装备详情新增「分解」；5 档返还比例 30/40/45/55/65%，只产出 `rarity ≤ rare` 材料；已附魔件可分解但二次确认点明附魔损失
+- **实例级数据**：同模板装备各自持有 `instanceId` 与附魔快照，面板、背包展示、售价互不影响；卸下/替换/换角色/刷新不残留、不翻倍
+- **版本线**：`DB_SCHEMA_VERSION 3→4`（新增 `config_enchant_definitions`、`config_deconstruct_rules`）、`DATA_VERSION 1→2`、`SEED_FIELD_BACKFILL_VERSION 2→3`、备份 `backupVersion v1.6`
+- **旧档兼容**：缺实例字段按「未附魔」处理，老档首启自动补种与回填；旧备份 v1.0/v1.1/v1.5 仍可导入
+- **已知缺口**：批量分解 store 已实现且有单测，但**多选 UI 入口未提供**（P2 已接受，本次只能逐件分解）
+- 附魔入口只在铁匠铺（`weapon_shop`），防具商行不提供附魔；分解入口在背包详情；已穿戴装备需先卸下
+- 附魔件出售有 30% 成本溢价；分解收益不高于直接出售的 70%
+- 本轮不做交易/邮寄、宝石镶嵌、附魔拆卸/转移、后台批量导入附魔表
 
 ---
 
@@ -192,7 +213,7 @@ pnpm lint:fix
 | `pnpm dev` | 启动 Vite 开发服务器 | 3D 改动必须用真实浏览器看，`dist/` 看不到未重新构建的改动 |
 | `pnpm build` | `vue-tsc` 类型检查 + `vite build` | 产物 `dist/`；Draco 解码器会随包写入 `dist/assets/draco/` |
 | `pnpm preview` | 预览生产构建 | 可用于局域网静态站点验证 |
-| `pnpm test` | 全量单元测试 | 321 个测试文件，耗时见下方说明 |
+| `pnpm test` | 全量单元测试 | 326 个测试文件，耗时见下方说明 |
 | `pnpm test:watch` | 监听模式 | 开发时使用 |
 | `pnpm test:coverage` | 覆盖率报告 | 全局阈值 statements/lines/functions 90%、branches 85% |
 | `pnpm test:ui` | Vitest UI | 需要浏览器面板 |
@@ -202,8 +223,8 @@ pnpm lint:fix
 
 ### 测试与 CI
 
-- 全量单测 **321 个文件、8844 个用例**，在本机（Node 22 / 无 GPU 的 jsdom 环境）**单次约 23 分钟**（本轮实测 1396.30 秒，其中用例执行仅 61.83 秒，其余是 jsdom 环境与模块导入开销）；耗时主要来自 `test/components/` 与 `test/modules/` 的大量环境初始化。
-- 因此仓库提供 **最小 CI**：[`scripts/ci.sh`](scripts/ci.sh) 串行执行 `install → build → lint → 测试子集`，测试子集优先覆盖纯逻辑与发布关键面（`test/modules/net`、`test/scripts`、`test/utils`、`test/config`、`test/data`），实测 78 个文件 / 1706 个用例、整条流水线约 14 分钟（Vitest 子集 705.41s）。全量测试仍应在发布前本地或夜间流水线执行，不能用工位子集替代放行结论。
+- 全量单测 **326 个文件、8929 个用例**，在本机（Node 22 / 无 GPU 的 jsdom 环境）**单次约 23 分钟量级**；耗时主要来自 `test/components/` 与 `test/modules/` 的大量环境初始化。
+- 因此仓库提供 **最小 CI**：[`scripts/ci.sh`](scripts/ci.sh) 串行执行 `install → build → lint → 测试子集`，测试子集优先覆盖纯逻辑与发布关键面（`test/modules/net`、`test/scripts`、`test/utils`、`test/config`、`test/data`），实测 81 个文件 / 1723 个用例、整条流水线约 18 分钟（Vitest 子集 980.75s）。全量测试仍应在发布前本地或夜间流水线执行，不能用工位子集替代放行结论。
 - Gitee Go 流水线配置见 [`.workflow/ci.yml`](.workflow/ci.yml)；若仓库未启用 Gitee Go，可直接在任意 CI 中执行 `bash scripts/ci.sh`（需自行安装 Node 20+ 与 pnpm）。
 - Playwright 配置与 `test/e2e/` 用例仍在仓库中，但**当前 e2e 辅助函数与现界面入口脱节**（`.add-character` → `.menu-btn-start`），且没有 npm 脚本；本轮不把 e2e 作为发布门禁，详见「已知限制」。
 
@@ -590,7 +611,8 @@ modules/<模块名>/
 
 - **纯前端、本地存档**：无账号、无云同步。数据在浏览器 IndexedDB（库名 `wow_dnd_game_v1`），清理站点数据/换浏览器/换设备都不会自动带走；请用「存档管理」手动导出备份。
 - **静态部署**：`pnpm build` 的 `dist/` 可放到任意静态服务器；没有后端进程、没有服务端监控与告警。上线后的可用性依赖托管平台的静态文件服务与访问日志。
-- **回滚有数据代际约束**：v1.1.0 的 `DB_SCHEMA_VERSION = 3`，上一版 1.0.0 为 `1`。Dexie 不支持版本降级，直接把静态站点回滚到 1.0.0 后，浏览器里已有的 v3 库会打不开；回滚必须同时清理站点数据或导入升级前备份。详见 [REL-001 回滚方案](doc/release/REL-001_ROLLBACK.md)。
+- **回滚有数据代际约束**：v1.2.0 的 `DB_SCHEMA_VERSION = 4`、备份 `backupVersion v1.6`，上一版 1.0.0 为 schema `1`。Dexie 不支持版本降级，直接把静态站点回滚到 1.0.0 后，浏览器里已有的 schema 4 库会打不开；回滚前必须导出存档，回滚时清理站点数据或导入升级前备份。详见 [REL-002 回滚方案](doc/release/REL-002_ROLLBACK.md)。
+- **C3 批量分解 UI 未提供**：`batchDeconstruct` 已实现并有单测，但背包多选入口按 P2 延后；铁匠铺三项交互（入口 / 三步附魔 / 480px 取消回退）仍需手工验收。
 
 ### 3D 表现
 
@@ -612,10 +634,10 @@ modules/<模块名>/
 
 ### 工程与测试
 
-- **全量测试耗时**：321 个测试文件、8844 个用例，单次全量在无 GPU 的 jsdom 环境实测约 23 分钟（1396.30 秒）；CI 只跑关键子集，全量需在发布前另行执行。
+- **全量测试耗时**：326 个测试文件、8929 个用例，单次全量在无 GPU 的 jsdom 环境约 23 分钟量级；CI 只跑关键子集，全量需在发布前另行执行。
 - **E2E 与现界面脱节**：`test/e2e/helpers.ts` 仍按旧入口 `.add-character` 编写，当前入口是 `.menu-btn-start` → `CharacterSelectPopup`；5 条 e2e 用例会在第一步卡住，且没有 npm 脚本，本轮不作为发布门禁。
 - **Boss 难度手感待真人验收**：N13 后全域 Boss TTK 落在 5~13 回合；幼龙 Lv1 由 22 降到 9 回合，幅度较大，需试玩确认是否偏轻松。
-- **本轮范围外**：附魔/分解、Boss 单档多面板方案、联机协议 v3、外部 glb 资产均不在 v1.1.0 范围内。
+- **本轮范围外**：交易/邮寄、宝石镶嵌、附魔拆卸/转移、Boss 单档多面板方案、联机协议 v3、外部 glb 资产均不在 v1.2.0 范围内。
 
 ---
 
@@ -657,7 +679,11 @@ modules/<模块名>/
 - [IP 联机实现方案](doc/plans/2026-11-25-ip-multiplayer-design.md)
 
 ### 发布文档（doc/release/）
-- [REL-001 发布单](doc/release/REL-001.md)
-- [v1.1.0 发布说明（面向用户）](doc/release/REL-001_RELEASE_NOTES.md)
-- [REL-001 发布检查表](doc/release/REL-001_CHECKLIST.md)
-- [REL-001 回滚方案](doc/release/REL-001_ROLLBACK.md)
+- [REL-002 发布单（v1.2.0，当前）](doc/release/REL-002.md)
+- [v1.2.0 发布说明（面向用户）](doc/release/REL-002_RELEASE_NOTES.md)
+- [REL-002 发布检查表](doc/release/REL-002_CHECKLIST.md)
+- [REL-002 回滚方案](doc/release/REL-002_ROLLBACK.md)
+- [REL-001 发布单（v1.1.0，已被 v1.2.0 覆盖）](doc/release/REL-001.md)
+- [v1.1.0 发布说明（历史）](doc/release/REL-001_RELEASE_NOTES.md)
+- [REL-001 发布检查表（历史）](doc/release/REL-001_CHECKLIST.md)
+- [REL-001 回滚方案（历史）](doc/release/REL-001_ROLLBACK.md)
